@@ -46,11 +46,17 @@ jobs:
   # The commits of a PR, linted as a range, in their own job so a bad body line
   # is reported in under a minute rather than at the end of the Rust build in
   # pr-checks.yml. fetch-depth 0 is what the action needs to see every commit
-  # of the range.
+  # of the range. The action asks the API for the PR's commit list, which
+  # needs `pull-requests: read` on top of the workflow's `contents: read`;
+  # without it the call is refused with "Resource not accessible by
+  # integration".
   commits:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v5
