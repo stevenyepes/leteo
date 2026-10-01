@@ -1,0 +1,234 @@
+# Architecture
+
+Leteo is a Tauri 2 desktop app: a React UI in a webview, a thin Rust shell, and a
+pure Rust domain core. It is laid out as a hexagon (ports and adapters). The domain
+sits in the middle, and everything that touches the outside world plugs into it
+through a port.
+
+## The hexagon
+
+```
+  React UI                      src/App.tsx, src/components/
+     │  calls a typed function, never invoke()
+     ▼
+  typed IPC wrappers            src/lib/          (one file per area, e.g. appInfo.ts)
+     │  invoke('get_app_info')
+     ▼
+  Tauri IPC
+     │
+     ▼
+  commands (thin mapping)       src-tauri/src/commands/
+     │  IPC args → core calls, core results → IPC values
+     ▼
+  ┌──────────────── leteo-core ────────────────┐
+  │  domain/   value types and rules           │
+  │  ports/    synchronous traits it needs     │◄──── adapters
+  └────────────────────────────────────────────┘      pure:  crates/leteo-core/src/adapters/
+                                                       I/O:   src-tauri/src/adapters/ (future)
+```
+
+Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
+depend on nothing outside `leteo-core`, and adapters implement the traits in
+`ports/`. Today the only path through it is `get_app_info`. `ports/` and `adapters/`
+are documented, empty modules. Add a port only when a domain rule needs one.
+
+## Directory layout
+
+```
+.
+├── Cargo.toml                 workspace: members, shared version, lints
+├── Cargo.lock
+├── rust-toolchain.toml        pinned Rust toolchain (clippy, rustfmt)
+├── package.json               npm scripts and frontend deps
+├── package-lock.json
+├── tsconfig.json
+├── tsconfig.node.json
+├── vite.config.ts             dev server on :1420 for Tauri
+├── vitest.config.ts
+├── biome.jsonc                format + lint, including the IPC import rule
+├── .commitlintrc.json         conventional commits
+├── .gitattributes
+├── .gitignore
+├── .vscode/
+│   └── extensions.json
+├── index.html
+├── README.md
+├── CHANGELOG.md
+├── AGENTS.md                  agent constitution: invariants, gates, commit contract
+├── CLAUDE.md                  pointer to AGENTS.md
+├── CONTRIBUTING.md            PR flow and commit spec
+├── LICENSE                    MIT
+├── crates/
+│   └── leteo-core/            pure domain crate
+│       ├── Cargo.toml
+│       └── src/
+│           ├── lib.rs
+│           ├── domain/
+│           │   ├── mod.rs
+│           │   └── app_info.rs
+│           ├── ports/
+│           │   └── mod.rs
+│           └── adapters/
+│               └── mod.rs
+├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
+│   ├── Cargo.toml
+│   ├── build.rs
+│   ├── tauri.conf.json        window `main`, CSP, bundle targets
+│   ├── capabilities/
+│   │   └── default.json       core:default only
+│   ├── icons/
+│   └── src/
+│       ├── main.rs
+│       ├── lib.rs             Builder: registers commands, runs the app
+│       └── commands/
+│           ├── mod.rs
+│           └── app_info.rs    get_app_info
+├── src/                       React frontend
+│   ├── main.tsx
+│   ├── App.tsx
+│   ├── App.test.tsx
+│   ├── nav.ts                 NAV_ITEMS
+│   ├── vite-env.d.ts
+│   ├── components/            Rail, Header, Overview, ComingSoon, icons (+ tests)
+│   ├── lib/
+│   │   ├── appInfo.ts         typed wrapper for get_app_info
+│   │   └── appInfo.test.ts
+│   ├── styles/
+│   │   ├── tokens.css         design tokens; the only place hex colours live
+│   │   ├── fonts.css          @font-face rules
+│   │   ├── app.css
+│   │   └── styles.test.ts
+│   ├── assets/
+│   │   └── fonts/             Inter, Outfit, Fira Code .woff2 + OFL.txt
+│   └── test/
+│       └── setup.ts           jest-dom, cleanup, Tauri invoke mock
+├── scripts/
+│   ├── checks.sh              the gate: npm run checks
+│   ├── checks.test.mjs        probes checks.sh's own control flow
+│   ├── check-versions.mjs
+│   ├── check-core-purity.mjs  leteo-core source and dependency gate
+│   ├── check-core-purity.test.mjs
+│   ├── check-ipc-rule.test.mjs  probes biome.jsonc's IPC import rule
+│   ├── release-version.mjs    Promote Release's version policy
+│   └── release-version.test.mjs
+├── .githooks/
+│   ├── commit-msg             commitlint
+│   └── pre-push               scripts/checks.sh
+├── .github/
+│   └── workflows/
+│       ├── pr-checks.yml      runs scripts/checks.sh
+│       ├── lint-commits.yml   commit messages and PR title
+│       ├── build.yml          Linux bundles (deb, rpm, AppImage)
+│       └── promote.yml        manual release promotion
+└── docs/
+    ├── ARCHITECTURE.md        this file
+    ├── DECISIONS.md           why things are the way they are (append-only)
+    ├── DESIGN.md              tokens, semantic colours, type, screens
+    └── OPEN_QUESTIONS.md      unresolved questions
+```
+
+`target/` (Cargo), `dist/` (Vite) and `node_modules/` are build output and are
+git-ignored. The default branch is `main`, and every workflow and `checks.sh`
+targets it.
+
+## Crate ownership
+
+| Crate | Path | Owns |
+|---|---|---|
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer, and, later, the I/O adapters. |
+
+**Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
+rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
+gate with a `path:line` listing on either of two things:
+
+- **Source.** It reads every `.rs` file under `src/`, `tests/`, `benches/` and
+  `examples/`, plus `build.rs`. Comments and the contents of string and char literals
+  are blanked first, so prose may name what it forbids. Matching runs over the whole
+  file, so an import split across lines still counts. It rejects:
+  - any `std::` or `core::` path into `fs`, `io`, `net`, `process`, `os`, `env`,
+    `future` or `task`, spaced, absolute (`::std::`) or grouped and nested
+    (`use std::{fs, io::Read}`);
+  - a glob import of `std` and renaming `std`;
+  - the `async` and `await` keywords, which covers `async fn`, blocks and closures,
+    plus `Future` and `IntoFuture`, `tokio` and `async_trait`;
+  - `print!`, `println!`, `eprint!`, `eprintln!` and `dbg!`;
+  - `extern`, which covers `extern crate` and FFI blocks;
+  - `#[path = …]` and `include!`, which pull in source from outside the scanned tree.
+- **Dependencies.** Every entry in `[dependencies]`, `[build-dependencies]`, their
+  `[target.*.…]` forms and `[dependencies.<name>]` tables of the crate's own
+  `Cargo.toml` must be on the allowlist, which is `serde` alone. That holds for both
+  the key and any `package =` rename, and the entry must not use `path` or `git`.
+  `[dev-dependencies]` is not restricted. It doesn't follow `workspace = true` into
+  the root manifest.
+
+`scripts/check-core-purity.test.mjs` runs first in the same step. It plants each of
+these in a scratch copy of the crate and checks that the gate catches it. It also
+checks that comments and strings don't trip the gate.
+
+**Where adapters go (D5).** `crates/leteo-core/src/adapters/` holds pure adapters
+only. An adapter that does I/O (walking the filesystem, running a process)
+implements a trait from `leteo-core`'s `ports/` and lives in
+`src-tauri/src/adapters/` or in a later crate. Neither exists yet.
+
+**Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
+`leteo_core` calls and maps the results back. No business logic lives there. It
+returns `Result<T, String>` so the frontend gets a rejected promise, not a panic.
+
+## The IPC rule
+
+Components never call `invoke()`. Each area of the backend gets one typed wrapper
+module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`), and the
+UI imports that.
+
+This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
+`src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as
+`src/main.tsx` or `src/nav.ts`, is covered without touching the config. It bans the
+`@tauri-apps/api` package root as well as `@tauri-apps/api/core`, because the root
+re-exports `core` and `import { core } from '@tauri-apps/api'` reaches `invoke()`
+just the same. Other subpaths, such as `@tauri-apps/api/event`, are banned too: they
+get wrappers in `src/lib/` when a feature needs them. `npm run lint` fails on any of
+these. Tests are exempt (`src/test/**`, `*.test.ts`, `*.test.tsx`). `src/test/setup.ts`
+mocks `@tauri-apps/api/core`, and an unmocked command throws.
+`scripts/check-ipc-rule.test.mjs` plants each of these imports in a scratch copy of
+the project and checks that Biome rejects it, and that `src/lib/` and tests pass.
+
+To add a command:
+
+1. Add the domain type or rule in `leteo-core`.
+2. Add the command in `src-tauri/src/commands/` and register it in
+   `src-tauri/src/lib.rs`.
+3. Add or extend the wrapper in `src/lib/`, and its case in `src/test/setup.ts`.
+
+## Capabilities and security
+
+- `src-tauri/capabilities/default.json` grants **`core:default` only**, on window
+  `main`.
+- No Tauri plugins are registered: no filesystem, shell, opener, dialog or
+  notification access.
+- `tauri.conf.json` sets a strict CSP (`default-src 'self'`). Fonts are bundled
+  locally, so nothing loads from a CDN.
+- The production `csp` has `style-src 'self'` and no `'unsafe-inline'`: Vite emits
+  the stylesheet as a file and no component uses a `style=` prop. `devCsp`, which
+  Tauri applies only under `npm run tauri dev`, is the same policy plus
+  `'unsafe-inline'` in `style-src`, because Vite's dev server injects `<style>` tags
+  for HMR. `src/styles/styles.test.ts` keeps the two in step.
+
+Changing `src-tauri/capabilities/` is a **gated action**. It needs explicit approval
+before it is made, like adding a dependency.
+
+## Versions
+
+The product version lives in three fields, one per toolchain, and all of them ship:
+
+| Field | Read by |
+|---|---|
+| `package.json` `.version` | npm |
+| `Cargo.toml` `[workspace.package] version` | Cargo. Both crates inherit it. |
+| `src-tauri/tauri.conf.json` `.version` | Tauri, which names the bundles with it, and `get_app_info`, which reports it via `app.package_info().version` |
+
+`scripts/check-versions.mjs` fails if they disagree. It also checks the `leteo` and
+`leteo-core` entries in `Cargo.lock`, so a bump without a rebuild is caught. It
+uses Node built-ins only and runs in both halves of `scripts/checks.sh`
+(`frontend` and `rust`). To bump the version, change all three fields and
+rebuild so `Cargo.lock` follows.

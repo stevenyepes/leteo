@@ -1,0 +1,13 @@
+# Single source of truth for the Rust toolchain, so `cargo`/`clippy`/`rustfmt`
+# behave identically on every laptop, every agent session, and CI. A floating
+# `stable` lets new clippy lints land in CI before they reach stale local
+# toolchains, so a PR that passed locally failed in CI.
+#
+# rustup honors this file over whatever a machine's default toolchain is, and
+# auto-installs the channel on first use. CI does not float either:
+# pr-checks.yml and build.yml read the channel from this file and install
+# exactly it. Bump this line deliberately (and expect new clippy lints when you
+# do); never let the version drift silently.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]

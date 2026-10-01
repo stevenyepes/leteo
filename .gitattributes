@@ -1,0 +1,4 @@
+# Git for Windows ships core.autocrlf=true, so a checkout there would land JSON
+# with CRLF. Scoped to *.json rather than a blanket `* text=auto eol=lf`, as in
+# Demeteo: the manifests and lockfile are the files whose bytes matter.
+*.json text eol=lf

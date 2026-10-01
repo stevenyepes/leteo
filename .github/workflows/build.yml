@@ -1,0 +1,193 @@
+name: Build
+
+# Linux only: there is no macOS or Windows leg. Every push to main proves the
+# bundles still build; only a v*.*.* tag
+# (pushed by promote.yml) keeps them, as workflow artifacts. No GitHub Release
+# is published.
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  # ════════════════════════════════════════════════════════════════════
+  # version — the one place the shipped version string is decided.
+  #   main push  → <base>-N, base from package.json, N = 1 + commits since
+  #                the commit that set that base. Derived, never stored, so
+  #                CI never pushes a counter commit back to main. Anchored on
+  #                the version-bump commit rather than on the v* tag because
+  #                promote.yml pushes the commit before the tag, so the main
+  #                run it triggers may not see the tag yet and would count
+  #                from the previous release.
+  #   tag push   → the manifest version, which must equal the tag.
+  # ════════════════════════════════════════════════════════════════════
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      base: ${{ steps.derive.outputs.base }}
+      next_version: ${{ steps.derive.outputs.next_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # History is the input to the -N number.
+          fetch-depth: 0
+
+      - name: Derive version
+        id: derive
+        shell: bash
+        run: |
+          base=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [ "${GITHUB_REF_NAME}" != "v$base" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match package.json version $base (expected v$base)"
+              exit 1
+            fi
+            next="$base"
+          else
+            anchor=$(git log -1 --format=%H -S"\"version\": \"$base\"" -- package.json)
+            if [ -n "$anchor" ]; then
+              n=$(( $(git rev-list --count "$anchor..HEAD") + 1 ))
+            else
+              n=$(git rev-list --count HEAD)
+            fi
+            next="$base-$n"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "next_version=$next" >> "$GITHUB_OUTPUT"
+          echo "::notice::Version: $next"
+
+  # ════════════════════════════════════════════════════════════════════
+  # build — single Linux leg for both triggers.
+  #   main push  → embeds <base>-N via a -c override; bundles are discarded.
+  #   tag push   → uses the manifest version and uploads the bundles.
+  # ════════════════════════════════════════════════════════════════════
+  build:
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # rpm provides rpmbuild for the rpm bundle; the rest are Tauri's webkit
+      # build deps, as in pr-checks.yml.
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config \
+            rpm
+
+      # Install the pinned channel directly rather than `@stable`, which
+      # rust-toolchain.toml then overrides at the first cargo call — that
+      # downloaded two toolchains per job. (pr-checks.yml)
+      - name: Resolve pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      # The workspace target dir is the default `target/` at the repo root
+      # (no .cargo/config.toml), shared by leteo-core and src-tauri.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # ── Version override (main pushes only) ─────────────────────────
+      # Tauri is built with a runtime config override (-c) that injects the
+      # <base>-N version into bundle metadata and package_info(), without
+      # mutating source. On tag pushes this step is skipped and the bundles
+      # carry the manifest version.
+      - name: Write runtime version override
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          NEXT_VERSION: ${{ needs.version.outputs.next_version }}
+        run: |
+          mkdir -p .release
+          printf '{\n  "version": "%s"\n}\n' "$NEXT_VERSION" \
+            > .release/tauri-version-override.json
+          cat .release/tauri-version-override.json
+
+      # Retried because AppImage bundling downloads linuxdeploy at build time
+      # and that download flakes; cargo is incremental, so a second attempt
+      # re-runs only the bundling. --verbose keeps the bundler's stderr, which
+      # the default log drops.
+      - name: Build Tauri bundles
+        shell: bash
+        env:
+          TAURI_CONFIG_OVERRIDE: ${{ github.ref == 'refs/heads/main' && '.release/tauri-version-override.json' || '' }}
+        run: |
+          args=(--verbose --bundles deb,rpm,appimage)
+          if [ -n "$TAURI_CONFIG_OVERRIDE" ]; then
+            args+=(-c "$TAURI_CONFIG_OVERRIDE")
+          fi
+          for attempt in 1 2 3; do
+            if npx tauri build "${args[@]}"; then
+              exit 0
+            fi
+            echo "::warning::tauri build attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then
+              sleep 20
+            fi
+          done
+          exit 1
+
+      # ── Upload artifacts (tags only) ────────────────────────────────
+      - name: Upload deb
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v6
+        with:
+          name: leteo-${{ github.ref_name }}-deb
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+      - name: Upload rpm
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v6
+        with:
+          name: leteo-${{ github.ref_name }}-rpm
+          path: target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+      - name: Upload AppImage
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v6
+        with:
+          name: leteo-${{ github.ref_name }}-appimage
+          path: target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

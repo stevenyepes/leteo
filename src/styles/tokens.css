@@ -1,0 +1,91 @@
+/*
+ * Leteo design tokens: the only file under src/ allowed to hold a hex colour.
+ *
+ * "copied" values come verbatim from Demeteo src/App.css (:root and @theme).
+ * "added" values are Leteo's own: Demeteo takes amber and slate from Tailwind's
+ * default palette rather than from a token, so they are pinned here to the same
+ * Tailwind values. Everything else in the UI reads these through var(--…).
+ */
+:root {
+  /* Surfaces (copied) */
+  --bg-app: #08090c;
+  --bg-sidebar: #0d0f14;
+  --bg-well: #050608;
+  --bg-panel: rgba(18, 22, 30, 0.92);
+  --bg-panel-hover: rgba(28, 34, 46, 0.85);
+  --bg-input: rgba(10, 12, 16, 0.6);
+
+  --border-glass: rgba(255, 255, 255, 0.05);
+  --border-glass-focus: rgba(139, 92, 246, 0.4);
+
+  --radius-panel: 12px;
+
+  /* Accents (copied; Demeteo calls violet --accent-purple) */
+  --accent-violet: #8b5cf6;
+  --accent-violet-glow: rgba(139, 92, 246, 0.25);
+  --accent-cyan: #06b6d4;
+  --accent-cyan-glow: rgba(6, 182, 212, 0.25);
+  --accent-emerald: #10b981;
+  --accent-emerald-glow: rgba(16, 185, 129, 0.2);
+  --accent-ruby: #ef4444;
+  --accent-ruby-glow: rgba(239, 68, 68, 0.2);
+
+  /* Accents and greys (added: Tailwind amber-500 and slate-300/400/500) */
+  --accent-amber: #f59e0b;
+  --accent-amber-glow: rgba(245, 158, 11, 0.2);
+  --slate-300: #cbd5e1;
+  --slate-400: #94a3b8;
+  --slate-500: #64748b;
+
+  /* Semantic tones (added): components colour by meaning, never by accent */
+  --tone-safe: var(--accent-emerald);
+  --tone-decision: var(--accent-amber);
+  --tone-primary: var(--accent-violet); /* also selection */
+  --tone-primary-glow: var(--accent-violet-glow); /* selected backgrounds */
+  --tone-hint: var(--accent-cyan);
+  --tone-error: var(--accent-ruby);
+  --tone-inert: var(--slate-500);
+  --tone-label: var(--slate-400); /* small uppercase labels */
+
+  /* Text colours (copied) */
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --text-dark: #1f2937;
+
+  /* Font roles (copied; --font-sans from @theme, which Demeteo's :root calls --font-ui) */
+  --font-heading: "Outfit", sans-serif;
+  --font-sans: "Inter", -apple-system, sans-serif;
+  --font-mono: "Fira Code", "JetBrains Mono", monospace;
+
+  /* Transitions (copied) */
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-spring: 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  --transition-smooth: 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+
+  /*
+   * Layout (added, ESTIMATED): the design canvas could not be opened when these
+   * were written, so they are not measured from it. Re-measure against the
+   * Overview screen and record any change under Departures in docs/DESIGN.md.
+   */
+  --rail-width: 232px;
+  --header-height: 56px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --text-xs: 11px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  --tracking-label: 0.08em;
+}

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — Run and results</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Inter:wght@400;500;600&amp;family=Outfit:wght@500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+@keyframes pulseglow{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,0.5)}50%{box-shadow:0 0 0 6px rgba(245,158,11,0)}}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+
+  <!-- Rail -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px">Leteo</div>
+    </div>
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      Overview
+    </a>
+    <a href="Build.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">131G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">0G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">530G</span>
+    </a>
+    <a href="Run.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(139,92,246,0.1); color: #ddd6fe; text-decoration: none; font-weight: 500">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      History
+    </a>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">history / run 30 sep · 20:31</div>
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">Cleaning run</h1>
+      </div>
+      <span style="display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 15px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); color: #fbbf24; font-family: 'Fira Code', monospace; font-size: 12px">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; animation: pulseglow 2s ease-in-out infinite"></span>
+        Waiting on you · 1 gate
+      </span>
+      <button type="button" style="height: 40px; padding: 0 14px; border-radius: 9px; background: transparent; border: 1px solid rgba(239,68,68,0.35); color: #fca5a5">Stop run</button>
+    </header>
+
+    <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+
+      <div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+
+        <!-- Reconciliation -->
+        <section aria-label="Expected versus actual" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; box-shadow: 0 10px 30px rgba(0,0,0,0.35)">
+          <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Deleted</div>
+              <div style="font-family: Outfit, sans-serif; font-size: 32px; font-weight: 600">104 GB</div>
+              <div style="font-size: 12px; color: #9ca3af">5 of 7 steps done</div>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Free space gained</div>
+              <div style="font-family: Outfit, sans-serif; font-size: 32px; font-weight: 600; color: #34d399">+58 GB</div>
+              <div style="font-size: 12px; color: #9ca3af">659 → 717 GB, measured by df</div>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Not yet returned</div>
+              <div style="font-family: Outfit, sans-serif; font-size: 32px; font-weight: 600; color: #fbbf24">46 GB</div>
+              <div style="font-size: 12px; color: #9ca3af">likely pinned by snapshots</div>
+            </div>
+          </div>
+          <div role="img" aria-label="Of 104 GB deleted, 58 GB returned and 46 GB still held" style="display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px">
+            <div style="width: 55.8%; background: #10b981"></div>
+            <div style="flex-grow: 1; background: repeating-linear-gradient(135deg, rgba(245,158,11,0.55) 0 6px, rgba(245,158,11,0.25) 6px 12px)"></div>
+          </div>
+        </section>
+
+        <!-- Steps -->
+        <section aria-label="Steps" style="flex-grow: 1; min-height: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+          <div style="padding: 14px 20px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Plan · 7 steps</div>
+          <ol style="list-style: none; margin: 0; padding: 6px 0; display: flex; flex-direction: column">
+
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px">
+              <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(16,185,129,0.12); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+              <span style="flex-grow: 1">Docker images &amp; stopped containers</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">docker system prune -a</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #34d399">31.9 GB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px">
+              <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(16,185,129,0.12); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+              <span style="flex-grow: 1">AUR build clones</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">~/.cache/paru/clone</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #34d399">43 GB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px">
+              <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(16,185,129,0.12); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+              <span style="flex-grow: 1">Orphaned cargo target</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">~/.cache/stratos-bar-arch-target</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #34d399">13 GB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px">
+              <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(16,185,129,0.12); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+              <span style="flex-grow: 1">uv cache</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">uv cache clean</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #34d399">10.9 GB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px">
+              <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(16,185,129,0.12); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+              <span style="flex-grow: 1">pip cache</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">pip cache purge</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #34d399">5 GB</span>
+            </li>
+
+            <li style="display: flex; flex-direction: column; gap: 12px; margin: 6px 12px; padding: 14px 16px; border-radius: 10px; background: rgba(245,158,11,0.06); border: 1px solid rgba(245,158,11,0.3)">
+              <div style="display: flex; align-items: center; gap: 14px">
+                <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(245,158,11,0.15); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+                <span style="flex-grow: 1; color: #fde68a; font-weight: 500">Pacman package cache needs admin rights</span>
+                <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 13px; color: #fbbf24">~131 GB</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px; padding-left: 38px">
+                <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 12px; color: #d1d5db">paccache -rk1 &amp;&amp; paccache -ruk0</code>
+                <button type="button" style="height: 36px; padding: 0 12px; border-radius: 8px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db">Skip</button>
+                <button type="button" style="display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 8px; background: #d97706; border: 0; color: #1c1206; font-weight: 600">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z"></path></svg>
+                  Authenticate
+                </button>
+              </div>
+            </li>
+
+            <li style="display: flex; align-items: center; gap: 14px; padding: 11px 20px; color: #9ca3af">
+              <span style="width: 24px; height: 24px; border-radius: 50%; border: 1.5px dashed #4b5563; box-sizing: border-box"></span>
+              <span style="flex-grow: 1">Check snapper snapshots pinning freed space</span>
+              <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">snapper list</code>
+              <span style="width: 80px; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280">queued</span>
+            </li>
+          </ol>
+        </section>
+      </div>
+
+      <!-- Log -->
+      <aside aria-label="Output" style="width: 440px; flex-shrink: 0; background: #050608; border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+          <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; flex-grow: 1">Output</span>
+          <span style="width: 7px; height: 7px; border-radius: 50%; background: #06b6d4; box-shadow: 0 0 8px rgba(6,182,212,0.6)"></span>
+          <span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #67e8f9">live</span>
+        </div>
+        <div style="flex-grow: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 5px; font-family: 'Fira Code', monospace; font-size: 12px; line-height: 1.55; color: #9ca3af; overflow: hidden">
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">docker system prune -a -f</span></div>
+          <div style="color: #34d399">Total reclaimed space: 31.89GB</div>
+          <div style="height: 6px"></div>
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">rm -rf ~/.cache/paru/clone</span></div>
+          <div style="color: #34d399">removed 43G</div>
+          <div style="height: 6px"></div>
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">rm -rf ~/.cache/stratos-bar-arch-target</span></div>
+          <div style="color: #34d399">removed 13G</div>
+          <div style="height: 6px"></div>
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">uv cache clean</span></div>
+          <div style="color: #34d399">Removed 58290 files (10.9GiB)</div>
+          <div style="height: 6px"></div>
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">pip cache purge</span></div>
+          <div style="color: #34d399">removed ~5G</div>
+          <div style="height: 6px"></div>
+          <div><span style="color: #8b5cf6">$</span> <span style="color: #e5e7eb">df -h /</span></div>
+          <div>1.9T  1.2T  717G  62% /</div>
+          <div style="height: 6px"></div>
+          <div style="color: #fbbf24">⏸ paccache needs root. Waiting for polkit…</div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

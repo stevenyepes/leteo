@@ -1,0 +1,18 @@
+//! Leteo's Tauri shell: registers commands and starts the app.
+
+mod commands;
+
+/// Builds and runs the Tauri application.
+///
+/// A startup failure is printed to stderr and the process exits non-zero,
+/// rather than panicking.
+pub fn run() {
+    let result = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![commands::app_info::get_app_info])
+        .run(tauri::generate_context!());
+
+    if let Err(e) = result {
+        eprintln!("error while running leteo: {e}");
+        std::process::exit(1);
+    }
+}

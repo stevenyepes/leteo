@@ -1,0 +1,90 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "vcs": { "enabled": false, "clientKind": "git", "useIgnoreFile": false },
+  "files": {
+    // `.claude/` is excluded because git worktrees get created under it, each a
+    // full checkout carrying its own copy of this file. Biome treats a second
+    // config inside the project as a nested root and refuses to run at all.
+    // `.commitlintrc.json` is a byte copy of Demeteo's, kept identical so the
+    // two repos lint commits the same way; reformatting it would break that.
+    // `.release/` (written by build.yml) and `artifacts/` (an orchestrator's
+    // scratch folder) are git-ignored output; a stray file there must not fail
+    // the gate. `docs/design/` holds verbatim copies of the design canvas's
+    // artboards; they follow the canvas's format, not this repo's rules.
+    "includes": [
+      "**",
+      "!.claude",
+      "!dist",
+      "!target",
+      "!src-tauri/gen",
+      "!.release",
+      "!artifacts",
+      "!docs/design",
+      "!.commitlintrc.json"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100,
+    "lineEnding": "lf"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always",
+      "bracketSpacing": true
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": { "noExplicitAny": "error" }
+    }
+  },
+  "overrides": [
+    {
+      // "invoke() only through the typed wrappers in src/lib/", as a gate rather
+      // than a review habit. It covers all of `src/`, so a new folder or a file
+      // at the `src/` root is guarded without editing this list; `src/lib/` is
+      // the whole of the exception, since that is where the wrappers live.
+      //
+      // Both the `core` subpath and the package root are banned: the root
+      // re-exports `core`, so `import { core } from '@tauri-apps/api'` would
+      // otherwise reach `invoke()` too. Every other subpath (`event`, `window`,
+      // …) is transport as well and goes through a wrapper in the same way.
+      //
+      // Tests are exempt: they mock the transport with
+      // `vi.mock('@tauri-apps/api/core')`, which is the transport boundary doing
+      // its job, not a component bypassing it.
+      //
+      // scripts/check-ipc-rule.test.mjs plants raw imports against this block.
+      "includes": ["src/**", "!src/lib/**", "!src/test/**", "!**/*.test.ts", "!**/*.test.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@tauri-apps/api": "Reach Tauri through a typed wrapper in src/lib/ — the package root re-exports core, so it is the same raw invoke()."
+                },
+                "patterns": [
+                  {
+                    "group": ["@tauri-apps/api/**"],
+                    "message": "Reach Tauri through a typed wrapper in src/lib/ — never import the transport outside it."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

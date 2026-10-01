@@ -1,0 +1,17 @@
+[package]
+name = "leteo-core"
+description = "Pure domain core for Leteo: synchronous, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
