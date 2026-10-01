@@ -1,0 +1,101 @@
+name: Lint Commits
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'package-lock.json'
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    branches: [main]
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The commits a push adds to main. The action lints the commits the push
+  # event carries, not the whole history: the repository's non-conventional
+  # `Initial commit` is already on main, so it is never in that range and needs
+  # no `from` SHA or grandfathering (OQ7). fetch-depth 50 is enough to resolve
+  # any realistic push range.
+  lint:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 50
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Run commitlint
+        uses: wagoid/commitlint-github-action@v6
+        with:
+          configFile: .commitlintrc.json
+          failOnWarnings: false
+
+  # The commits of a PR, linted as a range, in their own job so a bad body line
+  # is reported in under a minute rather than at the end of the Rust build in
+  # pr-checks.yml. fetch-depth 0 is what the action needs to see every commit
+  # of the range.
+  commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Lint commits
+        uses: wagoid/commitlint-github-action@v6
+        with:
+          configFile: .commitlintrc.json
+          failOnWarnings: false
+
+  # The subject a squash merge writes is the pull request title, so the title
+  # is linted here, before it can become a commit on main, as the exact string
+  # it will become: commitlint measures the header length against the ` (#N)`
+  # suffix too. A single-commit PR takes that commit's subject instead, which
+  # the `commit-msg` hook and the jobs above already cover; this is the
+  # stricter of the two readings on purpose.
+  title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install commitlint
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Lint the pull request title
+        # Through the environment, never an expression inside the script: a
+        # title is attacker-controlled text on a fork PR, and interpolating it
+        # into `run:` would execute it (R14).
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: printf '%s (#%s)' "$TITLE" "$NUMBER" | node_modules/.bin/commitlint --config .commitlintrc.json

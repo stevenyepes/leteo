@@ -1,0 +1,283 @@
+name: Promote Release
+
+# Cuts a release from main by hand: infers the semver bump from the
+# conventional commits since the last v*.*.* tag, writes the new version into
+# every manifest, rolls CHANGELOG.md, then commits, tags and pushes. The tag
+# push is what makes build.yml keep the bundles, so the push has to come from
+# RELEASE_PAT: a push made with the workflow's built-in token does not trigger
+# other workflows, and would leave a tag with no build behind it.
+on:
+  workflow_dispatch:
+    inputs:
+      override_bump_type:
+        description: >
+          Bump to apply. auto infers it from the commits since the last tag.
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+# Two promotes racing would both compute the same next version.
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      # Fail before doing any work rather than bump, commit and then fail at
+      # the push. There is deliberately no fallback token (see the header).
+      - name: Require RELEASE_PAT
+        env:
+          RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
+        run: |
+          if [ -z "$RELEASE_PAT" ]; then
+            echo "::error::The RELEASE_PAT repository secret is not set. Add a fine-grained PAT with contents: write as RELEASE_PAT (see CONTRIBUTING.md) and re-run."
+            exit 1
+          fi
+
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          # Full history and tags, so the bump sees every commit since the
+          # last release.
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PAT }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # ── Infer the next version from conventional commits ───────────────
+      # The policy lives in scripts/release-version.mjs, pinned by its Vitest
+      # test (CONTRIBUTING.md "Version bumps"): a `!` or a `BREAKING CHANGE:`
+      # footer is breaking, and below 1.0.0 a breaking change bumps minor. With
+      # no previous tag, the first release ships the manifest version as is.
+      # This step only does the git calls. The parsed commits are saved for the
+      # CHANGELOG step, so the notes and the bump come from the same log.
+      - name: Infer bump from commits
+        id: infer
+        env:
+          OVERRIDE_BUMP: ${{ inputs.override_bump_type }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import { nextVersion, parseCommit } from './scripts/release-version.mjs';
+
+          const git = (...args) =>
+            execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+          // The newest release tag. Pre-release tags (v1.2.3-rc.1) match the
+          // glob but are not releases, hence the exact filter.
+          const prevTag =
+            git('tag', '--list', 'v*.*.*', '--sort=-version:refname')
+              .split('\n')
+              .find((tag) => /^v\d+\.\d+\.\d+$/.test(tag)) ?? '';
+          const range = prevTag ? `${prevTag}..HEAD` : 'HEAD';
+
+          // One record per commit: short sha, subject, body, separated by
+          // control characters that cannot appear in a commit message.
+          const commits = git('log', range, '--no-merges', '--format=%h%x1f%s%x1f%b%x1e')
+            .split('\x1e')
+            .map((record) => record.replace(/^\n/, ''))
+            .filter(Boolean)
+            .map((record) => {
+              const [sha, subject, body = ''] = record.split('\x1f');
+              return { sha, subject, ...parseCommit(subject, body) };
+            });
+          if (commits.length === 0) {
+            console.log(`::error::No commits since ${prevTag}; there is nothing to release.`);
+            process.exit(1);
+          }
+
+          const override = (process.env.OVERRIDE_BUMP || 'auto').trim();
+          const base = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+          let result;
+          try {
+            result = nextVersion({ base, commits, hasPreviousTag: Boolean(prevTag), override });
+          } catch (error) {
+            console.log(`::error::${error.message}`);
+            process.exit(1);
+          }
+          const { next, bump, inferred } = result;
+
+          fs.writeFileSync(`${process.env.RUNNER_TEMP}/release-commits.json`, JSON.stringify(commits));
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `next=${next}\nbump=${bump}\n`);
+          console.log(`previous tag: ${prevTag || '(none)'}, commits: ${commits.length}`);
+          console.log(`::notice::${base} → ${next} (${bump}; inferred ${inferred}, override ${override})`);
+          NODE
+
+      # ── Write the version into every manifest ──────────────────────────
+      # The same fields scripts/check-versions.mjs compares, plus the
+      # lockfile's two copies of the npm version. Cargo.toml changes only in
+      # [workspace.package]: every crate inherits it from there.
+      - name: Bump versions
+        env:
+          NEXT: ${{ steps.infer.outputs.next }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const next = process.env.NEXT;
+          const fail = (message) => {
+            console.log(`::error::${message}`);
+            process.exit(1);
+          };
+
+          // Text edits, not a JSON round-trip: re-serialising reflows the
+          // arrays Biome keeps on one line, and the release commit would then
+          // fail `biome check`. Parsing the result proves each edit hit the
+          // intended field.
+          const editJson = (path, patterns, landed) => {
+            let text = fs.readFileSync(path, 'utf8');
+            for (const pattern of patterns) {
+              if (!pattern.test(text)) fail(`${path}: version field not found`);
+              text = text.replace(pattern, `$1"${next}"`);
+            }
+            if (!landed(JSON.parse(text))) fail(`${path}: version edit missed its field`);
+            fs.writeFileSync(path, text);
+          };
+          const topLevel = /^( {2}"version":\s*)"[^"]*"/m;
+          const lockRoot = /^( {4}"": \{\n(?: {6}.*\n)*? {6}"version":\s*)"[^"]*"/m;
+          editJson('package.json', [topLevel], (pkg) => pkg.version === next);
+          editJson(
+            'package-lock.json',
+            [topLevel, lockRoot],
+            (lock) => lock.version === next && lock.packages[''].version === next,
+          );
+          editJson('src-tauri/tauri.conf.json', [topLevel], (conf) => conf.version === next);
+
+          let table = '';
+          let tomlHits = 0;
+          const toml = fs
+            .readFileSync('Cargo.toml', 'utf8')
+            .split('\n')
+            .map((line) => {
+              const header = line.match(/^\s*\[\[?([^\]]+)\]\]?\s*$/);
+              if (header) {
+                table = header[1].trim();
+              } else if (table === 'workspace.package' && /^\s*version\s*=/.test(line)) {
+                tomlHits++;
+                return `version = "${next}"`;
+              }
+              return line;
+            });
+          if (tomlHits !== 1) fail('Cargo.toml: expected one version line in [workspace.package]');
+          fs.writeFileSync('Cargo.toml', toml.join('\n'));
+
+          let lock = fs.readFileSync('Cargo.lock', 'utf8');
+          for (const name of ['leteo', 'leteo-core']) {
+            const entry = new RegExp(`^(name = "${name}"\\nversion = )"[^"]*"`, 'm');
+            if (!entry.test(lock)) fail(`Cargo.lock: no [[package]] entry for ${name}`);
+            lock = lock.replace(entry, `$1"${next}"`);
+          }
+          fs.writeFileSync('Cargo.lock', lock);
+          NODE
+
+      # ── Roll CHANGELOG.md ──────────────────────────────────────────────
+      # A fresh, empty `## Unreleased` stays on top. Below it goes the new
+      # `## [X.Y.Z] - <date>` section: whatever was written by hand under
+      # Unreleased, then the commits grouped into Features, Fixes and Other.
+      # Empty groups are left out.
+      - name: Update CHANGELOG.md
+        env:
+          NEXT: ${{ steps.infer.outputs.next }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const commits = JSON.parse(
+            fs.readFileSync(`${process.env.RUNNER_TEMP}/release-commits.json`, 'utf8'),
+          );
+
+          const lines = fs.readFileSync('CHANGELOG.md', 'utf8').split('\n');
+          const start = lines.findIndex((line) => line.trim() === '## Unreleased');
+          if (start === -1) {
+            console.log('::error::CHANGELOG.md has no "## Unreleased" heading.');
+            process.exit(1);
+          }
+          let end = lines.findIndex((line, i) => i > start && line.startsWith('## '));
+          if (end === -1) end = lines.length;
+
+          const groups = [
+            ['Features', (type) => type === 'feat'],
+            ['Fixes', (type) => ['fix', 'perf', 'revert'].includes(type)],
+            ['Other', () => true],
+          ];
+          const entries = groups.map(() => []);
+          for (const commit of commits) {
+            const group = groups.findIndex(([, matches]) => matches(commit.type));
+            entries[group].push(`- ${commit.subject} (${commit.sha})`);
+          }
+
+          const today = new Date().toISOString().slice(0, 10);
+          const sections = [
+            lines.slice(0, start).join('\n').trim(),
+            '## Unreleased',
+            `## [${process.env.NEXT}] - ${today}`,
+            lines.slice(start + 1, end).join('\n').trim(),
+            ...groups.map(([title], i) =>
+              entries[i].length ? `### ${title}\n\n${entries[i].join('\n')}` : '',
+            ),
+            lines.slice(end).join('\n').trim(),
+          ];
+          fs.writeFileSync('CHANGELOG.md', `${sections.filter(Boolean).join('\n\n')}\n`);
+          NODE
+
+      # The same check the gate runs: a release whose manifests disagree
+      # stops here, before anything is committed.
+      - name: Verify versions agree
+        run: |
+          node scripts/check-versions.mjs
+          git diff --stat
+
+      # ── Commit, tag, push ──────────────────────────────────────────────
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Commit release
+        env:
+          NEXT: ${{ steps.infer.outputs.next }}
+          BUMP: ${{ steps.infer.outputs.bump }}
+        run: |
+          git add \
+            package.json \
+            package-lock.json \
+            Cargo.toml \
+            Cargo.lock \
+            src-tauri/tauri.conf.json \
+            CHANGELOG.md
+          # The first release bumps nothing: it ships the manifest version.
+          if [ "$BUMP" = "initial" ]; then
+            git commit -m "chore(release): v$NEXT (initial)"
+          else
+            git commit -m "chore(release): bump to v$NEXT ($BUMP)"
+          fi
+
+      - name: Create annotated tag
+        env:
+          NEXT: ${{ steps.infer.outputs.next }}
+          BUMP: ${{ steps.infer.outputs.bump }}
+        run: git tag -a "v$NEXT" -m "Release v$NEXT ($BUMP)"
+
+      # main first, then the tag, so a failed main push (main moved on since
+      # checkout) never leaves a tag on a commit that is not on main.
+      - name: Push commit and tag
+        env:
+          NEXT: ${{ steps.infer.outputs.next }}
+        run: |
+          git push origin main
+          git push origin "v$NEXT"
+          echo "::notice::Pushed v$NEXT; build.yml keeps the bundles for this tag."

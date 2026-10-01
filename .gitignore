@@ -1,0 +1,16 @@
+# Dependencies and build output
+node_modules
+dist
+target
+src-tauri/gen/schemas
+
+# Local overrides
+*.local
+
+# Editor files
+.idea
+.vscode/*
+!.vscode/extensions.json
+
+# Release scratch space
+.release/

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Leteo</title>
+  <!-- Placeholder Leteo mark: three waves of the river Lethe, violet on the app background. -->
+  <rect width="1024" height="1024" rx="224" fill="#08090c"/>
+  <g fill="none" stroke="#8b5cf6" stroke-width="64" stroke-linecap="round">
+    <path d="M224 392q72-80 144 0t144 0t144 0t144 0"/>
+    <path d="M224 528q72-80 144 0t144 0t144 0t144 0" opacity="0.75"/>
+    <path d="M224 664q72-80 144 0t144 0t144 0t144 0" opacity="0.5"/>
+  </g>
+</svg>

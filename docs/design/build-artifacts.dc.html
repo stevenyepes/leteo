@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — Build artifacts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Inter:wght@400;500;600&amp;family=Outfit:wght@500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+
+  <!-- Rail -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px">Leteo</div>
+    </div>
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      Overview
+    </a>
+    <a href="Build.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(139,92,246,0.1); color: #ddd6fe; text-decoration: none; font-weight: 500">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #c4b5fd">301G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">191G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">23G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">530G</span>
+    </a>
+    <a href="Run.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      History
+    </a>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af"><a href="Main.dc.html" style="text-decoration: none; color: #9ca3af">Overview</a> / build artifacts</div>
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">Rust build output</h1>
+      </div>
+      <div role="group" aria-label="Group by" style="display: flex; padding: 3px; border-radius: 9px; background: rgba(10,12,16,0.6); border: 1px solid rgba(255,255,255,0.06)">
+        <button type="button" aria-pressed="true" style="height: 34px; padding: 0 12px; border-radius: 7px; border: 0; background: rgba(6,182,212,0.12); color: #67e8f9">By size</button>
+        <button type="button" aria-pressed="false" style="height: 34px; padding: 0 12px; border-radius: 7px; border: 0; background: transparent; color: #9ca3af">By project</button>
+      </div>
+    </header>
+
+    <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+
+      <!-- Table -->
+      <section aria-label="target directories" style="flex-grow: 1; min-width: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+        <div style="display: grid; grid-template-columns: 40px minmax(0, 1fr) 150px 170px 80px; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">
+          <button type="button" aria-label="Select all" onClick="{{toggleAll}}" style="{{allBoxStyle}}">
+            <sc-if value="{{allOn}}" hint-placeholder-val="{{ true }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+          </button>
+          <span>Path</span><span>Owner</span><span>Share of total</span><span style="text-align: right">Size</span>
+        </div>
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="11">
+          <div style="{{r.rowStyle}}">
+            <button type="button" aria-pressed="{{r.pressed}}" aria-label="{{r.toggleLabel}}" onClick="{{r.toggle}}" style="{{r.boxStyle}}">
+              <sc-if value="{{r.on}}" hint-placeholder-val="{{ true }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+            </button>
+            <div style="min-width: 0; display: flex; flex-direction: column; gap: 2px">
+              <div style="font-family: 'Fira Code', monospace; font-size: 12.5px; color: #e5e7eb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.path}}</div>
+              <div style="font-size: 11.5px; color: #9ca3af; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.note}}</div>
+            </div>
+            <span style="{{r.badgeStyle}}">{{r.kind}}</span>
+            <div style="height: 6px; border-radius: 3px; background: rgba(255,255,255,0.05); overflow: hidden"><div style="{{r.barStyle}}"></div></div>
+            <div style="font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #f3f4f6">{{r.sizeLabel}}</div>
+          </div>
+        </sc-for>
+      </section>
+
+      <!-- Side -->
+      <aside style="width: 380px; flex-shrink: 0; display: flex; flex-direction: column; gap: 16px">
+        <div style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Selected</div>
+          <div style="display: flex; align-items: baseline; gap: 10px">
+            <div style="font-family: Outfit, sans-serif; font-size: 34px; font-weight: 600; color: #c4b5fd">{{selLabel}}</div>
+            <div style="font-size: 13px; color: #9ca3af">{{selCount}} of {{rowCount}} dirs</div>
+          </div>
+          <div style="font-size: 12px; color: #9ca3af">Rebuilds on next <code style="font-family: 'Fira Code', monospace; color: #d1d5db">cargo build</code>. Source and git state untouched.</div>
+        </div>
+
+        <div style="background: rgba(6,182,212,0.06); border: 1px solid rgba(6,182,212,0.25); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; align-items: center; gap: 8px; color: #67e8f9; font-weight: 500">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"></path><path d="M10 22h4"></path><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path></svg>
+            Stop this from coming back
+          </div>
+          <div style="font-size: 13px; color: #d1d5db; line-height: 1.5">6 Demeteo checkouts each keep a private <code style="font-family: 'Fira Code', monospace">target/</code>: <span style="font-family: 'Fira Code', monospace; color: #f3f4f6">216 GB</span> of largely identical deps. Share one build dir and they compile once.</div>
+          <div style="background: #050608; border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #a5f3fc">export CARGO_TARGET_DIR=~/.cache/cargo-target/demeteo</div>
+          <div style="display: flex; gap: 10px">
+            <button type="button" style="height: 36px; padding: 0 12px; border-radius: 8px; background: rgba(6,182,212,0.12); border: 1px solid rgba(6,182,212,0.35); color: #a5f3fc">Copy</button>
+            <button type="button" style="height: 36px; padding: 0 12px; border-radius: 8px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db">Add to ~/.zshenv</button>
+          </div>
+        </div>
+
+        <div style="flex-grow: 1; min-height: 0; background: #050608; border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+          <div style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Will run</div>
+          <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; overflow: hidden">
+            <sc-for list="{{cmds}}" as="c" hint-placeholder-count="5">
+              <div style="font-family: 'Fira Code', monospace; font-size: 11.5px; color: #9ca3af; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="color: #8b5cf6">$</span> {{c}}</div>
+            </sc-for>
+          </div>
+        </div>
+
+        <a href="Main.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; border-radius: 10px; background: #7c3aed; color: #ffffff; text-decoration: none; font-weight: 500; box-shadow: 0 0 24px rgba(139,92,246,0.35)">Update plan · {{selLabel}}</a>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { off: {} };
+  }
+  renderVals() {
+    const A = '…/Agentic/p1782843494337/repos/';
+    const base = [
+      { id: 'd', path: '~/Projects/demeteo/src-tauri/target', note: 'debug/incremental alone is 42 GB', kind: 'Repo', size: 79 },
+      { id: 'c1', path: A + 'demeteo_cache_demeteo-features-f-1790348441867', note: 'Feature cache · src-tauri/target', kind: 'Demeteo cache', size: 39 },
+      { id: 'a', path: A + 'demeteo/src-tauri/target', note: 'Agent checkout', kind: 'Demeteo cache', size: 37 },
+      { id: 'c2', path: A + 'demeteo_cache_demeteo-features-f-1789758230755', note: 'Feature cache · src-tauri/target', kind: 'Demeteo cache', size: 36 },
+      { id: 's', path: '~/Projects/sdd-projects/spectacular/target', note: 'debug/deps 24 GB', kind: 'Repo', size: 29 },
+      { id: 'p', path: '~/Projects/stv-palette/src-tauri/target', note: 'debug 17 GB', kind: 'Repo', size: 21 },
+      { id: 'm', path: A + 'demeteo_cache_master/src-tauri/target', note: 'Master cache', kind: 'Demeteo cache', size: 17 },
+      { id: 'o', path: '~/.cache/stratos-bar-arch-target', note: 'No Cargo.toml points here anymore', kind: 'Orphan', size: 13 },
+      { id: 'sb', path: '…/Agentic/p1787856613929/repos/stratos-bar/src-tauri/target', note: 'Agent checkout', kind: 'Demeteo cache', size: 12 },
+      { id: 'w', path: A + 'demeteo_wt_model-chip/src-tauri/target', note: 'Worktree', kind: 'Worktree', size: 8.4 },
+      { id: 'pk', path: '~/Projects/stv-palette/pkg/arch/src/stratos-bar/src-tauri/target', note: 'makepkg src dir', kind: 'Build leftover', size: 8.1 }
+    ];
+    const tones = { 'Repo': ['148,163,184', '#cbd5e1'], 'Demeteo cache': ['6,182,212', '#67e8f9'], 'Worktree': ['6,182,212', '#67e8f9'], 'Orphan': ['16,185,129', '#34d399'], 'Build leftover': ['16,185,129', '#34d399'] };
+    const max = 79;
+    const off = this.state.off;
+    const fmt = (g) => (g % 1 ? g.toFixed(1) : g) + ' GB';
+    const box = (on) => 'width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; ' + (on ? 'background: #7c3aed; border: 1px solid #8b5cf6' : 'background: transparent; border: 1.5px solid #4b5563');
+    let sel = 0, n = 0;
+    const cmds = [];
+    const rows = base.map((r, i) => {
+      const on = !off[r.id];
+      if (on) { sel += r.size; n += 1; cmds.push(r.kind === 'Repo' || r.kind === 'Demeteo cache' || r.kind === 'Worktree' ? 'cargo clean --target-dir ' + r.path.replace('/src-tauri/target', '/src-tauri/target').replace(/^(.*demeteo_cache_demeteo-features-f-\d+)$/, '$1/src-tauri/target') : 'rm -rf ' + r.path); }
+      const t = tones[r.kind];
+      return {
+        ...r, on,
+        pressed: on ? 'true' : 'false',
+        toggleLabel: (on ? 'Exclude ' : 'Include ') + r.path,
+        sizeLabel: fmt(r.size),
+        rowStyle: 'display: grid; grid-template-columns: 40px minmax(0, 1fr) 150px 170px 80px; align-items: center; gap: 12px; padding: 11px 18px; border-bottom: 1px solid rgba(255,255,255,0.04); ' + (on ? '' : 'opacity: 0.5'),
+        boxStyle: box(on),
+        badgeStyle: 'justify-self: start; font-family: Fira Code, monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; color: ' + t[1] + '; background: rgba(' + t[0] + ',0.1)',
+        barStyle: 'height: 100%; width: ' + (r.size / max * 100).toFixed(1) + '%; border-radius: 3px; background: ' + (on ? '#8b5cf6' : '#4b5563'),
+        toggle: () => this.setState({ off: { ...this.state.off, [r.id]: on } })
+      };
+    });
+    const allOn = n === base.length;
+    return {
+      rows, cmds, allOn,
+      allBoxStyle: box(allOn),
+      toggleAll: () => {
+        const next = {};
+        if (allOn) base.forEach((r) => { next[r.id] = true; });
+        this.setState({ off: next });
+      },
+      selLabel: Math.round(sel) + ' GB',
+      selCount: n,
+      rowCount: base.length
+    };
+  }
+}
+</script>
+</body>
+</html>
