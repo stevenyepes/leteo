@@ -166,7 +166,7 @@ Read the relevant doc before modifying that area.
 | Tokens, semantic colours, type, screens, fonts | [docs/DESIGN.md](docs/DESIGN.md) |
 | The mockups, readable without a browser | [docs/design/](docs/design/README.md) |
 | Why things are the way they are (append-only) | [docs/DECISIONS.md](docs/DECISIONS.md) |
-| Unresolved questions: scanner, snapshots, privileged helper, AUR | [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) |
+| Unresolved questions: scanner, scheduled scan | [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) |
 | PR flow, commit spec, releases | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | The single checks gate | [scripts/checks.sh](scripts/checks.sh) |
