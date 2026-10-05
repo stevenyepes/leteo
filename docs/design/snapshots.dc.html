@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — Snapshots</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<!-- Drawn in-repo, not copied from the canvas. See README.md. All figures are sample data. -->
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:#4b5563 transparent}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+
+  <!-- Rail: the 8-entry design rail (D14). System &amp; apps sits after Containers. -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px">Leteo</div>
+    </div>
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      Overview
+    </a>
+    <a href="Build.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="package-caches.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">191G</span>
+    </a>
+    <a href="containers.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">109G</span>
+    </a>
+    <a href="system-apps.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+      <span style="flex-grow: 1">System &amp; apps</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">28G</span>
+    </a>
+    <a href="snapshots.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(139,92,246,0.1); color: #ddd6fe; text-decoration: none; font-weight: 500">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="large-files-games.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">452G</span>
+    </a>
+    <a href="Run.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      History
+    </a>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af"><a href="Main.dc.html" style="text-decoration: none; color: #9ca3af">Overview</a> / snapshots</div>
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">Snapshots · quotas on</h1>
+      </div>
+      <div role="group" aria-label="snapper config" style="display: flex; padding: 3px; border-radius: 9px; background: rgba(10,12,16,0.6); border: 1px solid rgba(255,255,255,0.06)">
+        <button type="button" aria-pressed="true" style="height: 34px; padding: 0 12px; border-radius: 7px; border: 0; background: rgba(139,92,246,0.15); color: #ddd6fe; font-family: 'Fira Code', monospace; font-size: 12.5px">root</button>
+        <button type="button" aria-pressed="false" style="height: 34px; padding: 0 12px; border-radius: 7px; border: 0; background: transparent; color: #9ca3af; font-family: 'Fira Code', monospace; font-size: 12.5px">home</button>
+      </div>
+      <span style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">btrfs quotas: on</span>
+      <span title="Invented figures, not output from a real machine" style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; padding: 4px 8px; border-radius: 5px; border: 1px dashed rgba(148,163,184,0.35)">Sample data</span>
+    </header>
+
+    <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+
+      <section aria-label="Snapshots of root" style="flex-grow: 1; min-width: 0; min-height: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+        <div style="display: grid; grid-template-columns: 40px 52px 60px 138px 80px minmax(0, 1fr) 84px; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">
+          <button type="button" disabled aria-label="Select all is off here: snapshots are amber and picked one by one" style="width: 22px; height: 22px; padding: 0; border-radius: 6px; background: transparent; border: 1.5px dashed #4b5563; cursor: not-allowed"></button>
+          <span>#</span><span>Type</span><span>Date</span><span>Cleanup</span><span>Description</span><span style="text-align: right">Exclusive</span>
+        </div>
+        <div style="flex-grow: 1; min-height: 0; overflow-y: auto">
+          <sc-for list="{{rows}}" as="s" hint-placeholder-count="18">
+            <div style="{{s.rowStyle}}">
+              <sc-if value="{{s.selectable}}" hint-placeholder-val="{{ true }}">
+                <button type="button" aria-pressed="{{s.pressed}}" aria-label="{{s.toggleLabel}}" onClick="{{s.toggle}}" style="{{s.boxStyle}}">
+                  <sc-if value="{{s.on}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+                </button>
+              </sc-if>
+              <sc-if value="{{s.locked}}" hint-placeholder-val="{{ false }}">
+                <span role="img" aria-label="Protected: not selectable" style="width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1.5px dashed #4b5563; box-sizing: border-box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+              </sc-if>
+              <span style="color: #f3f4f6">{{s.num}}</span>
+              <span>{{s.type}}</span>
+              <span style="color: #9ca3af">{{s.dateLabel}}</span>
+              <span style="color: #9ca3af">{{s.cleanupLabel}}</span>
+              <span style="min-width: 0; display: flex; flex-direction: column; gap: 2px">
+                <span style="display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden">
+                  <span style="overflow: hidden; text-overflow: ellipsis">{{s.desc}}</span>
+                  <sc-if value="{{s.pins}}" hint-placeholder-val="{{ false }}"><span style="flex-shrink: 0; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 6px; border-radius: 5px; color: #fbbf24; background: rgba(245,158,11,0.1)">may pin this</span></sc-if>
+                </span>
+                <span style="font-size: 11px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.path}}</span>
+                <sc-if value="{{s.hasNote}}" hint-placeholder-val="{{ false }}"><span style="font-family: Inter, sans-serif; font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.note}}</span></sc-if>
+              </span>
+              <span style="text-align: right; font-size: 13px; color: #f3f4f6">{{s.sizeLabel}}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div aria-label="Keyboard" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 9px 18px; border-top: 1px solid rgba(255,255,255,0.05); font-size: 11.5px; color: #6b7280">
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">↑ ↓</kbd> move</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">Space</kbd> tick</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">Shift ↑ ↓</kbd> extend range</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">C</kbd> copy command</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">Enter</kbd> update plan</span>
+        </div>
+      </section>
+
+      <aside style="width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 16px; min-height: 0">
+        <div style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Not yet returned</div>
+          <div style="font-family: Outfit, sans-serif; font-size: 34px; font-weight: 600; color: #fbbf24">46 GB</div>
+          <div style="font-size: 12px; color: #9ca3af; line-height: 1.5">Left by the Run of 30 sep · 20:31. btrfs quotas are already on, so each row shows the space only that snapshot holds.</div>
+        </div>
+        <div style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Selected</div>
+          <div style="display: flex; align-items: baseline; gap: 10px">
+            <div style="font-family: Outfit, sans-serif; font-size: 34px; font-weight: 600; color: #c4b5fd">{{selLabel}}</div>
+            <div style="font-size: 13px; color: #9ca3af">{{selCount}} of {{rowCount}} snapshots</div>
+          </div>
+          <div style="font-size: 12px; color: #9ca3af; line-height: 1.5">Snapshots are picked one by one. Space comes back only once no other snapshot shares it.</div>
+        </div>
+        <!-- Pruning is a gated Step: leteo-helper snapper-delete (D12) -->
+        <div style="display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 10px; background: rgba(245,158,11,0.06); border: 1px solid rgba(245,158,11,0.3)">
+          <div style="display: flex; align-items: center; gap: 12px">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: rgba(245,158,11,0.15); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+            <span style="flex-grow: 1; color: #fde68a; font-weight: 500">Pruning needs admin rights</span>
+          </div>
+          <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #d1d5db; padding-left: 36px">{{cmd}}</code>
+          <div style="font-size: 12px; color: #9ca3af; line-height: 1.5; padding-left: 36px">Runs through leteo-helper <code style="font-family: 'Fira Code', monospace">snapper-delete</code>, which refuses 0, the running snapshot and the default.</div>
+          <sc-if value="{{none}}" hint-placeholder-val="{{ true }}"><div style="font-size: 12px; color: #6b7280; padding-left: 36px">Tick snapshots to build this Step.</div></sc-if>
+        </div>
+        <div style="flex-grow: 1"></div>
+        <a href="Run.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; flex-shrink: 0; border-radius: 10px; background: #7c3aed; color: #ffffff; text-decoration: none; font-weight: 500; box-shadow: 0 0 24px rgba(139,92,246,0.35)">Update plan · {{selCount}} snapshots</a>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    // Snapshots are amber: none starts ticked, and there is no select all.
+    this.state = { on: {} };
+  }
+  snapshots() {
+    // Sample data: invented for this drawing, not output from a real machine.
+    // Quotas are already on, so size is the exclusive size from qgroup-show.
+    return [
+      { id: 0, type: 'single', cleanup: '', desc: 'current', state: 'protected', reason: 'The live filesystem' },
+      { id: 1, type: 'single', date: '2026-03-02 10:14', cleanup: '', desc: 'first root filesystem', size: 18.2, state: 'protected', reason: 'Default and running snapshot' },
+      { id: 398, type: 'single', date: '2026-08-18 00:00', cleanup: 'timeline', desc: 'timeline', size: 0.9 },
+      { id: 399, type: 'pre', date: '2026-08-20 09:12', cleanup: 'number', desc: 'pacman -Syu', size: 2.7 },
+      { id: 400, type: 'post', date: '2026-08-20 09:19', cleanup: 'number', desc: 'pacman -Syu', size: 0.1 },
+      { id: 405, type: 'pre', date: '2026-09-04 18:40', cleanup: 'number', desc: 'pacman -S docker', size: 1.4 },
+      { id: 406, type: 'post', date: '2026-09-04 18:41', cleanup: 'number', desc: 'pacman -S docker', size: 0.05 },
+      { id: 410, type: 'single', date: '2026-09-08 00:00', cleanup: 'timeline', desc: 'timeline', size: 0.6 },
+      { id: 412, type: 'pre', date: '2026-09-12 08:41', cleanup: 'number', desc: 'pacman -Syu', size: 4.6 },
+      { id: 413, type: 'post', date: '2026-09-12 08:52', cleanup: 'number', desc: 'pacman -Syu', size: 0.2 },
+      { id: 414, type: 'pre', date: '2026-09-20 21:03', cleanup: 'number', desc: 'pacman -Rns flatpak-builder', size: 0.1 },
+      { id: 415, type: 'post', date: '2026-09-20 21:03', cleanup: 'number', desc: 'pacman -Rns flatpak-builder', size: 0.02 },
+      { id: 416, type: 'single', date: '2026-09-28 00:00', cleanup: 'timeline', desc: 'timeline', size: 2.3 },
+      { id: 417, type: 'pre', date: '2026-09-30 19:58', cleanup: 'number', desc: 'pacman -Syu', size: 12.4, focus: true },
+      { id: 418, type: 'post', date: '2026-09-30 20:06', cleanup: 'number', desc: 'pacman -Syu', size: 0.4 },
+      { id: 419, type: 'single', date: '2026-10-01 00:00', cleanup: 'timeline', desc: 'timeline', size: 0.6 },
+      { id: 420, type: 'pre', date: '2026-10-04 11:30', cleanup: 'number', desc: 'pacman -Syu', size: 0.2 },
+      { id: 421, type: 'post', date: '2026-10-04 11:37', cleanup: 'number', desc: 'pacman -Syu', size: 0.1 }
+    ];
+  }
+  renderVals() {
+    const snaps = this.snapshots();
+    const on = this.state.on;
+    const quotas = true;
+    // The Run of 2026-09-30 20:31 left 46 GB not yet returned.
+    const lastRun = '2026-09-30 20:31';
+    const fmt = (g) => (g < 1 ? Math.round(g * 1000) + ' MB' : (g % 1 ? g.toFixed(1) : g) + ' GB');
+    const box = (ticked) => 'width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; ' + (ticked ? 'background: #7c3aed; border: 1px solid #8b5cf6' : 'background: transparent; border: 1.5px solid rgba(245,158,11,0.6)');
+    let sel = 0;
+    const ids = [];
+    const rows = snaps.map((s) => {
+      const locked = s.state === 'protected';
+      const ticked = !locked && !!on[s.id];
+      if (ticked) { ids.push(s.id); sel += s.size || 0; }
+      const pins = !quotas && !locked && !!s.date && s.date < lastRun;
+      return {
+        ...s, on: ticked, locked, selectable: !locked, pins,
+        num: String(s.id),
+        path: s.id === 0 ? '/ (live)' : '/.snapshots/' + s.id + '/snapshot',
+        dateLabel: s.date || '—',
+        cleanupLabel: s.cleanup || '—',
+        note: locked ? s.reason : '',
+        hasNote: locked,
+        sizeLabel: quotas && s.size != null ? fmt(s.size) : '—',
+        pressed: ticked ? 'true' : 'false',
+        toggleLabel: (ticked ? 'Exclude snapshot ' : 'Include snapshot ') + s.id,
+        rowStyle: 'display: grid; grid-template-columns: 40px 52px 60px 138px 80px minmax(0, 1fr) 84px; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid rgba(255,255,255,0.04); font-family: Fira Code, monospace; font-size: 12px; color: #d1d5db'
+          + (locked ? '; opacity: 0.6' : '; box-shadow: inset 2px 0 0 rgba(245,158,11,0.6)')
+          + (s.focus ? '; outline: 2px solid rgba(139,92,246,0.7); outline-offset: -2px; background: rgba(139,92,246,0.04)' : ''),
+        boxStyle: box(ticked),
+        toggle: () => this.setState({ on: { ...this.state.on, [s.id]: !ticked } })
+      };
+    });
+    // Consecutive numbers collapse into a range: 412 413 414 becomes 412-414.
+    const parts = [];
+    ids.forEach((id) => {
+      const last = parts[parts.length - 1];
+      if (last && id === last[1] + 1) last[1] = id; else parts.push([id, id]);
+    });
+    const range = parts.map((p) => (p[0] === p[1] ? String(p[0]) : p[0] + '-' + p[1])).join(' ');
+    return {
+      rows,
+      none: ids.length === 0,
+      some: ids.length > 0,
+      cmd: 'snapper -c root delete ' + (range || '…'),
+      selLabel: quotas ? (sel === 0 ? '0 GB' : fmt(Math.round(sel * 10) / 10)) : ids.length + ' picked',
+      selCount: ids.length,
+      rowCount: snaps.filter((s) => s.state !== 'protected').length
+    };
+  }
+}
+</script>
+</body>
+</html>
