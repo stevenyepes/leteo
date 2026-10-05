@@ -1,15 +1,20 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { NAV_ITEMS } from '../nav';
 import iconsTsx from './icons.tsx?raw';
 import { Rail } from './Rail';
 
 describe('NAV_ITEMS', () => {
-  it('lists Overview, Build artifacts and Run & results in order', () => {
+  it('lists the eight sections in canvas order, System & apps before History', () => {
     expect(NAV_ITEMS.map(({ id, label }) => [id, label])).toEqual([
       ['overview', 'Overview'],
       ['build-artifacts', 'Build artifacts'],
-      ['run-results', 'Run & results'],
+      ['package-caches', 'Package caches'],
+      ['containers', 'Containers'],
+      ['snapshots', 'Snapshots'],
+      ['large-files', 'Large files & games'],
+      ['system-apps', 'System & apps'],
+      ['history', 'History'],
     ]);
   });
 });
@@ -25,12 +30,9 @@ describe('Rail', () => {
   });
 
   it('marks only the active item with aria-current="page"', () => {
-    render(<Rail active="run-results" onSelect={() => {}} />);
-    expect(screen.getByRole('button', { name: 'Run & results' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    );
-    for (const label of ['Overview', 'Build artifacts']) {
+    render(<Rail active="history" onSelect={() => {}} />);
+    expect(screen.getByRole('button', { name: 'History' })).toHaveAttribute('aria-current', 'page');
+    for (const { label } of NAV_ITEMS.filter(({ id }) => id !== 'history')) {
       expect(screen.getByRole('button', { name: label })).not.toHaveAttribute('aria-current');
     }
   });
@@ -42,13 +44,143 @@ describe('Rail', () => {
     expect(onSelect).toHaveBeenCalledWith('build-artifacts');
   });
 
-  it('draws every icon as a decorative inline svg', () => {
+  it('draws the brand mark as a 16px glyph inside a decorative tile', () => {
     const { container } = render(<Rail active="overview" onSelect={() => {}} />);
-    const svgs = container.querySelectorAll('svg');
-    // One brand mark plus one icon per nav item.
-    expect(svgs).toHaveLength(NAV_ITEMS.length + 1);
-    for (const svg of svgs) {
+    const tile = container.querySelector('.rail__brand-tile');
+    expect(tile).not.toBeNull();
+    expect(tile).toHaveAttribute('aria-hidden', 'true');
+    const glyphs = tile?.querySelectorAll('svg') ?? [];
+    expect(glyphs).toHaveLength(1);
+    expect(glyphs[0]).toHaveAttribute('width', '16');
+    expect(glyphs[0]).toHaveAttribute('height', '16');
+  });
+
+  it('draws each entry icon as exactly one decorative inline svg', () => {
+    const { container } = render(<Rail active="overview" onSelect={() => {}} />);
+    // Scoped per entry, so the Volume picker's chevrons do not count.
+    for (const { label } of NAV_ITEMS) {
+      const svgs = screen.getByRole('button', { name: label }).querySelectorAll('svg');
+      expect(svgs).toHaveLength(1);
+      expect(svgs[0]).toHaveAttribute('aria-hidden', 'true');
+    }
+    for (const svg of container.querySelectorAll('svg')) {
       expect(svg).toHaveAttribute('aria-hidden', 'true');
+    }
+  });
+
+  it.each([
+    ['omitted', undefined],
+    ['empty', []],
+  ])('shows a labelled, disabled Volume picker when volumes are %s', (_, volumes) => {
+    render(<Rail active="overview" onSelect={() => {}} volumes={volumes} />);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    expect(within(rail).getByText('Volume')).toHaveClass('label');
+    const picker = within(rail).getByRole('button', { name: /^Volume\b/ });
+    expect(picker).toHaveAccessibleName('Volume No Volume detected');
+    expect(picker).toBeDisabled();
+    expect(picker).toHaveTextContent('No Volume detected');
+  });
+});
+
+describe('Rail keyboard', () => {
+  const entries = () => NAV_ITEMS.map(({ label }) => screen.getByRole('button', { name: label }));
+
+  function expectSingleTabStop(label: string) {
+    const stops = entries().filter((entry) => entry.tabIndex === 0);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toHaveAccessibleName(label);
+  }
+
+  it('makes the active entry the only tab stop on render', () => {
+    render(<Rail active="overview" onSelect={() => {}} />);
+    expectSingleTabStop('Overview');
+    expect(entries().filter((entry) => entry.tabIndex === -1)).toHaveLength(NAV_ITEMS.length - 1);
+  });
+
+  it('moves focus and the tab stop with ArrowDown and ArrowUp', () => {
+    render(<Rail active="overview" onSelect={() => {}} />);
+    const overview = screen.getByRole('button', { name: 'Overview' });
+    overview.focus();
+
+    fireEvent.keyDown(overview, { key: 'ArrowDown' });
+    const artifacts = screen.getByRole('button', { name: 'Build artifacts' });
+    expect(artifacts).toHaveFocus();
+    expectSingleTabStop('Build artifacts');
+
+    fireEvent.keyDown(artifacts, { key: 'ArrowUp' });
+    expect(overview).toHaveFocus();
+    expectSingleTabStop('Overview');
+  });
+
+  it('wraps at both ends of the list', () => {
+    render(<Rail active="overview" onSelect={() => {}} />);
+    const overview = screen.getByRole('button', { name: 'Overview' });
+    const history = screen.getByRole('button', { name: 'History' });
+    overview.focus();
+
+    fireEvent.keyDown(overview, { key: 'ArrowUp' });
+    expect(history).toHaveFocus();
+    expectSingleTabStop('History');
+
+    fireEvent.keyDown(history, { key: 'ArrowDown' });
+    expect(overview).toHaveFocus();
+    expectSingleTabStop('Overview');
+  });
+
+  it('jumps to the first and last entry with Home and End', () => {
+    render(<Rail active="snapshots" onSelect={() => {}} />);
+    const snapshots = screen.getByRole('button', { name: 'Snapshots' });
+    snapshots.focus();
+
+    fireEvent.keyDown(snapshots, { key: 'End' });
+    expect(screen.getByRole('button', { name: 'History' })).toHaveFocus();
+    expectSingleTabStop('History');
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'History' }), { key: 'Home' });
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveFocus();
+    expectSingleTabStop('Overview');
+  });
+
+  it('selects the focused entry with Enter and Space, never with arrows', () => {
+    const onSelect = vi.fn();
+    render(<Rail active="overview" onSelect={onSelect} />);
+    const overview = screen.getByRole('button', { name: 'Overview' });
+    overview.focus();
+
+    fireEvent.keyDown(overview, { key: 'ArrowDown' });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Build artifacts' }), {
+      key: 'ArrowDown',
+    });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Package caches' }), { key: 'ArrowUp' });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    const artifacts = screen.getByRole('button', { name: 'Build artifacts' });
+    expect(artifacts).toHaveFocus();
+    fireEvent.keyDown(artifacts, { key: 'Enter' });
+    expect(onSelect).toHaveBeenLastCalledWith('build-artifacts');
+
+    fireEvent.keyDown(artifacts, { key: 'ArrowDown' });
+    const caches = screen.getByRole('button', { name: 'Package caches' });
+    fireEvent.keyDown(caches, { key: ' ' });
+    expect(onSelect).toHaveBeenLastCalledWith('package-caches');
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves the tab stop to a new active entry', () => {
+    const { rerender } = render(<Rail active="overview" onSelect={() => {}} />);
+    const overview = screen.getByRole('button', { name: 'Overview' });
+    overview.focus();
+    fireEvent.keyDown(overview, { key: 'ArrowDown' });
+    expectSingleTabStop('Build artifacts');
+
+    rerender(<Rail active="containers" onSelect={() => {}} />);
+    expectSingleTabStop('Containers');
+    expect(screen.getByRole('button', { name: 'Containers' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    for (const entry of entries().filter((entry) => entry.tabIndex !== 0)) {
+      expect(entry).not.toHaveAttribute('aria-current');
     }
   });
 });

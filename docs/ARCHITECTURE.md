@@ -89,7 +89,7 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │   ├── App.test.tsx
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
-│   ├── components/            Rail, Header, Overview, ComingSoon, icons (+ tests)
+│   ├── components/            Rail, Header, Overview, ComingSoon, VolumePicker, icons (+ tests)
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   └── appInfo.test.ts

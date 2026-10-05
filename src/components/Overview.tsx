@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
-import { Header } from './Header';
+import { Header, ScanActions } from './Header';
 
 /*
  * The empty Overview. Nothing has been scanned yet, so every panel shows its
@@ -26,7 +26,7 @@ export function Overview() {
 
   return (
     <div className="overview">
-      <Header title="Overview" version={version} />
+      <Header title="Overview" version={version} actions={<ScanActions />} />
       <div className="overview__body">
         <section
           className="overview__panel overview__panel--wide glass-panel"
