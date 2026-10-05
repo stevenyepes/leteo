@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — System and apps</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<!-- Drawn in-repo, not copied from the canvas. See README.md. All figures are sample data. -->
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:#4b5563 transparent}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+
+  <!-- Rail: the 8-entry design rail (D14). System &amp; apps sits after Containers. -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px">Leteo</div>
+    </div>
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      Overview
+    </a>
+    <a href="Build.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="package-caches.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">191G</span>
+    </a>
+    <a href="containers.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">109G</span>
+    </a>
+    <a href="system-apps.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(139,92,246,0.1); color: #ddd6fe; text-decoration: none; font-weight: 500">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+      <span style="flex-grow: 1">System &amp; apps</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #c4b5fd">28G</span>
+    </a>
+    <a href="snapshots.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="large-files-games.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">452G</span>
+    </a>
+    <a href="Run.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      History
+    </a>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af"><a href="Main.dc.html" style="text-decoration: none; color: #9ca3af">Overview</a> / system &amp; apps</div>
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">System and apps</h1>
+      </div>
+      <span style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">Scanned 12 min ago · / · btrfs</span>
+      <span title="Invented figures, not output from a real machine" style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; padding: 4px 8px; border-radius: 5px; border: 1px dashed rgba(148,163,184,0.35)">Sample data</span>
+    </header>
+
+    <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+
+      <!-- Category table -->
+      <section aria-label="System and apps" style="flex-grow: 1; min-width: 0; min-height: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+        <div style="display: grid; grid-template-columns: 40px minmax(0, 1fr) 112px 110px 70px; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">
+          <button type="button" aria-label="Select all emerald rows (never ticks amber rows)" onClick="{{toggleAll}}" style="{{allBoxStyle}}">
+            <sc-if value="{{allOn}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+          </button>
+          <span>Item · command</span><span>Kind</span><span>Share of total</span><span style="text-align: right">Size</span>
+        </div>
+        <div style="flex-grow: 1; min-height: 0; overflow-y: auto">
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="15">
+            <sc-if value="{{r.isHead}}" hint-placeholder-val="{{ false }}">
+              <div style="display: flex; align-items: baseline; gap: 10px; padding: 14px 18px 7px; border-bottom: 1px solid rgba(255,255,255,0.04)">
+                <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">{{r.head}}</span>
+                <span style="font-size: 11.5px; color: #6b7280">{{r.hint}}</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{r.isRow}}" hint-placeholder-val="{{ true }}">
+            <div style="{{r.rowStyle}}">
+              <sc-if value="{{r.selectable}}" hint-placeholder-val="{{ true }}">
+                <button type="button" aria-pressed="{{r.pressed}}" aria-label="{{r.toggleLabel}}" onClick="{{r.toggle}}" style="{{r.boxStyle}}">
+                  <sc-if value="{{r.on}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+                </button>
+              </sc-if>
+              <sc-if value="{{r.locked}}" hint-placeholder-val="{{ false }}">
+                <span role="img" aria-label="Protected: not selectable" style="width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1.5px dashed #4b5563; box-sizing: border-box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+              </sc-if>
+              <sc-if value="{{r.denied}}" hint-placeholder-val="{{ false }}">
+                <span role="img" aria-label="Permission denied: Leteo can't remove this" style="width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1.5px dashed #4b5563; box-sizing: border-box"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="m5.6 5.6 12.8 12.8"></path></svg></span>
+              </sc-if>
+              <div style="min-width: 0; display: flex; flex-direction: column; gap: 3px">
+                <div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+                  <span style="{{r.titleStyle}}">{{r.title}}</span>
+                  <sc-if value="{{r.hasAge}}" hint-placeholder-val="{{ false }}"><span style="flex-shrink: 0; font-family: 'Fira Code', monospace; font-size: 10.5px; color: #67e8f9; padding: 1px 6px; border-radius: 4px; background: rgba(6,182,212,0.1)">{{r.age}}</span></sc-if>
+                </div>
+                <div style="display: flex; gap: 8px; min-width: 0; white-space: nowrap">
+                  <code style="flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-family: 'Fira Code', monospace; font-size: 11.5px; color: #9ca3af">{{r.cmd}}</code>
+                  <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: #6b7280">{{r.note}}</span>
+                </div>
+                <sc-if value="{{r.denied}}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px">
+                    <code style="flex-grow: 1; min-width: 0; background: #050608; border: 1px solid rgba(6,182,212,0.25); border-radius: 7px; padding: 6px 10px; font-family: 'Fira Code', monospace; font-size: 11.5px; color: #a5f3fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.fix}}</code>
+                    <button type="button" aria-label="Copy the command to run yourself" style="height: 30px; padding: 0 10px; border-radius: 7px; background: rgba(6,182,212,0.12); border: 1px solid rgba(6,182,212,0.35); color: #a5f3fc; font-size: 12px">Copy</button>
+                  </div>
+                </sc-if>
+              </div>
+              <span style="{{r.badgeStyle}}"><sc-if value="{{r.gated}}" hint-placeholder-val="{{ false }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></sc-if>{{r.kind}}</span>
+              <div style="height: 6px; border-radius: 3px; background: rgba(255,255,255,0.05); overflow: hidden"><div style="{{r.barStyle}}"></div></div>
+              <div style="font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #f3f4f6">{{r.sizeLabel}}</div>
+            </div>
+            </sc-if>
+          </sc-for>
+        </div>
+        <div aria-label="Keyboard" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 9px 18px; border-top: 1px solid rgba(255,255,255,0.05); font-size: 11.5px; color: #6b7280">
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">↑ ↓</kbd> move</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">Space</kbd> tick</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">A</kbd> select emerald rows</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">C</kbd> copy command</span>
+          <span><kbd style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #cbd5e1; padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.03)">Enter</kbd> update plan</span>
+        </div>
+      </section>
+
+      <!-- Side -->
+      <aside style="width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 16px; min-height: 0">
+        <div style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Selected</div>
+          <div style="display: flex; align-items: baseline; gap: 10px">
+            <div style="font-family: Outfit, sans-serif; font-size: 34px; font-weight: 600; color: #c4b5fd">{{selLabel}}</div>
+            <div style="font-size: 13px; color: #9ca3af">{{selCount}} of {{rowCount}} Items</div>
+          </div>
+          <div style="font-size: 12px; color: #9ca3af; line-height: 1.5">Caches come back as apps run. The journal keeps its newest 500 MB. Trash, orphan packages and old IDE data are yours to judge.</div>
+        </div>
+        <sc-if value="{{hasGates}}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px; background: rgba(245,158,11,0.06); border: 1px solid rgba(245,158,11,0.3)">
+            <span style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; background: rgba(245,158,11,0.15); display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+            <div style="display: flex; flex-direction: column; gap: 3px">
+              <span style="color: #fde68a; font-weight: 500">{{gateLabel}}</span>
+              <span style="font-size: 12px; color: #9ca3af; line-height: 1.5">polkit asks before each one runs. Dismissing the dialog skips that Step.</span>
+            </div>
+          </div>
+        </sc-if>
+        <div style="flex-grow: 1; min-height: 0; background: #050608; border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+          <div style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Will run</div>
+          <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; overflow: hidden">
+            <sc-for list="{{cmds}}" as="c" hint-placeholder-count="5">
+              <div style="display: flex; align-items: center; gap: 6px; font-family: 'Fira Code', monospace; font-size: 11.5px; color: #9ca3af; white-space: nowrap; overflow: hidden">
+                <sc-if value="{{c.user}}" hint-placeholder-val="{{ true }}"><span style="color: #8b5cf6">$</span></sc-if>
+                <sc-if value="{{c.gated}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Gated Step" style="display: flex"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span></sc-if>
+                <span style="overflow: hidden; text-overflow: ellipsis">{{c.text}}</span>
+              </div>
+            </sc-for>
+            <sc-if value="{{noCmds}}" hint-placeholder-val="{{ false }}"><div style="font-size: 12px; color: #6b7280">Nothing ticked yet.</div></sc-if>
+          </div>
+        </div>
+        <a href="Run.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; flex-shrink: 0; border-radius: 10px; background: #7c3aed; color: #ffffff; text-decoration: none; font-weight: 500; box-shadow: 0 0 24px rgba(139,92,246,0.35)">Update plan · {{selLabel}}</a>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    // D16: an emerald Item starts ticked only if it is orphaned or stale.
+    // Amber, protected and permission-denied Items never start ticked.
+    const on = {};
+    this.items().forEach((r) => { if (r.id && r.tone === 'safe' && r.stale && !r.state) on[r.id] = true; });
+    this.state = { on };
+  }
+  items() {
+    // Sample data: invented for this drawing, not output from a real machine.
+    // A row without an id is a section heading.
+    return [
+      { head: 'Needs admin rights', hint: 'each runs as one gated Step through leteo-helper' },
+      { id: 'jrnl', path: '/var/log/journal', cmd: 'journalctl --vacuum-size=500M', note: 'Keeps the newest 500 MB · journal-vacuum', kind: 'journal', tone: 'decision', size: 3.8, gated: true },
+      { id: 'core', path: '/var/lib/systemd/coredump', cmd: 'rm /var/lib/systemd/coredump/core.*', note: '23 core dumps, newest 9 days old · coredump-clean', kind: 'coredump', tone: 'decision', size: 2.1, gated: true },
+      { id: 'orph', title: '7 orphan packages', cmd: 'pacman -Rns gtk2 python-pyqt5 qt5-webengine ruby-rdoc go-tools lib32-libxcrypt-compat nodejs-lts-iron', note: 'From pacman -Qdtq · an orphan may still be wanted · remove-orphans', kind: 'pacman', tone: 'decision', size: 1.2, gated: true },
+      { id: 'flat', title: 'Unused Flatpak runtimes', cmd: 'flatpak uninstall --system --unused -y', note: 'org.gnome.Platform 46, org.kde.Platform 6.6 · flatpak-uninstall-unused', kind: 'flatpak', tone: 'decision', size: 2.6, gated: true },
+      { head: 'Your account', hint: 'removed as you, no password' },
+      { id: 'thumb', path: '~/.cache/thumbnails', cmd: 'rm -rf ~/.cache/thumbnails', note: 'Redrawn when a folder is opened · written today', kind: 'cache', tone: 'safe', size: 1.4 },
+      { id: 'trash', path: '~/.local/share/Trash', cmd: 'gio trash --empty', note: 'Files you deleted · 1,204 Items, oldest 8 months', kind: 'trash', tone: 'decision', size: 6.8, focus: true },
+      { id: 'mesa', path: '~/.cache/mesa_shader_cache', cmd: 'rm -rf ~/.cache/mesa_shader_cache', note: 'GPU shader cache · untouched for 19 days', kind: 'cache', tone: 'safe', size: 0.9, stale: true },
+      { id: 'eb', path: '~/.cache/electron-builder', cmd: '', note: 'Root-owned, likely from a sudo build · Leteo cannot remove it. Run this yourself:', kind: 'cache', tone: 'safe', size: 2.3, state: 'denied', fix: 'sudo rm -rf ~/.cache/electron-builder' },
+      { id: 'jb25', path: '~/.cache/JetBrains/IntelliJIdea2025.2', cmd: 'rm -rf ~/.cache/JetBrains/IntelliJIdea2025.2', note: 'Installed IDE · indexes rebuild on next open · used today', kind: 'jetbrains', tone: 'safe', size: 1.6 },
+      { id: 'jb24', path: '~/.cache/JetBrains/IntelliJIdea2024.1', cmd: 'rm -rf ~/.cache/JetBrains/IntelliJIdea2024.1', note: 'IDE version no longer installed · holds its LocalHistory', kind: 'jetbrains', tone: 'decision', size: 2.9 },
+      { id: 'code', path: '~/.config/Code/{Cache,CachedData}', cmd: 'rm -rf ~/.config/Code/Cache ~/.config/Code/CachedData', note: 'VS Code · used today', kind: 'vs code', tone: 'safe', size: 1.1 },
+      { id: 'ff', path: '~/.cache/mozilla/firefox/k3x9q2ab.default-release/cache2', cmd: 'rm -rf ~/.cache/mozilla/firefox/k3x9q2ab.default-release/cache2', note: 'Network cache · untouched for 16 days', kind: 'browser', tone: 'safe', size: 0.8, stale: true },
+      { id: 'chr', path: '~/.cache/chromium', cmd: 'rm -rf ~/.cache/chromium', note: 'Orphaned: Chromium is no longer installed', kind: 'browser', tone: 'safe', size: 0.6, stale: true }
+    ];
+  }
+  renderVals() {
+    const items = this.items();
+    const on = this.state.on;
+    const tones = { safe: ['16,185,129', '#34d399'], decision: ['245,158,11', '#fbbf24'] };
+    const fmt = (g) => (g < 1 ? Math.round(g * 1000) + ' MB' : (g % 1 ? g.toFixed(1) : g) + ' GB');
+    const box = (ticked, tone) => 'width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; ' + (ticked ? 'background: #7c3aed; border: 1px solid #8b5cf6' : 'background: transparent; border: 1.5px solid ' + (tone === 'decision' ? 'rgba(245,158,11,0.6)' : '#4b5563'));
+    const real = items.filter((r) => r.id);
+    const max = Math.max(...real.map((r) => r.size));
+    const canTick = (r) => !r.state;
+    const emerald = real.filter((r) => canTick(r) && r.tone === 'safe');
+    let sel = 0, n = 0, gates = 0;
+    const cmds = [];
+    const rows = items.map((r) => {
+      if (!r.id) return { isHead: true, isRow: false, head: r.head, hint: r.hint };
+      const ticked = canTick(r) && !!on[r.id];
+      if (ticked) { sel += r.size; n += 1; if (r.gated) gates += 1; cmds.push({ text: r.cmd, gated: !!r.gated, user: !r.gated }); }
+      const t = tones[r.tone];
+      const mono = !r.title;
+      return {
+        ...r, isHead: false, isRow: true, on: ticked,
+        selectable: canTick(r), locked: r.state === 'protected', denied: r.state === 'denied',
+        gated: !!r.gated, hasAge: !!r.age, movable: !!r.movable,
+        title: r.title || r.path,
+        titleStyle: 'min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e5e7eb; ' + (mono ? 'font-family: Fira Code, monospace; font-size: 12.5px' : 'font-size: 13.5px'),
+        pressed: ticked ? 'true' : 'false',
+        toggleLabel: (ticked ? 'Exclude ' : 'Include ') + (r.title || r.path),
+        moveLabel: 'Move ' + (r.title || r.path),
+        sizeLabel: fmt(r.size),
+        rowStyle: 'display: grid; grid-template-columns: 40px minmax(0, 1fr) 112px 110px 70px; align-items: center; gap: 12px; padding: 9px 18px; border-bottom: 1px solid rgba(255,255,255,0.04)'
+          + (r.tone === 'decision' ? '; box-shadow: inset 2px 0 0 rgba(245,158,11,0.6)' : '')
+          + (r.state === 'protected' ? '; opacity: 0.6' : '')
+          + (r.focus ? '; outline: 2px solid rgba(139,92,246,0.7); outline-offset: -2px; background: rgba(139,92,246,0.04)' : ''),
+        boxStyle: box(ticked, r.tone),
+        badgeStyle: 'justify-self: start; display: inline-flex; align-items: center; gap: 5px; font-family: Fira Code, monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; color: ' + t[1] + '; background: rgba(' + t[0] + ',0.1)',
+        barStyle: 'height: 100%; width: ' + (r.size / max * 100).toFixed(1) + '%; border-radius: 3px; background: ' + (ticked ? '#8b5cf6' : '#4b5563'),
+        toggle: () => this.setState({ on: { ...this.state.on, [r.id]: !ticked } })
+      };
+    });
+    const allOn = emerald.every((r) => on[r.id]);
+    return {
+      rows, cmds, allOn,
+      noCmds: cmds.length === 0,
+      hasGates: gates > 0,
+      gateLabel: gates + (gates === 1 ? ' gated Step' : ' gated Steps') + ' in this selection',
+      allBoxStyle: box(allOn, 'safe'),
+      // Select all ticks emerald rows only. It never ticks an amber row.
+      toggleAll: () => {
+        const next = { ...this.state.on };
+        emerald.forEach((r) => { next[r.id] = !allOn; });
+        this.setState({ on: next });
+      },
+      selLabel: sel === 0 ? '0 GB' : fmt(Math.round(sel * 10) / 10),
+      selCount: n,
+      rowCount: real.length
+    };
+  }
+}
+</script>
+</body>
+</html>

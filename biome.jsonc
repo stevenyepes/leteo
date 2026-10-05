@@ -9,8 +9,9 @@
     // two repos lint commits the same way; reformatting it would break that.
     // `.release/` (written by build.yml) and `artifacts/` (an orchestrator's
     // scratch folder) are git-ignored output; a stray file there must not fail
-    // the gate. `docs/design/` holds verbatim copies of the design canvas's
-    // artboards; they follow the canvas's format, not this repo's rules.
+    // the gate. `docs/design/` holds the design canvas's artboards, as verbatim
+    // copies or drawn in-repo in the same markup; they follow the canvas's format,
+    // not this repo's rules.
     "includes": [
       "**",
       "!.claude",

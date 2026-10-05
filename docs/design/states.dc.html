@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — States</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<!-- Drawn in-repo, not copied from the canvas. See README.md. All figures are sample data. -->
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:#4b5563 transparent}
+@keyframes pulsecyan{0%,100%{box-shadow:0 0 0 0 rgba(6,182,212,0.5)}50%{box-shadow:0 0 0 6px rgba(6,182,212,0)}}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+
+  <!-- Rail: the 8-entry design rail (D14). System &amp; apps sits after Containers. -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px">Leteo</div>
+    </div>
+    <a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      Overview
+    </a>
+    <a href="Build.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="package-caches.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: rgba(139,92,246,0.1); color: #ddd6fe; text-decoration: none; font-weight: 500">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #c4b5fd">191G</span>
+    </a>
+    <a href="containers.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">109G</span>
+    </a>
+    <a href="system-apps.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>
+      <span style="flex-grow: 1">System &amp; apps</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">28G</span>
+    </a>
+    <a href="snapshots.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="large-files-games.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">452G</span>
+    </a>
+    <a href="Run.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; color: #9ca3af; text-decoration: none">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      History
+    </a>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af"><a href="Main.dc.html" style="text-decoration: none; color: #9ca3af">Overview</a> / package caches / states</div>
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">States used on every screen</h1>
+      </div>
+      <span style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">Shown on Package caches</span>
+      <span title="Invented figures, not output from a real machine" style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; padding: 4px 8px; border-radius: 5px; border: 1px dashed rgba(148,163,184,0.35)">Sample data</span>
+    </header>
+
+    <!-- Screen-level states (top two rows) and row-level states (bottom). Every screen uses them. -->
+    <div style="flex-grow: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 16px; padding: 24px 32px; min-height: 0">
+        <section aria-label="First run" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; grid-row: 1; grid-column: 1">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">First run</div>
+          <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; color: #f3f4f6">No Scan yet</div>
+          <div style="font-size: 12.5px; color: #9ca3af; line-height: 1.5">Leteo reads one Volume and changes nothing until you approve a Plan.</div>
+          <div role="radiogroup" aria-label="Volume to scan" style="display: flex; flex-direction: column; gap: 6px">
+            <div role="radio" aria-checked="true" tabindex="0" style="display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: rgba(139,92,246,0.08); border: 1px solid rgba(139,92,246,0.35); font-family: 'Fira Code', monospace; font-size: 12px"><span style="flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; border: 5px solid #8b5cf6"></span><span style="flex-grow: 1">/ · btrfs</span><span style="color: #9ca3af">1.2 of 1.9 TB used</span></div>
+            <div role="radio" aria-checked="false" tabindex="-1" style="display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.06); font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af"><span style="flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid #4b5563"></span><span style="flex-grow: 1">/mnt/games · ext4</span><span>610 of 931 GB used</span></div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 12px">
+            <button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: #7c3aed; border: 0; color: #ffffff; font-weight: 500; box-shadow: 0 0 18px rgba(139,92,246,0.3); outline: 2px solid rgba(139,92,246,0.7); outline-offset: 2px">Scan /</button>
+            <span style="font-size: 11.5px; color: #67e8f9">Stays on this Volume and never follows symlinks.</span>
+          </div>
+        </section>
+        <section aria-label="Empty" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; grid-row: 1; grid-column: 2">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Empty</div>
+          <div style="width: 34px; height: 34px; border-radius: 10px; background: rgba(148,163,184,0.1); display: flex; align-items: center; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg></div>
+          <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; color: #f3f4f6">Nothing to reclaim here</div>
+          <div style="font-size: 12.5px; color: #9ca3af; line-height: 1.5">No package caches were found on <code style="font-family: 'Fira Code', monospace; color: #d1d5db">/</code>. Scanned 12 min ago.</div>
+          <div><button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db">Rescan</button></div>
+        </section>
+        <section aria-label="Scanning" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; grid-row: 1 / span 2; grid-column: 3">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Scanning</div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span style="width: 7px; height: 7px; border-radius: 50%; background: #06b6d4; box-shadow: 0 0 8px rgba(6,182,212,0.6); animation: pulsecyan 1.6s ease-in-out infinite"></span>
+          <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; color: #f3f4f6">Scanning /</div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+            <div style="display: flex; flex-direction: column; gap: 4px"><span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Files</span><span style="font-family: 'Fira Code', monospace; font-size: 22px; color: #67e8f9">1,284,532</span></div>
+            <div style="display: flex; flex-direction: column; gap: 4px"><span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Bytes</span><span style="font-family: 'Fira Code', monospace; font-size: 22px; color: #67e8f9">612 GB</span></div>
+          </div>
+          <div role="progressbar" aria-label="Bytes walked of bytes used" aria-valuenow="51" aria-valuemin="0" aria-valuemax="100" style="height: 6px; border-radius: 3px; background: rgba(255,255,255,0.05); overflow: hidden"><div style="width: 51%; height: 100%; background: #06b6d4"></div></div>
+          <div style="font-size: 11.5px; color: #9ca3af">612 GB of 1.2 TB used on this Volume</div>
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Current path</span>
+            <code aria-live="polite" style="font-family: 'Fira Code', monospace; font-size: 12px; color: #a5f3fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">~/.cache/huggingface/hub/models--meta-llama--Llama-3.1-8B-Instruct/blobs/8f3a2c…</code>
+          </div>
+          <div style="flex-grow: 1; min-height: 0; background: #050608; border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; font-family: 'Fira Code', monospace; font-size: 11.5px; color: #6b7280; overflow: hidden">
+            <div>~/.cache/uv <span style="color: #9ca3af">10.9 GB</span></div>
+            <div>~/.cache/pip <span style="color: #9ca3af">5 GB</span></div>
+            <div>~/.cache/paru/clone <span style="color: #9ca3af">43 GB</span></div>
+            <div>~/.cargo/registry <span style="color: #9ca3af">10.4 GB</span></div>
+            <div style="color: #67e8f9">~/.cache/huggingface/hub …</div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 12px">
+            <button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: transparent; border: 1px solid rgba(239,68,68,0.35); color: #fca5a5">Cancel</button>
+            <span style="font-size: 11.5px; color: #6b7280">Esc cancels. Nothing found so far is kept.</span>
+          </div>
+        </section>
+        <section aria-label="Error" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; grid-row: 2; grid-column: 1; border-color: rgba(239,68,68,0.3)">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Error</div>
+          <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; color: #fca5a5">Couldn&#39;t measure Docker</div>
+          <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #d1d5db">docker system df --format json</code>
+          <div style="background: #050608; border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; padding: 8px 12px; font-family: 'Fira Code', monospace; font-size: 11px; color: #fca5a5; line-height: 1.45">exit 1 · Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?</div>
+          <div style="display: flex; align-items: center; gap: 10px"><button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db">Retry</button><button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db">Copy error</button><span style="font-size: 11.5px; color: #6b7280">Other Categories scanned.</span></div>
+        </section>
+        <section aria-label="Stale data" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; grid-row: 2; grid-column: 2">
+          <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Stale data</div>
+          <div style="display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 8px; background: rgba(6,182,212,0.06); border: 1px solid rgba(6,182,212,0.25)">
+            <span style="flex-grow: 1; font-size: 12.5px; color: #a5f3fc">Last Scan <span style="font-family: 'Fira Code', monospace">9 days ago</span> · sizes may have changed</span>
+            <button type="button" style="flex-shrink: 0; white-space: nowrap; height: 34px; padding: 0 14px; border-radius: 8px; background: #7c3aed; border: 0; color: #ffffff; font-weight: 500; box-shadow: 0 0 18px rgba(139,92,246,0.3); height: 30px; padding: 0 10px">Rescan</button>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 6px; opacity: 0.55">
+            <div style="display: flex; justify-content: space-between; font-family: 'Fira Code', monospace; font-size: 12px"><span>~/.cache/paru/clone</span><span>43 GB</span></div>
+            <div style="display: flex; justify-content: space-between; font-family: 'Fira Code', monospace; font-size: 12px"><span>~/.cache/uv</span><span>10.9 GB</span></div>
+            <div style="display: flex; justify-content: space-between; font-family: 'Fira Code', monospace; font-size: 12px"><span>~/.npm/_cacache</span><span>7.4 GB</span></div>
+          </div>
+          <div style="font-size: 12.5px; color: #9ca3af; line-height: 1.5">Sizes and ticks are kept but dimmed. Update plan stays disabled until a Rescan.</div>
+        </section>
+        <section aria-label="Row states" style="grid-column: 1 / span 3; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+          <div style="display: grid; grid-template-columns: 180px 40px minmax(0, 1fr) 112px 70px; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,0.05); font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">
+            <span>Row state</span><span></span><span>Item · command</span><span>Kind</span><span style="text-align: right">Size</span>
+          </div>
+          <!-- Permission denied: Leteo can't read or remove it; the user runs the command. Copy only. -->
+          <div style="display: grid; grid-template-columns: 180px 40px minmax(0, 1fr) 112px 70px; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid rgba(255,255,255,0.04)">
+            <span style="font-size: 12.5px; color: #d1d5db">Permission denied</span>
+            <span role="img" aria-label="Permission denied" style="width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1.5px dashed #4b5563; box-sizing: border-box"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="m5.6 5.6 12.8 12.8"></path></svg></span>
+            <div style="min-width: 0; display: flex; flex-direction: column; gap: 4px">
+              <code style="font-family: 'Fira Code', monospace; font-size: 12.5px; color: #e5e7eb">~/.cache/pip/http-v2</code>
+              <span style="font-size: 11.5px; color: #6b7280">Root-owned, likely from a sudo pip run · Leteo can't remove it. Run this yourself:</span>
+              <div style="display: flex; align-items: center; gap: 8px">
+                <code style="flex-grow: 1; background: #050608; border: 1px solid rgba(6,182,212,0.25); border-radius: 7px; padding: 6px 10px; font-family: 'Fira Code', monospace; font-size: 11.5px; color: #a5f3fc">sudo rm -rf ~/.cache/pip/http-v2</code>
+                <button type="button" style="height: 30px; padding: 0 10px; border-radius: 7px; background: rgba(6,182,212,0.12); border: 1px solid rgba(6,182,212,0.35); color: #a5f3fc; font-size: 12px; outline: 2px solid rgba(139,92,246,0.7); outline-offset: 2px">Copy</button>
+              </div>
+            </div>
+            <span style="justify-self: start; font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; color: #34d399; background: rgba(16,185,129,0.1)">pip</span>
+            <span style="font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">1.8 GB</span>
+          </div>
+          <!-- Protected: locked, not selectable, reason given -->
+          <div style="display: grid; grid-template-columns: 180px 40px minmax(0, 1fr) 112px 70px; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid rgba(255,255,255,0.04)">
+            <span style="font-size: 12.5px; color: #d1d5db">Protected</span>
+            <span role="img" aria-label="Protected: not selectable" style="width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1.5px dashed #4b5563; box-sizing: border-box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg></span>
+            <div style="min-width: 0; display: flex; flex-direction: column; gap: 3px; opacity: 0.6">
+              <code style="font-family: 'Fira Code', monospace; font-size: 12.5px; color: #e5e7eb">~/VMs/fedora-41.qcow2</code>
+              <span style="font-size: 11.5px; color: #94a3b8">Open in a running qemu-system-x86_64 · can't be removed or moved while it runs</span>
+            </div>
+            <span style="justify-self: start; font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; color: #fbbf24; background: rgba(245,158,11,0.1)">vm image</span>
+            <span style="font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; opacity: 0.6">32 GB</span>
+          </div>
+          <!-- Emerald but unticked: not stale, so not pre-selected (D16) -->
+          <div style="display: grid; grid-template-columns: 180px 40px minmax(0, 1fr) 112px 70px; align-items: center; gap: 12px; padding: 10px 18px">
+            <span style="font-size: 12.5px; color: #d1d5db">Emerald, not stale</span>
+            <button type="button" aria-pressed="false" aria-label="Include ~/.cache/go-build" style="width: 22px; height: 22px; padding: 0; border-radius: 6px; background: transparent; border: 1.5px solid #4b5563"></button>
+            <div style="min-width: 0; display: flex; flex-direction: column; gap: 3px">
+              <div style="display: flex; align-items: center; gap: 8px"><code style="font-family: 'Fira Code', monospace; font-size: 12.5px; color: #e5e7eb">~/.cache/go-build</code><span style="font-family: 'Fira Code', monospace; font-size: 10.5px; color: #67e8f9; padding: 1px 6px; border-radius: 4px; background: rgba(6,182,212,0.1)">built 2 days ago</span></div>
+              <div style="display: flex; gap: 8px"><code style="font-family: 'Fira Code', monospace; font-size: 11.5px; color: #9ca3af">go clean -cache</code><span style="font-size: 11.5px; color: #6b7280">Regenerates, but is in use · tick it yourself</span></div>
+            </div>
+            <span style="justify-self: start; font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; color: #34d399; background: rgba(16,185,129,0.1)">go</span>
+            <span style="font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">2.4 GB</span>
+          </div>
+        </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  // Static drawing. Sample data: invented, not output from a real machine.
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
