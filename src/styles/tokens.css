@@ -4,7 +4,9 @@
  * "copied" values come verbatim from Demeteo src/App.css (:root and @theme).
  * "added" values are Leteo's own: Demeteo takes amber and slate from Tailwind's
  * default palette rather than from a token, so they are pinned here to the same
- * Tailwind values. Everything else in the UI reads these through var(--…).
+ * Tailwind values. "measured" values are read off the design canvas copies in
+ * docs/design/ (overview.dc.html unless noted); docs/DESIGN.md records each source.
+ * Everything else in the UI reads these through var(--…).
  */
 :root {
   /* Surfaces (copied) */
@@ -18,6 +20,14 @@
   --border-glass: rgba(255, 255, 255, 0.05);
   --border-glass-focus: rgba(139, 92, 246, 0.4);
 
+  /* Borders (measured: Volume picker hairline, Rescan outline) */
+  --border-hairline: rgba(255, 255, 255, 0.06);
+  --border-control: rgba(255, 255, 255, 0.1);
+
+  /* Radii (panel copied; the rest measured: rail item, header buttons, Volume picker) */
+  --radius-item: 8px;
+  --radius-control: 9px;
+  --radius-field: 10px;
   --radius-panel: 12px;
 
   /* Accents (copied; Demeteo calls violet --accent-purple) */
@@ -27,31 +37,59 @@
   --accent-cyan-glow: rgba(6, 182, 212, 0.25);
   --accent-emerald: #10b981;
   --accent-emerald-glow: rgba(16, 185, 129, 0.2);
+  --accent-emerald-halo: rgba(16, 185, 129, 0.6); /* measured: Volume dot glow */
   --accent-ruby: #ef4444;
   --accent-ruby-glow: rgba(239, 68, 68, 0.2);
 
-  /* Accents and greys (added: Tailwind amber-500 and slate-300/400/500) */
+  /*
+   * Violet shades (measured): selected rail text, brand mark, Review plan fill,
+   * selected rail background, brand tile background, Review plan halo, focus ring.
+   */
+  --accent-violet-200: #ddd6fe;
+  --accent-violet-300: #c4b5fd;
+  --accent-violet-600: #7c3aed;
+  --accent-violet-tint: rgba(139, 92, 246, 0.1);
+  --accent-violet-wash: rgba(139, 92, 246, 0.15);
+  --accent-violet-halo: rgba(139, 92, 246, 0.35);
+  --accent-violet-ring: rgba(139, 92, 246, 0.7);
+
+  /*
+   * Accents and greys (added: Tailwind amber-500 and slate-300/400; amber-400 text
+   * and the amber badge fill measured)
+   */
   --accent-amber: #f59e0b;
-  --accent-amber-glow: rgba(245, 158, 11, 0.2);
+  --accent-amber-400: #fbbf24;
+  --accent-amber-glow: rgba(245, 158, 11, 0.1);
   --slate-300: #cbd5e1;
   --slate-400: #94a3b8;
-  --slate-500: #64748b;
 
   /* Semantic tones (added): components colour by meaning, never by accent */
   --tone-safe: var(--accent-emerald);
+  --tone-safe-halo: var(--accent-emerald-halo); /* status dot glow */
   --tone-decision: var(--accent-amber);
   --tone-primary: var(--accent-violet); /* also selection */
   --tone-primary-glow: var(--accent-violet-glow); /* selected backgrounds */
   --tone-hint: var(--accent-cyan);
   --tone-error: var(--accent-ruby);
-  --tone-inert: var(--slate-500);
+  --tone-inert: var(--text-muted); /* the canvas draws "queued" in gray-500 */
   --tone-label: var(--slate-400); /* small uppercase labels */
+  --tone-selected: var(--accent-violet-tint); /* selected rail entry background */
+  --tone-selected-text: var(--accent-violet-200);
+  --tone-primary-fill: var(--accent-violet-600); /* primary button */
+  --tone-primary-halo: var(--accent-violet-halo);
+  --tone-focus: var(--accent-violet-ring);
+  --tone-decision-text: var(--accent-amber-400);
+  --tone-brand: var(--accent-violet-300);
+  --tone-brand-fill: var(--accent-violet-wash); /* brand tile */
+  --tone-brand-edge: var(--border-glass-focus); /* brand tile border, same value */
 
   /* Text colours (copied) */
   --text-primary: #f3f4f6;
   --text-secondary: #9ca3af;
   --text-muted: #6b7280;
   --text-dark: #1f2937;
+  --text-control: #d1d5db; /* measured: secondary button text */
+  --text-on-primary: #ffffff; /* measured: primary button text */
 
   /* Font roles (copied; --font-sans from @theme, which Demeteo's :root calls --font-ui) */
   --font-heading: "Outfit", sans-serif;
@@ -65,27 +103,40 @@
   --transition-smooth: 0.4s cubic-bezier(0.16, 1, 0.3, 1);
 
   /*
-   * Layout (added, ESTIMATED): the design canvas could not be opened when these
-   * were written, so they are not measured from it. Re-measure against the
-   * Overview screen and record any change under Departures in docs/DESIGN.md.
+   * Layout (measured). --header-height is derived, not drawn, and used as
+   * min-height. The tallest child is the heading column, not the 40px controls:
+   * at line-height 1.5, a 36px title (24px) + 4px gap + an 18px meta line (12px),
+   * inside 22px vertical padding (22 + 36 + 4 + 18 + 22). The meta line is always
+   * rendered, so the header does not grow when the version loads.
    */
   --rail-width: 232px;
-  --header-height: 56px;
+  --brand-tile-size: 30px;
+  --header-height: 102px;
+  --control-height: 40px;
+  --rail-item-pad-y: 9px;
 
   --space-1: 4px;
+  --space-1-5: 6px;
   --space-2: 8px;
+  --space-2-5: 10px;
   --space-3: 12px;
+  --space-3-5: 14px;
   --space-4: 16px;
   --space-5: 20px;
+  --space-5-5: 22px;
   --space-6: 24px;
   --space-8: 32px;
 
+  --text-2xs: 10px;
   --text-xs: 11px;
-  --text-sm: 13px;
+  --text-sm: 12px;
+  --text-md: 13px;
   --text-base: 14px;
   --text-lg: 16px;
-  --text-xl: 20px;
+  --text-xl: 18px;
   --text-2xl: 24px;
+  --text-3xl: 32px;
 
-  --tracking-label: 0.08em;
+  --tracking-label: 0.14em;
+  --tracking-wordmark: 0.01em;
 }

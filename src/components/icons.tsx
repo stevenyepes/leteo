@@ -4,6 +4,9 @@ import type { JSX, ReactNode } from 'react';
  * Inline SVG icons. Every stroke and fill is currentColor, so an icon takes its
  * colour from the surrounding text and the stylesheet decides it through tokens.
  * They are decorative: the label next to them carries the meaning.
+ *
+ * Paths, the 16px size and the stroke width of 2 are copied from the design
+ * canvas (see docs/design/), except where a comment says an icon is original.
  */
 
 export interface IconProps {
@@ -11,7 +14,7 @@ export interface IconProps {
   className?: string;
 }
 
-function Svg({ size = 18, className, children }: IconProps & { children: ReactNode }) {
+function Svg({ size = 16, className, children }: IconProps & { children: ReactNode }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -20,7 +23,7 @@ function Svg({ size = 18, className, children }: IconProps & { children: ReactNo
       className={className}
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.75}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -46,33 +49,105 @@ export function BrandMark(props: IconProps): JSX.Element {
 export function OverviewIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
-      <rect x="3.5" y="3.5" width="7" height="9" rx="1.5" />
-      <rect x="13.5" y="3.5" width="7" height="5" rx="1.5" />
-      <rect x="13.5" y="11.5" width="7" height="9" rx="1.5" />
-      <rect x="3.5" y="15.5" width="7" height="5" rx="1.5" />
+      <rect x="3" y="3" width="7" height="9" rx="1" />
+      <rect x="14" y="3" width="7" height="5" rx="1" />
+      <rect x="14" y="12" width="7" height="9" rx="1" />
+      <rect x="3" y="16" width="7" height="5" rx="1" />
     </Svg>
   );
 }
 
-/** Build artifacts: a package box. */
+/** Build artifacts: code chevrons. */
 export function ArtifactsIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
-      <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9L12 3Z" />
-      <path d="M4 7.5 12 12l8-4.5" />
-      <path d="M12 12v9" />
+      <path d="m16 18 6-6-6-6" />
+      <path d="m8 6-6 6 6 6" />
     </Svg>
   );
 }
 
-/** Run & results: a play triangle beside result lines. */
-export function RunResultsIcon(props: IconProps): JSX.Element {
+/** Package caches: a package box. */
+export function PackageCachesIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
-      <path d="M4 5.5v7l5.5-3.5L4 5.5Z" />
-      <path d="M13 7h7" />
-      <path d="M13 12h7" />
-      <path d="M4 17h16" />
+      <path d="M21 8 12 3 3 8v8l9 5 9-5z" />
+      <path d="m3 8 9 5 9-5" />
+      <path d="M12 13v8" />
+    </Svg>
+  );
+}
+
+/** Containers: a case with a handle. */
+export function ContainersIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <rect x="2" y="7" width="20" height="13" rx="2" />
+      <path d="M6 7V4h12v3" />
+    </Svg>
+  );
+}
+
+/** Snapshots: a clock face. */
+export function SnapshotsIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </Svg>
+  );
+}
+
+/** Large files & games: a gamepad. */
+export function LargeFilesIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <rect x="2" y="6" width="20" height="12" rx="3" />
+      <path d="M6 12h4M8 10v4" />
+      <circle cx="16" cy="11" r="1" />
+      <circle cx="18" cy="13" r="1" />
+    </Svg>
+  );
+}
+
+/**
+ * System & apps: a gear. Original — the canvas does not draw this entry — kept
+ * on the same 24-unit grid and stroke as the others.
+ */
+export function SystemAppsIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" />
+    </Svg>
+  );
+}
+
+/** History: a pulse line. */
+export function HistoryIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M3 12h4l3-8 4 16 3-8h4" />
+    </Svg>
+  );
+}
+
+/** Rescan: a rotating arrow. */
+export function RescanIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+      <path d="M21 3v5h-5" />
+    </Svg>
+  );
+}
+
+/** Opens a picker: chevrons pointing up and down. */
+export function ChevronsUpDownIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="m7 15 5 5 5-5" />
+      <path d="m7 9 5-5 5 5" />
     </Svg>
   );
 }

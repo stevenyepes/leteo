@@ -51,12 +51,35 @@ describe('tokens.css', () => {
     '--accent-ruby-glow',
     '--accent-amber',
     '--accent-amber-glow',
+    '--accent-amber-400',
+    '--accent-violet-200',
+    '--accent-violet-300',
+    '--accent-violet-600',
+    '--accent-violet-tint',
+    '--accent-violet-halo',
+    '--accent-violet-ring',
     '--slate-300',
     '--slate-400',
-    '--slate-500',
     '--text-primary',
     '--text-secondary',
     '--text-muted',
+    '--text-control',
+    '--text-on-primary',
+    '--border-hairline',
+    '--border-control',
+    '--tone-selected',
+    '--tone-selected-text',
+    '--tone-primary-fill',
+    '--tone-primary-halo',
+    '--tone-focus',
+    '--tone-decision-text',
+    '--tone-brand',
+    '--tone-brand-fill',
+    '--tone-brand-edge',
+    '--tone-safe-halo',
+    '--accent-violet-wash',
+    '--accent-emerald-halo',
+    '--brand-tile-size',
     '--font-heading',
     '--font-sans',
     '--font-mono',
@@ -64,10 +87,18 @@ describe('tokens.css', () => {
     '--transition-normal',
     '--rail-width',
     '--header-height',
+    '--control-height',
+    '--rail-item-pad-y',
     '--space-1',
     '--space-4',
+    '--text-2xs',
     '--text-xs',
     '--text-base',
+    '--text-3xl',
+    '--tracking-wordmark',
+    '--radius-item',
+    '--radius-control',
+    '--radius-field',
   ])('defines %s under :root', (name) => {
     expect(tokenValue(name)).toBeTruthy();
   });
@@ -83,13 +114,74 @@ describe('tokens.css', () => {
     ['--accent-amber', 'f59e0b'],
     ['--slate-300', 'cbd5e1'],
     ['--slate-400', '94a3b8'],
-    ['--slate-500', '64748b'],
+    ['--accent-violet-200', 'ddd6fe'],
+    ['--accent-violet-300', 'c4b5fd'],
+    ['--accent-violet-600', '7c3aed'],
+    ['--accent-amber-400', 'fbbf24'],
+    ['--text-control', 'd1d5db'],
+    ['--text-on-primary', 'ffffff'],
   ])('%s is #%s', (name, hex) => {
     expect(tokenValue(name)).toBe(`#${hex}`);
   });
 
   it('keeps the panel radius at 12px', () => {
     expect(tokenValue('--radius-panel')).toBe('12px');
+  });
+
+  // Layout, measured from docs/design/overview.dc.html (header height derived from the
+  // heading stack at line-height 1.5: 22 + 36 + 4 + 18 + 22).
+  it.each([
+    ['--rail-width', '232px'],
+    ['--header-height', '102px'],
+    ['--control-height', '40px'],
+    ['--rail-item-pad-y', '9px'],
+    ['--space-1', '4px'],
+    ['--space-1-5', '6px'],
+    ['--space-2', '8px'],
+    ['--space-2-5', '10px'],
+    ['--space-3', '12px'],
+    ['--space-3-5', '14px'],
+    ['--space-4', '16px'],
+    ['--space-5', '20px'],
+    ['--space-5-5', '22px'],
+    ['--space-6', '24px'],
+    ['--space-8', '32px'],
+    ['--text-2xs', '10px'],
+    ['--text-xs', '11px'],
+    ['--text-sm', '12px'],
+    ['--text-md', '13px'],
+    ['--text-base', '14px'],
+    ['--text-lg', '16px'],
+    ['--text-xl', '18px'],
+    ['--text-2xl', '24px'],
+    ['--text-3xl', '32px'],
+    ['--tracking-label', '0.14em'],
+    ['--tracking-wordmark', '0.01em'],
+    ['--radius-item', '8px'],
+    ['--radius-control', '9px'],
+    ['--radius-field', '10px'],
+    ['--radius-panel', '12px'],
+  ])('layout token %s is %s', (name, value) => {
+    expect(tokenValue(name)).toBe(value);
+  });
+
+  // Translucent colours, measured from the canvas artboards (hex ones are above).
+  it.each([
+    ['--accent-violet-tint', 'rgba(139, 92, 246, 0.1)'],
+    ['--accent-violet-halo', 'rgba(139, 92, 246, 0.35)'],
+    ['--accent-violet-ring', 'rgba(139, 92, 246, 0.7)'],
+    ['--accent-amber-glow', 'rgba(245, 158, 11, 0.1)'],
+    ['--accent-violet-wash', 'rgba(139, 92, 246, 0.15)'],
+    ['--accent-emerald-halo', 'rgba(16, 185, 129, 0.6)'],
+    ['--border-glass-focus', 'rgba(139, 92, 246, 0.4)'],
+    ['--border-hairline', 'rgba(255, 255, 255, 0.06)'],
+    ['--border-control', 'rgba(255, 255, 255, 0.1)'],
+  ])('colour token %s is %s', (name, value) => {
+    expect(tokenValue(name)).toBe(value);
+  });
+
+  it('no longer defines --slate-500, which the canvas never draws', () => {
+    expect(tokenValue('--slate-500')).toBeUndefined();
   });
 
   it.each([
@@ -108,9 +200,19 @@ describe('tokens.css', () => {
     ['--tone-primary', '--accent-violet'],
     ['--tone-hint', '--accent-cyan'],
     ['--tone-error', '--accent-ruby'],
-    ['--tone-inert', '--slate-500'],
+    ['--tone-inert', '--text-muted'],
     ['--tone-primary-glow', '--accent-violet-glow'],
     ['--tone-label', '--slate-400'],
+    ['--tone-selected', '--accent-violet-tint'],
+    ['--tone-selected-text', '--accent-violet-200'],
+    ['--tone-primary-fill', '--accent-violet-600'],
+    ['--tone-primary-halo', '--accent-violet-halo'],
+    ['--tone-focus', '--accent-violet-ring'],
+    ['--tone-decision-text', '--accent-amber-400'],
+    ['--tone-brand', '--accent-violet-300'],
+    ['--tone-brand-fill', '--accent-violet-wash'],
+    ['--tone-brand-edge', '--border-glass-focus'],
+    ['--tone-safe-halo', '--accent-emerald-halo'],
   ])('maps %s to %s', (alias, accent) => {
     expect(tokenValue(alias)).toBe(`var(${accent})`);
   });
@@ -203,10 +305,38 @@ describe('base stylesheet', () => {
     expect(appCss).not.toMatch(/var\(--(accent|slate)-/);
   });
 
-  it('draws a 2px solid primary focus ring', () => {
+  it('draws a 2px solid focus ring in the violet ring tone', () => {
     expect(appCss).toMatch(
-      /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--tone-primary\);[^}]*outline-offset:\s*2px;/,
+      /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--tone-focus\);[^}]*outline-offset:\s*2px;/,
     );
+    expect(tokenValue('--tone-focus')).toBe('var(--accent-violet-ring)');
+    expect(tokenValue('--accent-violet-ring')).toBe('rgba(139, 92, 246, 0.7)');
+  });
+
+  // Canvas details measured from docs/design/overview.dc.html.
+  it('draws the brand tile as a 30px violet-tinted, bordered square at the control radius', () => {
+    expect(tokenValue('--brand-tile-size')).toBe('30px');
+    const rule = appCss.match(/\.rail__brand-tile\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/width:\s*var\(--brand-tile-size\);/);
+    expect(rule).toMatch(/height:\s*var\(--brand-tile-size\);/);
+    expect(rule).toMatch(/border-radius:\s*var\(--radius-control\);/);
+    expect(rule).toMatch(/background-color:\s*var\(--tone-brand-fill\);/);
+    expect(rule).toMatch(/border:\s*1px solid var\(--tone-brand-edge\);/);
+    expect(rule).toMatch(/justify-content:\s*center;/);
+  });
+
+  it('sets no weight on .label, as the canvas section labels set none', () => {
+    const rule = appCss.match(/\.label\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).not.toMatch(/font-weight/);
+  });
+
+  it('gives the Volume dot the emerald glow', () => {
+    const rule = appCss.match(/\.volume-picker__dot\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/box-shadow:\s*0 0 var\(--space-2\) var\(--tone-safe-halo\);/);
+  });
+
+  it('never uses a spacing token as a border radius', () => {
+    expect(appCss).not.toMatch(/border-radius:[^;]*var\(--space-/);
   });
 
   it('is imported by main.tsx after fonts.css and tokens.css', () => {
