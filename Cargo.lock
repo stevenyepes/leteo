@@ -1657,6 +1657,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "leteo-bench"
+version = "0.1.0"
+
+[[package]]
 name = "leteo-core"
 version = "0.1.0"
 dependencies = [

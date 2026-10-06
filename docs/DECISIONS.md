@@ -275,3 +275,112 @@ user's call.
 
 Rejected: **letting a breaking commit bump to 1.0.0**, which D9 already ruled
 out, because one commit's footer should not decide the stability promise.
+
+## 2026-10-05 — D25: OQ1: scanner implementation
+
+**Provisional.** Leteo's Scan engine is the hand-rolled parallel walker on
+`std::fs`, `std::thread` and `std::sync::mpsc` (`crates/leteo-bench`,
+`walk_std`). It matched `du -sx` exactly, ran in about 0.13–0.14× du's wall time,
+and peaked at 14 MB. `jwalk` was not measured, and neither were the cold rows (see
+below), so the verdict holds until they are.
+
+The rules, fixed in discovery:
+
+> - Totals must match du exactly, hard links counted once. A contestant that mismatches is disqualified.
+> - The in-process walker wins unless du is more than 1.5x faster, or the walker's peak RSS exceeds 300 MB. Progress streaming and cancel come free in-process, which is why it gets the margin.
+> - jwalk ships only if it beats the std walker by more than 20%. Otherwise the std walker ships, and jwalk and rayon never become app dependencies.
+
+How they were read (pre-registered): rule 1 first, then rule 3, then rule 2.
+"Match" means apparent `== du -sxb` and on-disk `== du -sxB1`. "du more than 1.5x
+faster" means `median(walker) > 1.5 × median(du -sxb)`. "Exceeds 300 MB" means
+`VmHWM > 292 969 kB`. "jwalk beats std by more than 20%" means
+`median(jwalk) < 0.8 × median(std)`. Exactness and memory are hard limits on any
+row. A challenger (jwalk over std, du over the walker) must win on every row.
+
+Results: btrfs `/` and `$HOME`, 16 threads, kernel 7.2. Warm means one discarded
+warm-up pass, then N = 5 rotating rounds. Wall time is the median of the whole
+process, including start-up for every contestant.
+
+| Row | std median | du -sxb median | du -sxB1 median | std / du -sxb | std peak RSS | Exact (apparent, on-disk) |
+|---|---|---|---|---|---|---|
+| `/` warm | 224 ms | 1 588 ms | 1 595 ms | 0.141 | 7 040 kB | ✓ ✓ |
+| `$HOME` warm | 580 ms | 4 475 ms | 4 442 ms | 0.130 | 14 036 kB | ✓ ✓ |
+| `/` cold | pending user run | | | | | |
+| `$HOME` cold | pending user run | | | | | |
+
+`jwalk` was not run. It is not in the offline cargo cache, and the spike had no
+network. Its column is pending, and so is the third required test (std and jwalk
+agree on a fixture). du's peak RSS reads n/a because `/usr/bin/time` is not installed;
+no rule reads it. The `du -sxB1` timing does not change the verdict.
+
+Exactness used a du → walker → du sandwich, once per measure. On `$HOME` the on-disk
+sandwich needed a second attempt because the live tree moved between the two du
+runs.
+
+Bench fix (one line): GNU du gives directories and special files 0 apparent bytes
+(`usable_st_size`), so the walker counts `st_size` only for regular files and
+symlinks, not for every directory inode as the hypothesis stated.
+
+What would flip a pending row:
+
+- **jwalk** ships only if its median is under 0.8 × std on every row. Warm, that is
+  under 179.5 ms on `/` and under 463.8 ms on `$HOME`, and it must also match du
+  exactly.
+- **A cold row** gives du the win only if the std walker's cold median is more than
+  1.5 × `du -sxb`'s cold median on every row, or if its peak goes over 292 969 kB on
+  any row.
+
+Caveat: the bench sums totals only. A scanner that keeps a size per Item or per
+directory will use more memory than these figures.
+
+Rejected, provisionally: **shelling out to `du`**, which is 7–8× slower here
+because it walks on one thread, and which streams no progress.
+
+## 2026-10-05 — D26: OQ1 is settled without jwalk
+
+Supersedes the provisional status of D25. The std walker is Leteo's Scan engine.
+
+The evaluation found D25 inconclusive under its own rules. The std walker passed every
+criterion that was measured. However, the third rule (jwalk ships only if it is more
+than 20% faster) and its agreement test were never run, because `jwalk` could not be
+fetched offline. It recommended a narrow pivot to measure jwalk, or else an explicit
+waiver. At the evaluation gate, the user approved hardening the std walker
+instead. That approval is the waiver: **rule 3 and the jwalk agreement test are waived
+for OQ1**, and jwalk was never measured. Rules 1 and 2 and their thresholds stand as
+written in D25.
+
+Why the waiver costs little: on warm btrfs, the std walker already runs in 0.13–0.14×
+du's wall time, and the evaluation found the walk bound by the kernel's directory
+listing and `lstat` calls, not by the queue. jwalk would have to finish `/` in under
+179.5 ms and `$HOME` in under 463.8 ms to ship. If a later profile shows the queue
+matters, adding jwalk to the app is a §6 Gate request of its own.
+
+Two protocol readings are now fixed:
+
+- **Directory apparent size.** Apparent size counts `st_size` of regular files and
+  symlinks only (du's `usable_st_size`). On-disk size counts `st_blocks × 512` of every
+  entry, directories included. This replaces the hypothesis's "every directory inode's
+  own `st_size`", which du does not do.
+- **One sandwich per measure.** Exactness uses du → walker → du once for `-sxb` and
+  once for `-sxB1`. "The same round" is read per measure.
+
+The cold rows are still pending a user run (OPEN_QUESTIONS §1). They can only change
+the outcome if the walker's cold median exceeds 1.5 × `du -sxb`'s on every row, or its
+peak goes over 292 969 kB on any row.
+
+Hardening in `crates/leteo-bench`, which the app's Scan adapter should keep:
+
+- A worker that panics now stops the walk, which returns an error. Before, the
+  other workers waited forever.
+- A cancel flag is checked before each directory and returns `Interrupted`.
+- A thread cap is available, for background Scans; the walker's total CPU is about
+  1.6× du's.
+- A progress callback runs on the coordinator after each directory.
+- The bench caps each contestant run at 10 minutes with coreutils `timeout`. A
+  capped run is recorded as a lower bound and never reads as a pass.
+
+Still to do, and owned by the Scan feature, not this spike:
+
+- a pure Scan port and types in `leteo-core`, with the disk adapter in `src-tauri`
+  (D5);
+- per-Item aggregation, with its memory checked again against the 300 MB ceiling.
