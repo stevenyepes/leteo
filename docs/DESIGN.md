@@ -11,7 +11,10 @@ The design canvas is the source of truth:
 
 The canvas needs a browser. Its three artboards (Overview, Build artifacts, Run &
 results) are copied verbatim into [docs/design/](design/README.md), which also
-explains how to read them. Every measurement below was read off those copies.
+explains how to read them. Use those copies when the canvas can't be opened. Every
+measurement below was read off those copies. The screens and states the canvas does
+not draw are drawn in-repo in the same folder, marked as such, until the canvas draws
+them.
 
 **If this doc and the canvas disagree, the canvas wins.** Fix this doc (and
 `src/styles/tokens.css`) to match, and record the change under
@@ -189,6 +192,9 @@ it the rail lists eight entries, in this order, each with an inline SVG icon:
 7. System & apps
 8. History
 
+The artboards drawn in-repo show the 8-entry design rail with System & apps after
+Containers (D14); the built rail places it before History.
+
 Entries are Inter at `--text-base`, weight 400, in `--text-secondary`. The selected
 entry has a violet tint background (`--tone-selected`), `--tone-selected-text`
 (violet-200) text, weight 500, a leading violet bar, and `aria-current="page"`.
@@ -236,6 +242,66 @@ hint. Build artifacts is meant to list build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
 
+Every drawn screen shares the Build artifacts table: a toggle, the Item's path or
+name, its exact command, an owner or kind badge, a share-of-total bar and a size,
+beside a "Selected" panel, a "Will run" preview and "Update plan". An amber row has
+an amber edge and an amber-bordered box, and never starts ticked. An emerald row
+starts ticked only if it is orphaned or stale (D16). Select all ticks emerald rows
+only. A gated row carries an amber lock on its badge, and a slate dashed lock in
+place of the box marks a protected Item. One row on each artboard is drawn with its
+keyboard focus ring, and a key legend sits under each table.
+
+**Package caches.** Drawn in `docs/design/package-caches.dc.html`, not built. It
+lists user-global tool caches (cargo registry and git, npm, pnpm, yarn, bun, uv,
+pip, Go, Gradle, Maven and NuGet), each with its own command, such as
+`npm cache clean --force` or `go clean -modcache` (emerald). The pacman cache is a
+gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`, and
+the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains that no
+project pins are flagged "no project pins this" (D15), and like the Maven repository,
+which can hold artifacts no remote has, they stay amber. A Go build cache marked
+"built 2 days ago" shows an emerald row left unticked because it is not stale.
+
+**Containers.** Drawn in `docs/design/containers.dc.html`, not built. Docker and
+Podman are separate kinds, and each row has its own prune: images and build cache
+(emerald), stopped containers and volumes (amber, because they hold data). A system
+Docker daemon whose socket is root-only shows one gated row, `docker system prune
+-a -f` through `docker-prune` (D12). libvirt VM images are amber; a root-owned one in
+`/var/lib/libvirt/images` shows as permission denied, with the `sudo virsh` command
+for the user to run. Loose VM images that libvirt does not manage belong to Large
+files & games.
+
+**System & apps.** Drawn in `docs/design/system-apps.dc.html`, not built; it is the
+rail entry D14 added, drawn with a monitor icon. A "Needs admin rights" section
+holds the journal (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the
+`pacman -Qdtq` list as a `pacman -Rns` command) and unused Flatpak runtimes, each a
+gated Step through its helper op (amber). A "Your account" section holds
+thumbnails, `~/.cache` entries, JetBrains, VS Code and browser caches (emerald),
+plus Trash and caches of IDE versions no longer installed (amber). A root-owned
+Item under `$HOME` shows as permission denied, with the command and a Copy button
+(cyan).
+
+**Snapshots.** Drawn in `docs/design/snapshots.dc.html` (btrfs quotas on) and
+`docs/design/snapshots-no-quotas.dc.html` (quotas off), not built. A snapper config
+switcher sits above a table of number, type, date, cleanup algorithm, description
+and path. With quotas already on, the size column shows each snapshot's exclusive
+size; with quotas off it shows "—", candidates are marked "may pin this", and the
+panel shows the not-yet-returned total (D18). Leteo never offers to enable quotas.
+Every snapshot is amber and picked one by one, so Select all is disabled.
+Snapshot 0, the running snapshot and the default are protected. Pruning is a gated
+Step, `snapper -c root delete 412-418` through `snapper-delete`.
+
+**Large files & games.** Drawn in `docs/design/large-files-games.dc.html`, not
+built. Steam games show library, size and last played, with no checkbox: "Move in
+Steam" opens `steam://nav/games/details/<appid>` and "Uninstall in Steam" opens
+`steam://uninstall/<appid>`, and Leteo never edits Steam's files (D17). Steam has
+no documented move URL, so the Move target is the game's Library page, with a cyan
+hint to use Properties → Installed Files; it has not been checked against a Steam
+client. Below sit Proton prefixes (amber), shader caches (emerald), VM images, AI
+models from Hugging Face, Ollama and LM Studio, and the largest unclaimed files, all
+amber. VM images and unclaimed files offer "Move…", which opens a target-Volume
+picker with a free-space check (emerald when it fits, ruby when it doesn't); the
+copy-verify-remove Step is a Gate.
+
 ### Run
 
 The Run screen is not in the rail. It will be reached from **Review plan**; on the
@@ -243,6 +309,18 @@ canvas's Run artboard the highlighted rail entry is History. It is meant to show
 exact command or path of each Step before it runs, stream live output (cyan), flag
 polkit-gated Steps (amber) and errors (ruby), mark queued Steps inert, and report
 what was deleted separately from the space actually freed.
+
+### States
+
+Drawn in `docs/design/states.dc.html`, not built, on the Package caches screen;
+every screen uses them. First run shows "No Scan yet", a Volume
+picker and a violet "Scan" button. Scanning shows files, bytes and the current path
+as live output (cyan), with a Cancel button (ruby). Empty says nothing is
+reclaimable, and error shows the failing command and its output (ruby). Stale data
+shows the Scan's age in a hint (cyan) and dims the rows until a Rescan. The row
+states are permission denied (the Item, the command for the user to run and Copy
+only), protected (a slate lock, not selectable, with the reason) and "built N days
+ago" on an emerald row left unticked because it is not stale (D16).
 
 ## Departures from the canvas
 
