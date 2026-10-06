@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — History</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<!--
+  Drawn in-repo, not copied from the canvas (see README.md).
+  8 · History. Past Runs, newest first, with one Run expanded. Privileged actions
+  come from the helper's audit log, /var/log/leteo/audit.jsonl, which History reads
+  without root (D13). A dismissed polkit dialog never starts the helper, so it leaves
+  no audit entry. The trend chart is inline SVG: freed per Run (emerald) with the
+  not-yet-returned part stacked on top (amber hatch, as in the Reconciliation bar).
+  The Runs table is its table view.
+-->
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Inter:wght@400;500;600&amp;family=Outfit:wght@500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:disabled{cursor:default;opacity:0.45}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+@keyframes pulseglow{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,0.5)}50%{box-shadow:0 0 0 6px rgba(245,158,11,0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div style="position: relative; width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+  <!-- Rail: the app's eight entries (DESIGN.md "Rail"); Settings sits in the footer, outside the roving list -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; letter-spacing: 0.01em">Leteo</div>
+    </div>
+    <a href="overview.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      <span style="flex-grow: 1">Overview</span>
+    </a>
+    <a href="build-artifacts.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">191G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">23G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">530G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg>
+      <span style="flex-grow: 1">System &amp; apps</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">9G</span>
+    </a>
+    <a href="history.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; background: rgba(139,92,246,0.1); color: #ddd6fe; font-weight: 500; box-shadow: inset 2px 0 0 #8b5cf6">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      <span style="flex-grow: 1">History</span>
+    </a>
+    <div style="flex-grow: 1"></div>
+    <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; padding: 0 10px 8px">Volume</div>
+    <button type="button" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.06); color: #f3f4f6; text-align: left">
+      <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; box-shadow: 0 0 8px rgba(16,185,129,0.6)"></span>
+      <span style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1">
+        <span style="font-family: 'Fira Code', monospace; font-size: 12px">/ · btrfs</span>
+        <span style="font-size: 11px; color: #9ca3af">LUKS · 1.9 TB</span>
+      </span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+    </button>
+    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.05)">
+      <a href="settings.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9"></path><path d="M17 6h3"></path><circle cx="15" cy="6" r="2"></circle><path d="M4 12h3"></path><path d="M11 12h9"></path><circle cx="9" cy="12" r="2"></circle><path d="M4 18h11"></path><path d="M19 18h1"></path><circle cx="17" cy="18" r="2"></circle></svg>
+        <span style="flex-grow: 1">Settings</span>
+      </a>
+    </div>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">History</h1>
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">9 Runs since 3 Aug 2026 · 301 GB freed</div>
+      </div>
+
+    </header>
+
+    <div style="flex-grow: 1; display: flex; gap: 24px; padding: 24px 32px; min-height: 0">
+      <div style="flex-grow: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+
+        <!-- Trend -->
+        <section aria-label="Space freed over time" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px 12px; display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; align-items: center; gap: 18px">
+            <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8">Space freed per Run · GB</span>
+            <span style="display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af"><span style="width: 10px; height: 10px; border-radius: 3px; background: #10b981"></span>Freed</span>
+            <span style="display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9ca3af"><span style="width: 10px; height: 10px; border-radius: 3px; background: repeating-linear-gradient(135deg, rgba(245,158,11,0.55) 0 3px, rgba(245,158,11,0.25) 3px 6px)"></span>Not yet returned</span>
+          </div>
+          <svg role="img" aria-labelledby="trend-title trend-desc" width="700" height="176" viewBox="0 0 700 176" style="display: block">
+      <title id="trend-title">Space freed per Run</title>
+      <desc id="trend-desc">Nine Runs from 3 Aug to 5 Oct 2026. Freed per Run, in GB: 3 Aug 12, 10 Aug 8, 17 Aug 31 (+4 not yet returned), 24 Aug 5, 31 Aug 22, 7 Sep 14 (+2 not yet returned), 14 Sep 63 (+18 not yet returned), 30 Sep 58 (+46 not yet returned), 5 Oct 88 (+4 not yet returned).</desc>
+      <defs>
+        <pattern id="nyr" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">
+          <rect width="6" height="6" fill="rgba(245,158,11,0.25)"></rect>
+          <rect width="3" height="6" fill="rgba(245,158,11,0.55)"></rect>
+        </pattern>
+      </defs>
+      <line x1="44" x2="692" y1="150" y2="150" stroke="rgba(255,255,255,0.1)" stroke-width="1"></line>
+      <text x="36" y="154" text-anchor="end" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">0</text>
+      <line x1="44" x2="692" y1="104" y2="104" stroke="rgba(255,255,255,0.05)" stroke-width="1"></line>
+      <text x="36" y="108" text-anchor="end" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">40</text>
+      <line x1="44" x2="692" y1="58" y2="58" stroke="rgba(255,255,255,0.05)" stroke-width="1"></line>
+      <text x="36" y="62" text-anchor="end" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">80</text>
+      <line x1="44" x2="692" y1="12" y2="12" stroke="rgba(255,255,255,0.05)" stroke-width="1"></line>
+      <text x="36" y="16" text-anchor="end" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">120</text>
+      <g>
+        <title>3 Aug: +12 GB freed</title>
+        <rect x="67.0" y="136.2" width="26" height="13.8" rx="2" fill="#10b981"></rect>
+        <text x="80.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">3 Aug</text>
+      </g>
+      <g>
+        <title>10 Aug: +8 GB freed</title>
+        <rect x="139.0" y="140.8" width="26" height="9.2" rx="2" fill="#10b981"></rect>
+        <text x="152.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">10 Aug</text>
+      </g>
+      <g>
+        <title>17 Aug: +31 GB freed, 4 GB not yet returned</title>
+        <rect x="211.0" y="114.3" width="26" height="35.7" rx="2" fill="#10b981"></rect>
+        <rect x="211.0" y="107.8" width="26" height="4.6" rx="2" fill="url(#nyr)"></rect>
+        <text x="224.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">17 Aug</text>
+      </g>
+      <g>
+        <title>24 Aug: +5 GB freed</title>
+        <rect x="283.0" y="144.3" width="26" height="5.8" rx="2" fill="#10b981"></rect>
+        <text x="296.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">24 Aug</text>
+      </g>
+      <g>
+        <title>31 Aug: +22 GB freed</title>
+        <rect x="355.0" y="124.7" width="26" height="25.3" rx="2" fill="#10b981"></rect>
+        <text x="368.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">31 Aug</text>
+      </g>
+      <g>
+        <title>7 Sep: +14 GB freed, 2 GB not yet returned</title>
+        <rect x="427.0" y="133.9" width="26" height="16.1" rx="2" fill="#10b981"></rect>
+        <rect x="427.0" y="129.6" width="26" height="2.3" rx="2" fill="url(#nyr)"></rect>
+        <text x="440.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">7 Sep</text>
+      </g>
+      <g>
+        <title>14 Sep: +63 GB freed, 18 GB not yet returned</title>
+        <rect x="499.0" y="77.5" width="26" height="72.5" rx="2" fill="#10b981"></rect>
+        <rect x="499.0" y="54.8" width="26" height="20.7" rx="2" fill="url(#nyr)"></rect>
+        <text x="512.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">14 Sep</text>
+      </g>
+      <g>
+        <title>30 Sep: +58 GB freed, 46 GB not yet returned</title>
+        <rect x="571.0" y="83.3" width="26" height="66.7" rx="2" fill="#10b981"></rect>
+        <rect x="571.0" y="28.4" width="26" height="52.9" rx="2" fill="url(#nyr)"></rect>
+        <text x="584.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">30 Sep</text>
+      </g>
+      <g>
+        <title>5 Oct: +88 GB freed, 4 GB not yet returned</title>
+        <rect x="643.0" y="48.8" width="26" height="101.2" rx="2" fill="#10b981"></rect>
+        <rect x="643.0" y="42.2" width="26" height="4.6" rx="2" fill="url(#nyr)"></rect>
+        <text x="656.0" y="168" text-anchor="middle" fill="#6b7280" font-family="Fira Code, monospace" font-size="10">5 Oct</text>
+      </g>
+      <text x="656.0" y="36.2" text-anchor="middle" fill="#f3f4f6" font-family="Fira Code, monospace" font-size="11">+88 GB</text>
+    </svg>
+        </section>
+
+        <!-- Runs -->
+        <section aria-label="Runs" style="flex-grow: 1; min-height: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; overflow: hidden">
+          <table style="width: 100%; border-collapse: collapse; table-layout: fixed">
+            <colgroup><col style="width: 175px"><col style="width: 120px"><col><col style="width: 85px"><col style="width: 85px"><col style="width: 110px"></colgroup>
+            <thead>
+              <tr style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; text-align: left">
+                <th scope="col" style="padding: 10px 12px; font-weight: 400; padding-left: 20px">Date</th>
+                <th scope="col" style="padding: 10px 12px; font-weight: 400">Volume</th>
+                <th scope="col" style="padding: 10px 12px; font-weight: 400; text-align: right">Steps planned / ran</th>
+                <th scope="col" style="padding: 10px 12px; font-weight: 400; text-align: right">Deleted</th>
+                <th scope="col" style="padding: 10px 12px; font-weight: 400; text-align: right">Freed</th>
+                <th scope="col" style="padding: 10px 12px; font-weight: 400; padding-right: 20px; text-align: right">Not yet returned</th>
+              </tr>
+            </thead>
+            <tbody>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="false" aria-label="Expand Run 2026-10-05 18:40" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>2026-10-05 18:40</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/ · btrfs</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">10 <span style="color: #6b7280">/</span> 6</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">92 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+88 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #fbbf24">4 GB</td>
+            </tr>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05); background: rgba(139,92,246,0.06)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="true" aria-label="Collapse Run 2026-09-30 20:31" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>2026-09-30 20:31</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/ · btrfs</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">7 <span style="color: #6b7280">/</span> 6</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">104 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+58 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #fbbf24">46 GB</td>
+            </tr>
+            <tr style="background: rgba(139,92,246,0.06)">
+              <td colspan="6" style="padding: 0 20px 14px 42px">
+                <ol aria-label="Steps of the Run on 2026-09-30" style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column">
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">Docker images &amp; stopped containers</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">docker system prune -a -f</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">31.9 GB</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">AUR build clones</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">rm -rf ~/.cache/paru/clone</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">43 GB</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">Orphaned cargo target</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">rm -rf ~/.cache/stratos-bar-arch-target</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">13 GB</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">uv cache</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">uv cache clean</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">10.9 GB</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">pip cache</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">pip cache purge</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">5 GB</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border: 1.5px solid #4b5563"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 5 10 7-10 7z"></path><path d="M19 5v14"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">Pacman package cache</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">leteo-helper paccache-trim {"keep": 1, "keep_uninstalled": 0}</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af; white-space: nowrap">skipped · polkit</span>
+                  </li>
+                  <li style="display: flex; align-items: center; gap: 12px; padding: 4px 0">
+                    <span aria-hidden="true" style="flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: rgba(16,185,129,0.12)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></span>
+                    <span style="width: 250px; flex-shrink: 0">List snapshots that may pin freed space</span>
+                    <code style="flex-grow: 1; min-width: 0; font-family: 'Fira Code', monospace; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">leteo-helper snapshot-list {}</code>
+                    <span style="width: 170px; flex-shrink: 0; text-align: right; font-family: 'Fira Code', monospace; font-size: 12px; color: #34d399; white-space: nowrap">read-only</span>
+                  </li>
+                </ol>
+                <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 12px; color: #9ca3af">
+                  <div role="img" aria-label="Of 104 GB deleted, 58 GB returned and 46 GB still held" style="width: 220px; display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px">
+                    <div style="width: 55.8%; background: #10b981"></div>
+                    <div style="flex-grow: 1; background: repeating-linear-gradient(135deg, rgba(245,158,11,0.55) 0 6px, rgba(245,158,11,0.25) 6px 12px)"></div>
+                  </div>
+                  <span>46 GB not yet returned, likely pinned by snapshots. <a href="run-reconciliation.dc.html">Open the Reconciliation</a></span>
+                </div>
+              </td>
+            </tr>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="false" aria-label="Expand Run 2026-09-14 09:00" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>2026-09-14 09:00</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/ · btrfs</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">9 <span style="color: #6b7280">/</span> 9</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">81 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+63 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #fbbf24">18 GB</td>
+            </tr>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="false" aria-label="Expand Run 2026-09-07 19:12" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>2026-09-07 19:12</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/ · btrfs</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">5 <span style="color: #6b7280">/</span> 4</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">16 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+14 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #fbbf24">2 GB</td>
+            </tr>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="false" aria-label="Expand Run 2026-08-31 21:05" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>2026-08-31 21:05</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/mnt/games · ext4</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">2 <span style="color: #6b7280">/</span> 2</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">22 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+22 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #6b7280">0 GB</td>
+            </tr>
+            <tr style="border-top: 1px solid rgba(255,255,255,0.05)">
+              <td style="padding: 10px 12px; padding-left: 20px; font-family: 'Fira Code', monospace; font-size: 12px">
+                <button type="button" aria-expanded="false" aria-label="Expand Run 2026-08-24 18:30" style="display: flex; align-items: center; gap: 8px; padding: 0; background: transparent; border: 0; color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"></path></svg>2026-08-24 18:30</button>
+              </td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">/ · btrfs</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 12px; text-align: right">4 <span style="color: #6b7280">/</span> 4</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right">5 GB</td>
+              <td style="padding: 10px 12px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #34d399">+5 GB</td>
+              <td style="padding: 10px 12px; padding-right: 20px; font-family: 'Fira Code', monospace; font-size: 13px; text-align: right; color: #6b7280">0 GB</td>
+            </tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+
+      <!-- Privileged actions -->
+      <aside aria-labelledby="audit-title" style="width: 380px; flex-shrink: 0; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden">
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 14px 16px">
+          <h2 id="audit-title" style="margin: 0; font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; font-weight: 400">Privileged actions</h2>
+          <span style="font-size: 12px; color: #9ca3af">Read from <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #d1d5db">/var/log/leteo/audit.jsonl</code>, which <code style="font-family: 'Fira Code', monospace; font-size: 12px">leteo-helper</code> writes. A dismissed polkit dialog never starts the helper, so it is not listed.</span>
+        </div>
+        <ol style="list-style: none; margin: 0; padding: 0; overflow: hidden">
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-10-05 18:47</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">snapshot-list {}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-10-05 18:44</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">paccache-trim {"keep": 1, "keep_uninstalled": 0}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0 · 131 GB</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-09-30 20:38</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">snapshot-list {}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-09-14 09:21</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">snapper-delete {"config": "root", "ids": [377, 378]}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-09-14 09:10</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">journal-vacuum {"max_size": "500M"}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0 · 2.9 GB</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-09-07 19:15</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #fca5a5; background: rgba(239,68,68,0.1)">refused</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">remove-orphans {"packages": ["qt5-tools", "python-pyqt5"]}</code>
+            <span style="font-size: 12px; color: #fca5a5">uid 1000 · python-pyqt5 is no longer an orphan</span>
+          </li>
+          <li style="display: flex; flex-direction: column; gap: 5px; padding: 11px 16px; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">2026-08-17 22:02</span>
+              <span style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; padding: 3px 7px; border-radius: 5px; white-space: nowrap; color: #34d399; background: rgba(16,185,129,0.1)">ok</span>
+            </div>
+            <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #e5e7eb; overflow-wrap: anywhere">coredump-clean {}</code>
+            <span style="font-size: 12px; color: #9ca3af">uid 1000 · exit 0 · 1.1 GB</span>
+          </li>
+        </ol>
+      </aside>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
