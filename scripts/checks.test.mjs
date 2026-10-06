@@ -38,6 +38,12 @@ const GATE_SCRIPTS = [
   'checks.test.mjs',
 ];
 
+// Git exports GIT_DIR and friends to its hooks; under pre-push they would aim
+// every git call here, and the copy's checks.sh, at the real repository.
+function cleanEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+}
+
 function git(dir, args) {
   const run = spawnSync(
     'git',
@@ -50,7 +56,7 @@ function git(dir, args) {
       'commit.gpgsign=false',
       ...args,
     ],
-    { cwd: dir, encoding: 'utf8' },
+    { cwd: dir, encoding: 'utf8', env: cleanEnv() },
   );
   assert.equal(run.status, 0, `git ${args.join(' ')}:\n${run.stderr}`);
 }
@@ -88,7 +94,7 @@ const plain = (text) =>
 function checks(args, env = {}) {
   const dir = project();
   const log = join(dir, 'stub.log');
-  const base = { ...process.env };
+  const base = cleanEnv();
   delete base.CHECKS_BASE;
   delete base.RUSTDOCFLAGS;
   const run = spawnSync('bash', [join(dir, 'scripts', 'checks.sh'), ...args], {
