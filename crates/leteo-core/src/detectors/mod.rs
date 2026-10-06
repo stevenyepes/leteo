@@ -64,7 +64,7 @@ pub enum Signature {
     /// ancestor of it, or a repository root (a directory holding `.git`, or the
     /// project's [`repo_root`](ProjectContext::repo_root)). A tag is
     /// just a file anyone can drop or commit, so it never turns one of those
-    /// into a cache; the walk descends into it instead (D33).
+    /// into a cache; the walk descends into it instead (D35).
     CacheDirTag,
     /// One well-known path, absolute or starting with `~/`.
     KnownPath {
@@ -293,7 +293,7 @@ pub fn files_to_read() -> BTreeSet<&'static str> {
 }
 
 /// Whether the candidate is a directory a [`Signature::CacheDirTag`] must
-/// never claim, whatever its tag says (D33). It refuses:
+/// never claim, whatever its tag says (D35). It refuses:
 ///
 /// - the scan root, which has no parent;
 /// - a Volume root, on another device than its parent;

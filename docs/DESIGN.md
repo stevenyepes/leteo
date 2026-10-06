@@ -14,7 +14,10 @@ results) are copied verbatim into [docs/design/](design/README.md), which also
 explains how to read them. Use those copies when the canvas can't be opened. Every
 measurement below was read off those copies. The screens and states the canvas does
 not draw are drawn in-repo in the same folder, marked as such, until the canvas draws
-them.
+them: the review sheet, the dry run, the Run states, the Run's Reconciliation,
+History, Settings, the category screens and the shared states (see
+[Screens](#screens)). They are design only: nothing in the token table is measured
+from them.
 
 **If this doc and the canvas disagree, the canvas wins.** Fix this doc (and
 `src/styles/tokens.css`) to match, and record the change under
@@ -236,13 +239,13 @@ There is no sample data: no sizes, paths or counts.
 ### Other rail entries
 
 Build artifacts, Package caches, Containers, Snapshots, Large files & games,
-System & apps and History are not built yet. Selecting one shows its title in the
-header (with no actions) and one inert panel reading "Coming soon" with a cyan
-hint. Build artifacts is meant to list build output that regenerates on its own
+System & apps and History are not built yet, though all of them are drawn: Build
+artifacts on the canvas, the other categories below, and [History](#history). Selecting one shows its title in the header (with no
+actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts is meant to list build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
 
-Every drawn screen shares the Build artifacts table: a toggle, the Item's path or
+Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
 beside a "Selected" panel, a "Will run" preview and "Update plan". An amber row has
 an amber edge and an amber-bordered box, and never starts ticked. An emerald row
@@ -302,13 +305,152 @@ amber. VM images and unclaimed files offer "Move…", which opens a target-Volum
 picker with a free-space check (emerald when it fits, ruby when it doesn't); the
 copy-verify-remove Step is a Gate.
 
+### Review sheet
+
+Drawn in [review-plan.dc.html](design/review-plan.dc.html). **Review plan** in the
+Overview header opens the final review sheet: a modal dialog (`role="dialog"`,
+`aria-modal`) that slides in from the right over a dimmed Overview. It lists every
+Step in Run order, numbered, with its exact command or path in mono and its
+expected size. Gated Steps sit on the amber Gate fill and show what root will run:
+`pkexec /usr/lib/leteo/leteo-helper`, the helper op, and the commands the helper
+builds from it (D10, D12). Above the list, an amber pill counts the gated Steps
+("2 gated · need admin rights") beside a slate count of the Steps that run as the
+user.
+
+The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that order.
+
+- **Start run is never the default-focused control.** Opening the sheet focuses
+  Cancel, so Enter alone cannot start a Run; Start run needs a deliberate press.
+- **Escape closes the sheet**, the same as Cancel or the close button, and focus
+  returns to Review plan. Clicking the backdrop does nothing.
+- Nothing runs before Start run; the sheet says so in a cyan hint.
+
+### Dry run
+
+Drawn in [dry-run.dc.html](design/dry-run.dc.html). **Dry run** turns the sheet into
+its dry-run result: the same Steps, each with a preflight result, and a cyan banner
+saying nothing was run or deleted and polkit was not asked. A row of counts
+summarises the results.
+
+| Result | Colour | Means |
+|---|---|---|
+| ok | Emerald, check | The Step can start as planned |
+| missing | Slate, dash | The path no longer exists; nothing to delete |
+| in use | Amber, pause | A running process has its cwd inside the path; named with its PID |
+| protected | Slate, shield | The path is inside a protected path in Settings |
+| permission denied | Ruby, lock | Root-owned files under `$HOME`; the command for the user to run themselves is shown, with **Copy** (D12) |
+
+Focus moves to **Back to review**; Start run is still not default-focused, and
+Escape still closes the sheet. A Run started from here holds in-use Steps and
+leaves out protected, missing and permission-denied ones.
+
 ### Run
 
-The Run screen is not in the rail. It will be reached from **Review plan**; on the
-canvas's Run artboard the highlighted rail entry is History. It is meant to show the
-exact command or path of each Step before it runs, stream live output (cyan), flag
-polkit-gated Steps (amber) and errors (ruby), mark queued Steps inert, and report
-what was deleted separately from the space actually freed.
+The Run screen is not in the rail. It is reached from the review sheet's
+**Start run**; on the canvas's Run artboard the highlighted rail entry is History.
+It shows the exact command or path of each Step before it runs, streams live
+output (cyan), flags polkit-gated Steps (amber) and errors (ruby), marks queued
+Steps inert, and reports what was deleted separately from the space actually freed.
+
+[run-states.dc.html](design/run-states.dc.html) builds on the canvas's
+[run-results.dc.html](design/run-results.dc.html) and draws every Step state, one
+per row. Each has its own glyph in a 24px disc and a state badge, so no state is
+told apart by colour alone.
+
+| State | Drawn as | Caption |
+|---|---|---|
+| queued | Slate dashed ring | When it will start |
+| running | Cyan spinning ring; size so far in cyan | Live output streams to the Output well |
+| done | Emerald check; size in emerald | The tool's own summary line |
+| failed | Ruby fill, ✕ | Exit code and the error |
+| skipped | Slate ring, skip glyph; never ruby | "Skipped by you", "you dismissed the polkit dialog" or "polkit denied the request" |
+| in use | Amber, pause; **Retry** and **Skip** | Held: the process (and PID) with its cwd inside the path |
+| not run | Slate ring, dash | "Depends on step N, which failed" |
+| stopped | Ruby outline, square | Stopped by the user, with what was removed before the stop |
+
+**Skipped is not failed.** A dismissed or denied polkit dialog means the user chose
+not to run the Step (D11), so it is drawn slate like any other skip, never ruby.
+Failed is a ruby fill; stopped is a ruby outline.
+
+The board also draws both Gate states:
+
+- **Before polkit.** The gated Step shows, in an output well under "Root will run",
+  the `pkexec` line, the helper op and each command the helper builds, then a cyan
+  hint naming the polkit action `com.stvcloud.leteo.helper` and saying a dismissed
+  or denied dialog skips the Step. Actions: **Skip** and **Authenticate**.
+- **Needs the installed package.** In the AppImage, or when
+  `/usr/lib/leteo/leteo-helper` is missing, the gated Step keeps its op and
+  commands but has no Authenticate: it says why, names `leteo-bin` (or the .deb or
+  .rpm), and offers only **Skip** (D10). User-level Steps still run.
+
+The header pill takes one of five states: Running (cyan), Waiting on you (amber),
+Settling (cyan), Stopped (ruby outline) and Finished (emerald).
+
+[run-reconciliation.dc.html](design/run-reconciliation.dc.html) draws the
+Reconciliation after a Run:
+
+- **Settling.** btrfs returns freed space at its next commit, every 30 s by
+  default, so the Reconciliation waits that out before its final `df` reading.
+  Deleted is final; Free space gained shows the first reading and a cyan countdown;
+  Not yet returned waits for the final reading.
+- **Settled.** Deleted, Free space gained (emerald) and Not yet returned (amber),
+  with the canvas's split bar.
+- **Pinned by snapshots.** When space is not yet returned, a panel lists the
+  snapper snapshots older than the Run, from `snapshot-list {}`. Without btrfs
+  quotas each is marked "may pin this"; only when quotas are already on does it
+  show the snapshot's exclusive size, from `qgroup-show {}`. Leteo never turns
+  quotas on (D18). Snapshots `snapper-delete` refuses (0, the running snapshot and
+  the default) cannot be selected. **Prune selected** queues a gated
+  `snapper-delete {config, ids}` Step at the end of the Run; it deletes nothing
+  until that Step is authenticated.
+
+### History
+
+Drawn in [history.dc.html](design/history.dc.html). Past Runs, newest first, in a
+table: date, Volume, Steps planned and ran, deleted, freed (emerald) and not yet
+returned (amber). A chevron expands a Run to its Steps, each with its state glyph,
+command and result, and a small Reconciliation bar linking to the full
+Reconciliation.
+
+Above the table, a trend chart of space freed per Run, drawn as inline SVG with no
+chart library: emerald bars for space freed, with the not-yet-returned part stacked
+on top in the Reconciliation bar's amber hatch. It has one y-axis in GB, a legend,
+a direct label on the latest Run only, and a `<title>` per bar; the table is its
+table view.
+
+On the right, **Privileged actions** lists the helper's audit log,
+`/var/log/leteo/audit.jsonl`, which History reads without root (D13): time, op with
+its arguments, result (ok in emerald, refused in ruby), uid and exit. A dismissed
+polkit dialog never starts the helper, so it leaves no entry; the panel says so.
+
+### Settings
+
+Drawn in [settings.dc.html](design/settings.dc.html), and reached from the
+**Settings** entry in the rail footer (Departure 13). Two columns of panels:
+
+- **Protected paths**: never deleted, whatever a detector finds inside.
+- **Excluded paths**: never scanned.
+- **Agent checkout roots**: globs; the default is
+  `~/Projects/Agentic/projects/*/repos/*` (D22).
+- **Volumes to ignore**: a checkbox per detected Volume.
+- **Detectors**: an on/off switch per detector.
+- **Scan**: Scan cache age (default 24 h) and the staleness threshold for
+  pre-selection (default 14 days, D16, D23), as number fields with their unit and
+  default beside them.
+
+Paths are typed into a text field and validated as the user types: "exists"
+(emerald), "not found · kept" (amber, allowed), and ruby errors that disable
+**Add**: not absolute (and not starting with `~/`), or already listed. **There is
+no folder picker.** A native picker needs `tauri-plugin-dialog`, which is a new
+dependency and a change to `src-tauri/capabilities/` (AGENTS.md §6).
+
+### Literals the in-repo artboards add
+
+They reuse the canvas copies' literals, plus tints of colours already in the
+token table, drawn the way the canvas draws amber (a 0.1 fill and a 0.3 border):
+cyan `rgba(6,182,212,0.1)` and `0.3`, emerald `rgba(16,185,129,0.3)`, ruby
+`rgba(239,68,68,0.1)` and `0.12`, ruby `#ef4444` itself (`--accent-ruby`), and the
+sheet backdrop `rgba(0,0,0,0.6)`. None is a token yet; add one when code needs it.
 
 ### States
 
@@ -329,8 +471,10 @@ Where the app knowingly differs from the canvas:
 1. **An eighth rail entry, System & apps** (journal, coredumps, thumbnails, Trash,
    `~/.cache`, editor and browser caches), placed before History. Its icon is
    original, not taken from the canvas.
-2. **No "Run & results" rail entry.** The Run screen will be reached from Review
-   plan; on the Run artboard History is the highlighted entry.
+2. **No "Run & results" rail entry, and a review sheet before every Run.** On the
+   canvas, Review plan goes straight to the Run artboard. Here it opens the review
+   sheet, and the Run screen is reached from its **Start run**. On the Run
+   artboard History is the highlighted entry.
 3. **The Volume picker shows an empty, disabled state** ("No Volume detected") until
    volume detection lands: no status dot, no detail line.
 4. **Rail entries carry no size or status trailer.** The canvas draws sizes and an
@@ -360,8 +504,21 @@ Where the app knowingly differs from the canvas:
     Inter). Every line of text is taller than drawn: a rail entry is about 39px
     (21px line + 18px padding) against the canvas's 35px, and the header is 102px
     against about 92px (see 10).
-13. **Orphan packages are removed with `pacman -Rn`**, not the canvas's `-Rns`, so
-    only the listed packages go (D32).
+13. **Settings is reached from the rail footer.** The canvas has no entry for it.
+    A **Settings** entry (sliders icon) sits at the very bottom of the rail, under
+    the Volume picker and a hairline, outside the eight-entry list. It is not part
+    of the list's roving tabindex, so the section order and its arrow-key
+    behaviour do not change, and it stays in reach from every screen. A ninth list
+    entry was rejected because Settings is not a kind of space; a header button,
+    because the header's actions belong to each screen.
+14. **Gated Steps show the helper op, not a shell line.** The canvas's Run artboard
+    draws `paccache -rk1 && paccache -ruk0` as what the Gate runs, and `snapper
+    list` as a user Step. Root runs only `leteo-helper` with a typed op (D10, D12),
+    and snapshots are listed through it (D18), so the in-repo artboards show the
+    `pkexec` line, the op and the commands the helper builds, and draw snapshot
+    listing as a gated Step.
+15. **Orphan packages are removed with `pacman -Rn`**, not the canvas's `-Rns`, so
+    only the listed packages go (D34).
 
 ## Fonts
 

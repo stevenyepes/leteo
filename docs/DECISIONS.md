@@ -276,7 +276,116 @@ user's call.
 Rejected: **letting a breaking commit bump to 1.0.0**, which D9 already ruled
 out, because one commit's footer should not decide the stability promise.
 
-## 2026-10-05 — D25: `commands()` is the single source for what is shown and run
+## 2026-10-05 — D25: OQ1: scanner implementation
+
+**Provisional.** Leteo's Scan engine is the hand-rolled parallel walker on
+`std::fs`, `std::thread` and `std::sync::mpsc` (`crates/leteo-bench`,
+`walk_std`). It matched `du -sx` exactly, ran in about 0.13–0.14× du's wall time,
+and peaked at 14 MB. `jwalk` was not measured, and neither were the cold rows (see
+below), so the verdict holds until they are.
+
+The rules, fixed in discovery:
+
+> - Totals must match du exactly, hard links counted once. A contestant that mismatches is disqualified.
+> - The in-process walker wins unless du is more than 1.5x faster, or the walker's peak RSS exceeds 300 MB. Progress streaming and cancel come free in-process, which is why it gets the margin.
+> - jwalk ships only if it beats the std walker by more than 20%. Otherwise the std walker ships, and jwalk and rayon never become app dependencies.
+
+How they were read (pre-registered): rule 1 first, then rule 3, then rule 2.
+"Match" means apparent `== du -sxb` and on-disk `== du -sxB1`. "du more than 1.5x
+faster" means `median(walker) > 1.5 × median(du -sxb)`. "Exceeds 300 MB" means
+`VmHWM > 292 969 kB`. "jwalk beats std by more than 20%" means
+`median(jwalk) < 0.8 × median(std)`. Exactness and memory are hard limits on any
+row. A challenger (jwalk over std, du over the walker) must win on every row.
+
+Results: btrfs `/` and `$HOME`, 16 threads, kernel 7.2. Warm means one discarded
+warm-up pass, then N = 5 rotating rounds. Wall time is the median of the whole
+process, including start-up for every contestant.
+
+| Row | std median | du -sxb median | du -sxB1 median | std / du -sxb | std peak RSS | Exact (apparent, on-disk) |
+|---|---|---|---|---|---|---|
+| `/` warm | 224 ms | 1 588 ms | 1 595 ms | 0.141 | 7 040 kB | ✓ ✓ |
+| `$HOME` warm | 580 ms | 4 475 ms | 4 442 ms | 0.130 | 14 036 kB | ✓ ✓ |
+| `/` cold | pending user run | | | | | |
+| `$HOME` cold | pending user run | | | | | |
+
+`jwalk` was not run. It is not in the offline cargo cache, and the spike had no
+network. Its column is pending, and so is the third required test (std and jwalk
+agree on a fixture). du's peak RSS reads n/a because `/usr/bin/time` is not installed;
+no rule reads it. The `du -sxB1` timing does not change the verdict.
+
+Exactness used a du → walker → du sandwich, once per measure. On `$HOME` the on-disk
+sandwich needed a second attempt because the live tree moved between the two du
+runs.
+
+Bench fix (one line): GNU du gives directories and special files 0 apparent bytes
+(`usable_st_size`), so the walker counts `st_size` only for regular files and
+symlinks, not for every directory inode as the hypothesis stated.
+
+What would flip a pending row:
+
+- **jwalk** ships only if its median is under 0.8 × std on every row. Warm, that is
+  under 179.5 ms on `/` and under 463.8 ms on `$HOME`, and it must also match du
+  exactly.
+- **A cold row** gives du the win only if the std walker's cold median is more than
+  1.5 × `du -sxb`'s cold median on every row, or if its peak goes over 292 969 kB on
+  any row.
+
+Caveat: the bench sums totals only. A scanner that keeps a size per Item or per
+directory will use more memory than these figures.
+
+Rejected, provisionally: **shelling out to `du`**, which is 7–8× slower here
+because it walks on one thread, and which streams no progress.
+
+## 2026-10-05 — D26: OQ1 is settled without jwalk
+
+Supersedes the provisional status of D25. The std walker is Leteo's Scan engine.
+
+The evaluation found D25 inconclusive under its own rules. The std walker passed every
+criterion that was measured. However, the third rule (jwalk ships only if it is more
+than 20% faster) and its agreement test were never run, because `jwalk` could not be
+fetched offline. It recommended a narrow pivot to measure jwalk, or else an explicit
+waiver. At the evaluation gate, the user approved hardening the std walker
+instead. That approval is the waiver: **rule 3 and the jwalk agreement test are waived
+for OQ1**, and jwalk was never measured. Rules 1 and 2 and their thresholds stand as
+written in D25.
+
+Why the waiver costs little: on warm btrfs, the std walker already runs in 0.13–0.14×
+du's wall time, and the evaluation found the walk bound by the kernel's directory
+listing and `lstat` calls, not by the queue. jwalk would have to finish `/` in under
+179.5 ms and `$HOME` in under 463.8 ms to ship. If a later profile shows the queue
+matters, adding jwalk to the app is a §6 Gate request of its own.
+
+Two protocol readings are now fixed:
+
+- **Directory apparent size.** Apparent size counts `st_size` of regular files and
+  symlinks only (du's `usable_st_size`). On-disk size counts `st_blocks × 512` of every
+  entry, directories included. This replaces the hypothesis's "every directory inode's
+  own `st_size`", which du does not do.
+- **One sandwich per measure.** Exactness uses du → walker → du once for `-sxb` and
+  once for `-sxB1`. "The same round" is read per measure.
+
+The cold rows are still pending a user run (OPEN_QUESTIONS §1). They can only change
+the outcome if the walker's cold median exceeds 1.5 × `du -sxb`'s on every row, or its
+peak goes over 292 969 kB on any row.
+
+Hardening in `crates/leteo-bench`, which the app's Scan adapter should keep:
+
+- A worker that panics now stops the walk, which returns an error. Before, the
+  other workers waited forever.
+- A cancel flag is checked before each directory and returns `Interrupted`.
+- A thread cap is available, for background Scans; the walker's total CPU is about
+  1.6× du's.
+- A progress callback runs on the coordinator after each directory.
+- The bench caps each contestant run at 10 minutes with coreutils `timeout`. A
+  capped run is recorded as a lower bound and never reads as a pass.
+
+Still to do, and owned by the Scan feature, not this spike:
+
+- a pure Scan port and types in `leteo-core`, with the disk adapter in `src-tauri`
+  (D5);
+- per-Item aggregation, with its memory checked again against the 300 MB ceiling.
+
+## 2026-10-05 — D27: `commands()` is the single source for what is shown and run
 
 `PrivilegedOp::commands()` returns every argv the helper runs, in order, and
 `CleanMethod::commands()` wraps it. The Step's displayed command is rendered
@@ -289,7 +398,7 @@ from that list and nothing else, so what is shown is what runs (AGENTS.md §2).
 Rejected: **running only `command()` and dropping `keep_uninstalled` from v1**,
 which loses the canvas's `paccache -rk1 && paccache -ruk0`.
 
-## 2026-10-05 — D26: `CoredumpClean` is a hard-coded `find`
+## 2026-10-05 — D28: `CoredumpClean` is a hard-coded `find`
 
 `CoredumpClean` runs `/usr/bin/find /var/lib/systemd/coredump -xdev -mindepth 1
 -maxdepth 1 -type f -name 'core.*' -delete`. The directory is hard-coded inside
@@ -298,7 +407,7 @@ which loses the canvas's `paccache -rk1 && paccache -ruk0`.
 
 Rejected: **`coredumpctl`**, which has no subcommand that deletes stored dumps.
 
-## 2026-10-05 — D27: detector specificity, and ties go to registry order
+## 2026-10-05 — D29: detector specificity, and ties go to registry order
 
 When several detectors match one directory, the most specific `Signature` wins:
 `KnownPath` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) > `Probe` (0). A tie
@@ -309,7 +418,7 @@ directory, and a marker names its owner, so both beat a tag that only says
 Rejected: **ranking only marker > CACHEDIR.TAG > generic**, which leaves
 `KnownPath` unordered against a marker.
 
-## 2026-10-05 — D28: time is `i64` Unix seconds, and "now" is a parameter
+## 2026-10-05 — D30: time is `i64` Unix seconds, and "now" is a parameter
 
 Every timestamp in `leteo-core` (mtimes, parsed timestamps, `last_commit_at`)
 is `i64` Unix seconds. "Now" is always passed in, never read, so the core stays
@@ -319,18 +428,18 @@ computed saturating: a timestamp ahead of now is age 0.
 Rejected: **`std::time::SystemTime`**, which the core would have to read from
 the clock.
 
-## 2026-10-05 — D29: the generic CACHEDIR.TAG detector has Unknown staleness
+## 2026-10-05 — D31: the generic CACHEDIR.TAG detector has Unknown staleness
 
 The generic CACHEDIR.TAG detector reports `Staleness::Unknown` and is never
 orphaned, so its Items are never pre-selected (D16); the user opts in. The tag's
 mtime dates when the cache was created, not when it was last used, so it would
 make a cache in daily use look stale. A more specific detector on the same
-directory wins over it (D27) and can bring a real signal.
+directory wins over it (D29) and can bring a real signal.
 
 Rejected: **the tag's mtime as the staleness signal**, as the ticket's research
 suggested.
 
-## 2026-10-05 — D30: a snapper config name may not start with `-`
+## 2026-10-05 — D32: a snapper config name may not start with `-`
 
 `SnapperDelete` rejects a `config` that is empty, has a character outside
 `[A-Za-z0-9_-]`, or starts with `-`. The leading-`-` rule is stricter than the
@@ -340,10 +449,10 @@ character class alone, so a config name can never be read as an option by
 Rejected: **the character class alone**, which lets `--help` or `-c` through as
 a config name.
 
-## 2026-10-05 — D31: `PaccacheTrim` requires `keep_uninstalled <= keep` (amends D25)
+## 2026-10-05 — D33: `PaccacheTrim` requires `keep_uninstalled <= keep` (amends D27)
 
 `PrivilegedOp::validate()` rejects a `PaccacheTrim` whose `keep_uninstalled` is
-above `keep`, with `OpError::KeepUninstalledAboveKeep`. D25's first pass,
+above `keep`, with `OpError::KeepUninstalledAboveKeep`. D27's first pass,
 `paccache -r -k <keep>`, has no `-u`, so it trims every cached package to
 `keep`, uninstalled ones included. The second pass can only trim further, so
 `{keep: 1, keep_uninstalled: 3}` would leave one version of each uninstalled
@@ -353,13 +462,13 @@ package while the op claims three. The range check runs first, so a count of
 Rejected: **swapping the order of the passes**, which does not help, because
 the pass without `-u` trims uninstalled packages too, whichever runs second.
 
-## 2026-10-05 — D32: a `PrivilegedOp` validates itself, and runs only what it lists (amends D25)
+## 2026-10-05 — D34: a `PrivilegedOp` validates itself, and runs only what it lists (amends D27)
 
 Deserialising a `PrivilegedOp` validates it. It goes through a private
 `RawPrivilegedOp` with `deny_unknown_fields`, then `validate()`, so the helper
 cannot hold `snapper delete 0` or a package named `-Rdd` even if it forgets to
 call `validate()`, and a stray field is an error, not silently dropped. The
-serialised shape D25 pinned is unchanged. The field-less ops are empty struct
+serialised shape D27 pinned is unchanged. The field-less ops are empty struct
 variants in the raw mirror, because serde ignores `deny_unknown_fields` on the
 unit variant of an internally tagged enum.
 
@@ -384,7 +493,7 @@ plan time for a list the next Scan produces anyway. **`#[deprecated]` on
 `command()`**, which makes every remaining call site, tests included, need an
 `allow`.
 
-## 2026-10-05 — D33: a CACHEDIR.TAG never claims a protected root (amends D29)
+## 2026-10-05 — D35: a CACHEDIR.TAG never claims a protected root (amends D31)
 
 `Signature::CacheDirTag` refuses a directory, whatever its tag says, when it is:
 
@@ -408,14 +517,14 @@ directory, so the subtree would stay hidden and the user would see one amber
 **A `.git`-only check**, which still lets a tag claim `$HOME`, the scan root or a
 mount point.
 
-## 2026-10-05 — D34: serde names are kebab-case, field names camelCase
+## 2026-10-05 — D36: serde names are kebab-case, field names camelCase
 
 The JSON the frontend reads uses one convention. Enum variant names, and the
 tag values of internally tagged enums, are kebab-case. Field names, whether on
 structs or inside enum variants, are camelCase. It covers:
 
 - `Category` and `Safety`, whose variant names are kebab-case strings;
-- `PrivilegedOp`, tag `op`, whose shape D25 and D32 pinned;
+- `PrivilegedOp`, tag `op`, whose shape D27 and D34 pinned;
 - `CleanMethod`, tag `kind`: `tool-command`, `remove-tree`, `privileged`;
 - `Staleness`, tag `kind`: `evidence-mtime`, `explicit`, `unknown`;
 - the camelCase fields of `Item`, `RecurrenceTip`, `Settings` (`staleAfterDays`,

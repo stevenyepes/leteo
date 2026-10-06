@@ -15,6 +15,12 @@ or state the canvas does not draw. A drawn-in-repo file has no canvas artboard.
 | [overview.dc.html](overview.dc.html) | 1 · Overview | canvas copy | `Main.dc.html` |
 | [build-artifacts.dc.html](build-artifacts.dc.html) | 2 · Build artifacts | canvas copy | `Build.dc.html` |
 | [run-results.dc.html](run-results.dc.html) | 3 · Run & results | canvas copy | `Run.dc.html` |
+| [review-plan.dc.html](review-plan.dc.html) | 4 · Review plan | drawn in-repo | — |
+| [dry-run.dc.html](dry-run.dc.html) | 5 · Dry run | drawn in-repo | — |
+| [run-states.dc.html](run-states.dc.html) | 6 · Run states | drawn in-repo | — |
+| [run-reconciliation.dc.html](run-reconciliation.dc.html) | 7 · Run reconciliation | drawn in-repo | — |
+| [history.dc.html](history.dc.html) | 8 · History | drawn in-repo | — |
+| [settings.dc.html](settings.dc.html) | 9 · Settings | drawn in-repo | — |
 | [package-caches.dc.html](package-caches.dc.html) | Package caches | drawn in-repo | — |
 | [containers.dc.html](containers.dc.html) | Containers | drawn in-repo | — |
 | [system-apps.dc.html](system-apps.dc.html) | System & apps | drawn in-repo | — |
@@ -34,16 +40,22 @@ they need the canvas's runtime (`support.js`). Read the markup instead.
   of the file. `<sc-for>` repeats its contents over a list; `<sc-if>` shows them
   conditionally.
 - The data in the canvas copies (sizes, paths, counts) is real output from one
-  machine, used as sample data. The data in the drawn-in-repo files is invented, and
-  each says so with a "Sample data" label in its header and a comment in its script.
+  machine, used as sample data. The data in the drawn-in-repo files is invented.
   Neither is a spec for what Leteo detects.
-- Links between canvas copies use the canvas filenames in the table above. The
-  drawn-in-repo files link to each other by repo filename, and to the canvas copies by
-  canvas filename.
-- The canvas copies show the canvas's 7-entry rail, without System & apps. The
+- Links between the canvas copies use the canvas filenames in the table above.
+- Every drawn-in-repo file opens with an HTML comment saying what it shows. The
   drawn-in-repo files show the 8-entry design rail (D14), with System & apps after
-  Containers. The copies are not edited to match.
-- The drawn-in-repo files load no fonts: they name Outfit, Inter and Fira Code in
+  Containers; the canvas copies show the canvas's 7-entry rail, without System &
+  apps, and are not edited to match.
+- Screens 4–9 (review plan to Settings) link to the repo filenames
+  (`overview.dc.html`, …) and use no `{{name}}` values: everything is written out.
+  Their opening comment also notes any behaviour the drawing can't show (focus,
+  Escape). They draw Settings in the rail footer. The review sheet, the dry run and
+  the Run variants share one sample Plan, so a Step shows the same command on each.
+- The category screens (Package caches to Large files & games) and the states file
+  label their invented data "Sample data" in the header and in a comment in their
+  script. They link to each other by repo filename, and to the canvas copies by
+  canvas filename. They load no fonts: they name Outfit, Inter and Fira Code in
   `font-family` but have no CDN `<link>`.
 
 ## Keeping them current
@@ -53,5 +65,8 @@ here and update the date above. Don't edit them by hand to match the code: recor
 differences under "Departures from the canvas" in [../DESIGN.md](../DESIGN.md).
 
 The drawn-in-repo files stand in until the canvas draws their screen. Until then, edit
-them by hand; they have no canvas to drift from. When the canvas draws the screen,
-replace the file with the canvas copy and change its row's origin and canvas artboard.
+them by hand, in the same markup; they have no canvas to drift from. They reuse the
+literals the canvas copies draw; the few they add are listed under
+[Literals the in-repo artboards add](../DESIGN.md#literals-the-in-repo-artboards-add).
+When the canvas draws the screen, replace the file with the canvas copy, change its
+row's origin and canvas artboard, and record any differences as departures.

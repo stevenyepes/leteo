@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leteo — Settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<!--
+  Drawn in-repo, not copied from the canvas (see README.md).
+  9 · Settings. Reached from the Settings entry in the rail footer, under the
+  Volume picker and outside the eight-entry list (DESIGN.md, Departures).
+  Paths are typed and validated as you type: exists, not found (kept, with a
+  warning), not absolute, already listed. There is deliberately no folder-picker
+  button: a native picker needs tauri-plugin-dialog, a new dependency and a
+  capability change (AGENTS.md §6).
+-->
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Inter:wght@400;500;600&amp;family=Outfit:wght@500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#08090c}
+a{color:#c4b5fd}a:hover{color:#ddd6fe}
+button{font:inherit;cursor:pointer}
+button:disabled{cursor:default;opacity:0.45}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid rgba(139,92,246,0.7);outline-offset:2px}
+@keyframes pulseglow{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,0.5)}50%{box-shadow:0 0 0 6px rgba(245,158,11,0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div style="position: relative; width: 1440px; height: 900px; display: flex; background: #08090c; color: #f3f4f6; font-family: Inter, -apple-system, sans-serif; font-size: 14px; overflow: hidden">
+  <!-- Rail: the app's eight entries (DESIGN.md "Rail"); Settings sits in the footer, outside the roving list -->
+  <nav aria-label="Sections" style="width: 232px; flex-shrink: 0; background: #0d0f14; border-right: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; padding: 20px 14px; gap: 4px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 22px">
+      <div style="width: 30px; height: 30px; border-radius: 9px; background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.4); display: flex; align-items: center; justify-content: center">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 13c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg>
+      </div>
+      <div style="font-family: Outfit, sans-serif; font-weight: 600; font-size: 18px; letter-spacing: 0.01em">Leteo</div>
+    </div>
+    <a href="overview.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
+      <span style="flex-grow: 1">Overview</span>
+    </a>
+    <a href="build-artifacts.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg>
+      <span style="flex-grow: 1">Build artifacts</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">301G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"></path><path d="m3 8 9 5 9-5"></path><path d="M12 13v8"></path></svg>
+      <span style="flex-grow: 1">Package caches</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">191G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"></rect><path d="M6 7V4h12v3"></path></svg>
+      <span style="flex-grow: 1">Containers</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">23G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex-grow: 1">Snapshots</span><span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b"></span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"></rect><path d="M6 12h4M8 10v4"></path><circle cx="16" cy="11" r="1"></circle><circle cx="18" cy="13" r="1"></circle></svg>
+      <span style="flex-grow: 1">Large files &amp; games</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">530G</span>
+    </a>
+    <a href="#" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg>
+      <span style="flex-grow: 1">System &amp; apps</span><span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">9G</span>
+    </a>
+    <a href="history.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; color: #9ca3af">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg>
+      <span style="flex-grow: 1">History</span>
+    </a>
+    <div style="flex-grow: 1"></div>
+    <div style="font-family: 'Fira Code', monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #94a3b8; padding: 0 10px 8px">Volume</div>
+    <button type="button" style="display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.06); color: #f3f4f6; text-align: left">
+      <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; box-shadow: 0 0 8px rgba(16,185,129,0.6)"></span>
+      <span style="display: flex; flex-direction: column; gap: 2px; flex-grow: 1">
+        <span style="font-family: 'Fira Code', monospace; font-size: 12px">/ · btrfs</span>
+        <span style="font-size: 11px; color: #9ca3af">LUKS · 1.9 TB</span>
+      </span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+    </button>
+    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.05)">
+      <a href="settings.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none; background: rgba(139,92,246,0.1); color: #ddd6fe; font-weight: 500; box-shadow: inset 2px 0 0 #8b5cf6">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9"></path><path d="M17 6h3"></path><circle cx="15" cy="6" r="2"></circle><path d="M4 12h3"></path><path d="M11 12h9"></path><circle cx="9" cy="12" r="2"></circle><path d="M4 18h11"></path><path d="M19 18h1"></path><circle cx="17" cy="18" r="2"></circle></svg>
+        <span style="flex-grow: 1">Settings</span>
+      </a>
+    </div>
+  </nav>
+
+  <main style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+    <header style="display: flex; align-items: center; gap: 16px; padding: 22px 32px; border-bottom: 1px solid rgba(255,255,255,0.05)">
+      <div style="display: flex; flex-direction: column; gap: 4px; flex-grow: 1">
+        <h1 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 24px">Settings</h1>
+        <div style="font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">applies from the next Scan</div>
+      </div>
+
+    </header>
+
+    <div style="flex-grow: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; padding: 24px 32px; min-height: 0; overflow: hidden">
+      <div style="display: flex; flex-direction: column; gap: 16px; min-width: 0">
+        <p style="display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12px; color: #9ca3af"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#67e8f9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>Type a path. <code style="font-family: 'Fira Code', monospace; font-size: 12px; color: #d1d5db">~</code> stands for your home folder; each path is checked as you type.</p>
+        <section aria-label="Protected paths" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Protected paths</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">Never deleted, whatever a detector finds inside. A Plan Step under one is left out at the dry run.</p>
+          <ul style="list-style: none; margin: 0; padding: 0">
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">~/Documents</code>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>exists</span>
+              <button type="button" aria-label="Remove ~/Documents" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">~/Projects/leteo</code>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>exists</span>
+              <button type="button" aria-label="Remove ~/Projects/leteo" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">/srv/backups</code>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #fbbf24"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"></path><path d="M12 17h.01"></path><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>not found · kept</span>
+              <button type="button" aria-label="Remove /srv/backups" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+          </ul>
+          <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 4px">
+            <div style="display: flex; gap: 10px">
+              <input id="protected-new" type="text" spellcheck="false" autocomplete="off" aria-label="Add a protected path" aria-invalid="true" aria-describedby="protected-new-msg" value="Projects/notes" style="flex-grow: 1; height: 40px; box-sizing: border-box; padding: 0 12px; border-radius: 10px; background: rgba(10,12,16,0.6); color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 13px; border: 1px solid rgba(239,68,68,0.35)">
+              <button type="button" disabled style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 9px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db; white-space: nowrap">Add</button>
+            </div>
+            <span id="protected-new-msg" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #fca5a5"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>Type an absolute path, or one that starts with ~/</span>
+          </div>
+        </section>
+        <section aria-label="Excluded paths" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Excluded paths</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">Scans skip these entirely, so nothing under them is measured or offered.</p>
+          <ul style="list-style: none; margin: 0; padding: 0">
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">~/Videos</code>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>exists</span>
+              <button type="button" aria-label="Remove ~/Videos" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">/var/lib/docker</code>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>exists</span>
+              <button type="button" aria-label="Remove /var/lib/docker" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+          </ul>
+          <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 4px">
+            <div style="display: flex; gap: 10px">
+              <input id="excluded-new" type="text" spellcheck="false" autocomplete="off" aria-label="Add an excluded path" aria-invalid="false" aria-describedby="excluded-new-msg" value="~/Music" style="flex-grow: 1; height: 40px; box-sizing: border-box; padding: 0 12px; border-radius: 10px; background: rgba(10,12,16,0.6); color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 13px; border: 1px solid rgba(139,92,246,0.4)">
+              <button type="button" style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 9px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db; white-space: nowrap">Add</button>
+            </div>
+            <span id="excluded-new-msg" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>Exists · a directory</span>
+          </div>
+        </section>
+        <section aria-label="Agent checkout roots" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Agent checkout roots</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">Globs. Checkouts that match get the <span style="color: #d1d5db">Agent checkout</span> badge.</p>
+          <ul style="list-style: none; margin: 0; padding: 0">
+            <li style="display: flex; align-items: center; gap: 10px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <code style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px; color: #e5e7eb">~/Projects/Agentic/projects/*/repos/*</code> <span style="font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280">default</span>
+              <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #34d399"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>14 checkouts</span>
+              <button type="button" aria-label="Remove ~/Projects/Agentic/projects/*/repos/*" style="width: 28px; height: 28px; border-radius: 8px; background: transparent; border: 0; color: #6b7280; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button>
+            </li>
+          </ul>
+          <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 4px">
+            <div style="display: flex; gap: 10px">
+              <input id="agent-new" type="text" spellcheck="false" autocomplete="off" aria-label="Add an Agent checkout root" aria-invalid="true" aria-describedby="agent-new-msg" value="~/Projects/Agentic/projects/*/repos/*" style="flex-grow: 1; height: 40px; box-sizing: border-box; padding: 0 12px; border-radius: 10px; background: rgba(10,12,16,0.6); color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 13px; border: 1px solid rgba(239,68,68,0.35)">
+              <button type="button" disabled style="display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 9px; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #d1d5db; white-space: nowrap">Add</button>
+            </div>
+            <span id="agent-new-msg" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #fca5a5"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>Already listed</span>
+          </div>
+        </section>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 16px; min-width: 0">
+        <section aria-label="Volumes to ignore" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Volumes to ignore</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">An ignored Volume is never scanned and is hidden from the Volume picker.</p>
+          <ul style="list-style: none; margin: 0; padding: 0">
+            <li style="display: flex; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <button type="button" role="checkbox" aria-checked="false" aria-label="Ignore / · btrfs" style="flex-shrink: 0; width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: transparent; border: 1.5px solid #4b5563"></button>
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px">/ · btrfs</span>
+              <span style="font-size: 12px; color: #9ca3af">LUKS · 1.9 TB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <button type="button" role="checkbox" aria-checked="true" aria-label="Ignore /boot · vfat" style="flex-shrink: 0; width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: #7c3aed; border: 1px solid #8b5cf6"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></button>
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px">/boot · vfat</span>
+              <span style="font-size: 12px; color: #9ca3af">1 GB</span>
+            </li>
+            <li style="display: flex; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+              <button type="button" role="checkbox" aria-checked="false" aria-label="Ignore /mnt/games · ext4" style="flex-shrink: 0; width: 22px; height: 22px; padding: 0; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: transparent; border: 1.5px solid #4b5563"></button>
+              <span style="flex-grow: 1; font-family: 'Fira Code', monospace; font-size: 13px">/mnt/games · ext4</span>
+              <span style="font-size: 12px; color: #9ca3af">2 TB</span>
+            </li>
+          </ul>
+        </section>
+        <section aria-label="Detectors" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Detectors</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">A detector that is off finds nothing, and its Categories leave the Overview.</p>
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px">
+            <ul style="list-style: none; margin: 0; padding: 0">
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Rust build output</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Rust build output" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">node_modules</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="node_modules" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Python caches</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Python caches" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Pacman package cache</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Pacman package cache" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">AUR build clones</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="AUR build clones" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+            </ul>
+            <ul style="list-style: none; margin: 0; padding: 0">
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Docker</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Docker" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Snapshots</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Snapshots" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Large files &amp; games</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Large files &amp; games" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Journal &amp; coredumps</span>
+                <button type="button" role="switch" aria-checked="true" aria-label="Journal &amp; coredumps" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-end; background: #7c3aed"><span style="width: 16px; height: 16px; border-radius: 50%; background: #ffffff"></span></button>
+              </li>
+              <li style="display: flex; align-items: center; gap: 10px; padding: 7px 0">
+                <span style="flex-grow: 1">Toolchain versions</span>
+                <button type="button" role="switch" aria-checked="false" aria-label="Toolchain versions" style="flex-shrink: 0; width: 34px; height: 20px; padding: 2px; border-radius: 10px; border: 0; display: flex; justify-content: flex-start; background: #374151"><span style="width: 16px; height: 16px; border-radius: 50%; background: #9ca3af"></span></button>
+              </li>
+            </ul>
+          </div>
+        </section>
+        <section aria-label="Scan" style="background: rgba(18,22,30,0.92); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+          <h2 style="margin: 0; font-family: Outfit, sans-serif; font-weight: 600; font-size: 16px">Scan</h2>
+          <p style="margin: 0 0 4px; font-size: 12px; color: #9ca3af">Numbers only; out-of-range values are refused as you type.</p>
+          <div style="display: flex; align-items: center; gap: 14px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+              <label for="cache-age">Scan cache age</label>
+              <span style="font-size: 12px; color: #9ca3af">Reuse a Scan younger than this instead of walking the Volume again.</span>
+            </div>
+            <input id="cache-age" type="number" min="1" value="24" style="width: 72px; height: 40px; box-sizing: border-box; padding: 0 12px; border-radius: 10px; background: rgba(10,12,16,0.6); color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 13px; border: 1px solid rgba(255,255,255,0.1); text-align: right">
+            <span style="width: 40px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">hours</span>
+            <span style="width: 96px; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280; white-space: nowrap">default 24 h</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 14px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.05)">
+            <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+              <label for="stale-days">Staleness threshold</label>
+              <span style="font-size: 12px; color: #9ca3af">Safe Items start ticked only if orphaned, or stale for longer than this.</span>
+            </div>
+            <input id="stale-days" type="number" min="1" value="14" style="width: 72px; height: 40px; box-sizing: border-box; padding: 0 12px; border-radius: 10px; background: rgba(10,12,16,0.6); color: #f3f4f6; font-family: 'Fira Code', monospace; font-size: 13px; border: 1px solid rgba(255,255,255,0.1); text-align: right">
+            <span style="width: 40px; font-family: 'Fira Code', monospace; font-size: 12px; color: #9ca3af">days</span>
+            <span style="width: 96px; font-family: 'Fira Code', monospace; font-size: 11px; color: #6b7280; white-space: nowrap">default 14 days</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

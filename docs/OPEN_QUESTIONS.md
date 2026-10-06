@@ -6,22 +6,16 @@ remove the section here.
 
 ## 1. Scanner implementation
 
-**Question.** How does Leteo walk the disk and size what it finds?
+**Pending cold-cache numbers only.** The std walker ships ([D26](DECISIONS.md)); the
+jwalk contestant was waived at the gate. To fill the cold rows of D25:
 
-**Options.**
+`cargo run -p leteo-bench --release -- --cold /`, then
+`cargo run -p leteo-bench --release -- --cold "$HOME"`. Before each run, the bench
+prints `sync; echo 3 | sudo tee /proc/sys/vm/drop_caches` and waits for Enter. The
+bench never runs that command itself.
 
-- An in-process walker in Rust (a `walkdir`-style traversal). Leteo controls
-  every step: it can stream progress, cancel, and type its errors.
-- Shelling out to `du` or `ncdu` and parsing the output. These tools are fast and
-  proven, but they become an external dependency, and the output has to be parsed.
-
-Either way the scanner must stay on one filesystem (the `-xdev` behaviour) and
-must never follow symlinks.
-
-**What would decide it.** A benchmark on a large real home directory and on a
-btrfs root, comparing time and memory. Also: whether streaming progress and
-cancelling work cleanly with a subprocess, and whether `-xdev` and no-follow can
-be guaranteed and tested in each option.
+D25 lists the thresholds that would change the outcome. Once both rows are recorded,
+remove this section.
 
 ## 5. Scheduled scan with a desktop notification
 

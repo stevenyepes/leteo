@@ -60,6 +60,13 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 ├── CONTRIBUTING.md            PR flow and commit spec
 ├── LICENSE                    MIT
 ├── crates/
+│   ├── leteo-bench/           scanner benchmark (OQ1), never an app dependency
+│   │   ├── Cargo.toml
+│   │   ├── src/
+│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb
+│   │   │   └── main.rs        the bench binary: std walker vs du
+│   │   └── tests/
+│   │       └── walkers.rs
 │   └── leteo-core/            pure domain crate
 │       ├── Cargo.toml
 │       └── src/
@@ -152,6 +159,7 @@ targets it.
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer, and, later, the I/O adapters. |
+| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
 rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
@@ -228,10 +236,10 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    evidence, the project and the home directory), to every detector in `REGISTRY`.
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) > `Probe` (0). A tie goes
-   to the detector listed first in `REGISTRY` (D27). A `Probe` never matches a
+   to the detector listed first in `REGISTRY` (D29). A `Probe` never matches a
    directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
    signature never claims the scan root, a Volume root, the home directory or an
-   ancestor of it, or a repository root; the walk descends into them instead (D33).
+   ancestor of it, or a repository root; the walk descends into them instead (D35).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
@@ -318,7 +326,7 @@ The product version lives in three fields, one per toolchain, and all of them sh
 | Field | Read by |
 |---|---|
 | `package.json` `.version` | npm |
-| `Cargo.toml` `[workspace.package] version` | Cargo. Both crates inherit it. |
+| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it. |
 | `src-tauri/tauri.conf.json` `.version` | Tauri, which names the bundles with it, and `get_app_info`, which reports it via `app.package_info().version` |
 
 `scripts/check-versions.mjs` fails if they disagree. It also checks the `leteo` and
