@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/leteo-core", "crates/leteo-bench"]
+members = ["src-tauri", "crates/leteo-core", "crates/leteo-bench", "crates/leteo-helper"]
 
 # One version for every member crate, inherited via `version.workspace = true`,
 # so the crates never drift apart. It is kept in step with package.json and

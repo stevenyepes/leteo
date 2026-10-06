@@ -6,7 +6,7 @@ pub const MIN_JOURNAL_SIZE_BYTES: u64 = 16 * 1024 * 1024;
 /// One privileged action, from a closed set.
 ///
 /// Every op is a Gate: it runs as root, through polkit, only after the user
-/// approves the exact argv that [`PrivilegedOp::commands`] renders. The future
+/// approves the exact argv that [`PrivilegedOp::commands`] renders. The
 /// `leteo-helper` deserialises this type, so its JSON shape (`tag = "op"`,
 /// kebab-case op names, camelCase fields) is a contract.
 ///

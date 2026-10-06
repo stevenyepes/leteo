@@ -705,3 +705,375 @@ Rejected: **grouping by `(uuid, source)` now**, which would split nothing on a
 normal machine and has no fixture or report to test it against yet. **A
 deadline alone, without the type exclusion**, which would turn every stale
 network mount into a failed detection instead of a skipped mount.
+
+## 2026-10-06 — D42: the helper's exit codes are its own, 0 to 9
+
+`leteo-helper` exits with one of ten codes, each an `Exit` variant. The table,
+with what each code means to the caller, is in the crate docs of
+`crates/leteo-helper/src/lib.rs`:
+
+| Code | Variant | Audited as |
+|---|---|---|
+| 0 | `Ok` | `ok` |
+| 1 | `OpFailed` | `failed` |
+| 2 | `BadInput` | `refused` |
+| 3 | `NotRoot` | not audited |
+| 4 | `NoCaller` | not audited |
+| 5 | `Rejected` | `refused` |
+| 6 | `ProbeFailed` | `refused` |
+| 7 | `ToolMissing` | `failed` |
+| 8 | `AuditFailed` | not audited |
+| 9 | `AuditIncomplete` | line missing |
+
+Every code is below 126, which keeps clear of four that already mean something
+to whoever reads the exit status:
+
+- 126 and 127, which pkexec returns when its dialog is dismissed or the user is
+  not authorised. D11 maps those to *skipped*, so the app must tell them from a
+  helper failure by the code alone.
+- 101, which a Rust panic exits with, so a panic never reads as a defined
+  outcome.
+- 128 and above, which a shell reports as death by a signal (128 + N).
+
+A child's exit code is never forwarded. Its real status goes to stderr and to
+the audit line's `statuses`, and the helper exits `OpFailed` (1) whether the
+child exited 1, 2, 126 or 127 or was killed by a signal. A forwarded 126 or 127
+would read as a polkit refusal, and a forwarded 2 or 5 as one of the helper's
+own refusals. `ToolMissing` is only for an argv that could not be spawned.
+`Exit::code()` is a `match` without a wildcard, `Exit::ALL` lists every
+variant, and `main` returns `ExitCode::from(exit.code())`, never
+`process::exit`.
+
+Rejected:
+
+- **Forwarding the child's code**, for the collisions above.
+- **`sysexits.h` codes (64–78)**, which have no slot for a root-side re-check
+  or an incomplete audit, so their meanings would be bent to fit.
+- **One failure code, with the reason only on stderr**, which leaves the Run
+  parsing text to tell refused from failed.
+
+## 2026-10-06 — D43: the audit log gates the op before it runs, and records it after
+
+D13's log is written in two phases around the op. "One line per op, with its
+exit status and duration" and "if the audit write fails, the op does not run"
+cannot both hold for a single write. This is the default the helper spec's OQ2
+proposed, and the OQ numbers in D43–D47 are that spec's open questions, each
+settled at its default.
+
+- **Before the op, preparation.** After the privilege checks and before stdin
+  is read, the helper creates or checks `/var/log/leteo`, rotates the file if
+  it is due and opens `audit.jsonl` for appending. If any of that fails, the
+  exit is `AuditFailed`: nothing is read, probed or run, and no line is
+  written.
+- **After the op, one line.** The helper appends one compact JSON line with a
+  single `write_all`. If an op ran, whatever its result, and its line cannot be
+  written, the exit becomes `AuditIncomplete`, and stderr says what the op did.
+  A refusal whose line cannot be written keeps its own exit: nothing ran, and
+  that is what the caller most needs to know.
+- **What is recorded.** Every run that gets past preparation writes a line: an
+  op that ran (`ok` or `failed`), and a refusal from the arguments, the input
+  or the re-check (`refused`, with `"argv": null` and empty `statuses`).
+  `NotRoot` and `NoCaller` come before the log is touched, and `AuditFailed`
+  has no log to write to, so those three write nothing.
+- **Rotation.** When `audit.jsonl` holds 5 MiB or more (`AUDIT_MAX_BYTES`) at
+  preparation, it is renamed over `audit.jsonl.1`. One old copy is kept, and
+  the one before it is deleted. Rotating and opening, and later appending,
+  happen under an exclusive `flock` on the directory, so two helpers never
+  rotate the same file twice or interleave their lines.
+- **Disk full.** Preparation has no bypass, so it fails closed. If the
+  directory or the file has to be created, or the rename fails, the op does
+  not run. If the file already exists, opening it needs no space, so the op
+  runs and a full disk shows up at the line's write as `AuditIncomplete`.
+- **Keys.** `timestamp` (Unix seconds, D30), `pkexecUid`, `op`, `args`,
+  `argv`, `statuses`, `result`, `exit`, `durationMs` and `reason`: camelCase
+  keys, the kebab-case op name, and `args` as core serialises the op, per D36.
+  The line is built with `serde_json::json!`, because a derived struct would
+  need a direct `serde` dependency.
+
+Residual gaps, accepted:
+
+- A helper killed while its op runs leaves no line.
+- Preparation opens the file and drops the lock before the op runs. If a
+  concurrent helper rotates the file in that window, the first helper's line
+  lands at the end of `audit.jsonl.1`, not in `audit.jsonl`. It is not lost.
+
+Rejected:
+
+- **A two-line format, a start line before the op and an end line after it**
+  (OQ2). It closes the killed-mid-op gap, but breaks "one line per op" and
+  makes History pair lines. It needs the user's say-so.
+- **The systemd journal as the trail**, which D13 already rejected: Leteo's own
+  `journal-vacuum` can erase it.
+- **Running the op without a log when preparation fails**, even on a full
+  disk. An unaudited root run is what the log exists to rule out.
+- **Holding the directory lock while the op runs**, which closes the `.1` gap
+  but makes a second helper wait on an op that can take minutes.
+
+## 2026-10-06 — D44: snapper's protected ids are snapper numbers, refused in every config
+
+`snapper-delete` refuses snapshot 0, the snapshot mounted as `/` and the one
+that is the btrfs default subvolume (D12). The helper's `recheck.rs` checks, as
+root and before any command is built, in this order:
+
+1. Snapshot 0 is refused, before any lookup. `validate()` refuses it on input
+   too (D34); the re-check also covers an op built as a value.
+2. The config must exist: `/etc/snapper/configs/<config>` must be a regular
+   file, read without following a symlink. A name holding `/`, or `.` or `..`,
+   never matches. An unknown config is `Rejected`.
+3. The running snapshot comes from `findmnt -no FSROOT /`. Each line whose path
+   ends in `.snapshots/<N>/snapshot` gives `N`, so a booted
+   `/@/.snapshots/42/snapshot` protects 42, and `/@` protects nothing.
+4. The default comes from `btrfs subvolume get-default /`. The path after
+   ` path ` is matched the same way. `ID 5 (FS_TREE)`, and a plain subvolume
+   such as `@`, protect nothing.
+
+A snapshot is always compared by its snapper number, never by its btrfs
+subvolume ID. In `ID 270 gen 1234 top level 258 path @/.snapshots/7/snapshot`,
+snapper calls the snapshot 7, and `snapper delete` takes 7. Comparing 270 would
+protect a number snapper may not even have, and let 7 through.
+
+The running and default ids are refused in every config (OQ4), not only in the
+config whose subvolume is `/`. Finding that config would mean reading config
+files as root. Refusing everywhere over-refuses only when another config has a
+snapshot with the same number, and over-refusing is the safe direction.
+
+Every probe fails closed. A tool that cannot start, exits non-zero, misses its
+10 s deadline (as D41), prints non-UTF-8 or prints output the parser does not
+recognise refuses the op with `ProbeFailed`. That includes a non-btrfs `/`
+(OQ3): `btrfs subvolume get-default /` fails there, so on an ext4 `/` with a
+btrfs `/home` config, `snapper-delete` is always `ProbeFailed`.
+
+Rejected:
+
+- **The btrfs subvolume ID as the snapshot's number**, for the reason above.
+- **Scoping the rule to the root config** by reading its `SUBVOLUME`, which is
+  more root-side parsing to relax a refusal that is already safe.
+- **Skipping get-default on a non-btrfs `/`**, through
+  `findmnt -no FSTYPE,FSROOT /` (OQ3). It changes the decided probe and needs
+  approval. Until then, that layout cannot delete snapshots through Leteo.
+
+## 2026-10-06 — D45: `pacman -Qdtq` exiting 1 with no output means no orphans
+
+`remove-orphans` may name only packages that `pacman -Qdtq` lists when the
+helper runs (D34). pacman exits 1 when a query matches nothing, so with no
+orphan installed it prints nothing and exits 1. `system::orphan_output` judges
+the exit: 0 gives the output, and 1 with a blank output gives an empty list.
+Anything else is `ProbeFailed`: exit 1 with names printed, any other code, or
+death by a signal. An empty list refuses every package as not an orphan
+(`Rejected`).
+
+Rejected:
+
+- **Every non-zero exit as a failure**, which turns "there is nothing to
+  remove" into a probe error.
+- **Exit 1 as "no orphans", whatever was printed.** Names printed with exit 1
+  are not pacman's empty answer, so the helper fails closed rather than guess.
+
+## 2026-10-06 — D46: how the helper is hardened
+
+- **The euid comes from `/proc`.** The helper reads its effective uid from the
+  second field of the `Uid:` line in `/proc/self/status`, ASCII digits only.
+  A file it cannot read or parse is `NotRoot`. It is checked first, before
+  stdin is read.
+- **`PKEXEC_UID` is attribution, not authentication.** It must be a decimal
+  `u32` in ASCII digits only, or the exit is `NoCaller`, and the audit line
+  records it. Anyone already root can run the helper directly with any value,
+  so polkit decides who runs it, never this variable.
+- **Children start from an empty environment.** Every child, op or probe, runs
+  by an absolute `/usr/bin/…` path with no shell. It gets `env_clear()`, then
+  `PATH=/usr/bin:/usr/sbin` and `LC_ALL=C`, a null stdin and `/` as its working
+  directory. Op children also get `HOME=/root`, because the Docker CLI reads
+  its config from `$HOME/.docker`. pkexec passes some of the caller's variables
+  through, and `LC_ALL=C` keeps tool output in the shape the parsers expect. An
+  op argv whose program is not an absolute path is refused before it spawns.
+- **Intent only, and bounded.** The helper takes no command-line arguments, and
+  any argument is `BadInput`. stdin is read through `take(STDIN_MAX_BYTES + 1)`,
+  so input over the 64 KiB cap is refused however long it is. It must hold one
+  JSON object and nothing after it but whitespace. serde would also accept the
+  array form of a tagged enum, `["coredump-clean"]`, so that is refused.
+  `validate()` runs again after deserialising, although D34 already runs it
+  there, so the root side checks the op itself. No environment variable,
+  argument or cargo feature moves the audit directory. Only the crate's
+  `#[cfg(test)]` `AuditLocation::at` points it elsewhere.
+- **The audit directory and file are checked, never repaired.** The directory,
+  read without following a symlink, must be a real directory owned by root with
+  no group or other write bit. An existing one that is not is refused, and
+  never chmod-ed. The file must be absent or a regular file before it is
+  opened. The open handle must be a regular file owned by root with one link.
+  A symlink or hard link planted there cannot make root append to another
+  file.
+- **Modes are set after create, because of umask.** `DirBuilder::mode(0o755)`
+  and `OpenOptions::mode(0o644)` are masked by the umask, which pkexec does not
+  reset. So the directory gets `set_permissions(0o755)` when it is created, and
+  the file gets `set_permissions(0o644)` on every open. Otherwise a umask of
+  077 would hide the log from History.
+- **No `unsafe`, and no output that panics.** `#![forbid(unsafe_code)]`, no
+  printing macros, which panic on a closed pipe, and no `process::exit`. stderr
+  goes through a passed writer, and its errors are ignored.
+
+Rejected:
+
+- **`libc::geteuid`, `nix` or `rustix`**, each a dependency Gate (AGENTS §6).
+  `libc::geteuid` is also an `unsafe` call, which `#![forbid(unsafe_code)]`
+  rules out.
+- **Inheriting pkexec's environment in children**, which lets the caller's
+  locale and display variables reach root's tools.
+- **`O_NOFOLLOW` through `custom_flags`**, whose constant needs `libc` or a
+  per-architecture number. The checks before and after the open cover it, and
+  only root can write in the directory between them.
+- **Repairing an unsafe directory** with `chmod` or `chown`, which would hide
+  tampering. The packaging's tmpfiles.d entry (D10) creates it right.
+- **Letting `PKEXEC_UID` decide anything.** It only says who asked.
+
+## 2026-10-06 — D47: the helper runs core's flatpak argv, `--noninteractive`
+
+The M3 ticket said the helper runs flatpak with `-y`. Core's `commands()`
+renders `/usr/bin/flatpak uninstall --system --unused --noninteractive`, and
+that is what the helper runs (OQ5). `commands()` is the single source of what
+is shown and what runs (D27, D34), so the helper never adds, drops or rewrites
+a flag. `--noninteractive` asks no questions, as `-y` would, and prints less.
+The same holds for the wire names: `journal-vacuum` takes `maxSizeBytes` (D36),
+not the ticket's `max_size`.
+
+Rejected:
+
+- **Rewriting the argv to `-y` in the helper**, which would run something other
+  than the command the Step showed (AGENTS §2).
+- **Changing core to `-y` in this feature.** It changes a pinned argv and what
+  every flatpak Step shows, and needs its own ticket if it is wanted.
+
+## 2026-10-06 — D48: the probe parsers live in `leteo-core`, the protected-id rule in the helper
+
+The text the helper's probes print is parsed in `leteo-core`, by pure adapters
+(D5): `adapters::pacman::orphans` for `pacman -Qdtq`, and
+`adapters::snapshots::{running_snapshots, default_snapshot}` for
+`findmnt -no FSROOT /` and `btrfs subvolume get-default /`. They use std alone,
+have fixture tests and sit under the core-purity gate. The probes themselves do
+I/O, so they live in the helper's `system.rs`, behind its own `System` port:
+`crates/leteo-helper` is the later crate D5 named. The bounded probe runner is
+copied from `src-tauri`'s `adapters/volumes.rs` (D41), not shared, because the
+helper never depends on `src-tauri`.
+
+The rule that uses the parsers, what an op may not touch (snapshot 0, the
+running and default snapshots, an unknown config, a package that is not an
+orphan), stays in the helper's `recheck.rs` until M4's Snapshots screen needs
+it too. AGENTS §3 adds domain types only once a feature needs them, and the
+same holds for this rule.
+
+Rejected:
+
+- **Parsing in the helper**, outside the purity gate, where M4's Snapshots
+  screen could not reuse it.
+- **The protected-id rule in core now**, with one caller.
+- **A `System` port in `leteo-core`'s `ports/`**, when the rule that calls it
+  is in the helper.
+- **Sharing `src-tauri`'s runner**, which would make the helper depend on
+  `src-tauri`, and so on Tauri.
+
+## 2026-10-06 — D49: any `<N>/snapshot` tail is a snapper snapshot, whatever its parent
+
+Supersedes the matching rule in D44, steps 3 and 4. D44 read `N` only from a path
+ending in `.snapshots/<N>/snapshot`. That is snapper's nested layout,
+`@/.snapshots/N/snapshot`. Arch's usual layouts put snapshots in a top-level
+subvolume instead: the Arch Wiki's `@snapshots` and archinstall's `@.snapshots`,
+each mounted at `/.snapshots`. A snapshot booted through grub-btrfs then shows up in
+`findmnt -no FSROOT /` as `/@snapshots/42/snapshot`. D44's rule read that as
+no snapshot, so `snapper-delete` let 42 through while the system ran from it. The
+guard failed open on the distribution Leteo targets.
+
+`adapters::snapshots` now reads `N` from any path whose last two components are
+`<N>/snapshot`, with `N` in ASCII digits only. The component before it is not
+checked. The same rule applies to `btrfs subvolume get-default /`'s path. A
+subvolume that is not a snapper snapshot but happens to end in `<N>/snapshot`
+protects snapper number `N`. That over-refuses, which is the safe direction, as in
+OQ4.
+
+Rejected:
+
+- **An allowlist of parents** (`.snapshots`, `@snapshots`, `@.snapshots`). A
+  layout nobody listed would fail open again.
+- **Reading snapper's configs for the real snapshot subvolume**, which is more
+  root-side parsing to narrow a refusal that is already safe.
+
+## 2026-10-06 — D50: the audit log, as built: only preparation gates the op, and fields are bounded
+
+This clarifies D43, and supersedes D46's reasoning for going without `O_NOFOLLOW`.
+
+- **Only preparation gates the op.** D43 calls preparation fail-closed. It is,
+  but the ticket's "if the audit write fails, the op does not run" holds only for
+  preparation. On a full disk where `audit.jsonl` already exists, preparation
+  succeeds and the op runs. Only the line's write then fails, as
+  `AuditIncomplete`, and stderr alone says what the op did. The user accepted this,
+  keeping OQ2's one line per op. A pre-op start line remains the rejected
+  alternative in D43.
+- **A partial write is cut back.** A write that fails part way, on ENOSPC say, is
+  cut back to the file's length before it, under the directory lock. Otherwise a
+  fragment with no `\n` would glue the next record onto it, and History could
+  parse neither.
+- **Caller-sized text is bounded.** `reason`, and a refusal's `args`, are cut to
+  1 KiB (`AUDIT_FIELD_MAX_BYTES`) and end in `…(truncated)`. A cut `args` becomes
+  a string holding the start of its JSON. Without the bound, each refused run
+  could append about 64 KiB: about 160 refused runs would push every earlier line
+  out of `audit.jsonl.1`, and with cached polkit authorisation that takes seconds.
+  An op that ran keeps its `args` whole, because the re-check matched them
+  against the system.
+- **The open cannot be redirected.** D46 said the checks before and after the
+  open made up for the missing `O_NOFOLLOW`. They did not: a symlink to
+  `/etc/shadow`, swapped in between them, passed every post-open check and got
+  `chmod 0644`. Now an absent file is created with `O_CREAT | O_EXCL`
+  (`create_new`), which never follows a symlink. An existing file is opened
+  without `O_CREAT`, and the open handle must have the same device and inode as
+  the `symlink_metadata` taken before it. The directory handle is checked against
+  its own `symlink_metadata` the same way.
+
+Rejected:
+
+- **Truncating the `args` of an op that ran**, which would hide what root
+  actually did.
+- **`O_NOFOLLOW` via `libc`**, still a dependency Gate.
+
+## 2026-10-06 — D51: an op child's output goes through pipes the helper owns
+
+Supersedes D46 and the crate docs where they say an op child inherits the
+helper's stdout and stderr. pkexec execs the helper, so an inherited stdout is
+the app's own pipe. If the app crashed, was killed or closed that pipe, the
+child's next write got `SIGPIPE`, which `Command` restores to its default in the
+child. That kills `pacman -Rn` or `snapper delete` part way through, and can
+leave `db.lck` and a half-removed package set behind.
+
+Each op child now gets two `std::io::pipe()`s. A thread per pipe relays it to the
+helper's stdout or stderr and flushes after each read, so the output still
+streams live. After the first failed write, the relay keeps reading and drops
+what it reads, so the child never writes to a closed pipe. The helper itself
+ignores `SIGPIPE`, as every Rust program does. Both relay threads start before the
+child does, so a thread that cannot be created stops the argv before it runs, as
+`ToolMissing`. Once the child exits, the relays get 2 s (`RELAY_GRACE`) to pass on
+what is left. A process the tool left behind may hold a pipe open indefinitely,
+so the helper stops waiting after that. `ToolMissing` now also covers a failure
+to create the process, its pipes or its relays, and its docs say so.
+
+The probe drain threads use `thread::Builder` too, so a failure to create a
+thread is a `ProbeError`, not a panic: a panic would end a prepared run with no
+audit line.
+
+Rejected:
+
+- **Keeping the inherited pipes and recording the risk.** The Run ticket would
+  have to keep a pipe open across every crash, which it cannot promise.
+- **Merging stdout and stderr into one pipe**, which needs no thread but breaks
+  the process contract's two streams.
+
+## 2026-10-06 — D52: the helper's residual risks, accepted for now
+
+- **Children inherit the caller's umask.** pkexec does not reset it, and setting
+  it needs `unsafe` or `libc`. A root tool that creates files, flatpak under
+  `/var/lib/flatpak` in particular, gets whatever the caller set, `000`
+  included. The audit log does not depend on it (D46). The packaging ticket's
+  polkit policy must account for it.
+- **Reading stdin has no deadline.** A caller that never closes stdin leaves a
+  root helper blocked. It holds no lock, so nothing else waits on it. The crate
+  docs now require the caller to close stdin once it has written the op, and the
+  Run ticket must do so.
+- **The version tooling does not follow `leteo-helper`.** `check-versions.mjs`
+  and the Promote workflow do not track its `Cargo.lock` entry (OQ7). That
+  belongs to the packaging ticket.

@@ -25,7 +25,14 @@ through a port.
   │  detectors/  the registry and classify     │
   │  ports/      synchronous traits it needs   │◄──── adapters
   └────────────────────────────────────────────┘      pure:  crates/leteo-core/src/adapters/
-                                                       I/O:   src-tauri/src/adapters/
+                        ▲                              I/O:   src-tauri/src/adapters/
+                        │ depends on                          crates/leteo-helper/src/system.rs
+  ┌─────────── leteo-helper (root) ────────────┐
+  │  a separate process, launched only as      │
+  │  pkexec /usr/lib/leteo/leteo-helper        │
+  │  stdin:  one PrivilegedOp as JSON          │
+  │  out:    streamed stdout/stderr, exit code │
+  └────────────────────────────────────────────┘
 ```
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
@@ -36,6 +43,14 @@ and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. That adapter calls a pure function, not a
 trait, so `ports/` is still a documented, empty module. Add a port only when a
 domain rule needs one.
+
+`leteo-helper` is not part of the app process. It is a separate binary that runs
+as root, and the app reaches it only by spawning
+`pkexec /usr/lib/leteo/leteo-helper`. The app writes one `PrivilegedOp` as JSON to
+its stdin. It reads back the op's stdout and stderr, streamed live, and the
+helper's own exit code. The helper depends on `leteo-core` for `PrivilegedOp`,
+its `validate()` and `commands()`, and the pure parsers. Nothing in `src-tauri`
+calls it yet: the Run ticket wires the app side.
 
 ## Directory layout
 
@@ -71,6 +86,20 @@ domain rule needs one.
 │   │   │   └── main.rs        the bench binary: std walker vs du
 │   │   └── tests/
 │   │       └── walkers.rs
+│   ├── leteo-helper/          polkit root helper, a separate binary run by pkexec
+│   │   ├── Cargo.toml         depends on leteo-core and serde_json only
+│   │   ├── src/
+│   │   │   ├── lib.rs         run(), Refusal; the process contract and exit-code table
+│   │   │   ├── main.rs        the leteo-helper binary: hands run() the real process
+│   │   │   ├── exit.rs        Exit: the helper's own exit codes
+│   │   │   ├── input.rs       no arguments; one op from stdin, capped and re-validated
+│   │   │   ├── recheck.rs     root-side re-checks of orphans and snapper snapshots
+│   │   │   ├── system.rs      the System port, RealSystem and its probes (I/O adapters)
+│   │   │   ├── runner.rs      the Runner port, OpRunner and the && execution loop
+│   │   │   ├── audit.rs       the root-owned audit log: prepare, rotate, append
+│   │   │   └── test_support.rs  test-only fake System, fake Runner and fixtures
+│   │   └── tests/
+│   │       └── refuses_non_root.rs  the real binary refuses a normal user
 │   └── leteo-core/            pure domain crate
 │       ├── Cargo.toml
 │       └── src/
@@ -108,6 +137,8 @@ domain rule needs one.
 │               ├── findmnt.rs         findmnt -P -b output into mount rows
 │               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
+│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
+│               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
@@ -182,9 +213,10 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman` and `snapshots`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
+| `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
 rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
@@ -222,6 +254,15 @@ from `leteo-core`'s `ports/` when a domain rule needs one. The first is
 path, with a fixed argv and no shell, and passes their text unparsed to the pure
 `leteo_core::adapters::volumes::volumes`. It needs no port, because no domain rule
 calls back into it.
+
+`crates/leteo-helper` is that later crate. Its I/O adapters are the probes in
+`src/system.rs`: `RealSystem` runs `pacman -Qdtq`, `findmnt -no FSROOT /` and
+`btrfs subvolume get-default /` the same way, by absolute path with a fixed argv and
+no shell, and returns their text unparsed. `recheck.rs` hands it to the pure
+`leteo_core::adapters::pacman::orphans` and
+`leteo_core::adapters::snapshots::{running_snapshots, default_snapshot}`. The
+probes sit behind the helper's own `System` port, not one in `leteo-core`'s
+`ports/`, because the re-check rule that calls them lives in the helper.
 
 **Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
 `leteo_core` calls and maps the results back. No business logic lives there. It
@@ -361,6 +402,61 @@ To add a command:
 Changing `src-tauri/capabilities/` is a **gated action**. It needs explicit approval
 before it is made, like adding a dependency.
 
+### The root helper
+
+Privileged work never runs in the app. It goes to `leteo-helper`, which runs as root
+and is reached only through polkit, as `pkexec /usr/lib/leteo/leteo-helper`: polkit
+decides whether it runs. The helper adds no Tauri capability or plugin, so the app
+still grants `core:default` only. Its full contract is in the `//!` docs of
+`crates/leteo-helper/src/lib.rs`. In short:
+
+- **Intent only.** The helper takes no command-line arguments, and any argument is
+  refused. stdin holds one `PrivilegedOp` as JSON, at most 64 KiB
+  (`STDIN_MAX_BYTES`), with nothing after it. The caller never sends a path, an argv
+  or a tool name: an op has no field for one, so it is refused as an unknown field
+  or an invalid name.
+- **Privilege first.** Before stdin is read, the effective uid, read from
+  `/proc/self/status`, must be 0 and `PKEXEC_UID` must be a decimal `u32`. The audit
+  line records `PKEXEC_UID` as **attribution, not authentication**: anyone already
+  root can run the helper with any value, so polkit is the gate, not the variable.
+- **Checked again as root.** The helper calls `validate()` again on the op it
+  parsed, then re-checks it against the live system. `remove-orphans` may name only
+  packages `pacman -Qdtq` lists now. `snapper-delete` must name an existing snapper
+  config, and may not touch snapshot 0, the snapshot mounted as `/` or the btrfs
+  default subvolume. A lookup that fails or prints output that does not parse
+  refuses the op: the re-check fails closed.
+- **Commands from core only.** The helper runs each argv of `leteo-core`'s
+  `PrivilegedOp::commands()`, never the one-line `command()`, and stops at the first
+  that fails. Every child runs by an absolute `/usr/bin/…` path with no shell, a
+  cleared environment holding only `PATH=/usr/bin:/usr/sbin` and `LC_ALL=C` (plus
+  `HOME=/root` for an op), a null stdin and `/` as its working directory. Probes
+  also get a 10 s deadline. An op child's stdout and stderr are pipes the helper
+  owns and relays live, so a caller that stops reading never kills a root tool
+  with `SIGPIPE` part way through.
+- **Its own exit codes.** The helper exits 0 to 9, each an `Exit` variant: `Ok`,
+  `OpFailed`, `BadInput`, `NotRoot`, `NoCaller`, `Rejected`, `ProbeFailed`,
+  `ToolMissing`, `AuditFailed` and `AuditIncomplete`. A child's exit code is never
+  passed through; it goes to stderr and the audit line. 126 and 127 are pkexec's
+  (dismissed, not authorised), 101 is a Rust panic and 128 and above is a signal,
+  so the helper never returns any of them. The table, with each code's meaning, is
+  in the crate docs.
+- **The audit log.** `/var/log/leteo/audit.jsonl`, one JSON line per op, mode 0644
+  in a root-owned directory of mode 0755, so History can read it without root. It
+  is prepared before the op runs. The directory must be a real directory owned by
+  root and writable by no group or others, and the file a regular file owned by root
+  with one link. Anything else, a symlink included, is refused, never repaired. Once
+  the file has reached 5 MiB it is renamed to `audit.jsonl.1`, replacing the copy
+  there, so one old copy is kept. No variable, argument or cargo feature moves the
+  log; only the crate's unit tests point it at a fixture directory. If the log
+  cannot be prepared, the exit is `AuditFailed` and nothing is read, probed or run.
+  Only preparation gates the op: the line is written after it, and if that write
+  fails, as on a full disk where the file already exists, the op has run and the
+  exit is `AuditIncomplete`. A `reason`, and a refusal's `args`, are cut to 1 KiB,
+  so caller-sized text cannot rotate the log's history away cheaply.
+
+Nothing in the app launches the helper yet. Installing it at that path, with its
+polkit `.policy` file, comes with packaging.
+
 ## Versions
 
 The product version lives in three fields, one per toolchain, and all of them ship:
@@ -368,11 +464,12 @@ The product version lives in three fields, one per toolchain, and all of them sh
 | Field | Read by |
 |---|---|
 | `package.json` `.version` | npm |
-| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it. |
+| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it, `leteo-helper` included. |
 | `src-tauri/tauri.conf.json` `.version` | Tauri, which names the bundles with it, and `get_app_info`, which reports it via `app.package_info().version` |
 
 `scripts/check-versions.mjs` fails if they disagree. It also checks the `leteo` and
-`leteo-core` entries in `Cargo.lock`, so a bump without a rebuild is caught. It
+`leteo-core` entries in `Cargo.lock`, so a bump without a rebuild is caught. The
+`leteo-bench` and `leteo-helper` entries are not checked yet. It
 uses Node built-ins only and runs in both halves of `scripts/checks.sh`
 (`frontend` and `rust`). To bump the version, change all three fields and
 rebuild so `Cargo.lock` follows.

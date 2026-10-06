@@ -7,13 +7,19 @@
 //!   the walk that tells whether a source device sits on LUKS.
 //! - [`volumes`]: the assembler that groups findmnt and lsblk rows into
 //!   Volumes.
+//! - [`pacman`]: the parser for `pacman -Qdtq` output into the set of
+//!   orphan package names.
+//! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
+//!   `btrfs subvolume get-default /` into snapper snapshot numbers.
 //!
-//! Adapters that touch the outside world implement a trait from
-//! [`crate::ports`] and live in `src-tauri/src/adapters/` or in a later
-//! crate, never here (D5). They run the tool and hand its text to the
-//! parsers in this module.
+//! Adapters that touch the outside world live in `src-tauri/src/adapters/`
+//! or in `crates/leteo-helper`, never here (D5), and implement a trait from
+//! [`crate::ports`] when a domain rule needs one. They run the tool and hand
+//! its text to the parsers in this module.
 
 pub mod findmnt;
 pub mod lsblk;
+pub mod pacman;
 pub mod pairs;
+pub mod snapshots;
 pub mod volumes;
