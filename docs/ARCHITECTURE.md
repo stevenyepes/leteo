@@ -59,6 +59,13 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 ├── CONTRIBUTING.md            PR flow and commit spec
 ├── LICENSE                    MIT
 ├── crates/
+│   ├── leteo-bench/           scanner benchmark (OQ1), never an app dependency
+│   │   ├── Cargo.toml
+│   │   ├── src/
+│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb
+│   │   │   └── main.rs        the bench binary: std walker vs du
+│   │   └── tests/
+│   │       └── walkers.rs
 │   └── leteo-core/            pure domain crate
 │       ├── Cargo.toml
 │       └── src/
@@ -137,6 +144,7 @@ targets it.
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer, and, later, the I/O adapters. |
+| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
 rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
@@ -224,7 +232,7 @@ The product version lives in three fields, one per toolchain, and all of them sh
 | Field | Read by |
 |---|---|
 | `package.json` `.version` | npm |
-| `Cargo.toml` `[workspace.package] version` | Cargo. Both crates inherit it. |
+| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it. |
 | `src-tauri/tauri.conf.json` `.version` | Tauri, which names the bundles with it, and `get_app_info`, which reports it via `app.package_info().version` |
 
 `scripts/check-versions.mjs` fails if they disagree. It also checks the `leteo` and
