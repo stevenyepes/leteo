@@ -1,0 +1,457 @@
+//! Test-only: an in-memory directory tree and a pure walk over it.
+//!
+//! The walk drives the detectors the way the scan engine in `src-tauri` will:
+//! one [`DirEvidence`] per directory, [`visit_with`] against the parent's
+//! evidence, and one [`Item`] per claimed subtree. It decides descent and
+//! sizing only through [`visit_with`] and [`may_enter`], so its tests pin the
+//! rule the engine shares. The tree is plain data, so no test here touches the
+//! real filesystem, clock or environment.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use super::walk::{may_enter, visit_with, Visit};
+use super::{union_over, Candidate, Detector};
+use crate::domain::{DirEvidence, Entry, EntryKind, Item, ProjectContext};
+
+/// The device the root of every [`Tree`] lives on.
+const ROOT_DEV: u64 = 1;
+
+#[derive(Debug, Clone)]
+enum Node {
+    Dir {
+        dev: u64,
+    },
+    File {
+        size: u64,
+        content: Option<String>,
+        mtime: Option<i64>,
+    },
+    Symlink,
+}
+
+impl Node {
+    fn kind(&self) -> EntryKind {
+        match self {
+            Self::Dir { .. } => EntryKind::Dir,
+            Self::File { .. } => EntryKind::File,
+            Self::Symlink => EntryKind::Symlink,
+        }
+    }
+
+    /// The device the node lives on: a directory's own, or else that of the
+    /// directory holding it, `parent_dev`.
+    fn dev(&self, parent_dev: u64) -> u64 {
+        match self {
+            Self::Dir { dev } => *dev,
+            Self::File { .. } | Self::Symlink => parent_dev,
+        }
+    }
+}
+
+/// A directory tree held in memory, keyed by path relative to `root`; the
+/// empty path is the root itself, on [`ROOT_DEV`].
+///
+/// Built by chaining: declaring a path creates its missing ancestors as
+/// directories, and a directory sits on its parent's device unless declared
+/// with [`Tree::dir_on`].
+#[derive(Debug)]
+pub struct Tree {
+    root: PathBuf,
+    nodes: BTreeMap<PathBuf, Node>,
+}
+
+impl Tree {
+    /// An empty tree rooted at `root`.
+    pub fn new(root: &str) -> Self {
+        Self {
+            root: PathBuf::from(root),
+            nodes: BTreeMap::from([(PathBuf::new(), Node::Dir { dev: ROOT_DEV })]),
+        }
+    }
+
+    /// A directory on its parent's device.
+    pub fn dir(mut self, rel: &str) -> Self {
+        self.ensure_dir(Path::new(rel));
+        self
+    }
+
+    /// A directory on device `dev`; what is declared beneath it inherits it.
+    pub fn dir_on(self, rel: &str, dev: u64) -> Self {
+        self.insert(rel, Node::Dir { dev })
+    }
+
+    /// A regular file of `size` bytes whose contents no test reads.
+    pub fn file(self, rel: &str, size: u64) -> Self {
+        let node = Node::File {
+            size,
+            content: None,
+            mtime: None,
+        };
+        self.insert(rel, node)
+    }
+
+    /// A regular file holding `content`, sized by its length.
+    pub fn file_with(self, rel: &str, content: &str) -> Self {
+        let node = Node::File {
+            size: content.len() as u64,
+            content: Some(content.to_string()),
+            mtime: None,
+        };
+        self.insert(rel, node)
+    }
+
+    /// Sets the modification time, in Unix seconds, of a file declared
+    /// earlier.
+    pub fn mtime(mut self, rel: &str, at: i64) -> Self {
+        match self.nodes.get_mut(Path::new(rel)) {
+            Some(Node::File { mtime, .. }) => *mtime = Some(at),
+            _ => panic!("{rel} is not a declared file"),
+        }
+        self
+    }
+
+    /// A symlink at `rel` to `target`, declared earlier. A copy of everything
+    /// beneath `target` is placed beneath the link — what following it would
+    /// reveal — so a walk that followed it would find it.
+    pub fn symlink(mut self, rel: &str, target: &str) -> Self {
+        let revealed: Vec<(PathBuf, Node)> = self
+            .nodes
+            .iter()
+            .filter_map(|(path, node)| {
+                let rest = path.strip_prefix(target).ok()?;
+                let below = !rest.as_os_str().is_empty();
+                below.then(|| (Path::new(rel).join(rest), node.clone()))
+            })
+            .collect();
+        self = self.insert(rel, Node::Symlink);
+        self.nodes.extend(revealed);
+        self
+    }
+
+    /// Walks the tree from its root and returns one Item per claimed
+    /// directory, in path order.
+    ///
+    /// Each directory's evidence holds contents only for the registry's
+    /// `files_to_read` and mtimes only for its `files_of_interest`. A claimed
+    /// directory is sized as its whole subtree and nothing inside it is
+    /// classified. The walk never follows a symlink, and never enters or sizes
+    /// a directory on another device.
+    pub fn scan(
+        &self,
+        registry: &'static [Detector],
+        project: &ProjectContext,
+        home: &Path,
+    ) -> Vec<Item> {
+        let walk = Walk {
+            tree: self,
+            registry,
+            project,
+            home,
+            to_read: union_over(registry, |d| d.files_to_read),
+            of_interest: union_over(registry, |d| d.files_of_interest),
+        };
+        let mut items = Vec::new();
+        walk.visit(Path::new(""), None, &mut items);
+        items
+    }
+
+    fn insert(mut self, rel: &str, node: Node) -> Self {
+        let rel = PathBuf::from(rel);
+        self.ensure_dir(rel.parent().unwrap());
+        self.nodes.insert(rel, node);
+        self
+    }
+
+    /// Creates `rel` and its missing ancestors as directories, each on its
+    /// parent's device, and returns the device `rel` is on.
+    fn ensure_dir(&mut self, rel: &Path) -> u64 {
+        match self.nodes.get(rel) {
+            Some(Node::Dir { dev }) => *dev,
+            Some(_) => panic!("{} is not a directory", rel.display()),
+            None => {
+                let dev = self.ensure_dir(rel.parent().unwrap());
+                self.nodes.insert(rel.to_path_buf(), Node::Dir { dev });
+                dev
+            }
+        }
+    }
+
+    fn children<'a>(&'a self, rel: &'a Path) -> impl Iterator<Item = (&'a Path, &'a Node)> {
+        self.nodes
+            .iter()
+            .filter(move |(path, _)| path.parent() == Some(rel))
+            .map(|(path, node)| (path.as_path(), node))
+    }
+
+    /// The bytes of every regular file below `rel`, without crossing a
+    /// symlink or a device.
+    fn size_of(&self, rel: &Path) -> u64 {
+        self.children(rel)
+            .map(|(path, node)| match node {
+                Node::File { size, .. } => *size,
+                _ if self.may_enter(rel, node) => self.size_of(path),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Whether a walk may enter `node`, a child of the directory `rel`,
+    /// asked of [`may_enter`] with the root's device as the scan device.
+    fn may_enter(&self, rel: &Path, node: &Node) -> bool {
+        may_enter(node.kind(), node.dev(self.dev_of(rel)), ROOT_DEV)
+    }
+
+    /// The device of the directory `rel`.
+    fn dev_of(&self, rel: &Path) -> u64 {
+        match self.nodes.get(rel) {
+            Some(Node::Dir { dev }) => *dev,
+            _ => panic!("{} is not a directory", rel.display()),
+        }
+    }
+
+    fn absolute(&self, rel: &Path) -> PathBuf {
+        if rel.as_os_str().is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(rel)
+        }
+    }
+}
+
+/// One walk over a [`Tree`] with a fixed registry.
+struct Walk<'a> {
+    tree: &'a Tree,
+    registry: &'static [Detector],
+    project: &'a ProjectContext,
+    home: &'a Path,
+    to_read: BTreeSet<&'static str>,
+    of_interest: BTreeSet<&'static str>,
+}
+
+impl Walk<'_> {
+    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, items: &mut Vec<Item>) {
+        let dir = self.evidence(rel);
+        let candidate = Candidate {
+            dir: &dir,
+            parent,
+            project: self.project,
+            home: self.home,
+        };
+        match visit_with(self.registry, candidate) {
+            Visit::Claimed(claim) => items.push(claim.item(self.tree.size_of(rel))),
+            Visit::Descend => {
+                for (child, node) in self.tree.children(rel) {
+                    if self.tree.may_enter(rel, node) {
+                        self.visit(child, Some(&dir), items);
+                    }
+                }
+            }
+        }
+    }
+
+    fn evidence(&self, rel: &Path) -> DirEvidence {
+        let mut ev = DirEvidence {
+            path: self.tree.absolute(rel),
+            dev: self.tree.dev_of(rel),
+            ..DirEvidence::default()
+        };
+        for (path, node) in self.tree.children(rel) {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            ev.entries.push(Entry {
+                name: name.to_string(),
+                kind: node.kind(),
+            });
+            if let Node::File { content, mtime, .. } = node {
+                if let Some(text) = content.as_ref().filter(|_| self.to_read.contains(name)) {
+                    ev.contents.insert(name.to_string(), text.clone());
+                }
+                if let Some(at) = mtime.filter(|_| self.of_interest.contains(name)) {
+                    ev.mtimes.insert(name.to_string(), at);
+                }
+            }
+        }
+        ev
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detectors::{
+        cachedir_tag, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+    };
+    use crate::domain::{Category, CleanMethod, Safety, Staleness};
+
+    const HOME: &str = "/home/ana";
+
+    fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
+        CleanMethod::RemoveTree {
+            path: c.dir.path.clone(),
+        }
+    }
+
+    fn never(_: &Candidate<'_>) -> bool {
+        false
+    }
+
+    /// `target/` beside `Cargo.toml`, stale by `Cargo.lock`'s mtime.
+    const MARKER: Detector = Detector {
+        id: "marker",
+        label: "Marker",
+        signature: Signature::MarkerBeside {
+            dir_name: "target",
+            marker: "Cargo.toml",
+        },
+        category: Category::BuildArtifacts,
+        safety: Safety::Regenerates,
+        staleness: StalenessSignal::EvidenceMtime { file: "Cargo.lock" },
+        files_of_interest: &["Cargo.lock"],
+        files_to_read: &[],
+        recurrence_tip: None,
+        clean: remove_tree,
+        orphaned: never,
+    };
+
+    static MARKER_FIRST: &[Detector] = &[MARKER, cachedir_tag::DETECTOR];
+    static MARKER_LAST: &[Detector] = &[cachedir_tag::DETECTOR, MARKER];
+    static MARKER_ONLY: &[Detector] = &[MARKER];
+
+    fn tag() -> String {
+        format!("{CACHEDIR_TAG_SIGNATURE}\n# a cache\n")
+    }
+
+    fn scan(tree: &Tree, registry: &'static [Detector]) -> Vec<Item> {
+        tree.scan(registry, &ProjectContext::default(), Path::new(HOME))
+    }
+
+    fn ids(items: &[Item]) -> Vec<&'static str> {
+        items.iter().map(|item| item.detector).collect()
+    }
+
+    #[test]
+    fn a_cachedir_tag_dir_is_one_item_sized_as_its_whole_subtree() {
+        let tag = tag();
+        let tree = Tree::new(HOME)
+            .file("notes.txt", 50)
+            .file_with("proj/cache/CACHEDIR.TAG", &tag)
+            .file("proj/cache/a/blob", 100)
+            .file("proj/cache/a/b/blob", 200)
+            .dir("proj/cache/empty")
+            .file_with("proj/cache/nested/CACHEDIR.TAG", &tag)
+            .file("proj/cache/nested/blob", 300);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(items.len(), 1, "{items:?}");
+        let item = &items[0];
+        let path = PathBuf::from("/home/ana/proj/cache");
+        assert_eq!(item.path, path);
+        assert_eq!(item.size_bytes, 2 * tag.len() as u64 + 600);
+        assert_eq!(item.category, Category::SystemApps);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(item.clean, CleanMethod::RemoveTree { path });
+    }
+
+    #[test]
+    fn a_marker_signature_beats_cachedir_tag_on_the_same_dir() {
+        let tree = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file("proj/Cargo.lock", 10)
+            .mtime("proj/Cargo.lock", 1_700_000_000)
+            .file_with("proj/target/CACHEDIR.TAG", &tag())
+            .file("proj/target/debug/app", 1000);
+        assert_eq!(ids(&scan(&tree, REGISTRY)), ["cachedir-tag"]);
+        for registry in [MARKER_FIRST, MARKER_LAST] {
+            let items = scan(&tree, registry);
+            assert_eq!(ids(&items), ["marker"]);
+            assert_eq!(items[0].path, PathBuf::from("/home/ana/proj/target"));
+            assert_eq!(
+                items[0].staleness,
+                Staleness::EvidenceMtime {
+                    file: "Cargo.lock".into(),
+                    at: 1_700_000_000
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_walk_does_not_cross_a_device_or_follow_a_symlink() {
+        let tag = tag();
+        let tree = Tree::new(HOME)
+            .dir_on("mnt", 2)
+            .file_with("mnt/CACHEDIR.TAG", &tag)
+            .file("mnt/blob", 5000)
+            .symlink("link", "mnt")
+            .file_with("cache/CACHEDIR.TAG", &tag)
+            .file("cache/blob", 100)
+            .dir_on("cache/mnt", 3)
+            .file_with("cache/mnt/sub/CACHEDIR.TAG", &tag)
+            .file("cache/mnt/sub/blob", 7000)
+            .symlink("cache/link", "mnt");
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/cache"));
+        assert_eq!(items[0].size_bytes, tag.len() as u64 + 100);
+    }
+
+    #[test]
+    fn a_marker_without_its_sibling_is_not_claimed() {
+        let tree = Tree::new(HOME)
+            .file_with("ws/Cargo.toml", "[workspace]\n")
+            .file("ws/crate/target/debug/app", 1000)
+            .file_with("ws/crate/target/Cargo.toml", "[package]\n")
+            .file("bare/target/debug/app", 1000)
+            .dir("dir-marker/Cargo.toml")
+            .file("dir-marker/target/debug/app", 1000)
+            .file_with("linked/real.toml", "[package]\n")
+            .symlink("linked/Cargo.toml", "linked/real.toml")
+            .file("linked/target/debug/app", 1000);
+        assert_eq!(scan(&tree, MARKER_ONLY), []);
+
+        let with_sibling = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file("proj/target/debug/app", 1000);
+        assert_eq!(ids(&scan(&with_sibling, MARKER_ONLY)), ["marker"]);
+    }
+
+    #[test]
+    fn a_tag_at_the_tree_root_is_refused_and_the_walk_descends() {
+        let tag = tag();
+        let tree = Tree::new(HOME)
+            .file_with("CACHEDIR.TAG", &tag)
+            .file("notes.txt", 50)
+            .file_with(".cache/thumbs/CACHEDIR.TAG", &tag)
+            .file(".cache/thumbs/blob", 100);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(ids(&items), ["cachedir-tag"]);
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/.cache/thumbs"));
+        assert_eq!(items[0].size_bytes, tag.len() as u64 + 100);
+    }
+
+    #[test]
+    fn a_tag_at_a_repository_root_is_refused_and_the_walk_descends() {
+        let tag = tag();
+        let tree = Tree::new(HOME)
+            .file("repo/.git/HEAD", 20)
+            .file_with("repo/CACHEDIR.TAG", &tag)
+            .file("repo/src/main.rs", 500)
+            .file_with("repo/build/cache/CACHEDIR.TAG", &tag)
+            .file("repo/build/cache/blob", 100);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(ids(&items), ["cachedir-tag"]);
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/repo/build/cache"));
+    }
+
+    #[test]
+    fn a_tag_in_home_below_the_scan_root_is_refused() {
+        let tag = tag();
+        let tree = Tree::new("/home")
+            .file_with("ana/CACHEDIR.TAG", &tag)
+            .file("ana/notes.txt", 50)
+            .file_with("ana/.cache/thumbs/CACHEDIR.TAG", &tag)
+            .file("ana/.cache/thumbs/blob", 100);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(ids(&items), ["cachedir-tag"]);
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/.cache/thumbs"));
+    }
+}

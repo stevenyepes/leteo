@@ -1,0 +1,775 @@
+//! Detectors: the rules that turn what a Scan saw into Items.
+//!
+//! The flow is evidence → classify → claim → [`Item`]:
+//!
+//! 1. The scan engine in `src-tauri` walks a Volume and fills a
+//!    [`DirEvidence`] per directory, reading only the files the registry asks
+//!    for ([`files_to_read`]) and recording only the mtimes it cares about
+//!    ([`files_of_interest`]).
+//! 2. [`classify`] offers each directory, as a [`Candidate`], to every
+//!    [`Detector`] in [`REGISTRY`]. Among those whose [`Signature`] matches,
+//!    the most specific wins ([`Signature::specificity`]); a tie goes to the
+//!    detector listed first.
+//! 3. The winner's [`Claim`] becomes an [`Item`] once the engine has measured
+//!    the directory: [`Claim::item`] resolves staleness, the clean method and
+//!    orphan status through the detector.
+//!
+//! The engine decides descent and sizing through [`walk`]: [`walk::visit`]
+//! says whether a directory is claimed and sized whole or descended into, and
+//! [`walk::may_enter`] which children it may enter. It never restates them.
+//!
+//! # Adding a detector
+//!
+//! 1. Add one file under `crates/leteo-core/src/detectors/` holding a
+//!    `pub const DETECTOR: Detector` and its unit tests.
+//! 2. Add one entry for it to [`REGISTRY`].
+//! 3. Add one fixture test showing it claims the directory it should, and
+//!    nothing else.
+//!
+//! `detectors/` may import from `domain/`; `domain/` never imports from here.
+
+pub mod cachedir_tag;
+#[cfg(test)]
+mod fixture;
+pub mod walk;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use crate::domain::{
+    is_unsafe_display_char, Category, CleanMethod, DirEvidence, Item, ProjectContext,
+    RecurrenceTip, Safety, Staleness,
+};
+
+/// The file a [`Signature::CacheDirTag`] looks for.
+const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+
+/// The line a valid `CACHEDIR.TAG` starts with, per the Cache Directory
+/// Tagging Specification.
+const CACHEDIR_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// How a [`Detector`] recognises the directory it claims.
+#[derive(Debug)]
+pub enum Signature {
+    /// A directory named `dir_name` whose parent holds a regular file named
+    /// `marker`, such as `target/` beside `Cargo.toml`.
+    MarkerBeside {
+        /// The directory's own name.
+        dir_name: &'static str,
+        /// The file that must sit beside it, in its parent.
+        marker: &'static str,
+    },
+    /// A directory holding a valid `CACHEDIR.TAG` regular file, unless it is
+    /// a protected root: the scan root, a Volume root, the home directory or an
+    /// ancestor of it, or a repository root (a directory holding `.git`, or the
+    /// project's [`repo_root`](ProjectContext::repo_root)). A tag is
+    /// just a file anyone can drop or commit, so it never turns one of those
+    /// into a cache; the walk descends into it instead (D33).
+    CacheDirTag,
+    /// One well-known path, absolute or starting with `~/`.
+    KnownPath {
+        /// The path; a leading `~` expands to the home directory.
+        path: &'static str,
+    },
+    /// Space only a tool can report, read from its output rather than from a
+    /// directory. Never matches a directory.
+    Probe {
+        /// The command whose output is read.
+        argv: &'static [&'static str],
+        /// Turns that output into readings.
+        parse: fn(&str) -> Vec<ProbeReading>,
+    },
+}
+
+impl Signature {
+    /// How specific the signature is; when several detectors match one
+    /// directory, the highest wins. [`KnownPath`](Signature::KnownPath) 3,
+    /// [`MarkerBeside`](Signature::MarkerBeside) 2,
+    /// [`CacheDirTag`](Signature::CacheDirTag) 1, [`Probe`](Signature::Probe) 0.
+    pub fn specificity(&self) -> u8 {
+        match self {
+            Self::KnownPath { .. } => 3,
+            Self::MarkerBeside { .. } => 2,
+            Self::CacheDirTag => 1,
+            Self::Probe { .. } => 0,
+        }
+    }
+}
+
+/// One measurement parsed from a [`Signature::Probe`]'s output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeReading {
+    /// What was measured.
+    pub label: String,
+    /// Its size in bytes.
+    pub size_bytes: u64,
+}
+
+/// Where a [`Detector`] finds out when its Item was last used. Each signal
+/// looks in the directory first, then in its parent.
+#[derive(Debug)]
+pub enum StalenessSignal {
+    /// The modification time of a named evidence file.
+    EvidenceMtime {
+        /// The file whose mtime is read.
+        file: &'static str,
+    },
+    /// A timestamp parsed from a named file's content.
+    ParsedTimestamp {
+        /// The file whose content is parsed.
+        file: &'static str,
+        /// Turns the content into Unix seconds, if it holds a timestamp.
+        parse: fn(&str) -> Option<i64>,
+    },
+    /// The evidence cannot tell.
+    Unknown,
+}
+
+/// One kind of reclaimable space: how to recognise it, which Category it
+/// belongs to, and how it is removed.
+#[derive(Debug)]
+pub struct Detector {
+    /// Unique, kebab-case; becomes [`Item::detector`].
+    pub id: &'static str,
+    /// The finer kind within the Category; becomes [`Item::label`].
+    pub label: &'static str,
+    /// How it recognises its directory.
+    pub signature: Signature,
+    /// The rail screen its Items are listed under.
+    pub category: Category,
+    /// Whether its Items regenerate or are the user's call.
+    pub safety: Safety,
+    /// Where it reads when its Item was last used.
+    pub staleness: StalenessSignal,
+    /// File names whose mtimes the Scan records; also feeds the D15 pin index.
+    pub files_of_interest: &'static [&'static str],
+    /// File names whose contents the Scan reads.
+    pub files_to_read: &'static [&'static str],
+    /// How to keep this space from growing back, if there is a way.
+    pub recurrence_tip: Option<RecurrenceTip>,
+    /// How a claimed directory is removed.
+    pub clean: fn(&Candidate<'_>) -> CleanMethod,
+    /// Whether whatever owned a claimed directory is gone.
+    pub orphaned: fn(&Candidate<'_>) -> bool,
+}
+
+impl Detector {
+    /// Whether this detector's [`Signature`] matches the candidate directory.
+    pub fn matches(&self, c: &Candidate<'_>) -> bool {
+        match self.signature {
+            Signature::MarkerBeside { dir_name, marker } => {
+                c.dir.name() == Some(dir_name) && c.parent.is_some_and(|p| p.has_file(marker))
+            }
+            Signature::CacheDirTag => {
+                c.dir.has_file(CACHEDIR_TAG)
+                    && c.dir
+                        .content(CACHEDIR_TAG)
+                        .is_some_and(|tag| tag.starts_with(CACHEDIR_TAG_SIGNATURE))
+                    && !is_protected_root(c)
+            }
+            Signature::KnownPath { path } => c.dir.path == expand_home(path, c.home),
+            Signature::Probe { .. } => false,
+        }
+    }
+
+    /// When the candidate was last used, read through this detector's
+    /// [`StalenessSignal`]: from the directory, else from its parent, else
+    /// [`Staleness::Unknown`].
+    pub fn staleness_of(&self, c: &Candidate<'_>) -> Staleness {
+        let dir_then_parent = || std::iter::once(c.dir).chain(c.parent);
+        let found = match self.staleness {
+            StalenessSignal::EvidenceMtime { file } => dir_then_parent()
+                .find_map(|ev| ev.mtime(file))
+                .map(|at| Staleness::EvidenceMtime {
+                    file: file.to_string(),
+                    at,
+                }),
+            StalenessSignal::ParsedTimestamp { file, parse } => dir_then_parent()
+                .find_map(|ev| ev.content(file).and_then(parse))
+                .map(|at| Staleness::Explicit { at }),
+            StalenessSignal::Unknown => None,
+        };
+        found.unwrap_or(Staleness::Unknown)
+    }
+}
+
+/// One directory offered to the detectors, with what is known around it.
+#[derive(Debug, Clone, Copy)]
+pub struct Candidate<'a> {
+    /// The directory itself.
+    pub dir: &'a DirEvidence,
+    /// Its parent, unless the directory is where the Scan started.
+    pub parent: Option<&'a DirEvidence>,
+    /// The repository it belongs to.
+    pub project: &'a ProjectContext,
+    /// The user's home directory, which a leading `~` expands to.
+    pub home: &'a Path,
+}
+
+/// A detector's claim on a directory: it will become one [`Item`].
+#[derive(Debug)]
+pub struct Claim<'a> {
+    /// The detector that won the directory.
+    pub detector: &'static Detector,
+    /// The directory it claimed.
+    pub candidate: Candidate<'a>,
+}
+
+impl Claim<'_> {
+    /// The Item for this claim, measured at `size_bytes`. Staleness, the clean
+    /// method and orphan status come from the detector's functions; the
+    /// Category, safety, id, label and tip are copied from it.
+    pub fn item(&self, size_bytes: u64) -> Item {
+        let d = self.detector;
+        Item {
+            path: self.candidate.dir.path.clone(),
+            category: d.category,
+            safety: d.safety,
+            clean: (d.clean)(&self.candidate),
+            size_bytes,
+            staleness: d.staleness_of(&self.candidate),
+            orphaned: (d.orphaned)(&self.candidate),
+            detector: d.id,
+            label: d.label,
+            recurrence_tip: d.recurrence_tip.clone(),
+        }
+    }
+}
+
+/// Every detector, in tie-break order: when two equally specific detectors
+/// match one directory, the one listed first wins.
+pub static REGISTRY: &[Detector] = &[cachedir_tag::DETECTOR];
+
+/// Which detector in [`REGISTRY`] claims the candidate, if any. See
+/// [`classify_with`].
+pub fn classify(c: Candidate<'_>) -> Option<Claim<'_>> {
+    classify_with(REGISTRY, c)
+}
+
+/// Which detector in `registry` claims the candidate, if any.
+///
+/// Among the detectors that match, the highest
+/// [`specificity`](Signature::specificity) wins, and a tie goes to the one
+/// listed first. A directory whose path is not valid UTF-8, or holds a control
+/// or bidi formatting character, is never claimed: [`Item::path`] is shown raw,
+/// so the path the user sees never differs from the real one.
+pub fn classify_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Option<Claim<'a>> {
+    if c.dir.path.to_str()?.chars().any(is_unsafe_display_char) {
+        return None;
+    }
+    let mut best: Option<&'static Detector> = None;
+    for d in registry.iter().filter(|d| d.matches(&c)) {
+        if best.is_none_or(|b| d.signature.specificity() > b.signature.specificity()) {
+            best = Some(d);
+        }
+    }
+    best.map(|detector| Claim {
+        detector,
+        candidate: c,
+    })
+}
+
+/// Every file name whose mtime some detector in [`REGISTRY`] wants recorded.
+///
+/// Builds a new set on each call, so the walker computes it once per Scan,
+/// not once per directory.
+pub fn files_of_interest() -> BTreeSet<&'static str> {
+    union_over(REGISTRY, |d| d.files_of_interest)
+}
+
+/// Every file name whose contents some detector in [`REGISTRY`] wants read.
+///
+/// The walker reads only the first
+/// [`MAX_READ_BYTES`](crate::domain::MAX_READ_BYTES) of each such regular file
+/// and decodes them lossily (`String::from_utf8_lossy`) into
+/// [`DirEvidence::contents`]. A `CACHEDIR.TAG` is defined only by its first 43
+/// bytes: `read_to_string` would miss a valid tag with a non-UTF-8 tail and
+/// could read an unbounded file.
+///
+/// Builds a new set on each call, so the walker computes it once per Scan,
+/// not once per directory.
+pub fn files_to_read() -> BTreeSet<&'static str> {
+    union_over(REGISTRY, |d| d.files_to_read)
+}
+
+/// Whether the candidate is a directory a [`Signature::CacheDirTag`] must
+/// never claim, whatever its tag says (D33). It refuses:
+///
+/// - the scan root, which has no parent;
+/// - a Volume root, on another device than its parent;
+/// - the home directory or any ancestor of it;
+/// - a repository root: a directory holding `.git` (a directory, or the file a
+///   linked worktree has), or the project's `repo_root`.
+///
+/// Refusing rather than claiming lets the walk descend, so the real caches
+/// inside are still found.
+fn is_protected_root(c: &Candidate<'_>) -> bool {
+    let dir = c.dir;
+    c.parent.is_none_or(|p| p.dev != dir.dev)
+        || c.home.starts_with(&dir.path)
+        || dir.has_dir(".git")
+        || dir.has_file(".git")
+        || c.project.repo_root.as_deref() == Some(dir.path.as_path())
+}
+
+/// `path` with a leading `~` component expanded to `home`. Any other path,
+/// `~user/…` included, is taken literally.
+fn expand_home(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn union_over(
+    registry: &[Detector],
+    pick: fn(&Detector) -> &'static [&'static str],
+) -> BTreeSet<&'static str> {
+    registry
+        .iter()
+        .flat_map(|d| pick(d).iter().copied())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Entry, EntryKind, MAX_READ_BYTES};
+    use std::collections::BTreeMap;
+
+    fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
+        CleanMethod::RemoveTree {
+            path: c.dir.path.clone(),
+        }
+    }
+
+    fn never(_: &Candidate<'_>) -> bool {
+        false
+    }
+
+    fn always(_: &Candidate<'_>) -> bool {
+        true
+    }
+
+    fn no_readings(_: &str) -> Vec<ProbeReading> {
+        Vec::new()
+    }
+
+    fn parse_secs(s: &str) -> Option<i64> {
+        s.trim().parse().ok()
+    }
+
+    const fn detector(id: &'static str, signature: Signature) -> Detector {
+        Detector {
+            id,
+            label: "Test",
+            signature,
+            category: Category::BuildArtifacts,
+            safety: Safety::Regenerates,
+            staleness: StalenessSignal::Unknown,
+            files_of_interest: &[],
+            files_to_read: &[],
+            recurrence_tip: None,
+            clean: remove_tree,
+            orphaned: never,
+        }
+    }
+
+    const CACHE: Detector = detector("cache", Signature::CacheDirTag);
+    const MARKER: Detector = detector(
+        "marker",
+        Signature::MarkerBeside {
+            dir_name: "target",
+            marker: "Cargo.toml",
+        },
+    );
+    const KNOWN: Detector = detector(
+        "known",
+        Signature::KnownPath {
+            path: "~/proj/target",
+        },
+    );
+    const PROBE: Detector = detector(
+        "probe",
+        Signature::Probe {
+            argv: &["/usr/bin/true"],
+            parse: no_readings,
+        },
+    );
+
+    static ALL_THREE: &[Detector] = &[CACHE, MARKER, KNOWN];
+    static MARKER_AND_CACHE: &[Detector] = &[CACHE, MARKER];
+    static CACHE_ONLY: &[Detector] = &[CACHE];
+    static PROBE_ONLY: &[Detector] = &[PROBE];
+    static MARKER_ONLY: &[Detector] = &[MARKER];
+    static TIED: &[Detector] = &[
+        detector("first", Signature::CacheDirTag),
+        detector("second", Signature::CacheDirTag),
+    ];
+    static TIED_REVERSED: &[Detector] = &[
+        detector("second", Signature::CacheDirTag),
+        detector("first", Signature::CacheDirTag),
+    ];
+
+    const HOME: &str = "/home/ana";
+
+    fn file(name: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            kind: EntryKind::File,
+        }
+    }
+
+    /// `/home/ana/proj/target`, holding a valid `CACHEDIR.TAG`.
+    fn tagged_target() -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from("/home/ana/proj/target"),
+            entries: vec![file(CACHEDIR_TAG)],
+            contents: BTreeMap::from([(
+                CACHEDIR_TAG.into(),
+                format!("{CACHEDIR_TAG_SIGNATURE}\n# a cache\n"),
+            )]),
+            ..DirEvidence::default()
+        }
+    }
+
+    /// `/home/ana/proj`, holding `Cargo.toml`.
+    fn cargo_project() -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from("/home/ana/proj"),
+            entries: vec![file("Cargo.toml")],
+            ..DirEvidence::default()
+        }
+    }
+
+    fn candidate<'a>(
+        dir: &'a DirEvidence,
+        parent: Option<&'a DirEvidence>,
+        project: &'a ProjectContext,
+    ) -> Candidate<'a> {
+        Candidate {
+            dir,
+            parent,
+            project,
+            home: Path::new(HOME),
+        }
+    }
+
+    fn winner(registry: &'static [Detector], c: Candidate<'_>) -> Option<&'static str> {
+        classify_with(registry, c).map(|claim| claim.detector.id)
+    }
+
+    #[test]
+    fn registry_ids_are_unique() {
+        let mut seen = BTreeSet::new();
+        for d in REGISTRY {
+            assert!(seen.insert(d.id), "duplicate detector id {}", d.id);
+        }
+    }
+
+    #[test]
+    fn files_to_read_includes_cachedir_tag() {
+        assert!(files_to_read().contains(CACHEDIR_TAG));
+    }
+
+    #[test]
+    fn the_read_bound_covers_the_cachedir_tag_signature() {
+        assert_eq!(CACHEDIR_TAG_SIGNATURE.len(), 43);
+        assert!(CACHEDIR_TAG_SIGNATURE.len() <= MAX_READ_BYTES);
+    }
+
+    #[test]
+    fn specificity_ranks_known_path_over_marker_over_cachedir_tag() {
+        assert_eq!(KNOWN.signature.specificity(), 3);
+        assert_eq!(MARKER.signature.specificity(), 2);
+        assert_eq!(CACHE.signature.specificity(), 1);
+        assert_eq!(PROBE.signature.specificity(), 0);
+
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(CACHE.matches(&c) && MARKER.matches(&c) && KNOWN.matches(&c));
+        assert_eq!(winner(ALL_THREE, c), Some("known"));
+        assert_eq!(winner(MARKER_AND_CACHE, c), Some("marker"));
+        assert_eq!(winner(CACHE_ONLY, c), Some("cache"));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_earlier_detector() {
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert_eq!(winner(TIED, c), Some("first"));
+        assert_eq!(winner(TIED_REVERSED, c), Some("second"));
+    }
+
+    #[test]
+    fn a_probe_never_matches_a_directory() {
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(!PROBE.matches(&c));
+        assert_eq!(winner(PROBE_ONLY, c), None);
+    }
+
+    #[test]
+    fn a_path_with_a_control_or_bidi_char_is_never_claimed() {
+        let (parent, project) = (cargo_project(), ProjectContext::default());
+        let clean = tagged_target();
+        assert_eq!(
+            winner(CACHE_ONLY, candidate(&clean, Some(&parent), &project)),
+            Some("cache")
+        );
+        for name in ["tar\nget", "tar\rget", "\u{202E}tegrat", "tar\u{200B}get"] {
+            let dir = DirEvidence {
+                path: PathBuf::from("/home/ana/proj").join(name),
+                ..tagged_target()
+            };
+            let c = candidate(&dir, Some(&parent), &project);
+            assert!(CACHE.matches(&c), "{name:?}");
+            assert_eq!(winner(CACHE_ONLY, c), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_marker_without_target_sibling_is_not_matched() {
+        let dir = tagged_target();
+        let project = ProjectContext::default();
+        let bare_parent = DirEvidence {
+            path: PathBuf::from("/home/ana/proj"),
+            entries: vec![file("README.md")],
+            ..DirEvidence::default()
+        };
+        assert_eq!(
+            winner(MARKER_ONLY, candidate(&dir, Some(&bare_parent), &project)),
+            None
+        );
+        assert_eq!(winner(MARKER_ONLY, candidate(&dir, None, &project)), None);
+
+        let marker_is_a_dir = DirEvidence {
+            entries: vec![Entry {
+                name: "Cargo.toml".into(),
+                kind: EntryKind::Dir,
+            }],
+            ..bare_parent
+        };
+        let c = candidate(&dir, Some(&marker_is_a_dir), &project);
+        assert_eq!(winner(MARKER_ONLY, c), None);
+
+        let parent = cargo_project();
+        let other_name = DirEvidence {
+            path: PathBuf::from("/home/ana/proj/build"),
+            ..DirEvidence::default()
+        };
+        let c = candidate(&other_name, Some(&parent), &project);
+        assert_eq!(winner(MARKER_ONLY, c), None);
+    }
+
+    #[test]
+    fn a_cachedir_tag_needs_the_signature_in_a_regular_file() {
+        let (parent, project) = (cargo_project(), ProjectContext::default());
+        let valid = tagged_target();
+        assert!(CACHE.matches(&candidate(&valid, Some(&parent), &project)));
+        let wrong = DirEvidence {
+            contents: BTreeMap::from([(CACHEDIR_TAG.into(), "Signature: nope".into())]),
+            ..tagged_target()
+        };
+        assert!(!CACHE.matches(&candidate(&wrong, Some(&parent), &project)));
+        let unread = DirEvidence {
+            contents: BTreeMap::new(),
+            ..tagged_target()
+        };
+        assert!(!CACHE.matches(&candidate(&unread, Some(&parent), &project)));
+        let symlinked = DirEvidence {
+            entries: vec![Entry {
+                name: CACHEDIR_TAG.into(),
+                kind: EntryKind::Symlink,
+            }],
+            ..tagged_target()
+        };
+        assert!(!CACHE.matches(&candidate(&symlinked, Some(&parent), &project)));
+    }
+
+    #[test]
+    fn a_known_path_expands_tilde_from_home_only() {
+        let project = ProjectContext::default();
+        let dir = tagged_target();
+        let c = candidate(&dir, None, &project);
+        assert!(KNOWN.matches(&c));
+        let absolute = detector(
+            "abs",
+            Signature::KnownPath {
+                path: "/home/ana/proj/target",
+            },
+        );
+        assert!(absolute.matches(&c));
+        let elsewhere = Candidate {
+            home: Path::new("/home/bea"),
+            ..c
+        };
+        assert!(!KNOWN.matches(&elsewhere));
+        let below = DirEvidence {
+            path: PathBuf::from("/home/ana/proj/target/debug"),
+            ..DirEvidence::default()
+        };
+        assert!(!KNOWN.matches(&candidate(&below, None, &project)));
+        let not_home = detector(
+            "tilde-user",
+            Signature::KnownPath {
+                path: "~ana/proj/target",
+            },
+        );
+        assert!(!not_home.matches(&c));
+    }
+
+    #[test]
+    fn staleness_reads_the_named_mtime_from_the_dir_then_the_parent() {
+        let d = Detector {
+            staleness: StalenessSignal::EvidenceMtime { file: "Cargo.lock" },
+            ..detector("mtime", Signature::CacheDirTag)
+        };
+        let project = ProjectContext::default();
+        let with_lock = |path: &str, at: i64| DirEvidence {
+            path: PathBuf::from(path),
+            mtimes: BTreeMap::from([("Cargo.lock".into(), at)]),
+            ..DirEvidence::default()
+        };
+        let dir = with_lock("/home/ana/proj/target", 100);
+        let parent = with_lock("/home/ana/proj", 200);
+        let bare_dir = DirEvidence::default();
+        let bare_parent = DirEvidence::default();
+        let mtime = |at| Staleness::EvidenceMtime {
+            file: "Cargo.lock".into(),
+            at,
+        };
+
+        assert_eq!(
+            d.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            mtime(100)
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare_dir, Some(&parent), &project)),
+            mtime(200)
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare_dir, Some(&bare_parent), &project)),
+            Staleness::Unknown
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare_dir, None, &project)),
+            Staleness::Unknown
+        );
+        assert_eq!(
+            CACHE.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            Staleness::Unknown
+        );
+    }
+
+    #[test]
+    fn staleness_parses_the_named_file_from_the_dir_then_the_parent() {
+        let d = Detector {
+            staleness: StalenessSignal::ParsedTimestamp {
+                file: "stamp",
+                parse: parse_secs,
+            },
+            ..detector("parsed", Signature::CacheDirTag)
+        };
+        let project = ProjectContext::default();
+        let with_stamp = |content: &str| DirEvidence {
+            contents: BTreeMap::from([("stamp".into(), content.into())]),
+            ..DirEvidence::default()
+        };
+        let (dir, parent, garbled) = (with_stamp("100"), with_stamp("200\n"), with_stamp("x"));
+        let bare = DirEvidence::default();
+
+        assert_eq!(
+            d.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            Staleness::Explicit { at: 100 }
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare, Some(&parent), &project)),
+            Staleness::Explicit { at: 200 }
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&garbled, Some(&parent), &project)),
+            Staleness::Explicit { at: 200 }
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&garbled, Some(&bare), &project)),
+            Staleness::Unknown
+        );
+    }
+
+    #[test]
+    fn a_claim_becomes_an_item_through_its_detector() {
+        static ORPHAN: Detector = Detector {
+            id: "orphan",
+            label: "Orphan",
+            signature: Signature::CacheDirTag,
+            category: Category::PackageCaches,
+            safety: Safety::YourCall,
+            staleness: StalenessSignal::EvidenceMtime { file: "Cargo.lock" },
+            files_of_interest: &[],
+            files_to_read: &[],
+            recurrence_tip: Some(RecurrenceTip {
+                text: "tip",
+                snippet: "snippet",
+            }),
+            clean: remove_tree,
+            orphaned: always,
+        };
+        let dir = DirEvidence {
+            mtimes: BTreeMap::from([("Cargo.lock".into(), 42)]),
+            ..tagged_target()
+        };
+        let project = ProjectContext::default();
+        let claim = Claim {
+            detector: &ORPHAN,
+            candidate: candidate(&dir, None, &project),
+        };
+        let item = claim.item(4096);
+        assert_eq!(item.path, PathBuf::from("/home/ana/proj/target"));
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::YourCall);
+        assert_eq!(
+            item.clean,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/proj/target")
+            }
+        );
+        assert_eq!(item.size_bytes, 4096);
+        assert_eq!(
+            item.staleness,
+            Staleness::EvidenceMtime {
+                file: "Cargo.lock".into(),
+                at: 42
+            }
+        );
+        assert!(item.orphaned);
+        assert_eq!(item.detector, "orphan");
+        assert_eq!(item.label, "Orphan");
+        assert_eq!(item.recurrence_tip, ORPHAN.recurrence_tip);
+    }
+
+    #[test]
+    fn file_lists_are_unions_over_the_registry() {
+        static LISTS: &[Detector] = &[
+            Detector {
+                files_of_interest: &["Cargo.lock"],
+                files_to_read: &[CACHEDIR_TAG],
+                ..detector("a", Signature::CacheDirTag)
+            },
+            Detector {
+                files_of_interest: &["Cargo.lock", "package-lock.json"],
+                files_to_read: &[".python-version"],
+                ..detector("b", Signature::CacheDirTag)
+            },
+        ];
+        assert_eq!(
+            union_over(LISTS, |d| d.files_of_interest),
+            BTreeSet::from(["Cargo.lock", "package-lock.json"])
+        );
+        assert_eq!(
+            union_over(LISTS, |d| d.files_to_read),
+            BTreeSet::from([CACHEDIR_TAG, ".python-version"])
+        );
+    }
+}

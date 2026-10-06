@@ -1,0 +1,167 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// How many bytes of a file the walker reads into [`DirEvidence::contents`].
+/// Enough for every signature a detector checks; `CACHEDIR.TAG` needs 43.
+pub const MAX_READ_BYTES: usize = 4096;
+
+/// What a directory entry is, as reported without following symlinks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A directory.
+    Dir,
+    /// A regular file.
+    File,
+    /// A symbolic link. Scans never follow it, so it is neither a file nor a
+    /// directory.
+    Symlink,
+    /// Anything else: sockets, pipes, device nodes.
+    Other,
+}
+
+/// One child of a directory: its name and kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The file name, without its parent path.
+    pub name: String,
+    /// What the entry is.
+    pub kind: EntryKind,
+}
+
+/// What a Scan saw in one directory, for the detectors to classify.
+///
+/// Plain data: the walker in `src-tauri` fills it, and the core never reads
+/// the disk. Scans never cross filesystems — `dev` is the device the
+/// directory lives on — and never follow symlinks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirEvidence {
+    /// The directory's path.
+    pub path: PathBuf,
+    /// The device id of the filesystem it lives on.
+    pub dev: u64,
+    /// Its direct children.
+    pub entries: Vec<Entry>,
+    /// File name → contents, only for the files the registry asked to read
+    /// (`files_to_read`).
+    ///
+    /// The walker reads at most the first [`MAX_READ_BYTES`] of each file and
+    /// decodes them lossily (`String::from_utf8_lossy`), so a file with a
+    /// non-UTF-8 tail is still read and a huge one is never read whole.
+    pub contents: BTreeMap<String, String>,
+    /// File name → modification time in Unix seconds, only for the files of
+    /// interest.
+    pub mtimes: BTreeMap<String, i64>,
+    /// The size of the whole subtree in bytes, once measured.
+    pub size_bytes: Option<u64>,
+}
+
+impl DirEvidence {
+    /// The directory's own name: the last path component, if it is valid
+    /// UTF-8.
+    pub fn name(&self) -> Option<&str> {
+        self.path.file_name()?.to_str()
+    }
+
+    /// Whether a regular file with this name is a direct child. A symlink
+    /// does not count.
+    pub fn has_file(&self, name: &str) -> bool {
+        self.has_entry(name, EntryKind::File)
+    }
+
+    /// Whether a directory with this name is a direct child. A symlink does
+    /// not count.
+    pub fn has_dir(&self, name: &str) -> bool {
+        self.has_entry(name, EntryKind::Dir)
+    }
+
+    /// The contents read from the named file, if it was asked for and read.
+    pub fn content(&self, name: &str) -> Option<&str> {
+        self.contents.get(name).map(String::as_str)
+    }
+
+    /// The modification time of the named file, in Unix seconds, if it was
+    /// recorded.
+    pub fn mtime(&self, name: &str) -> Option<i64> {
+        self.mtimes.get(name).copied()
+    }
+
+    fn has_entry(&self, name: &str, kind: EntryKind) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.kind == kind && e.name == name)
+    }
+}
+
+/// The repository a directory belongs to, as far as the Scan could tell.
+///
+/// Plain data: the scan engine in `src-tauri` fills it, and the core never
+/// reads the disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectContext {
+    /// The root of the git repository that contains the directory.
+    pub repo_root: Option<PathBuf>,
+    /// The main repository, when this is a linked git worktree.
+    pub worktree_of: Option<PathBuf>,
+    /// Whether the directory sits under an agent checkout root.
+    pub under_agent_checkout: bool,
+    /// The time of the repository's last commit, in Unix seconds.
+    pub last_commit_at: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: EntryKind) -> Entry {
+        Entry {
+            name: name.into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn a_symlink_is_neither_a_file_nor_a_dir() {
+        let ev = DirEvidence {
+            entries: vec![
+                entry("link", EntryKind::Symlink),
+                entry("Cargo.toml", EntryKind::File),
+                entry("target", EntryKind::Dir),
+            ],
+            ..DirEvidence::default()
+        };
+        assert!(!ev.has_file("link"));
+        assert!(!ev.has_dir("link"));
+        assert!(ev.has_file("Cargo.toml"));
+        assert!(!ev.has_dir("Cargo.toml"));
+        assert!(ev.has_dir("target"));
+        assert!(!ev.has_file("target"));
+        assert!(!ev.has_file("absent"));
+    }
+
+    #[test]
+    fn name_is_the_last_path_component() {
+        let ev = DirEvidence {
+            path: PathBuf::from("/home/u/proj/target"),
+            ..DirEvidence::default()
+        };
+        assert_eq!(ev.name(), Some("target"));
+        let root = DirEvidence {
+            path: PathBuf::from("/"),
+            ..DirEvidence::default()
+        };
+        assert_eq!(root.name(), None);
+    }
+
+    #[test]
+    fn content_and_mtime_look_up_by_file_name() {
+        let ev = DirEvidence {
+            contents: BTreeMap::from([("CACHEDIR.TAG".into(), "Signature".into())]),
+            mtimes: BTreeMap::from([("Cargo.lock".into(), 1_700_000_000)]),
+            ..DirEvidence::default()
+        };
+        assert_eq!(ev.content("CACHEDIR.TAG"), Some("Signature"));
+        assert_eq!(ev.content("Cargo.lock"), None);
+        assert_eq!(ev.mtime("Cargo.lock"), Some(1_700_000_000));
+        assert_eq!(ev.mtime("CACHEDIR.TAG"), None);
+    }
+}

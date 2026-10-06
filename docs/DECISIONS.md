@@ -275,3 +275,158 @@ user's call.
 
 Rejected: **letting a breaking commit bump to 1.0.0**, which D9 already ruled
 out, because one commit's footer should not decide the stability promise.
+
+## 2026-10-05 — D25: `commands()` is the single source for what is shown and run
+
+`PrivilegedOp::commands()` returns every argv the helper runs, in order, and
+`CleanMethod::commands()` wraps it. The Step's displayed command is rendered
+from that list and nothing else, so what is shown is what runs (AGENTS.md §2).
+`PaccacheTrim` is two passes, because `paccache` cannot apply `keep` and
+`keep_uninstalled` in one call: `/usr/bin/paccache -r -k <keep>`, then
+`/usr/bin/paccache -r -u -k <keep_uninstalled>`, displayed joined with `&&`.
+`command()` is the first argv of `commands()`. D12's field list stays.
+
+Rejected: **running only `command()` and dropping `keep_uninstalled` from v1**,
+which loses the canvas's `paccache -rk1 && paccache -ruk0`.
+
+## 2026-10-05 — D26: `CoredumpClean` is a hard-coded `find`
+
+`CoredumpClean` runs `/usr/bin/find /var/lib/systemd/coredump -xdev -mindepth 1
+-maxdepth 1 -type f -name 'core.*' -delete`. The directory is hard-coded inside
+`commands()`, so the op still carries no path (D12). It matches the canvas's
+`rm /var/lib/systemd/coredump/core.*` and stays on one filesystem.
+
+Rejected: **`coredumpctl`**, which has no subcommand that deletes stored dumps.
+
+## 2026-10-05 — D27: detector specificity, and ties go to registry order
+
+When several detectors match one directory, the most specific `Signature` wins:
+`KnownPath` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) > `Probe` (0). A tie
+goes to the detector listed first in `REGISTRY`. A known path names exactly one
+directory, and a marker names its owner, so both beat a tag that only says
+"cache".
+
+Rejected: **ranking only marker > CACHEDIR.TAG > generic**, which leaves
+`KnownPath` unordered against a marker.
+
+## 2026-10-05 — D28: time is `i64` Unix seconds, and "now" is a parameter
+
+Every timestamp in `leteo-core` (mtimes, parsed timestamps, `last_commit_at`)
+is `i64` Unix seconds. "Now" is always passed in, never read, so the core stays
+free of I/O and every staleness rule is testable with plain numbers. An age is
+computed saturating: a timestamp ahead of now is age 0.
+
+Rejected: **`std::time::SystemTime`**, which the core would have to read from
+the clock.
+
+## 2026-10-05 — D29: the generic CACHEDIR.TAG detector has Unknown staleness
+
+The generic CACHEDIR.TAG detector reports `Staleness::Unknown` and is never
+orphaned, so its Items are never pre-selected (D16); the user opts in. The tag's
+mtime dates when the cache was created, not when it was last used, so it would
+make a cache in daily use look stale. A more specific detector on the same
+directory wins over it (D27) and can bring a real signal.
+
+Rejected: **the tag's mtime as the staleness signal**, as the ticket's research
+suggested.
+
+## 2026-10-05 — D30: a snapper config name may not start with `-`
+
+`SnapperDelete` rejects a `config` that is empty, has a character outside
+`[A-Za-z0-9_-]`, or starts with `-`. The leading-`-` rule is stricter than the
+character class alone, so a config name can never be read as an option by
+`snapper`. Package names for `RemoveOrphans` follow the same rule.
+
+Rejected: **the character class alone**, which lets `--help` or `-c` through as
+a config name.
+
+## 2026-10-05 — D31: `PaccacheTrim` requires `keep_uninstalled <= keep` (amends D25)
+
+`PrivilegedOp::validate()` rejects a `PaccacheTrim` whose `keep_uninstalled` is
+above `keep`, with `OpError::KeepUninstalledAboveKeep`. D25's first pass,
+`paccache -r -k <keep>`, has no `-u`, so it trims every cached package to
+`keep`, uninstalled ones included. The second pass can only trim further, so
+`{keep: 1, keep_uninstalled: 3}` would leave one version of each uninstalled
+package while the op claims three. The range check runs first, so a count of
+`10` still reports `KeepOutOfRange`.
+
+Rejected: **swapping the order of the passes**, which does not help, because
+the pass without `-u` trims uninstalled packages too, whichever runs second.
+
+## 2026-10-05 — D32: a `PrivilegedOp` validates itself, and runs only what it lists (amends D25)
+
+Deserialising a `PrivilegedOp` validates it. It goes through a private
+`RawPrivilegedOp` with `deny_unknown_fields`, then `validate()`, so the helper
+cannot hold `snapper delete 0` or a package named `-Rdd` even if it forgets to
+call `validate()`, and a stray field is an error, not silently dropped. The
+serialised shape D25 pinned is unchanged. The field-less ops are empty struct
+variants in the raw mirror, because serde ignores `deny_unknown_fields` on the
+unit variant of an internally tagged enum.
+
+`command()` is preview only and `#[doc(hidden)]`: it is the first argv, and
+`PaccacheTrim` has two. Whatever executes an op runs every argv of
+`commands()`.
+
+`RemoveOrphans` runs `/usr/bin/pacman -Rn --noconfirm -- <pkgs>`, not `-Rns`.
+With `-s`, pacman also removes the dependencies the listed packages leave
+orphaned, so the list the user approved would not be the whole removal set.
+The next Scan lists the new orphans for the user to choose. `validate()` checks
+only the names' syntax, so the helper must re-check the list against
+`pacman -Qdtq` before running it. A package name may not start with `.`, as
+pacman requires, which also rules out `.` and `..`.
+
+`RemoveTree`'s bare `rm` is deliberate: it runs unprivileged, as the user, so
+`PATH` is the user's own. Every privileged argv starts with an absolute
+`/usr/bin/…` path. Change neither without the other.
+
+Rejected: **showing the recursive `-Rns` set**, which needs a pacman query at
+plan time for a list the next Scan produces anyway. **`#[deprecated]` on
+`command()`**, which makes every remaining call site, tests included, need an
+`allow`.
+
+## 2026-10-05 — D33: a CACHEDIR.TAG never claims a protected root (amends D29)
+
+`Signature::CacheDirTag` refuses a directory, whatever its tag says, when it is:
+
+- the scan root (it has no parent);
+- a Volume root (its device differs from its parent's);
+- the home directory or an ancestor of it;
+- a repository root: it holds `.git`, as a directory or as the file a linked
+  worktree has, or it equals `ProjectContext::repo_root`.
+
+A tag is just a file. A tool can drop one by mistake, and a cloned repository
+can commit one, so a third party could plant it. Claimed, such a directory
+became one emerald "Cache directory" Item with `rm -rf --one-file-system --
+/home/<user>`: a false safety claim under AGENTS §4. And because a claim stops
+descent, every other Item under it vanished. The refusal lives in the
+signature, not in the one detector, so every future `CacheDirTag` detector
+inherits it. `MarkerBeside` and `KnownPath` are unaffected.
+
+Rejected: **downgrading such a claim to `YourCall`**. It would still claim the
+directory, so the subtree would stay hidden and the user would see one amber
+`rm` of `$HOME`. Refusing lets the walk descend and find the real caches inside.
+**A `.git`-only check**, which still lets a tag claim `$HOME`, the scan root or a
+mount point.
+
+## 2026-10-05 — D34: serde names are kebab-case, field names camelCase
+
+The JSON the frontend reads uses one convention. Enum variant names, and the
+tag values of internally tagged enums, are kebab-case. Field names, whether on
+structs or inside enum variants, are camelCase. It covers:
+
+- `Category` and `Safety`, whose variant names are kebab-case strings;
+- `PrivilegedOp`, tag `op`, whose shape D25 and D32 pinned;
+- `CleanMethod`, tag `kind`: `tool-command`, `remove-tree`, `privileged`;
+- `Staleness`, tag `kind`: `evidence-mtime`, `explicit`, `unknown`;
+- the camelCase fields of `Item`, `RecurrenceTip`, `Settings` (`staleAfterDays`,
+  `agentCheckoutRoots`) and `AppInfo`.
+
+This changes the `CleanMethod` and `Staleness` tags, which were camelCase
+(`toolCommand`, `removeTree`, `evidenceMtime`). Nothing under `src/` read them
+yet. A tagged enum spells it out as
+`#[serde(tag = "…", rename_all = "kebab-case", rename_all_fields = "camelCase")]`,
+and each type has a test pinning its JSON.
+
+Rejected: **camelCase tags everywhere**, which would rename `Category`, already
+pinned to the rail's `NavId` values in `src/nav.ts`, and `PrivilegedOp`, pinned
+by the helper contract.

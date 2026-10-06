@@ -7,9 +7,13 @@
 //! unit tests.
 //!
 //! - [`domain`]: value types and rules of the problem itself.
+//! - [`detectors`]: the rules that turn what a Scan saw into Items.
 //! - [`ports`]: synchronous traits the domain needs from the outside world.
 //! - [`adapters`]: pure adapters only (parsers, formatters).
 
+#![warn(missing_docs)]
+
 pub mod adapters;
+pub mod detectors;
 pub mod domain;
 pub mod ports;

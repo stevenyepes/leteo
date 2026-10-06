@@ -360,6 +360,8 @@ Where the app knowingly differs from the canvas:
     Inter). Every line of text is taller than drawn: a rail entry is about 39px
     (21px line + 18px padding) against the canvas's 35px, and the header is 102px
     against about 92px (see 10).
+13. **Orphan packages are removed with `pacman -Rn`**, not the canvas's `-Rns`, so
+    only the listed packages go (D32).
 
 ## Fonts
 
