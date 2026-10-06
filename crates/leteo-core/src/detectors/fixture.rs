@@ -10,9 +10,53 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_with, Visit};
-use super::{union_over, Candidate, Detector};
-use crate::domain::{DirEvidence, Entry, EntryKind, Item, ProjectContext};
+use super::{union_over, Candidate, Claim, Detector};
+use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, ProjectContext};
+
+/// The home directory of [`matches_at`] and [`item_at`].
+pub const HOME: &str = "/home/ana";
+
+/// Whether `detector` matches a bare directory at `path`, with [`HOME`] as
+/// the home directory, no parent and no project.
+pub fn matches_at(detector: &Detector, path: &str) -> bool {
+    let dir = DirEvidence {
+        path: PathBuf::from(path),
+        ..DirEvidence::default()
+    };
+    let (project, host) = (ProjectContext::default(), HostContext::default());
+    detector.matches(&Candidate {
+        dir: &dir,
+        parent: None,
+        project: &project,
+        home: Path::new(HOME),
+        host: &host,
+    })
+}
+
+/// The Item `detector` makes of `dir`, measured at `size_bytes`, on `host`,
+/// with [`HOME`] as the home directory, no parent and no project. Unlike a
+/// scan, it does not check that the detector matches.
+pub fn item_at(
+    detector: &'static Detector,
+    dir: &DirEvidence,
+    host: &HostContext,
+    size_bytes: u64,
+) -> Item {
+    let project = ProjectContext::default();
+    let claim = Claim {
+        detector,
+        candidate: Candidate {
+            dir,
+            parent: None,
+            project: &project,
+            home: Path::new(HOME),
+            host,
+        },
+    };
+    claim.item(size_bytes)
+}
 
 /// The device the root of every [`Tree`] lives on.
 const ROOT_DEV: u64 = 1;
@@ -142,18 +186,34 @@ impl Tree {
         registry: &'static [Detector],
         project: &ProjectContext,
         home: &Path,
+        host: &HostContext,
     ) -> Vec<Item> {
         let walk = Walk {
             tree: self,
             registry,
             project,
             home,
+            host,
             to_read: union_over(registry, |d| d.files_to_read),
             of_interest: union_over(registry, |d| d.files_of_interest),
         };
         let mut items = Vec::new();
         walk.visit(Path::new(""), None, &mut items);
         items
+    }
+
+    /// One [`CacheEntry`] per child directory of `rel` that a walk may
+    /// enter, sized as its whole subtree, in path order: what the scan engine
+    /// hands [`remainder`](super::cache_remainder::remainder) for `~/.cache`.
+    pub fn cache_entries(&self, rel: &str) -> Vec<CacheEntry> {
+        let rel = Path::new(rel);
+        self.children(rel)
+            .filter(|(_, node)| self.may_enter(rel, node))
+            .map(|(path, _)| CacheEntry {
+                path: self.absolute(path),
+                size_bytes: self.size_of(path),
+            })
+            .collect()
     }
 
     fn insert(mut self, rel: &str, node: Node) -> Self {
@@ -225,6 +285,7 @@ struct Walk<'a> {
     registry: &'static [Detector],
     project: &'a ProjectContext,
     home: &'a Path,
+    host: &'a HostContext,
     to_read: BTreeSet<&'static str>,
     of_interest: BTreeSet<&'static str>,
 }
@@ -237,6 +298,7 @@ impl Walk<'_> {
             parent,
             project: self.project,
             home: self.home,
+            host: self.host,
         };
         match visit_with(self.registry, candidate) {
             Visit::Claimed(claim) => items.push(claim.item(self.tree.size_of(rel))),
@@ -278,12 +340,12 @@ impl Walk<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
     use crate::detectors::{
-        cachedir_tag, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        cachedir_tag, chromium, firefox, jetbrains, thumbnails, trash, vscode, Signature,
+        StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
-    use crate::domain::{Category, CleanMethod, Safety, Staleness};
-
-    const HOME: &str = "/home/ana";
+    use crate::domain::{preselected, Category, CleanMethod, Safety, Settings, Staleness};
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
         CleanMethod::RemoveTree {
@@ -311,6 +373,7 @@ mod tests {
         recurrence_tip: None,
         clean: remove_tree,
         orphaned: never,
+        note: None,
     };
 
     static MARKER_FIRST: &[Detector] = &[MARKER, cachedir_tag::DETECTOR];
@@ -322,7 +385,12 @@ mod tests {
     }
 
     fn scan(tree: &Tree, registry: &'static [Detector]) -> Vec<Item> {
-        tree.scan(registry, &ProjectContext::default(), Path::new(HOME))
+        tree.scan(
+            registry,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        )
     }
 
     fn ids(items: &[Item]) -> Vec<&'static str> {
@@ -453,5 +521,197 @@ mod tests {
         let items = scan(&tree, REGISTRY);
         assert_eq!(ids(&items), ["cachedir-tag"]);
         assert_eq!(items[0].path, PathBuf::from("/home/ana/.cache/thumbs"));
+    }
+
+    /// A home holding one directory for each System & apps detector, plus
+    /// what lies beside them and must not be claimed.
+    fn system_and_apps_home() -> Tree {
+        Tree::new(HOME)
+            .file(".cache/thumbnails/normal/a.png", 100)
+            .file(".local/share/Trash/files/old.txt", 200)
+            .file(".local/share/Trash/info/old.txt.trashinfo", 50)
+            .file(".cache/JetBrains/IntelliJIdea2025.2/caches/index", 300)
+            .file(".config/Code/Cache/data_0", 400)
+            .file(".config/Code/CachedData/abc/blob", 500)
+            .file_with(".config/Code/User/settings.json", "{}")
+            .file(
+                ".cache/mozilla/firefox/abc.default-release/cache2/entries/x",
+                600,
+            )
+            .file(
+                ".cache/mozilla/firefox/abc.default-release/startupCache/y",
+                70,
+            )
+            .file(".cache/chromium/Default/Cache/data_1", 700)
+            .file_with(".mozilla/firefox/abc.default-release/places.sqlite", "db")
+    }
+
+    fn by_path(items: &[Item]) -> Vec<(String, &'static str)> {
+        items
+            .iter()
+            .map(|item| (item.path.display().to_string(), item.detector))
+            .collect()
+    }
+
+    #[test]
+    fn each_system_and_apps_detector_claims_its_own_dir_and_nothing_else() {
+        let items = scan(&system_and_apps_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                (
+                    "/home/ana/.cache/JetBrains/IntelliJIdea2025.2".into(),
+                    "jetbrains"
+                ),
+                ("/home/ana/.cache/chromium/Default/Cache".into(), "chromium"),
+                (
+                    "/home/ana/.cache/mozilla/firefox/abc.default-release/cache2".into(),
+                    "firefox"
+                ),
+                ("/home/ana/.cache/thumbnails".into(), "thumbnails"),
+                ("/home/ana/.config/Code/Cache".into(), "vscode"),
+                ("/home/ana/.config/Code/CachedData".into(), "vscode"),
+                ("/home/ana/.local/share/Trash".into(), "trash"),
+            ]
+        );
+        for item in &items {
+            assert_eq!(
+                item.category,
+                Category::SystemApps,
+                "{}",
+                item.path.display()
+            );
+            let browser = [firefox::DETECTOR.id, chromium::DETECTOR.id].contains(&item.detector);
+            assert_eq!(item.note.is_some(), browser, "{}", item.path.display());
+        }
+        let size = |id: &str| items.iter().find(|i| i.detector == id).unwrap().size_bytes;
+        assert_eq!(size(thumbnails::DETECTOR.id), 100);
+        assert_eq!(size(trash::DETECTOR.id), 250);
+        assert_eq!(size(firefox::DETECTOR.id), 600);
+    }
+
+    #[test]
+    fn each_jetbrains_product_is_its_own_item() {
+        let tree = Tree::new(HOME)
+            .file(".cache/JetBrains/IntelliJIdea2025.2/caches/index", 300)
+            .file(".cache/JetBrains/PyCharm2024.3/caches/index", 400)
+            .file(".cache/JetBrains/loose.log", 9);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                (
+                    "/home/ana/.cache/JetBrains/IntelliJIdea2025.2".into(),
+                    jetbrains::DETECTOR.id
+                ),
+                (
+                    "/home/ana/.cache/JetBrains/PyCharm2024.3".into(),
+                    jetbrains::DETECTOR.id
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn vscode_settings_beside_its_caches_are_not_claimed() {
+        let tree = Tree::new(HOME)
+            .file(".config/VSCodium/CachedExtensionVSIXs/ext.vsix", 10)
+            .file_with(".config/VSCodium/User/settings.json", "{}")
+            .file_with(".config/Code/User/settings.json", "{}");
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [(
+                "/home/ana/.config/VSCodium/CachedExtensionVSIXs".into(),
+                vscode::DETECTOR.id
+            )]
+        );
+    }
+
+    #[test]
+    fn the_trash_is_amber_and_empties_by_what_the_host_has() {
+        let tree = system_and_apps_home();
+        let trash_of = |host: &HostContext| {
+            tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), host)
+                .into_iter()
+                .find(|item| item.detector == trash::DETECTOR.id)
+                .expect("the Trash is claimed")
+        };
+        let without = trash_of(&HostContext::default());
+        assert_eq!(without.safety, Safety::YourCall);
+        assert!(!preselected(&without, 1_800_000_000, &Settings::default()));
+        assert_eq!(
+            without.clean.display(),
+            "find /home/ana/.local/share/Trash/files /home/ana/.local/share/Trash/info \
+             -xdev -mindepth 1 -delete"
+        );
+        let gio = HostContext {
+            commands: BTreeSet::from(["gio".to_string()]),
+        };
+        assert_eq!(trash_of(&gio).clean.display(), "gio trash --empty");
+    }
+
+    /// Stands in for a package-cache detector that claims `~/.cache/<name>`.
+    const fn stub(id: &'static str, path: &'static str) -> Detector {
+        Detector {
+            id,
+            label: "Stub",
+            signature: Signature::KnownPath { path },
+            category: Category::PackageCaches,
+            ..MARKER
+        }
+    }
+
+    static WITH_STUBS: &[Detector] = &[
+        thumbnails::DETECTOR,
+        trash::DETECTOR,
+        jetbrains::DETECTOR,
+        vscode::DETECTOR,
+        firefox::DETECTOR,
+        chromium::DETECTOR,
+        cachedir_tag::DETECTOR,
+        stub("uv", "~/.cache/uv"),
+        stub("pip", "~/.cache/pip"),
+    ];
+
+    #[test]
+    fn the_remainder_covers_only_what_no_detector_claimed() {
+        let tree = Tree::new(HOME)
+            .file(".cache/uv/archive-v0/blob", 900)
+            .file(".cache/pip/http/blob", 800)
+            .file(".cache/foo/blob", 80 * 1024 * 1024)
+            .file(".cache/small-a/blob", 10)
+            .file(".cache/small-b/x/blob", 20)
+            .file(".cache/mozilla/firefox/abc.default/cache2/x", 600)
+            .file(".cache/loose-file", 5)
+            .dir_on(".cache/mounted", 2)
+            .file(".cache/mounted/blob", 7000)
+            .symlink(".cache/linked", ".cache/foo");
+        let home = Path::new(HOME);
+        let claimed = scan(&tree, WITH_STUBS);
+        assert_eq!(ids(&claimed), ["firefox", "pip", "uv"]);
+
+        let items = remainder(home, &tree.cache_entries(".cache"), &claimed);
+        assert!(items.iter().all(|i| i.detector == cache_remainder::ID));
+        assert_eq!(items.len(), 2, "{items:?}");
+
+        let foo = &items[0];
+        assert_eq!(foo.path, PathBuf::from("/home/ana/.cache/foo"));
+        assert_eq!(foo.size_bytes, 80 * 1024 * 1024);
+        assert!(foo.size_bytes > THRESHOLD_BYTES);
+        assert_eq!(foo.safety, Safety::YourCall);
+
+        let rest = &items[1];
+        assert_eq!(rest.path, PathBuf::from("/home/ana/.cache"));
+        assert_eq!(rest.size_bytes, 30);
+        assert_eq!(
+            rest.clean.display(),
+            "rm -rf --one-file-system -- /home/ana/.cache/small-a /home/ana/.cache/small-b"
+        );
+        for item in &items {
+            let shown = format!("{} {}", item.path.display(), item.clean.display());
+            for name in ["uv", "pip", "mozilla", "mounted", "linked", "loose"] {
+                assert!(!shown.contains(name), "{name} in {shown}");
+            }
+        }
     }
 }

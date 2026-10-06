@@ -80,12 +80,19 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item, RecurrenceTip
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   └── preselect.rs       preselected(): which Items start ticked (D16)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
+│           │   ├── thumbnails.rs      ~/.cache/thumbnails
+│           │   ├── trash.rs           ~/.local/share/Trash, emptied by gio or find (D39)
+│           │   ├── jetbrains.rs       ~/.cache/JetBrains/*, one Item per IDE version
+│           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
+│           │   ├── firefox.rs         each profile's cache2
+│           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
 │           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
 │           ├── ports/
@@ -207,12 +214,15 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 
 - `domain/` holds the value types the detectors produce and read: `Category`,
   `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
-  (`DirEvidence`, `ProjectContext`), `Settings` and the `preselected()` rule.
+  (`DirEvidence`, `ProjectContext`, `HostContext`), `Settings` and the
+  `preselected()` rule.
 - `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
   `StalenessSignal`, `Candidate`, `Claim`), the `REGISTRY` list, and `classify`.
 - `detectors/walk.rs` holds the descent rule: `may_enter`, `Visit` and `visit`.
 - One file per detector, each exporting a `pub const DETECTOR: Detector`, such as
   `detectors/cachedir_tag.rs`.
+- `detectors/cache_remainder.rs` is not a detector but the `~/.cache` remainder
+  post-pass, `remainder()` (D38).
 - `REGISTRY` in `detectors/mod.rs` lists every detector. Its order is the tie-break.
 - `detectors/fixture.rs` is compiled only under `#[cfg(test)]`. It holds an
   in-memory directory tree and a pure walk that drives the detectors the way the
@@ -233,21 +243,31 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    and `read_to_string` would miss a valid tag with a non-UTF-8 tail and could read
    an unbounded file.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
-   evidence, the project and the home directory), to every detector in `REGISTRY`.
+   evidence, the project, the home directory and the `HostContext`), to every
+   detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
+   Scan: the commands found on `PATH`. The core never reads `PATH` itself (D39).
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) > `Probe` (0). A tie goes
-   to the detector listed first in `REGISTRY` (D29). A `Probe` never matches a
+   `KnownPath` and `PathPattern` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) >
+   `Probe` (0). A tie goes to the detector listed first in `REGISTRY` (D29). A
+   `PathPattern` is a list of paths in which a `*` component stands for exactly one
+   name (D37). A `Probe` never matches a
    directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
    signature never claims the scan root, a Volume root, the home directory or an
    ancestor of it, or a repository root; the walk descends into them instead (D35).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
-   orphan status come from the detector's functions; Category, Safety, id, label
-   and recurrence tip are copied from it.
+   orphan status come from the detector's functions; Category, Safety, id, label,
+   recurrence tip and note (a caution such as "Close Firefox first.") are copied
+   from it.
 5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
    (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
    never pre-selected.
+6. After the walk, the engine sizes each directory directly inside `~/.cache` as a
+   `CacheEntry` and calls `cache_remainder::remainder(home, entries, claimed)` with
+   every Item the walk claimed. An entry that holds a claimed Item or lies inside one
+   is left out. Each remaining entry over 50 MiB becomes an amber Item of its own; the
+   rest become one emerald Item at `~/.cache` whose `rm` lists each path (D38).
 
 **Descent and sizing are decided in the core.** The scan engine must use the
 functions in `detectors/walk.rs` for both, and must not reimplement them:

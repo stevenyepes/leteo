@@ -37,6 +37,9 @@ pub struct Item {
     pub label: &'static str,
     /// How to keep this space from growing back, if there is a way.
     pub recurrence_tip: Option<RecurrenceTip>,
+    /// A caution shown beside the Item, such as "Close Firefox first.", if
+    /// its detector has one.
+    pub note: Option<&'static str>,
 }
 
 impl Item {
@@ -64,6 +67,7 @@ mod tests {
             detector: "test",
             label: "Test",
             recurrence_tip: None,
+            note: None,
         }
     }
 
@@ -81,5 +85,18 @@ mod tests {
             argv: vec!["cargo".into(), "clean".into()],
         });
         assert!(!tool.needs_root());
+    }
+
+    #[test]
+    fn serialises_the_note_beside_the_other_fields() {
+        let mut it = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/x"),
+        });
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(json["note"], serde_json::Value::Null);
+        assert_eq!(json["recurrenceTip"], serde_json::Value::Null);
+        it.note = Some("Close Firefox first.");
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(json["note"], "Close Firefox first.");
     }
 }
