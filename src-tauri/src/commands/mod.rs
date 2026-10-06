@@ -4,3 +4,4 @@
 //! and maps the results back. No business logic lives here.
 
 pub mod app_info;
+pub mod volumes;

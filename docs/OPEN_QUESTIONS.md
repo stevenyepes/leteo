@@ -34,3 +34,22 @@ be reclaimed?
 exclusion, so it needs an explicit decision to relax it. It would also be the
 first new plugin and the first capability change past `core:default`, both
 AGENTS.md §6 Gates.
+
+## 6. ZFS and multi-device bcachefs Volumes
+
+**Question.** How should a filesystem without a UUID become a Volume? ZFS
+datasets (source `pool/dataset`) and multi-device bcachefs get no UUID from
+`findmnt`, so D40's "No UUID, no Volume" drops them ([D41](DECISIONS.md)). A ZFS
+root is missing from the picker.
+
+**Options.**
+
+- Key a ZFS Volume by its pool, read from the source or from `zpool`, with
+  its datasets as the Volume's mounts, as btrfs subvolumes are.
+- Key a UUID-less filesystem by its source, one Volume per source.
+- Keep dropping them, and say so in the picker's empty state.
+
+**What would decide it.** Whether a pool or a dataset is the unit whose space
+the user reclaims, and whether its sizes come from `findmnt` or need `zpool` or
+`bcachefs` as new detection tools. A real capture from a ZFS and a multi-device
+bcachefs machine, to become core fixtures.

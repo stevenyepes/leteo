@@ -1,20 +1,66 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ComingSoon } from './components/ComingSoon';
 import { Overview } from './components/Overview';
 import { Rail } from './components/Rail';
-import type { VolumeOption } from './components/VolumePicker';
+import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
+import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
-
-// Empty until Volume detection lands; the rail shows its honest empty state.
-const volumes: readonly VolumeOption[] = [];
 
 function App() {
   const [active, setActive] = useState<NavId>('overview');
+  const [volumes, setVolumes] = useState<readonly VolumeOption[]>([]);
+  const [selectedVolumeId, setSelectedVolumeId] = useState<string>();
+  const [volumeStatus, setVolumeStatus] = useState<VolumePickerStatus>('loading');
+  const [volumeError, setVolumeError] = useState<string>();
   const label = NAV_ITEMS.find((item) => item.id === active)?.label ?? active;
+
+  // Bumped by every detection attempt and on unmount; only the latest attempt may land.
+  const attempt = useRef(0);
+
+  const detect = useCallback(() => {
+    attempt.current += 1;
+    const mine = attempt.current;
+    setVolumeStatus('loading');
+    setVolumeError(undefined);
+    listVolumes().then(
+      (detected) => {
+        if (mine !== attempt.current) return;
+        // Default to the Volume holding home, else the first.
+        const home = detected.find((v) => v.containsHome) ?? detected[0];
+        setVolumes(detected.map(toVolumeOption));
+        setSelectedVolumeId(home?.uuid);
+        setVolumeStatus('ready');
+      },
+      (reason: unknown) => {
+        if (mine !== attempt.current) return;
+        // The picker says detection failed and why; the rest of the app carries on.
+        const message = typeof reason === 'string' ? reason : String(reason);
+        console.error('Volume detection failed:', message);
+        setVolumeError(message);
+        setVolumeStatus('error');
+      },
+    );
+  }, []);
+
+  useEffect(() => {
+    detect();
+    return () => {
+      attempt.current += 1;
+    };
+  }, [detect]);
 
   return (
     <div className="app-shell">
-      <Rail active={active} onSelect={setActive} volumes={volumes} />
+      <Rail
+        active={active}
+        onSelect={setActive}
+        volumes={volumes}
+        selectedVolumeId={selectedVolumeId}
+        onSelectVolume={setSelectedVolumeId}
+        volumeStatus={volumeStatus}
+        volumeError={volumeError}
+        onRetryVolumes={detect}
+      />
       <main className="app-content">
         {active === 'overview' ? <Overview /> : <ComingSoon label={label} />}
       </main>

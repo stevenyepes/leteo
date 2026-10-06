@@ -605,3 +605,103 @@ Rejected: **always `find`**, which bypasses the desktop's Trash bookkeeping when
 `gio` is there. **A `Trash` field on `Candidate`, or a probe of `gio` in the
 core**, the first too narrow for the helper ops that will need the same, the
 second I/O.
+
+## 2026-10-06 — D40: a Volume is one filesystem, found by UUID
+
+A Volume is one filesystem, identified by its UUID. The btrfs subvolume mounts
+of one UUID, such as `/` and `/home`, are one Volume that lists its mounts.
+Each mount carries its target, its fsroot, its subvolume (the `subvol=` option,
+falling back to the fsroot; btrfs only) and its options.
+
+Detection runs `findmnt -P -b -o TARGET,SOURCE,FSTYPE,FSROOT,OPTIONS,UUID,SIZE,USED,AVAIL`
+and `lsblk -P -b -s -o NAME,KNAME,PKNAME,TYPE,PATH` in `src-tauri`, read-only
+and without a shell, and hands both texts to `leteo-core` unparsed. Core drops
+every mount that is not a Volume:
+
+- a pseudo or virtual filesystem on the denylist in `domain/volume.rs`: `proc`,
+  `sysfs`, `tmpfs`, `devtmpfs`, `devpts`, `cgroup`, `cgroup2`, `overlay`,
+  `squashfs`, `efivarfs`, `autofs`, bare `fuse` and the like, plus every
+  `fuse.*` type, `fuse.portal` included. `fuseblk` is kept: it is a real block
+  device, such as NTFS through FUSE;
+- a mount without a UUID. No UUID, no Volume.
+
+A Scan walks each mount point of a Volume, not just the first, never crossing
+filesystems (`-xdev`) and never following symlinks (AGENTS §2). Two mounts of
+one Volume can show the same tree, as a bind mount does; the fsroot kept per
+mount lets a later Scan see that and walk it once.
+
+Both tools emit `-P` key/value pairs. Their `-J` JSON would need a JSON parser,
+and `leteo-core` may depend on `serde` alone (AGENTS §2), so core tokenizes the
+pairs itself.
+
+Encryption is judged from the mounted source device: the Volume is LUKS when
+that device's `lsblk -s` chain, walked through `PKNAME`, reaches a
+`TYPE="crypt"` device. The columns are named explicitly because `-P` flattens
+the inverse tree, and `PKNAME` is the only link left between its rows. A source
+lsblk does not list is reported unencrypted; a block filesystem with a UUID
+should always be listed.
+
+If either tool fails to start, exits non-zero, prints output that is not UTF-8
+or prints a line core cannot parse, the whole detection fails and the picker shows its error state. A
+Volume is never reported `encrypted: false` because lsblk was unavailable.
+
+`containsHome` flags the Volume that owns the longest mount target that is an
+ancestor of, or equal to, `$HOME`, compared component by component. `src-tauri`
+reads `$HOME` and passes it into core, which stays free of I/O.
+
+The command has no process timeout yet. It runs off the main thread, so a hung
+tool leaves the picker loading rather than freezing the window; a timeout is a
+follow-up.
+
+Rejected: **`encrypted: Option<bool>`**, "unknown" when lsblk fails, which adds
+a third state to the picker for a failure that should not happen. **A Volume
+per mount point**, which would list one btrfs filesystem two or more times and
+count its space each time. **Parsing `-J`** in `src-tauri`, which would move
+the parsing out of the pure core and its fixture tests, and add a direct JSON
+dependency there.
+
+## 2026-10-06 — D41: volume detection is bounded, and its known gaps (amends D40)
+
+Detection can no longer hang. This supersedes D40's "no process timeout yet":
+
+- `findmnt` runs with `-t no…`, excluding network and automount types (`nfs`,
+  `nfs4`, `cifs`, `smb3`, `9p`, `autofs`, `fuse.sshfs` and the like). Its size
+  columns make it `statvfs()` every mount it prints, and on a hard NFS mount
+  whose server is gone, or a dead sshfs connection, that call can block
+  forever. None of these types can become a Volume, so `findmnt` never touches
+  them. The core denylist still applies to whatever gets through.
+- Each tool has a 10-second deadline. A tool that misses it is killed, and
+  detection fails with a timeout error naming the tool, which the picker shows
+  in its error state with Retry. Nothing waits on a process stuck in
+  uninterruptible sleep.
+
+`src-tauri` canonicalises `$HOME` before core matches it, so a home reached
+through a symlink (`/home` → `/var/home`) finds the mount that really holds it.
+A path that does not resolve is passed on verbatim.
+
+Known gaps in D40's definition, left as they are for now:
+
+- **Same-UUID clones merge.** Volumes are grouped by UUID alone, so a
+  `dd`-cloned USB disk or an LVM snapshot mounted beside its origin becomes
+  one Volume. Its sizes and its encrypted flag come from whichever mount comes
+  first. The key stays the UUID; grouping non-btrfs filesystems by
+  `(uuid, source)` is the candidate fix.
+- **UUID-less real filesystems vanish.** ZFS datasets (source `pool/dataset`)
+  and multi-device bcachefs get no UUID from `findmnt`, so "No UUID, no Volume"
+  drops them. A ZFS root is missing from the picker. How they should
+  become Volumes is an open question (OPEN_QUESTIONS §6).
+- **A non-UTF-8 `findmnt` row drops its mount.** Leteo shows exact paths, never
+  lossy ones, so the row is skipped. If it was the Volume's only mount, the
+  Volume disappears; a btrfs Volume quietly loses that mount, and a Scan then
+  does not walk it.
+
+D40's bind-mount note holds only for identical fsroots. A bind of a
+subdirectory (fsroot `/@home/ana/share` beside a mount of `/@home`) shows a
+tree that is already inside another mount. A Scan therefore skips a mount
+whose fsroot lies under, or equals, the fsroot of another walked mount of the
+same Volume: ancestor de-duplication, not equality.
+
+Rejected: **grouping by `(uuid, source)` now**, which would split nothing on a
+normal machine and has no fixture or report to test it against yet. **A
+deadline alone, without the type exclusion**, which would turn every stale
+network mount into a failed detection instead of a skipped mount.

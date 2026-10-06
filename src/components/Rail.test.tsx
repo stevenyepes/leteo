@@ -3,6 +3,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { NAV_ITEMS } from '../nav';
 import iconsTsx from './icons.tsx?raw';
 import { Rail } from './Rail';
+import type { VolumeOption } from './VolumePicker';
+
+const VOLUMES: readonly VolumeOption[] = [
+  {
+    id: 'root',
+    mountPoint: '/',
+    fsType: 'btrfs',
+    encrypted: true,
+    used: '120 GB',
+    free: '380 GB',
+  },
+  {
+    id: 'data',
+    mountPoint: '/data',
+    fsType: 'ext4',
+    encrypted: false,
+    used: '1.2 TB',
+    free: '800 GB',
+  },
+];
 
 describe('NAV_ITEMS', () => {
   it('lists the eight sections in canvas order, System & apps before History', () => {
@@ -79,6 +99,53 @@ describe('Rail', () => {
     expect(picker).toHaveAccessibleName('Volume No Volume detected');
     expect(picker).toBeDisabled();
     expect(picker).toHaveTextContent('No Volume detected');
+  });
+
+  it('shows a disabled "Volume detection failed" picker when volumeStatus is error', () => {
+    render(<Rail active="overview" onSelect={() => {}} volumes={VOLUMES} volumeStatus="error" />);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const picker = within(rail).getByRole('button', { name: /^Volume\b/ });
+    expect(picker).toHaveAccessibleName('Volume Volume detection failed');
+    expect(picker).toBeDisabled();
+  });
+
+  it('passes the detection error and Retry through to the picker', () => {
+    const onRetryVolumes = vi.fn();
+    render(
+      <Rail
+        active="overview"
+        onSelect={() => {}}
+        volumeStatus="error"
+        volumeError="findmnt timed out"
+        onRetryVolumes={onRetryVolumes}
+      />,
+    );
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    expect(within(rail).getByRole('button', { name: /^Volume\b/ })).toHaveAccessibleDescription(
+      'findmnt timed out',
+    );
+    fireEvent.click(within(rail).getByRole('button', { name: 'Retry' }));
+    expect(onRetryVolumes).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a Volume chosen in the picker through onSelectVolume', () => {
+    const onSelect = vi.fn();
+    const onSelectVolume = vi.fn();
+    render(
+      <Rail
+        active="overview"
+        onSelect={onSelect}
+        volumes={VOLUMES}
+        selectedVolumeId="root"
+        onSelectVolume={onSelectVolume}
+      />,
+    );
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    fireEvent.click(within(rail).getByRole('button', { name: /^Volume\b/ }));
+    fireEvent.click(within(rail).getByRole('option', { name: /^\/data · ext4/ }));
+    expect(onSelectVolume).toHaveBeenCalledTimes(1);
+    expect(onSelectVolume).toHaveBeenCalledWith('data');
+    expect(onSelect).not.toHaveBeenCalled();
   });
 });
 
