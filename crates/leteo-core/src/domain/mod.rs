@@ -15,7 +15,7 @@ pub use app_info::AppInfo;
 pub use category::Category;
 pub(crate) use clean_method::is_unsafe_display_char;
 pub use clean_method::CleanMethod;
-pub use evidence::{DirEvidence, Entry, EntryKind, ProjectContext, MAX_READ_BYTES};
+pub use evidence::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES};
 pub use item::{Item, RecurrenceTip};
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};

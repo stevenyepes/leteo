@@ -53,7 +53,7 @@ pub fn visit_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Visit<
 mod tests {
     use super::*;
     use crate::detectors::{CACHEDIR_TAG, CACHEDIR_TAG_SIGNATURE};
-    use crate::domain::{DirEvidence, Entry, ProjectContext};
+    use crate::domain::{DirEvidence, Entry, HostContext, ProjectContext};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -114,6 +114,7 @@ mod tests {
             parent: Some(&parent),
             project: &project,
             home: Path::new("/home/ana"),
+            host: &HostContext::default(),
         };
         match visit(c) {
             Visit::Claimed(claim) => {
@@ -132,6 +133,7 @@ mod tests {
             parent: Some(&parent),
             project: &project,
             home: Path::new("/home/ana"),
+            host: &HostContext::default(),
         };
         assert!(matches!(visit(c), Visit::Descend));
     }
