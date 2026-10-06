@@ -30,6 +30,7 @@ pub const DETECTOR: Detector = Detector {
     recurrence_tip: None,
     clean: remove_tree,
     orphaned: never_orphaned,
+    note: None,
 };
 
 fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -47,11 +48,12 @@ fn never_orphaned(_: &Candidate<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::detectors::{classify, CACHEDIR_TAG_SIGNATURE};
-    use crate::domain::{DirEvidence, Entry, EntryKind, ProjectContext, Staleness};
+    use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext, Staleness};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    const CACHE_PATH: &str = "/home/ana/.cache/thumbnails";
+    /// A cache no more specific detector knows, so this one wins it.
+    const CACHE_PATH: &str = "/home/ana/.cache/some-tool";
     const DEV: u64 = 7;
 
     /// A directory holding a `CACHEDIR.TAG` regular file whose content, if
@@ -85,6 +87,10 @@ mod tests {
         format!("{CACHEDIR_TAG_SIGNATURE}\n# This file is a cache directory tag.\n")
     }
 
+    static HOST: HostContext = HostContext {
+        commands: std::collections::BTreeSet::new(),
+    };
+
     fn candidate<'a>(
         dir: &'a DirEvidence,
         parent: &'a DirEvidence,
@@ -95,6 +101,7 @@ mod tests {
             parent: Some(parent),
             project,
             home: Path::new("/home/ana"),
+            host: &HOST,
         }
     }
 

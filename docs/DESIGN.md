@@ -211,7 +211,7 @@ Arrows only move focus; Enter or Space selects the focused entry. Focus shows th
 At the bottom of the rail sits the **Volume** section: a "Volume" label and the
 Volume picker (`src/components/VolumePicker.tsx`). On start the app detects the
 machine's Volumes through `listVolumes()` and selects the one holding `$HOME`, or
-the first if none does (D37).
+the first if none does (D40).
 
 The picker is a button showing the selected Volume: an emerald dot with an 8px
 `--tone-safe-halo` glow, two lines, and up/down chevrons. The first line is the

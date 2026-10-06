@@ -37,7 +37,7 @@ pub struct MountRow {
 /// Blank lines are skipped, and so is a row with a value that is not UTF-8:
 /// Leteo shows exact paths, never lossy ones. Skipping the row drops its
 /// mount, so a Volume whose only mount it was disappears, and a btrfs Volume
-/// loses that mount, which a Scan then does not walk (D38). Keys other than
+/// loses that mount, which a Scan then does not walk (D41). Keys other than
 /// the nine requested are ignored.
 ///
 /// # Errors

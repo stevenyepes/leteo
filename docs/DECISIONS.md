@@ -540,7 +540,73 @@ Rejected: **camelCase tags everywhere**, which would rename `Category`, already
 pinned to the rail's `NavId` values in `src/nav.ts`, and `PrivilegedOp`, pinned
 by the helper contract.
 
-## 2026-10-06 — D37: a Volume is one filesystem, found by UUID
+## 2026-10-06 — D37: `PathPattern`, where `*` matches one component, at specificity 3
+
+`Signature::PathPattern { patterns }` matches a directory whose path equals any
+one of its patterns, after a leading `~` expands to home. A pattern component
+that is exactly `*` matches any one name: one level, never zero and never two.
+Matching compares whole components, so `*` never matches part of a name, and a
+literal with a space (`Code - OSS`) is compared as it is. Its specificity is 3,
+the same as `KnownPath`: both name the exact place a tool keeps its cache, so a
+tie goes to registry order (D29). It lets one detector name several builds
+(VS Code's 9 paths) or one directory per profile or IDE version (Firefox,
+Chromium, JetBrains) without claiming the parent.
+
+Rejected: **glob syntax (`?`, `[…]`, `**`)**, which no detector needs and which
+makes "exactly which directories" hard to read off the pattern. **One
+`KnownPath` detector per path**, which multiplies ids for one kind of cache and
+cannot express a profile name.
+
+## 2026-10-06 — D38: the `~/.cache` remainder is a post-pass, not a detector
+
+`detectors::cache_remainder::remainder(home, entries, claimed)` runs after the
+walk, over the directories directly inside `~/.cache` (`CacheEntry`: path and
+measured size) and every Item the walk claimed. It is not in `REGISTRY`: which
+entries are left depends on what other detectors claimed and on measured sizes,
+and the small entries are grouped into one Item, which no rule over a single
+directory can express. A registry claim at `~/.cache/mozilla` would also stop the
+walk before it reached `cache2`.
+
+An entry is left out when it holds a claimed Item or lies inside one (component
+prefix, either way), so `mozilla/` around a claimed `cache2` and a claimed `uv/`
+are left out, and everything is when `~/.cache` itself was claimed. An entry not
+directly inside `~/.cache`, or whose path is not valid UTF-8 or holds an unsafe
+display character, is left out too, as `classify_with` refuses it. Loose files
+directly in `~/.cache` are ignored.
+
+Each remaining entry over 50 MiB (`THRESHOLD_BYTES`; exactly 50 MiB is not over)
+becomes its own amber "Cache entry" Item with `RemoveTree`. The rest become one
+emerald "Other cache entries" Item at `~/.cache`, sized as their sum, whose clean
+method is a `ToolCommand` `rm -rf --one-file-system -- <each path, sorted>`, so
+the Step shows every path it removes (AGENTS §2). Every remainder Item has
+Unknown staleness, so none is pre-selected (D16).
+
+Rejected: **a new `CleanMethod::RemoveTrees` variant** for the aggregate, which is
+serde and display churn for what a `ToolCommand` already shows exactly.
+**Reporting the leftover bytes of `mozilla/`, `JetBrains/` or `chromium/`** as
+Items that overlap the claimed ones, which would count the same bytes twice.
+
+## 2026-10-06 — D39: the Trash's clean method is chosen from `HostContext`
+
+`HostContext { commands }` is plain data: the commands found on `PATH`, which
+`src-tauri` fills once per Scan. The core never reads `PATH`, and `Candidate`
+carries it so a detector's `clean` can depend on the host.
+
+The Trash detector empties with `gio trash --empty` when the host has `gio`, so
+the desktop's own Trash does it. Otherwise it runs `find <Trash>/files
+<Trash>/info -xdev -mindepth 1 -delete`, in D28's style, listing only the
+subdirectories present. With neither present it falls back to `RemoveTree` of
+the Trash directory: a `find` with no starting path defaults to `.`. The Item is
+amber and sized as the whole Trash, including `expunged/` and
+`directorysizes`, which the `find` form leaves. Per-volume `.Trash-$uid`
+directories are out of scope.
+
+Rejected: **always `find`**, which bypasses the desktop's Trash bookkeeping when
+`gio` is there. **A `Trash` field on `Candidate`, or a probe of `gio` in the
+core**, the first too narrow for the helper ops that will need the same, the
+second I/O.
+
+## 2026-10-06 — D40: a Volume is one filesystem, found by UUID
 
 A Volume is one filesystem, identified by its UUID. The btrfs subvolume mounts
 of one UUID, such as `/` and `/home`, are one Volume that lists its mounts.
@@ -594,9 +660,9 @@ count its space each time. **Parsing `-J`** in `src-tauri`, which would move
 the parsing out of the pure core and its fixture tests, and add a direct JSON
 dependency there.
 
-## 2026-10-06 — D38: volume detection is bounded, and its known gaps (amends D37)
+## 2026-10-06 — D41: volume detection is bounded, and its known gaps (amends D40)
 
-Detection can no longer hang. This supersedes D37's "no process timeout yet":
+Detection can no longer hang. This supersedes D40's "no process timeout yet":
 
 - `findmnt` runs with `-t no…`, excluding network and automount types (`nfs`,
   `nfs4`, `cifs`, `smb3`, `9p`, `autofs`, `fuse.sshfs` and the like). Its size
@@ -613,7 +679,7 @@ Detection can no longer hang. This supersedes D37's "no process timeout yet":
 through a symlink (`/home` → `/var/home`) finds the mount that really holds it.
 A path that does not resolve is passed on verbatim.
 
-Known gaps in D37's definition, left as they are for now:
+Known gaps in D40's definition, left as they are for now:
 
 - **Same-UUID clones merge.** Volumes are grouped by UUID alone, so a
   `dd`-cloned USB disk or an LVM snapshot mounted beside its origin becomes
@@ -629,7 +695,7 @@ Known gaps in D37's definition, left as they are for now:
   Volume disappears; a btrfs Volume quietly loses that mount, and a Scan then
   does not walk it.
 
-D37's bind-mount note holds only for identical fsroots. A bind of a
+D40's bind-mount note holds only for identical fsroots. A bind of a
 subdirectory (fsroot `/@home/ana/share` beside a mount of `/@home`) shows a
 tree that is already inside another mount. A Scan therefore skips a mount
 whose fsroot lies under, or equals, the fsroot of another walked mount of the

@@ -39,7 +39,7 @@ AGENTS.md §6 Gates.
 
 **Question.** How should a filesystem without a UUID become a Volume? ZFS
 datasets (source `pool/dataset`) and multi-device bcachefs get no UUID from
-`findmnt`, so D37's "No UUID, no Volume" drops them ([D38](DECISIONS.md)). A ZFS
+`findmnt`, so D40's "No UUID, no Volume" drops them ([D41](DECISIONS.md)). A ZFS
 root is missing from the picker.
 
 **Options.**

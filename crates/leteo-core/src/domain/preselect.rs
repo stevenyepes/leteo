@@ -50,6 +50,7 @@ mod tests {
             detector: "test",
             label: "Test",
             recurrence_tip: None,
+            note: None,
         }
     }
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// How many bytes of a file the walker reads into [`DirEvidence::contents`].
@@ -108,6 +108,24 @@ pub struct ProjectContext {
     pub last_commit_at: Option<i64>,
 }
 
+/// What the Scan knows about the machine it runs on.
+///
+/// Plain data: `src-tauri` fills it, and the core never reads `PATH` or the
+/// disk. A detector reads it to pick a clean method, such as `gio trash
+/// --empty` when `gio` is installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostContext {
+    /// The names of the commands found on `PATH`.
+    pub commands: BTreeSet<String>,
+}
+
+impl HostContext {
+    /// Whether a command with this name was found on `PATH`.
+    pub fn has_command(&self, name: &str) -> bool {
+        self.commands.contains(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +181,15 @@ mod tests {
         assert_eq!(ev.content("Cargo.lock"), None);
         assert_eq!(ev.mtime("Cargo.lock"), Some(1_700_000_000));
         assert_eq!(ev.mtime("CACHEDIR.TAG"), None);
+    }
+
+    #[test]
+    fn has_command_looks_up_by_name() {
+        let host = HostContext {
+            commands: BTreeSet::from(["gio".to_string()]),
+        };
+        assert!(host.has_command("gio"));
+        assert!(!host.has_command("gi"));
+        assert!(!HostContext::default().has_command("gio"));
     }
 }

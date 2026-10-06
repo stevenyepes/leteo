@@ -13,6 +13,8 @@
 //! 3. The winner's [`Claim`] becomes an [`Item`] once the engine has measured
 //!    the directory: [`Claim::item`] resolves staleness, the clean method and
 //!    orphan status through the detector.
+//! 4. After the walk, [`cache_remainder::remainder`] turns whatever in
+//!    `~/.cache` no detector claimed into Items of its own.
 //!
 //! The engine decides descent and sizing through [`walk`]: [`walk::visit`]
 //! says whether a directory is claimed and sized whole or descended into, and
@@ -28,16 +30,23 @@
 //!
 //! `detectors/` may import from `domain/`; `domain/` never imports from here.
 
+pub mod cache_remainder;
 pub mod cachedir_tag;
+pub mod chromium;
+pub mod firefox;
 #[cfg(test)]
 mod fixture;
+pub mod jetbrains;
+pub mod thumbnails;
+pub mod trash;
+pub mod vscode;
 pub mod walk;
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::domain::{
-    is_unsafe_display_char, Category, CleanMethod, DirEvidence, Item, ProjectContext,
+    is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, ProjectContext,
     RecurrenceTip, Safety, Staleness,
 };
 
@@ -71,6 +80,13 @@ pub enum Signature {
         /// The path; a leading `~` expands to the home directory.
         path: &'static str,
     },
+    /// Any of several well-known paths, absolute or starting with `~/`, where
+    /// a component that is exactly `*` stands for any one name: one level,
+    /// never zero and never two (D37).
+    PathPattern {
+        /// The patterns; a leading `~` expands to the home directory.
+        patterns: &'static [&'static str],
+    },
     /// Space only a tool can report, read from its output rather than from a
     /// directory. Never matches a directory.
     Probe {
@@ -83,12 +99,13 @@ pub enum Signature {
 
 impl Signature {
     /// How specific the signature is; when several detectors match one
-    /// directory, the highest wins. [`KnownPath`](Signature::KnownPath) 3,
+    /// directory, the highest wins. [`KnownPath`](Signature::KnownPath) and
+    /// [`PathPattern`](Signature::PathPattern) 3,
     /// [`MarkerBeside`](Signature::MarkerBeside) 2,
     /// [`CacheDirTag`](Signature::CacheDirTag) 1, [`Probe`](Signature::Probe) 0.
     pub fn specificity(&self) -> u8 {
         match self {
-            Self::KnownPath { .. } => 3,
+            Self::KnownPath { .. } | Self::PathPattern { .. } => 3,
             Self::MarkerBeside { .. } => 2,
             Self::CacheDirTag => 1,
             Self::Probe { .. } => 0,
@@ -151,6 +168,8 @@ pub struct Detector {
     pub clean: fn(&Candidate<'_>) -> CleanMethod,
     /// Whether whatever owned a claimed directory is gone.
     pub orphaned: fn(&Candidate<'_>) -> bool,
+    /// A caution shown beside each of its Items; becomes [`Item::note`].
+    pub note: Option<&'static str>,
 }
 
 impl Detector {
@@ -168,6 +187,9 @@ impl Detector {
                     && !is_protected_root(c)
             }
             Signature::KnownPath { path } => c.dir.path == expand_home(path, c.home),
+            Signature::PathPattern { patterns } => patterns
+                .iter()
+                .any(|p| matches_pattern(&c.dir.path, &expand_home(p, c.home))),
             Signature::Probe { .. } => false,
         }
     }
@@ -204,6 +226,8 @@ pub struct Candidate<'a> {
     pub project: &'a ProjectContext,
     /// The user's home directory, which a leading `~` expands to.
     pub home: &'a Path,
+    /// What is known about the machine, such as which commands it has.
+    pub host: &'a HostContext,
 }
 
 /// A detector's claim on a directory: it will become one [`Item`].
@@ -218,7 +242,7 @@ pub struct Claim<'a> {
 impl Claim<'_> {
     /// The Item for this claim, measured at `size_bytes`. Staleness, the clean
     /// method and orphan status come from the detector's functions; the
-    /// Category, safety, id, label and tip are copied from it.
+    /// Category, safety, id, label, tip and note are copied from it.
     pub fn item(&self, size_bytes: u64) -> Item {
         let d = self.detector;
         Item {
@@ -232,13 +256,22 @@ impl Claim<'_> {
             detector: d.id,
             label: d.label,
             recurrence_tip: d.recurrence_tip.clone(),
+            note: d.note,
         }
     }
 }
 
 /// Every detector, in tie-break order: when two equally specific detectors
 /// match one directory, the one listed first wins.
-pub static REGISTRY: &[Detector] = &[cachedir_tag::DETECTOR];
+pub static REGISTRY: &[Detector] = &[
+    thumbnails::DETECTOR,
+    trash::DETECTOR,
+    jetbrains::DETECTOR,
+    vscode::DETECTOR,
+    firefox::DETECTOR,
+    chromium::DETECTOR,
+    cachedir_tag::DETECTOR,
+];
 
 /// Which detector in [`REGISTRY`] claims the candidate, if any. See
 /// [`classify_with`].
@@ -322,6 +355,33 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// Removes the claimed directory as one tree, for a detector whose tool has
+/// no clean command of its own.
+fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
+    CleanMethod::RemoveTree {
+        path: c.dir.path.clone(),
+    }
+}
+
+/// For a detector whose owner the evidence cannot check yet.
+fn never_orphaned(_: &Candidate<'_>) -> bool {
+    false
+}
+
+/// Whether `path` matches `pattern` component by component: the same number
+/// of components, each equal, except that a `*` pattern component matches any
+/// one name.
+fn matches_pattern(path: &Path, pattern: &Path) -> bool {
+    path.components().count() == pattern.components().count()
+        && path
+            .components()
+            .zip(pattern.components())
+            .all(|(have, want)| match want {
+                Component::Normal(name) if name == "*" => matches!(have, Component::Normal(_)),
+                _ => have == want,
+            })
+}
+
 fn union_over(
     registry: &[Detector],
     pick: fn(&Detector) -> &'static [&'static str],
@@ -373,6 +433,7 @@ mod tests {
             recurrence_tip: None,
             clean: remove_tree,
             orphaned: never,
+            note: None,
         }
     }
 
@@ -443,6 +504,10 @@ mod tests {
         }
     }
 
+    static HOST: HostContext = HostContext {
+        commands: BTreeSet::new(),
+    };
+
     fn candidate<'a>(
         dir: &'a DirEvidence,
         parent: Option<&'a DirEvidence>,
@@ -453,6 +518,7 @@ mod tests {
             parent,
             project,
             home: Path::new(HOME),
+            host: &HOST,
         }
     }
 
@@ -620,6 +686,78 @@ mod tests {
         assert!(!not_home.matches(&c));
     }
 
+    const PATTERN: Detector = detector(
+        "pattern",
+        Signature::PathPattern {
+            patterns: &[
+                "~/.cache/mozilla/firefox/*/cache2",
+                "~/.config/Code - OSS/Cache",
+            ],
+        },
+    );
+
+    fn at(path: &str) -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from(path),
+            ..DirEvidence::default()
+        }
+    }
+
+    #[test]
+    fn a_pattern_star_matches_exactly_one_component() {
+        let project = ProjectContext::default();
+        let matches = |path: &str| PATTERN.matches(&candidate(&at(path), None, &project));
+        assert!(matches(
+            "/home/ana/.cache/mozilla/firefox/abc.default/cache2"
+        ));
+        assert!(matches("/home/ana/.cache/mozilla/firefox/*/cache2"));
+        assert!(!matches("/home/ana/.cache/mozilla/firefox/cache2"));
+        assert!(!matches("/home/ana/.cache/mozilla/firefox/a/b/cache2"));
+        assert!(!matches("/home/ana/.cache/mozilla/firefox/abc.default"));
+        assert!(!matches(
+            "/home/ana/.cache/mozilla/firefox/abc.default/cache2/entries"
+        ));
+        assert!(!matches(
+            "/home/bea/.cache/mozilla/firefox/abc.default/cache2"
+        ));
+    }
+
+    #[test]
+    fn any_one_of_several_patterns_matches_and_literals_may_hold_spaces() {
+        let project = ProjectContext::default();
+        let matches = |path: &str| PATTERN.matches(&candidate(&at(path), None, &project));
+        assert!(matches("/home/ana/.config/Code - OSS/Cache"));
+        assert!(!matches("/home/ana/.config/Code/Cache"));
+        assert!(!matches("/home/ana/.config/Code - OSS"));
+    }
+
+    #[test]
+    fn a_path_pattern_ties_with_a_known_path_and_registry_order_decides() {
+        static PATTERN_FIRST: &[Detector] = &[
+            detector(
+                "pattern",
+                Signature::PathPattern {
+                    patterns: &["~/*/target"],
+                },
+            ),
+            KNOWN,
+        ];
+        static KNOWN_FIRST: &[Detector] = &[
+            KNOWN,
+            detector(
+                "pattern",
+                Signature::PathPattern {
+                    patterns: &["~/*/target"],
+                },
+            ),
+        ];
+        assert_eq!(PATTERN.signature.specificity(), 3);
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert_eq!(winner(PATTERN_FIRST, c), Some("pattern"));
+        assert_eq!(winner(KNOWN_FIRST, c), Some("known"));
+    }
+
     #[test]
     fn staleness_reads_the_named_mtime_from_the_dir_then_the_parent() {
         let d = Detector {
@@ -715,6 +853,7 @@ mod tests {
             }),
             clean: remove_tree,
             orphaned: always,
+            note: Some("Close it first."),
         };
         let dir = DirEvidence {
             mtimes: BTreeMap::from([("Cargo.lock".into(), 42)]),
@@ -747,6 +886,7 @@ mod tests {
         assert_eq!(item.detector, "orphan");
         assert_eq!(item.label, "Orphan");
         assert_eq!(item.recurrence_tip, ORPHAN.recurrence_tip);
+        assert_eq!(item.note, Some("Close it first."));
     }
 
     #[test]
