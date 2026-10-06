@@ -1,0 +1,85 @@
+use std::path::PathBuf;
+
+use super::{Category, CleanMethod, Safety, Staleness};
+
+/// A hint for keeping a kind of space from growing back, with a snippet the
+/// user can copy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurrenceTip {
+    /// The hint, in plain words.
+    pub text: &'static str,
+    /// The config or command that applies it.
+    pub snippet: &'static str,
+}
+
+/// One concrete path inside a Category, with its size and how it is removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    /// The path this Item measures.
+    pub path: PathBuf,
+    /// The rail screen it is listed under.
+    pub category: Category,
+    /// Whether it may be pre-selected or is the user's call.
+    pub safety: Safety,
+    /// How it is removed; the Step shows exactly this.
+    pub clean: CleanMethod,
+    /// Its size on disk, in bytes.
+    pub size_bytes: u64,
+    /// When it was last put to use.
+    pub staleness: Staleness,
+    /// Whether whatever owned it is gone.
+    pub orphaned: bool,
+    /// The id of the detector that found it.
+    pub detector: &'static str,
+    /// The detector's label: the finer kind within the Category.
+    pub label: &'static str,
+    /// How to keep this space from growing back, if there is a way.
+    pub recurrence_tip: Option<RecurrenceTip>,
+}
+
+impl Item {
+    /// Whether removing this Item runs as root, which makes its Step a Gate.
+    /// Follows [`CleanMethod::needs_root`].
+    pub fn needs_root(&self) -> bool {
+        self.clean.needs_root()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::PrivilegedOp;
+
+    fn item(clean: CleanMethod) -> Item {
+        Item {
+            path: PathBuf::from("/var/cache/pacman/pkg"),
+            category: Category::PackageCaches,
+            safety: Safety::Regenerates,
+            clean,
+            size_bytes: 1024,
+            staleness: Staleness::Unknown,
+            orphaned: false,
+            detector: "test",
+            label: "Test",
+            recurrence_tip: None,
+        }
+    }
+
+    #[test]
+    fn item_needs_root_follows_its_clean_method() {
+        let privileged = item(CleanMethod::Privileged {
+            op: PrivilegedOp::CoredumpClean,
+        });
+        assert!(privileged.needs_root());
+        let tree = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/home/u/proj/target"),
+        });
+        assert!(!tree.needs_root());
+        let tool = item(CleanMethod::ToolCommand {
+            argv: vec!["cargo".into(), "clean".into()],
+        });
+        assert!(!tool.needs_root());
+    }
+}

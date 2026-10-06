@@ -21,8 +21,9 @@ through a port.
      │  IPC args → core calls, core results → IPC values
      ▼
   ┌──────────────── leteo-core ────────────────┐
-  │  domain/   value types and rules           │
-  │  ports/    synchronous traits it needs     │◄──── adapters
+  │  domain/     value types and rules         │
+  │  detectors/  the registry and classify     │
+  │  ports/      synchronous traits it needs   │◄──── adapters
   └────────────────────────────────────────────┘      pure:  crates/leteo-core/src/adapters/
                                                        I/O:   src-tauri/src/adapters/ (future)
 ```
@@ -72,7 +73,21 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │           ├── lib.rs
 │           ├── domain/
 │           │   ├── mod.rs
-│           │   └── app_info.rs
+│           │   ├── app_info.rs
+│           │   ├── category.rs        Category: the rail screen an Item is listed under
+│           │   ├── safety.rs          Safety: regenerates (emerald) or your call (amber)
+│           │   ├── staleness.rs       Staleness: when an Item was last used
+│           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
+│           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
+│           │   ├── item.rs            Item, RecurrenceTip
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext
+│           │   ├── settings.rs        Settings and agent-checkout-root matching
+│           │   └── preselect.rs       preselected(): which Items start ticked (D16)
+│           ├── detectors/
+│           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
+│           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
+│           │   ├── fixture.rs         test-only in-memory tree and pure walk
+│           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
 │           ├── ports/
 │           │   └── mod.rs
 │           └── adapters/
@@ -142,7 +157,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer, and, later, the I/O adapters. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
 
@@ -182,6 +197,85 @@ implements a trait from `leteo-core`'s `ports/` and lives in
 **Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
 `leteo_core` calls and maps the results back. No business logic lives there. It
 returns `Result<T, String>` so the frontend gets a rejected promise, not a panic.
+
+## Detectors
+
+A detector is one rule for recognising a kind of reclaimable space. Detectors are
+pure: they read evidence the Scan collected and never touch the disk themselves.
+
+**Module layout.**
+
+- `domain/` holds the value types the detectors produce and read: `Category`,
+  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
+  (`DirEvidence`, `ProjectContext`), `Settings` and the `preselected()` rule.
+- `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
+  `StalenessSignal`, `Candidate`, `Claim`), the `REGISTRY` list, and `classify`.
+- `detectors/walk.rs` holds the descent rule: `may_enter`, `Visit` and `visit`.
+- One file per detector, each exporting a `pub const DETECTOR: Detector`, such as
+  `detectors/cachedir_tag.rs`.
+- `REGISTRY` in `detectors/mod.rs` lists every detector. Its order is the tie-break.
+- `detectors/fixture.rs` is compiled only under `#[cfg(test)]`. It holds an
+  in-memory directory tree and a pure walk that drives the detectors the way the
+  scan engine will, so detector tests never touch the real filesystem.
+
+`detectors/` may import from `domain/`; `domain/` never imports from `detectors/`.
+
+**The flow: evidence → classify → claim → Item.**
+
+1. The walker in `src-tauri` (not written yet) walks one Volume and fills a
+   `DirEvidence` per directory, plus a `ProjectContext` for the repository it is in.
+   It records mtimes only for `files_of_interest()` and reads contents only for
+   `files_to_read()`. Both are unions over `REGISTRY`, so a new detector tells the
+   walker what to collect just by declaring it. Each call builds a new set, so the
+   walker computes them once per Scan, not once per directory. It reads only the
+   first `MAX_READ_BYTES` of each file to read and decodes them lossily
+   (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is defined by its first 43 bytes,
+   and `read_to_string` would miss a valid tag with a non-UTF-8 tail and could read
+   an unbounded file.
+2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
+   evidence, the project and the home directory), to every detector in `REGISTRY`.
+3. Among the detectors whose `Signature` matches, the most specific wins:
+   `KnownPath` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) > `Probe` (0). A tie goes
+   to the detector listed first in `REGISTRY` (D29). A `Probe` never matches a
+   directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
+   signature never claims the scan root, a Volume root, the home directory or an
+   ancestor of it, or a repository root; the walk descends into them instead (D35).
+4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
+   and does not run detectors inside it, so one directory is never counted twice.
+   `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
+   orphan status come from the detector's functions; Category, Safety, id, label
+   and recurrence tip are copied from it.
+5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
+   (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
+   never pre-selected.
+
+**Descent and sizing are decided in the core.** The scan engine must use the
+functions in `detectors/walk.rs` for both, and must not reimplement them:
+
+- `walk::visit(candidate)` returns `Visit::Claimed(claim)` or `Visit::Descend`. On
+  `Claimed`, the engine sizes the directory as its whole subtree and classifies
+  nothing inside it. On `Descend`, it offers each child it may enter as a
+  `Candidate` of its own.
+- `walk::may_enter(kind, dev, scan_dev)` decides which children are entered, both
+  when descending and when sizing a claimed directory: only a `Dir` on the scan's
+  device. `kind` and `dev` come from `lstat`, so a symlink is never followed and
+  another filesystem is never crossed (AGENTS.md §2).
+
+`fixture.rs` decides descent and sizing through these same functions, so its tests
+pin the rule the engine runs, not a copy of it.
+
+### Adding a detector
+
+1. Add one file in `crates/leteo-core/src/detectors/` holding a
+   `pub const DETECTOR: Detector` and its unit tests, and declare it with
+   `pub mod` in `detectors/mod.rs`.
+2. Add one entry for it to `REGISTRY`. Place it before any equally specific
+   detector it should win against.
+3. Add one fixture test in `detectors/fixture.rs` showing that it claims the
+   directory it should, and nothing else.
+
+No other file changes: the walker learns the new `files_of_interest` and
+`files_to_read` through the registry.
 
 ## The IPC rule
 

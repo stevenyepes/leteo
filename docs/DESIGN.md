@@ -517,6 +517,8 @@ Where the app knowingly differs from the canvas:
     and snapshots are listed through it (D18), so the in-repo artboards show the
     `pkexec` line, the op and the commands the helper builds, and draw snapshot
     listing as a gated Step.
+15. **Orphan packages are removed with `pacman -Rn`**, not the canvas's `-Rns`, so
+    only the listed packages go (D34).
 
 ## Fonts
 
