@@ -1,5 +1,6 @@
 //! Leteo's Tauri shell: registers commands and starts the app.
 
+mod adapters;
 mod commands;
 
 /// Builds and runs the Tauri application.
@@ -8,7 +9,10 @@ mod commands;
 /// rather than panicking.
 pub fn run() {
     let result = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::app_info::get_app_info])
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info::get_app_info,
+            commands::volumes::list_volumes,
+        ])
         .run(tauri::generate_context!());
 
     if let Err(e) = result {

@@ -1,13 +1,18 @@
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
 import { NAV_ITEMS, type NavId } from '../nav';
 import { BrandMark } from './icons';
-import { type VolumeOption, VolumePicker } from './VolumePicker';
+import { type VolumeOption, VolumePicker, type VolumePickerStatus } from './VolumePicker';
 
 interface RailProps {
   active: NavId;
   onSelect: (id: NavId) => void;
   volumes?: readonly VolumeOption[];
   selectedVolumeId?: string;
+  onSelectVolume?: (id: string) => void;
+  volumeStatus?: VolumePickerStatus;
+  /** Why Volume detection failed, shown under the picker. */
+  volumeError?: string;
+  onRetryVolumes?: () => void;
 }
 
 /*
@@ -16,7 +21,16 @@ interface RailProps {
  * focus; Enter and Space select. The Volume picker below the list is its own
  * tab stop, outside the roving set.
  */
-export function Rail({ active, onSelect, volumes = [], selectedVolumeId }: RailProps) {
+export function Rail({
+  active,
+  onSelect,
+  volumes = [],
+  selectedVolumeId,
+  onSelectVolume,
+  volumeStatus,
+  volumeError,
+  onRetryVolumes,
+}: RailProps) {
   const [tabStop, setTabStop] = useState<NavId>(active);
   const [prevActive, setPrevActive] = useState<NavId>(active);
   const volumeLabelId = useId();
@@ -92,7 +106,15 @@ export function Rail({ active, onSelect, volumes = [], selectedVolumeId }: RailP
       <span id={volumeLabelId} className="label rail__volume-label">
         Volume
       </span>
-      <VolumePicker volumes={volumes} selectedId={selectedVolumeId} labelId={volumeLabelId} />
+      <VolumePicker
+        volumes={volumes}
+        selectedId={selectedVolumeId}
+        labelId={volumeLabelId}
+        status={volumeStatus}
+        onSelect={onSelectVolume}
+        error={volumeError}
+        onRetry={onRetryVolumes}
+      />
     </nav>
   );
 }

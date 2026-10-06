@@ -10,6 +10,7 @@ mod privileged_op;
 mod safety;
 mod settings;
 mod staleness;
+mod volume;
 
 pub use app_info::AppInfo;
 pub use category::Category;
@@ -22,3 +23,4 @@ pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use safety::Safety;
 pub use settings::{matches_root, Settings};
 pub use staleness::Staleness;
+pub use volume::{is_pseudo_fs, mark_home, Volume, VolumeMount};

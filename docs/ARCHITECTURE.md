@@ -11,8 +11,8 @@ through a port.
   React UI                      src/App.tsx, src/components/
      │  calls a typed function, never invoke()
      ▼
-  typed IPC wrappers            src/lib/          (one file per area, e.g. appInfo.ts)
-     │  invoke('get_app_info')
+  typed IPC wrappers            src/lib/          (one file per area, e.g. volumes.ts)
+     │  invoke('list_volumes')
      ▼
   Tauri IPC
      │
@@ -25,13 +25,17 @@ through a port.
   │  detectors/  the registry and classify     │
   │  ports/      synchronous traits it needs   │◄──── adapters
   └────────────────────────────────────────────┘      pure:  crates/leteo-core/src/adapters/
-                                                       I/O:   src-tauri/src/adapters/ (future)
+                                                       I/O:   src-tauri/src/adapters/
 ```
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today the only path through it is `get_app_info`. `ports/` and `adapters/`
-are documented, empty modules. Add a port only when a domain rule needs one.
+`ports/`. Today two paths run through it: `get_app_info` and `list_volumes`.
+`list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
+and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
+parses it into `domain::Volume`s. That adapter calls a pure function, not a
+trait, so `ports/` is still a documented, empty module. Add a port only when a
+domain rule needs one.
 
 ## Directory layout
 
@@ -82,7 +86,8 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │           │   ├── item.rs            Item, RecurrenceTip
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
-│           │   └── preselect.rs       preselected(): which Items start ticked (D16)
+│           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
+│           │   └── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D37)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -91,7 +96,12 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │           ├── ports/
 │           │   └── mod.rs
 │           └── adapters/
-│               └── mod.rs
+│               ├── mod.rs
+│               ├── pairs.rs           util-linux -P tokenizer, ParseError
+│               ├── findmnt.rs         findmnt -P -b output into mount rows
+│               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
+│               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
 │   ├── build.rs
@@ -102,9 +112,13 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs             Builder: registers commands, runs the app
+│       ├── adapters/          I/O adapters (D5)
+│       │   ├── mod.rs
+│       │   └── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       └── commands/
 │           ├── mod.rs
-│           └── app_info.rs    get_app_info
+│           ├── app_info.rs    get_app_info
+│           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
 │   ├── App.tsx
@@ -114,7 +128,11 @@ are documented, empty modules. Add a port only when a domain rule needs one.
 │   ├── components/            Rail, Header, Overview, ComingSoon, VolumePicker, icons (+ tests)
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
-│   │   └── appInfo.test.ts
+│   │   ├── appInfo.test.ts
+│   │   ├── volumes.ts         Volume types and the typed wrapper for list_volumes
+│   │   ├── volumes.test.ts
+│   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
+│   │   └── format.test.ts
 │   ├── styles/
 │   │   ├── tokens.css         design tokens; the only place hex colours live
 │   │   ├── fonts.css          @font-face rules
@@ -158,7 +176,7 @@ targets it.
 | Crate | Path | Owns |
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer, and, later, the I/O adapters. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
@@ -191,8 +209,12 @@ checks that comments and strings don't trip the gate.
 
 **Where adapters go (D5).** `crates/leteo-core/src/adapters/` holds pure adapters
 only. An adapter that does I/O (walking the filesystem, running a process)
-implements a trait from `leteo-core`'s `ports/` and lives in
-`src-tauri/src/adapters/` or in a later crate. Neither exists yet.
+lives in `src-tauri/src/adapters/` or in a later crate, and implements a trait
+from `leteo-core`'s `ports/` when a domain rule needs one. The first is
+`src-tauri/src/adapters/volumes.rs`: it runs `findmnt` and `lsblk` by absolute
+path, with a fixed argv and no shell, and passes their text unparsed to the pure
+`leteo_core::adapters::volumes::volumes`. It needs no port, because no domain rule
+calls back into it.
 
 **Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
 `leteo_core` calls and maps the results back. No business logic lives there. It
@@ -280,8 +302,8 @@ No other file changes: the walker learns the new `files_of_interest` and
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
-module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`), and the
-UI imports that.
+module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`, and
+`src/lib/volumes.ts`, exporting `listVolumes()`), and the UI imports that.
 
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as

@@ -209,13 +209,48 @@ Arrows only move focus; Enter or Space selects the focused entry. Focus shows th
 `--tone-focus` ring.
 
 At the bottom of the rail sits the **Volume** section: a "Volume" label and the
-Volume picker (`src/components/VolumePicker.tsx`). The picker shows the selected
-Volume's name in mono, an optional second line, an emerald dot with an 8px
-`--tone-safe-halo` glow and up/down
-chevrons. Volume detection does not exist yet, so the app passes an empty list and
-the picker shows its empty state: a disabled button, named "Volume", reading
-"No Volume detected", with no dot and no second line. It also stays disabled while
-it has no menu to open.
+Volume picker (`src/components/VolumePicker.tsx`). On start the app detects the
+machine's Volumes through `listVolumes()` and selects the one holding `$HOME`, or
+the first if none does (D37).
+
+The picker is a button showing the selected Volume: an emerald dot with an 8px
+`--tone-safe-halo` glow, two lines, and up/down chevrons. The first line is the
+Volume's first mount point and its fs type in mono at `--text-sm`, such as
+`/ · btrfs`. The second, at `--text-xs` in `--text-secondary`, is a small lock
+when the Volume is LUKS-encrypted, then its used and free space in mono, such as
+`1.2 TB used · 659 GB free`. Sizes are SI (base 1000) through `formatBytes()` in
+`src/lib/format.ts`. The lock is drawn `aria-hidden` with a visually hidden
+"LUKS", so assistive tech still hears it. The button's accessible name is the
+"Volume" label followed by the shown text.
+
+Enter, Space, ArrowDown or a click opens a listbox above the button, on
+`--bg-sidebar` with a `--border-control` hairline, with one option per Volume drawn
+like the button's two lines. Focus moves to the listbox with the shown Volume
+active. ArrowDown and ArrowUp move the active option, wrapping at both ends; Home
+and End jump to the first and last; Enter or Space selects it and closes the
+listbox; Escape, or focus leaving it, closes it without changing the selection.
+The active option takes the `--bg-panel-hover` fill and, with keyboard focus, the
+`--tone-focus` ring. The selected option is violet like the selected rail entry:
+`--tone-selected`, `--tone-selected-text` and a leading violet bar. The picker is
+one tab stop, and the keys it handles never reach the rail's roving tabindex.
+
+Without a Volume to show, the button is disabled, with no dot, no second line and
+no listbox, and reads one of:
+
+- "Detecting Volumes…" (`--tone-inert`) while detection runs;
+- "Volume detection failed" (`--tone-error`, ruby) when it fails. The rest of the
+  app carries on;
+- "No Volume detected" (`--tone-inert`) when it finds none.
+
+When detection fails, two things sit under the button. The first is the reason, as
+the backend reported it (say `lsblk exited with status 1: …`), in `--font-mono` at
+`--text-xs` and `--text-muted`. It is clamped to three lines, with the full text in
+its `title`, and it is the button's accessible description. It sits outside the
+button because WebKitGTK shows no tooltip on a disabled button. The second is an
+outlined secondary **Retry**, drawn like the canvas's Retry in the states artboard
+(transparent, `--border-control`, `--text-control`). Retry runs detection again and
+returns the picker to "Detecting Volumes…". The button's name stays "Volume
+detection failed" either way.
 
 ### Overview
 
@@ -475,8 +510,14 @@ Where the app knowingly differs from the canvas:
    canvas, Review plan goes straight to the Run artboard. Here it opens the review
    sheet, and the Run screen is reached from its **Start run**. On the Run
    artboard History is the highlighted entry.
-3. **The Volume picker shows an empty, disabled state** ("No Volume detected") until
-   volume detection lands: no status dot, no detail line.
+3. **The Volume picker opens a listbox and has loading, error and empty states.**
+   The canvas draws only the closed button, holding one Volume. The open listbox,
+   its selected and active options, and the disabled "Detecting Volumes…",
+   "Volume detection failed" (ruby) and "No Volume detected" states are not on
+   the canvas; they follow the rail's selection and focus styles (see
+   [Rail](#rail)). Neither is the failed state's reason line or its Retry, which
+   borrows the canvas's Retry from the states artboard (see
+   [Rail](#rail)).
 4. **Rail entries carry no size or status trailer.** The canvas draws sizes and an
    amber dot on Snapshots; that is scan output, which does not exist yet.
 5. **Header actions are disabled, and Review plan has no size badge.** The Overview
@@ -519,6 +560,12 @@ Where the app knowingly differs from the canvas:
     listing as a gated Step.
 15. **Orphan packages are removed with `pacman -Rn`**, not the canvas's `-Rns`, so
     only the listed packages go (D34).
+16. **The Volume picker's second line is a lock and used/free, not "LUKS · size".**
+    The canvas draws `LUKS · 1.9 TB` in Inter: the word "LUKS" and the Volume's
+    total size. The app draws a small lock (with a visually hidden "LUKS") and
+    `… used · … free` in mono, because sizes are machine values and how full a
+    Volume is matters more to a cleaner than its size. The in-repo artboards still
+    copy the canvas line.
 
 ## Fonts
 
