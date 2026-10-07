@@ -1077,3 +1077,258 @@ Rejected:
 - **The version tooling does not follow `leteo-helper`.** `check-versions.mjs`
   and the Promote workflow do not track its `Cargo.lock` entry (OQ7). That
   belongs to the packaging ticket.
+
+## 2026-10-06 — D53: the std walker ships; jwalk does not (S1)
+
+D53 to D62 record the decisions of the Scan engine, `start_scan`, `cancel_scan`
+and `rescan_category`. Its code comments cite them as S1 to S10, in that order.
+
+D25 let jwalk ship only if it beat the std walker by more than 20%. D26 waived
+that rule because jwalk was never measured, so jwalk did not win, and the std
+walker is the Scan's walker. It is **copied** from `crates/leteo-bench/src/lib.rs`
+into `src-tauri/src/adapters/scan/walker.rs`, with D26's hardening kept: a worker
+panic stops the walk, a cancel flag is checked before each directory, and a
+thread cap applies (at most 8 workers, never more than the available cores). The
+copy adds owners, so it counts bytes per Item rather than one total, and a skip
+set (D59). `src-tauri` gains no dependency on `leteo-bench`, `jwalk` or `rayon`.
+
+Rejected: **depending on `leteo-bench`**, which the crate table forbids: the bench
+is never an app dependency. **Adding jwalk now**, which would need a measurement
+D26 waived and is a §6 Gate request of its own.
+
+## 2026-10-06 — D54: a Scan reports one result per detector, keyed by its id (S2)
+
+A `ScanReport` holds one `CategoryResult` per detector in the registry, in
+registry order and present even when it found nothing, then one for the
+`~/.cache` remainder (D38). Its `id` is the `Detector::id`, or `cache-remainder`.
+`rescan_category(categoryId)` takes that id; any other id fails with
+`unknown Category: <id>`. The coarse `domain::Category`, the rail screen, stays a
+field of each result, so the UI can still group results by screen.
+
+Every current detector is `SystemApps`, so per screen there would be one result.
+"A probe failure becomes that Category's error" and "a rescan re-runs only the
+named detector" only make sense per detector.
+
+Rejected: **one result per `domain::Category`**, which would put every detector's
+Items and errors in one bucket and make a rescan re-run all of them.
+
+## 2026-10-06 — D55: one read bound, `MAX_READ_BYTES`, is 64 KiB (S3)
+
+`leteo_core::domain::MAX_READ_BYTES` goes from 4 KiB to 65 536 bytes. It bounds
+both reads the Scan makes: the head of each `files_to_read` file and the tail of
+a linked worktree's `<gitdir>/logs/HEAD`, from which the last commit time is
+parsed. `src-tauri` defines no second bound; it only converts this one to a
+`u64`. A file is read only when its lstat says it is a regular file, checked
+again once it is open, and its bytes are decoded lossily.
+
+The Scan ticket asked for reads "up to 64 KiB", and core stays the single source
+of the number. The cost is up to 64 KiB per matching file, held only until the
+directory is classified.
+
+Rejected: **keeping 4 KiB**, which contradicts the ticket and cuts a reflog tail
+short more often. **A separate bound for `logs/HEAD` in `src-tauri`**, a second
+number to keep in step.
+
+## 2026-10-06 — D56: an unreadable directory is offered, then an Item or denied (S4)
+
+When a directory cannot be listed, the engine still offers it to the registry,
+with no entries:
+
+- claimed by a detector, it becomes an Item: `sizeBytes` is what could be
+  measured, at least its own inode, and `sizeComplete` is `false`. It is **not**
+  listed as denied;
+- unclaimed, it becomes a `DeniedPath` in `report.denied`, with reason
+  `permission-denied` or, for any other error, `unreadable`, plus its owner uid
+  and mode bits when an `lstat` still gives them. Its path is decoded lossily,
+  so the report always serialises.
+
+An unreadable directory inside a claimed Item is never listed as denied; it only
+sets that Item's `sizeComplete` to `false`. One inside a `~/.cache` entry is
+denied and also marks the remainder Item that holds the entry incomplete, so a
+lower bound is never shown as exact. A directory that vanished during the walk
+(`NotFound`) is ignored.
+
+This is how a path such as `/var/lib/docker` shows without root: a detector that
+knows the path claims it even though it cannot look inside. A size from a probe
+such as `docker system df` needs a Probe detector, which does not exist yet.
+
+Rejected: **listing every unreadable directory as denied**, which would hide an
+Item the user could still act on through a gated Step. **Leaving it out**, which
+would make the report look complete when it is not.
+
+## 2026-10-06 — D57: probe readings are not Items (S5)
+
+A `Signature::Probe` detector runs its argv after the walk: an absolute program,
+no shell, stdin closed, a 10 s deadline (`PROBE_TIMEOUT`) and the Scan's cancel
+flag. A probe that succeeds adds `ProbeReading`s (label and size) to its
+`CategoryResult.readings`, and they count towards its `totalBytes`. They have no
+path and no clean method, so they are never pre-selected and can never be
+removed. They are **not** subtracted from `unclaimedBytes` (D61): a probe can
+measure space the walk never counted.
+
+A probe failure — an empty argv, a relative program, a spawn error, a non-zero
+exit, a timeout or output that is not UTF-8 — sets that `CategoryResult.error`,
+and the Scan still completes. A cancel while a probe runs kills it, and the Scan
+is `cancelled`. `ProbeReading` moved from `detectors` to `domain` so the report
+can serialise it; `detectors` re-exports it under its old path.
+
+`REGISTRY` has no Probe detector yet. Whether a reading should become an Item,
+with a clean method of its own, is left to the first Probe detector's ticket.
+
+Rejected: **an Item per reading now**, which needs a clean method for each, and
+no detector to say what it is.
+
+## 2026-10-06 — D58: a hard link counts once per Scan; the first owner wins (S6)
+
+One `(dev, ino)` set spans the whole Scan: every walked mount and every owner.
+A non-directory with more than one link is counted once, for whichever owner
+(an Item, a `~/.cache` entry or the unclaimed rest) the coordinator absorbs it
+under first. A rescan keeps one such set across its own roots.
+
+"Counted once" is the invariant. In a parallel walk the order in which two
+owners reach the same inode is not stable, so which of them gets a shared link
+can change between Scans. Saying so is the honest option.
+
+Rejected: **splitting a shared link's bytes between its owners**, which shows
+fractional bytes nothing frees. **Counting it under every owner**, which counts
+it twice.
+
+## 2026-10-06 — D59: which mounts a Scan walks, and the paths it skips (S7)
+
+`domain::walk_mounts(&Volume)` is D41's de-duplication as a pure rule. It drops
+any mount whose fsroot has another mount's fsroot as a strict ancestor, compared
+component by component, and keeps only the first of equal fsroots, in findmnt
+order. So `/@` and `/@home` are both walked, while `/@/.snapshots` and a bind
+mount of a subdirectory are not. Each kept mount is a root walked on its own
+`st_dev`.
+
+Every mount target of every detected Volume goes into a skip set. A directory
+whose path is in it is not entered, even when its `st_dev` matches the root's.
+That catches a bind mount of the same filesystem, which `-xdev` alone would walk
+twice. A root is never skipped itself. The walk matches the skip set by exact
+path, since nothing below a directory it does not enter is reached; a rescan,
+which starts from paths rather than descending, drops any root at or below a
+skipped path. Nested btrfs subvolumes, `/.snapshots` and Docker's among them,
+have their own `st_dev` and are left out by the device rule.
+
+How this behaves on a real machine (`/.snapshots` not entered, `walk_mounts` on
+its real mount table, cancel latency on a large tree) is a manual check: the
+gate runs only on temp-dir fixtures, and proves the rules through pure unit
+tests.
+
+Rejected: **walking every mount of the Volume**, which counts a bind mount's tree
+twice. **Relying on `st_dev` alone**, which a bind mount of the same filesystem
+passes.
+
+## 2026-10-06 — D60: no Scan port; D26's port item is closed (S8)
+
+The engine is an adapter in `src-tauri/src/adapters/scan/` that calls pure core
+functions: `walk_mounts`, `walk::visit_with` and `may_enter`, the evidence
+unions, the git parsers, `cache_remainder::remainder` and
+`detectors::scan::report`. No domain rule calls back into the walker, so
+`ports/` stays empty, and D26's "a pure Scan port and types in `leteo-core`" is
+closed as not needed: the types are in core, the port is not. ARCHITECTURE's
+rule stands: add a port only when a domain rule needs one.
+
+D26's other open item, per-Item aggregation with its memory checked again
+against the 300 MB ceiling, is built but not measured. `npm run checks` cannot
+run a Scan of `/`, so no test asserts it. A manual `VmHWM` reading on `/` and
+`$HOME` is due before release.
+
+Rejected: **a `Walker` trait in `ports/` now**, an abstraction with one
+implementation and no caller in the core.
+
+## 2026-10-06 — D61: what `unclaimedBytes` means (S9)
+
+`unclaimedBytes` is the on-disk bytes the walk counted minus the `sizeBytes` of
+every Item in the report, `cache-remainder` Items included, saturating at 0.
+Probe readings are not subtracted (D57). After a rescan, the new result replaces
+the old one and `unclaimedBytes` is recomputed against the original walk's
+count, which is not redone. Space the rescan finds that the walk never counted
+lowers `unclaimedBytes` rather than raising the total.
+
+One definition, computed in core, is what the UI can rely on.
+
+Rejected: **subtracting readings**, which would subtract space the walk may
+never have seen.
+
+## 2026-10-06 — D62: a rescan needs a previous Scan in this app session (S10)
+
+`rescan_category` starts from the paths the Category claimed last time, plus
+its detector's known roots, so it needs the last report. The session keeps the
+last completed Scan, with its Volume, roots, skip set and home, in memory only.
+Without one, the rescan fails with `no Scan has run yet`; a restart of the app
+loses it. A cancelled or failed Scan does not replace the one kept.
+
+A Scan and a rescan share one busy slot, so only one runs at a time; a second
+gets `a Scan is already running`. The rescan's roots must still be directories,
+under a walked root, on its device and outside the skip set and every other
+Category's Items. Each is classified against the whole registry and kept only if
+the named detector still wins it, so a rescan never claims what a full Scan
+would not.
+
+Rejected: **a rescan with no previous Scan, from known roots alone**, which has
+no Volume to bound it and no report to merge into. **Persisting the last Scan**
+across restarts, which would rescan against a disk that may have changed
+underneath it.
+
+## 2026-10-07 — D63: on btrfs, only the same subvolume covers a mount; snapshot containers are never walked
+
+Amends D59's mount rule. D59 dropped a mount whenever another mount's fsroot was a
+strict ancestor of its own. On btrfs that is wrong: an ancestor fsroot does not
+cover a different subvolume, because the walk stops at its `st_dev`. With the top
+level mounted (fsroot `/`, as the snapper rollback layout and timeshift's
+`/run/timeshift/…/backup` do), D59 kept only that mount. Its walk could not enter
+`@` or `@home`, so the Scan completed and reported almost nothing. D59 also kept
+snapshots out only as a side effect: the flat layout's `/@snapshots`, mounted at
+`/.snapshots`, has no ancestor and was walked. A snapshot booted as `/`
+(`/@snapshots/42/snapshot`, D49) was dropped because `/@snapshots` is its
+ancestor.
+
+`walk_mounts` now applies two rules:
+
+- **Ancestor covering needs the same subvolume.** A mount is dropped when another
+  mount on the same `subvolume` has a strictly ancestral fsroot. A bind mount of a
+  subdirectory inside one subvolume (`/@home/ana/share`, subvolume `/@home`) is
+  still dropped beside `/@home`. The top level, and any subvolume nested under a
+  mounted one, are each walked as their own root. Non-btrfs mounts have no
+  subvolume, so D59's rule holds for them unchanged, as does keeping the first of
+  equal fsroots.
+- **Snapshot containers are excluded on purpose.** A btrfs mount whose fsroot ends
+  in `.snapshots`, `@snapshots` or `@.snapshots`, the layouts D49 names, is never
+  walked. A snapshot booted as `/` (fsroot ending `<N>/snapshot`) is walked, since
+  it is the running system.
+
+The accepted fail direction: a snapshot container with a name not on that list is
+walked, and its contents are shown as Items or unclaimed space. Nothing is deleted
+without being shown first, so an unlisted layout over-reports and never deletes
+unseen. That is the opposite trade to D49's guard, which must fail closed because
+it gates a deletion.
+
+Rejected: **keeping D59's rule and recording the top-level case as an open
+question**, which leaves a common Arch layout with an empty Scan. **Reading
+snapper's configs to find the snapshot subvolume**, which needs root-side parsing
+for a rule that only decides what is measured.
+
+## 2026-10-07 — D64: a rescan leaves `unclaimedBytes` as the Scan measured it
+
+Amends D61. D61 recomputed `unclaimedBytes` after a rescan as the original walk's
+count minus every Item's size. That count is frozen, so the recomputation moved
+Item changes into unclaimed space. An Item that grew by X lowered
+`unclaimedBytes` by X, though no unclaimed data changed. An Item a Run removed,
+the main reason to rescan, put its whole size back, though those bytes were no
+longer on disk. The Reconciliation reads exactly that after-Run report.
+
+The rule replacing D61's rescan sentence: a rescan walks only its Category's
+roots and never re-measures unclaimed space, so it does not change it.
+`replace_category` swaps the Category in and leaves `unclaimedBytes` as the full
+Scan's walk measured it. Only a new full Scan changes it. D61's definition for a
+full Scan is unchanged.
+
+A drift remains. A rescan starts a fresh `(dev, ino)` set (D58), so a hard link
+the full Scan counted in unclaimed space can be counted again inside the
+rescanned Item. That double count is at most the size of such shared links.
+
+Rejected: **keeping the walk's count and recomputing**, which misreports the
+after-Run number. **Marking `unclaimedBytes` stale after a rescan and hiding it**,
+which hides a number that is still right for the space the rescan did not touch.

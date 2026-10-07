@@ -8,6 +8,7 @@ mod item;
 mod preselect;
 mod privileged_op;
 mod safety;
+mod scan;
 mod settings;
 mod staleness;
 mod volume;
@@ -21,6 +22,10 @@ pub use item::{Item, RecurrenceTip};
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use safety::Safety;
+pub use scan::{
+    CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,
+    ScanItem, ScanOutcome, ScanProgress, ScanReport,
+};
 pub use settings::{matches_root, Settings};
 pub use staleness::Staleness;
-pub use volume::{is_pseudo_fs, mark_home, Volume, VolumeMount};
+pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};

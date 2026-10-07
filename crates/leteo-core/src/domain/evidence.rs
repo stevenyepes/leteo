@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// How many bytes of a file the walker reads into [`DirEvidence::contents`].
-/// Enough for every signature a detector checks; `CACHEDIR.TAG` needs 43.
-pub const MAX_READ_BYTES: usize = 4096;
+/// How many bytes of a file a Scan reads, 64 KiB: the first bytes of each file
+/// the walker reads into [`DirEvidence::contents`], and the tail of a gitdir's
+/// `logs/HEAD`. Enough for every signature a detector checks; `CACHEDIR.TAG`
+/// needs 43.
+///
+/// It is the single read bound: `src-tauri` defines no second one.
+pub const MAX_READ_BYTES: usize = 65_536;
 
 /// What a directory entry is, as reported without following symlinks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +110,9 @@ pub struct ProjectContext {
     pub under_agent_checkout: bool,
     /// The time of the repository's last commit, in Unix seconds.
     pub last_commit_at: Option<i64>,
+    /// Whether this is a linked worktree whose `gitdir:` path does not exist
+    /// (D23). `false` for a main checkout and outside any repository.
+    pub prunable: bool,
 }
 
 /// What the Scan knows about the machine it runs on.
@@ -181,6 +188,16 @@ mod tests {
         assert_eq!(ev.content("Cargo.lock"), None);
         assert_eq!(ev.mtime("Cargo.lock"), Some(1_700_000_000));
         assert_eq!(ev.mtime("CACHEDIR.TAG"), None);
+    }
+
+    #[test]
+    fn a_default_project_is_not_prunable() {
+        assert!(!ProjectContext::default().prunable);
+    }
+
+    #[test]
+    fn the_read_bound_is_64_kib() {
+        assert_eq!(MAX_READ_BYTES, 64 * 1024);
     }
 
     #[test]

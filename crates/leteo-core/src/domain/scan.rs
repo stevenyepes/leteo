@@ -1,0 +1,392 @@
+//! What a Scan reports: its outcome, the Items it found per Category, the
+//! paths it could not read, and its live progress.
+//!
+//! These types serialise only: [`Item`] and [`Volume`] hold `&'static str`.
+
+use super::{Category, Item, Volume};
+
+/// How a Scan of one Volume ended.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ScanOutcome {
+    /// The walk finished; here is what it found.
+    Completed {
+        /// The full report.
+        report: ScanReport,
+    },
+    /// The user stopped the Scan; nothing is reported.
+    Cancelled,
+}
+
+/// How a rescan of one Category ended.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RescanOutcome {
+    /// The rescan finished; here is the Category's fresh result.
+    Completed {
+        /// The Category's result, replacing the earlier one.
+        category: CategoryResult,
+    },
+    /// The user stopped the rescan; the earlier result stands.
+    Cancelled,
+}
+
+/// What a completed Scan of one Volume found.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanReport {
+    /// The Volume that was scanned.
+    pub volume: Volume,
+    /// One result per detector, in registry order, then `cache-remainder`
+    /// last.
+    pub categories: Vec<CategoryResult>,
+    /// The paths the walk could not read, sorted by path.
+    pub denied: Vec<DeniedPath>,
+    /// Used space no Item or reading accounts for, saturating at zero.
+    pub unclaimed_bytes: u64,
+    /// How long the Scan took, in milliseconds.
+    pub duration_ms: u64,
+}
+
+/// What one detector found in a Scan.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryResult {
+    /// The detector's id, or `cache-remainder`.
+    pub id: &'static str,
+    /// The rail screen its Items are listed under.
+    pub category: Category,
+    /// The detector's label: the finer kind within the Category.
+    pub label: &'static str,
+    /// Its Items, largest first, then by path.
+    pub items: Vec<ScanItem>,
+    /// What its probe measured; empty for detectors that are not probes.
+    pub readings: Vec<ProbeReading>,
+    /// The sum of its Items and readings, saturating.
+    pub total_bytes: u64,
+    /// Why its probe failed, if it did.
+    pub error: Option<String>,
+}
+
+/// One Item as a Scan lists it. Its fields serialise flat, beside the Item's
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanItem {
+    /// The Item found.
+    #[serde(flatten)]
+    pub item: Item,
+    /// Whether it starts selected; only Items that regenerate ever are.
+    pub preselected: bool,
+    /// False when something inside it could not be read, so its size is a
+    /// lower bound.
+    pub size_complete: bool,
+}
+
+/// A path the walk could not read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeniedPath {
+    /// The path, decoded lossily.
+    pub path: String,
+    /// Why it could not be read.
+    pub reason: DeniedReason,
+    /// Its owner's uid, when known.
+    pub uid: Option<u32>,
+    /// Its permission bits (`mode & 0o7777`), when known.
+    pub mode: Option<u32>,
+}
+
+/// Why a [`DeniedPath`] could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeniedReason {
+    /// The user lacks permission to read it.
+    PermissionDenied,
+    /// Any other error.
+    Unreadable,
+}
+
+/// How far a running Scan has got.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    /// Entries seen so far: files, directories, symlinks and others.
+    pub files: u64,
+    /// On-disk bytes counted so far.
+    pub bytes: u64,
+    /// The last directory listed, decoded lossily.
+    pub current_path: String,
+}
+
+/// One measurement parsed from a probe's output.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeReading {
+    /// What was measured.
+    pub label: String,
+    /// Its size in bytes.
+    pub size_bytes: u64,
+}
+
+/// Limits how often [`ScanProgress`] is emitted. The caller passes the time,
+/// so the throttle reads no clock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgressThrottle {
+    last_ms: Option<u64>,
+}
+
+impl ProgressThrottle {
+    /// The least time between two emissions, in milliseconds.
+    pub const INTERVAL_MS: u64 = 100;
+
+    /// A throttle that has not emitted yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether to emit at `now_ms`: always the first time, then only once
+    /// [`INTERVAL_MS`](Self::INTERVAL_MS) has passed since the last emission.
+    /// A clock that went backwards never emits. Only an emission is recorded.
+    pub fn should_emit(&mut self, now_ms: u64) -> bool {
+        let emit = match self.last_ms {
+            None => true,
+            Some(last) => now_ms >= last.saturating_add(Self::INTERVAL_MS),
+        };
+        if emit {
+            self.last_ms = Some(now_ms);
+        }
+        emit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::{CleanMethod, Safety, Staleness, VolumeMount};
+
+    fn item() -> Item {
+        Item {
+            path: PathBuf::from("/home/u/p/target"),
+            category: Category::BuildArtifacts,
+            safety: Safety::Regenerates,
+            clean: CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/u/p/target"),
+            },
+            size_bytes: 2048,
+            staleness: Staleness::Unknown,
+            orphaned: false,
+            detector: "cargo-target",
+            label: "Cargo target",
+            recurrence_tip: None,
+            note: None,
+        }
+    }
+
+    fn category_result() -> CategoryResult {
+        CategoryResult {
+            id: "cargo-target",
+            category: Category::BuildArtifacts,
+            label: "Cargo target",
+            items: vec![ScanItem {
+                item: item(),
+                preselected: true,
+                size_complete: false,
+            }],
+            readings: vec![ProbeReading {
+                label: "images".into(),
+                size_bytes: 7,
+            }],
+            total_bytes: 2055,
+            error: None,
+        }
+    }
+
+    fn report() -> ScanReport {
+        ScanReport {
+            volume: Volume {
+                uuid: "u".into(),
+                fs_type: "btrfs".into(),
+                encrypted: false,
+                size_bytes: 10,
+                used_bytes: 5,
+                avail_bytes: 5,
+                mounts: vec![VolumeMount {
+                    target: "/".into(),
+                    fsroot: "/@".into(),
+                    subvolume: Some("/@".into()),
+                    options: vec!["rw".into()],
+                }],
+                contains_home: true,
+            },
+            categories: vec![category_result()],
+            denied: vec![DeniedPath {
+                path: "/root".into(),
+                reason: DeniedReason::PermissionDenied,
+                uid: Some(0),
+                mode: Some(0o700),
+            }],
+            unclaimed_bytes: 3,
+            duration_ms: 42,
+        }
+    }
+
+    #[test]
+    fn scan_outcome_is_tagged_by_outcome_with_camel_case_fields() {
+        let json = serde_json::to_value(ScanOutcome::Completed { report: report() }).unwrap();
+        assert_eq!(json["outcome"], "completed");
+        let report = &json["report"];
+        assert_eq!(report["unclaimedBytes"], 3);
+        assert_eq!(report["durationMs"], 42);
+        assert_eq!(report["volume"]["fsType"], "btrfs");
+        assert_eq!(report["volume"]["containsHome"], true);
+        assert_eq!(report["categories"][0]["id"], "cargo-target");
+        assert_eq!(report["denied"][0]["reason"], "permission-denied");
+
+        let json = serde_json::to_value(ScanOutcome::Cancelled).unwrap();
+        assert_eq!(json, json!({ "outcome": "cancelled" }));
+    }
+
+    #[test]
+    fn rescan_outcome_is_tagged_by_outcome() {
+        let json = serde_json::to_value(RescanOutcome::Completed {
+            category: category_result(),
+        })
+        .unwrap();
+        assert_eq!(json["outcome"], "completed");
+        assert_eq!(json["category"]["id"], "cargo-target");
+        assert_eq!(json["category"]["totalBytes"], 2055);
+
+        let json = serde_json::to_value(RescanOutcome::Cancelled).unwrap();
+        assert_eq!(json, json!({ "outcome": "cancelled" }));
+    }
+
+    #[test]
+    fn category_result_serialises_to_camel_case() {
+        let json = serde_json::to_value(category_result()).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "category",
+                "error",
+                "id",
+                "items",
+                "label",
+                "readings",
+                "totalBytes"
+            ]
+        );
+        assert_eq!(json["category"], "build-artifacts");
+        assert_eq!(json["label"], "Cargo target");
+        assert_eq!(
+            json["readings"],
+            json!([{ "label": "images", "sizeBytes": 7 }])
+        );
+        assert_eq!(json["error"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn scan_item_flattens_the_item_beside_its_own_fields() {
+        let scan_item = ScanItem {
+            item: item(),
+            preselected: true,
+            size_complete: false,
+        };
+        let json = serde_json::to_value(&scan_item).unwrap();
+        let mut expected = serde_json::to_value(item()).unwrap();
+        let fields = expected.as_object_mut().unwrap();
+        fields.insert("preselected".into(), json!(true));
+        fields.insert("sizeComplete".into(), json!(false));
+        assert_eq!(json, expected);
+        assert!(json.get("item").is_none());
+        assert_eq!(json["sizeBytes"], 2048);
+    }
+
+    #[test]
+    fn denied_path_serialises_with_a_kebab_case_reason() {
+        let denied = DeniedPath {
+            path: "/root".into(),
+            reason: DeniedReason::PermissionDenied,
+            uid: Some(0),
+            mode: Some(0o700),
+        };
+        assert_eq!(
+            serde_json::to_string(&denied).unwrap(),
+            r#"{"path":"/root","reason":"permission-denied","uid":0,"mode":448}"#
+        );
+        let unknown = DeniedPath {
+            path: "/x".into(),
+            reason: DeniedReason::Unreadable,
+            uid: None,
+            mode: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&unknown).unwrap(),
+            r#"{"path":"/x","reason":"unreadable","uid":null,"mode":null}"#
+        );
+    }
+
+    #[test]
+    fn scan_progress_serialises_to_camel_case() {
+        let progress = ScanProgress {
+            files: 12,
+            bytes: 4096,
+            current_path: "/home/u".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&progress).unwrap(),
+            r#"{"files":12,"bytes":4096,"currentPath":"/home/u"}"#
+        );
+    }
+
+    #[test]
+    fn probe_reading_serialises_to_camel_case() {
+        let reading = ProbeReading {
+            label: "images".into(),
+            size_bytes: 7,
+        };
+        assert_eq!(
+            serde_json::to_string(&reading).unwrap(),
+            r#"{"label":"images","sizeBytes":7}"#
+        );
+    }
+
+    #[test]
+    fn throttle_emits_first_then_at_most_every_100_ms() {
+        let mut throttle = ProgressThrottle::new();
+        assert!(throttle.should_emit(0));
+        assert!(!throttle.should_emit(99));
+        assert!(throttle.should_emit(100));
+        assert!(!throttle.should_emit(199));
+        assert!(throttle.should_emit(250));
+        // 250 was recorded; 349 is not yet 100 ms past it.
+        assert!(!throttle.should_emit(349));
+        // A clock that went backwards never emits, and records nothing.
+        assert!(!throttle.should_emit(10));
+        assert!(throttle.should_emit(350));
+    }
+
+    #[test]
+    fn throttle_first_call_emits_at_any_time() {
+        assert!(ProgressThrottle::default().should_emit(5_000));
+    }
+}

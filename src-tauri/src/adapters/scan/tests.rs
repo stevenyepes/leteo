@@ -1,0 +1,1144 @@
+//! The engine on real trees under the temp dir. Fixtures are never deleted,
+//! so a `chmod 000` directory needs no cleanup. `home` is always a fixture
+//! subdirectory, never the real `$HOME`.
+
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use leteo_core::detectors::{
+    cache_remainder, cachedir_tag, thumbnails, Candidate, Detector, Signature, StalenessSignal,
+    REGISTRY,
+};
+use leteo_core::domain::{
+    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, ProbeReading, Safety,
+    ScanItem, ScanReport, VolumeMount,
+};
+
+use super::*;
+
+const CACHEDIR_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
+
+/// A new, empty directory under the temp dir.
+fn fixture() -> PathBuf {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("leteo-scan-{}-{nanos}-{n}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(path: &Path, contents: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn disk(path: &Path) -> u64 {
+    fs::symlink_metadata(path).unwrap().blocks() * 512
+}
+
+/// The on-disk bytes under `root`, root included, as du counts them: every
+/// entry lstat-ed, each `(dev, ino)` once, symlinks never followed.
+fn du(root: &Path) -> u64 {
+    fn walk(path: &Path, seen: &mut HashSet<(u64, u64)>) -> u64 {
+        let meta = fs::symlink_metadata(path).unwrap();
+        let mut bytes = 0;
+        if seen.insert((meta.dev(), meta.ino())) {
+            bytes += meta.blocks() * 512;
+        }
+        // An unreadable directory counts only its own inode.
+        if meta.is_dir() {
+            for entry in fs::read_dir(path).into_iter().flatten() {
+                bytes += walk(&entry.unwrap().path(), seen);
+            }
+        }
+        bytes
+    }
+    walk(root, &mut HashSet::new())
+}
+
+fn volume(root: &Path) -> Volume {
+    Volume {
+        uuid: "0f1e2d3c-test".into(),
+        fs_type: "ext4".into(),
+        encrypted: false,
+        size_bytes: 1 << 40,
+        used_bytes: 1 << 39,
+        avail_bytes: 1 << 39,
+        mounts: vec![VolumeMount {
+            target: root.display().to_string(),
+            fsroot: "/".into(),
+            subvolume: None,
+            options: vec!["rw".into()],
+        }],
+        contains_home: true,
+    }
+}
+
+/// A Scan of `root` with `root/home` as home, an empty host and default
+/// settings.
+struct Run {
+    root: PathBuf,
+    home: PathBuf,
+    host: HostContext,
+    settings: Settings,
+}
+
+impl Run {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            home: root.join("home"),
+            host: HostContext::default(),
+            settings: Settings::default(),
+        }
+    }
+
+    fn input(&self, registry: &'static [Detector]) -> ScanInput<'_> {
+        ScanInput {
+            volume: volume(&self.root),
+            roots: vec![self.root.clone()],
+            skip: BTreeSet::new(),
+            home: &self.home,
+            host: &self.host,
+            settings: &self.settings,
+            now: 1_800_000_000,
+            registry,
+            threads: NonZeroUsize::new(4).unwrap(),
+            probe_timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn report(&self, registry: &'static [Detector]) -> ScanReport {
+        let outcome = scan(&self.input(registry), &AtomicBool::new(false), &mut |_| {});
+        match outcome.unwrap() {
+            ScanOutcome::Completed { report } => report,
+            ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
+        }
+    }
+}
+
+fn items(report: &ScanReport) -> Vec<&ScanItem> {
+    report.categories.iter().flat_map(|c| &c.items).collect()
+}
+
+fn item_bytes(report: &ScanReport) -> u64 {
+    items(report).iter().map(|i| i.item.size_bytes).sum()
+}
+
+fn locked_dir(path: &Path) {
+    fs::create_dir_all(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
+    CleanMethod::RemoveTree {
+        path: c.dir.path.clone(),
+    }
+}
+
+fn never_orphaned(_: &Candidate<'_>) -> bool {
+    false
+}
+
+/// A one-detector registry claiming exactly `path`.
+fn known_path_registry(path: &Path) -> &'static [Detector] {
+    Box::leak(Box::new([known_path_detector(path)]))
+}
+
+/// A detector, `test-known`, claiming exactly `path`.
+fn known_path_detector(path: &Path) -> Detector {
+    let path: &'static str = Box::leak(path.display().to_string().into_boxed_str());
+    test_detector("test-known", Signature::KnownPath { path })
+}
+
+/// A remove-tree detector with this id and signature, never pre-selected.
+fn test_detector(id: &'static str, signature: Signature) -> Detector {
+    Detector {
+        id,
+        label: "Test detector",
+        signature,
+        category: Category::SystemApps,
+        safety: Safety::YourCall,
+        staleness: StalenessSignal::Unknown,
+        files_of_interest: &[],
+        files_to_read: &[],
+        recurrence_tip: None,
+        clean: remove_tree,
+        orphaned: never_orphaned,
+        note: None,
+    }
+}
+
+#[test]
+fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
+    let root = fixture();
+    let outside = fixture();
+    write(&outside.join("big"), &vec![b'o'; 4 * 1024 * 1024 + 4096]);
+    symlink(&outside, root.join("link")).unwrap();
+    write(&root.join("dir/a"), &vec![b'a'; 64 * 1024]);
+    fs::hard_link(root.join("dir/a"), root.join("dir/b")).unwrap();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("proj/cache/blob"), &vec![b'c'; 32 * 1024]);
+
+    let report = Run::new(&root).report(REGISTRY);
+
+    let expected = du(&root);
+    assert!(disk(&root.join("dir/a")) > 0);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), expected);
+    assert!(expected < du(&outside), "{expected} >= {}", du(&outside));
+    assert!(items(&report)
+        .iter()
+        .all(|i| !i.item.path.starts_with(&outside)));
+}
+
+#[test]
+fn a_cachedir_tag_directory_is_one_item() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &vec![b'c'; 16 * 1024]);
+    // A tag inside the tagged directory is never classified.
+    write(&tagged.join("inner/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("inner/blob"), &vec![b'i'; 16 * 1024]);
+
+    let report = Run::new(&root).report(REGISTRY);
+
+    let all = items(&report);
+    let at_tag: Vec<_> = all.iter().filter(|i| i.item.path == tagged).collect();
+    assert_eq!(at_tag.len(), 1, "{all:?}");
+    assert_eq!(at_tag[0].item.detector, "cachedir-tag");
+    assert_eq!(at_tag[0].item.size_bytes, du(&tagged));
+    assert!(at_tag[0].size_complete);
+    assert!(
+        !all.iter()
+            .any(|i| i.item.path != tagged && i.item.path.starts_with(&tagged)),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_directory_is_denied_and_the_scan_completes() {
+    let root = fixture();
+    write(&root.join("readable/file"), &[b'r'; 4096]);
+    let locked = root.join("locked");
+    locked_dir(&locked);
+
+    let report = Run::new(&root).report(REGISTRY);
+
+    let denied: Vec<_> = report
+        .denied
+        .iter()
+        .filter(|d| d.path == locked.to_string_lossy())
+        .collect();
+    // Root bypasses mode bits: then the directory is readable and not denied.
+    if fs::read_dir(&locked).is_err() {
+        assert_eq!(denied.len(), 1, "{:?}", report.denied);
+        let meta = fs::symlink_metadata(&locked).unwrap();
+        assert_eq!(denied[0].reason, DeniedReason::PermissionDenied);
+        assert_eq!(denied[0].uid, Some(meta.uid()));
+        assert_eq!(denied[0].mode, Some(0));
+    } else {
+        assert!(denied.is_empty(), "{:?}", report.denied);
+    }
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn an_unreadable_directory_claimed_by_known_path_is_an_item_not_denied() {
+    let root = fixture();
+    let locked = root.join("srv/docker");
+    locked_dir(&locked);
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
+
+    let report = Run::new(&root).report(known_path_registry(&locked));
+
+    let all = items(&report);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].item.path, locked);
+    assert_eq!(all[0].item.detector, "test-known");
+    assert_eq!(all[0].item.size_bytes, disk(&locked));
+    assert!(!all[0].size_complete);
+    assert!(report.denied.is_empty(), "{:?}", report.denied);
+}
+
+#[test]
+fn an_unreadable_directory_inside_an_item_is_not_denied() {
+    let root = fixture();
+    let claimed = root.join("srv/data");
+    write(&claimed.join("file"), &[b'd'; 4096]);
+    locked_dir(&claimed.join("locked"));
+    if fs::read_dir(claimed.join("locked")).is_ok() {
+        return;
+    }
+
+    let report = Run::new(&root).report(known_path_registry(&claimed));
+
+    let all = items(&report);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].item.size_bytes, du(&claimed));
+    assert!(!all[0].size_complete);
+    assert!(report.denied.is_empty(), "{:?}", report.denied);
+}
+
+#[test]
+fn a_scan_of_an_empty_directory_completes() {
+    let root = fixture();
+
+    let report = Run::new(&root).report(REGISTRY);
+
+    assert!(items(&report).is_empty());
+    assert!(report.denied.is_empty());
+    assert_eq!(report.unclaimed_bytes, disk(&root));
+}
+
+#[test]
+fn a_scan_of_a_whole_tree_reports_every_category() {
+    let root = fixture();
+    let run = Run::new(&root);
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("proj/src/main.rs"), b"fn main() {}\n");
+    let cache = run.home.join(".cache");
+    write(&cache.join("pip/wheel"), &vec![b'p'; 24 * 1024]);
+    write(&cache.join("go-build/x/obj"), &vec![b'g'; 8 * 1024]);
+    write(&cache.join("loose-file"), b"not an entry");
+    write(
+        &run.home.join(".local/share/Trash/files/old"),
+        &[b't'; 4096],
+    );
+
+    let started = Instant::now();
+    let report = run.report(REGISTRY);
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap();
+
+    assert!(report.duration_ms <= elapsed);
+    assert_eq!(report.volume, volume(&root));
+    let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
+    let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
+    expected.push(cache_remainder::ID);
+    assert_eq!(ids, expected);
+
+    let trash = &report.categories[1];
+    assert_eq!(trash.id, "trash");
+    assert_eq!(trash.items.len(), 1);
+    assert_eq!(
+        trash.items[0].item.size_bytes,
+        du(&run.home.join(".local/share/Trash"))
+    );
+
+    let remainder = report.categories.last().unwrap();
+    assert_eq!(remainder.items.len(), 1, "{remainder:?}");
+    let group = &remainder.items[0];
+    assert_eq!(group.item.path, cache);
+    assert_eq!(
+        group.item.size_bytes,
+        du(&cache.join("pip")) + du(&cache.join("go-build"))
+    );
+    assert!(group.size_complete);
+    assert!(!group.preselected);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn a_root_that_does_not_exist_is_unreadable() {
+    let root = fixture().join("missing");
+    let run = Run::new(&root);
+    let outcome = scan(&run.input(REGISTRY), &AtomicBool::new(false), &mut |_| {});
+    match outcome {
+        Err(ScanError::RootUnreadable { path, .. }) => assert_eq!(path, root),
+        other => panic!("not RootUnreadable: {other:?}"),
+    }
+}
+
+#[test]
+fn a_cancelled_scan_has_no_report() {
+    let root = fixture();
+    write(&root.join("file"), b"x");
+    let run = Run::new(&root);
+    let outcome = scan(&run.input(REGISTRY), &AtomicBool::new(true), &mut |_| {});
+    assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
+}
+
+#[test]
+fn scan_reports_progress_with_files_bytes_and_current_path() {
+    let root = fixture();
+    write(&root.join("top"), &[b't'; 4096]);
+    for i in 0..30 {
+        write(&root.join(format!("d{i}/file")), &[b'f'; 4096]);
+    }
+    let run = Run::new(&root);
+    // A fake engine clock that moves 30 ms per reading: the 31 directories
+    // span 900 ms, so the throttle has to drop most of them. `now` is the
+    // reading each emission was made at.
+    let now = Cell::new(0);
+    let mut ticks = 0;
+    let mut clock = || {
+        now.set(ticks);
+        ticks += 30;
+        now.get()
+    };
+    let mut seen = Vec::new();
+
+    let outcome = scan_with_clock(
+        &run.input(REGISTRY),
+        &AtomicBool::new(false),
+        &mut clock,
+        &mut |p| seen.push((now.get(), p)),
+    );
+
+    assert!(matches!(outcome.unwrap(), ScanOutcome::Completed { .. }));
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.len() < 31, "not throttled: {seen:?}");
+    assert_eq!(seen[0].0, 0, "the first directory is always reported");
+    for (_, p) in &seen {
+        assert!(p.files > 0 && p.bytes > 0, "{p:?}");
+        assert!(Path::new(&p.current_path).starts_with(&root), "{p:?}");
+    }
+    for pair in seen.windows(2) {
+        assert!(pair[1].0 >= pair[0].0 + 100, "{pair:?}");
+        assert!(pair[1].1.files > pair[0].1.files, "{pair:?}");
+    }
+}
+
+#[test]
+fn cancelling_during_a_scan_yields_cancelled() {
+    let root = fixture();
+    write(&root.join("file"), b"x");
+    write(&root.join("sub/file"), b"y");
+    let run = Run::new(&root);
+    let cancel = AtomicBool::new(false);
+    let mut calls = 0;
+
+    let outcome = scan(&run.input(REGISTRY), &cancel, &mut |_| {
+        calls += 1;
+        cancel.store(true, Ordering::Relaxed);
+    });
+
+    // `Cancelled` has no field: there is no report to carry.
+    assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
+    assert!(calls >= 1);
+}
+
+#[test]
+fn scan_errors_read_as_the_spec_says() {
+    assert_eq!(ScanError::Busy.to_string(), "a Scan is already running");
+    assert_eq!(ScanError::NoPreviousScan.to_string(), "no Scan has run yet");
+    assert_eq!(
+        ScanError::UnknownCategory("nope".into()).to_string(),
+        "unknown Category: nope"
+    );
+    assert_eq!(
+        ScanError::VolumeNotFound("abcd".into()).to_string(),
+        "no Volume with id abcd"
+    );
+}
+
+/// A one-detector registry whose probe runs `argv` and reads it with `parse`.
+fn probe_registry(
+    argv: &'static [&'static str],
+    parse: fn(&str) -> Vec<ProbeReading>,
+) -> &'static [Detector] {
+    Box::leak(Box::new([Detector {
+        id: "test-probe",
+        label: "Test probe",
+        signature: Signature::Probe { argv, parse },
+        category: Category::SystemApps,
+        safety: Safety::YourCall,
+        staleness: StalenessSignal::Unknown,
+        files_of_interest: &[],
+        files_to_read: &[],
+        recurrence_tip: None,
+        clean: remove_tree,
+        orphaned: never_orphaned,
+        note: None,
+    }]))
+}
+
+/// One reading per line of `<label> <bytes>`.
+fn label_and_bytes(stdout: &str) -> Vec<ProbeReading> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let (label, bytes) = line.split_once(' ')?;
+            Some(ProbeReading {
+                label: label.into(),
+                size_bytes: bytes.trim().parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn probe_result(report: &ScanReport) -> &CategoryResult {
+    report
+        .categories
+        .iter()
+        .find(|c| c.id == "test-probe")
+        .unwrap()
+}
+
+#[test]
+fn probe_failure_becomes_the_category_error() {
+    let root = fixture();
+
+    let report = Run::new(&root).report(probe_registry(&["/usr/bin/false"], label_and_bytes));
+
+    let result = probe_result(&report);
+    let error = result.error.as_deref().unwrap();
+    assert!(error.contains("false"), "{error}");
+    assert!(result.readings.is_empty());
+    assert_eq!(result.total_bytes, 0);
+}
+
+#[test]
+fn a_probe_reading_lands_in_its_category() {
+    let root = fixture();
+
+    let report = Run::new(&root).report(probe_registry(
+        &["/usr/bin/echo", "images 1048576"],
+        label_and_bytes,
+    ));
+
+    let result = probe_result(&report);
+    assert_eq!(result.error, None);
+    assert_eq!(result.readings.len(), 1, "{:?}", result.readings);
+    assert_eq!(result.readings[0].label, "images");
+    assert_eq!(result.total_bytes, result.readings[0].size_bytes);
+    assert!(result.items.is_empty());
+    // A reading is not walked space: unclaimed bytes are left as counted.
+    assert_eq!(report.unclaimed_bytes, disk(&root));
+}
+
+#[test]
+fn a_probe_with_a_relative_program_is_an_error_not_a_spawn() {
+    let root = fixture();
+
+    let report = Run::new(&root).report(probe_registry(&["echo", "x 1"], label_and_bytes));
+
+    let result = probe_result(&report);
+    let error = result.error.as_deref().unwrap();
+    assert!(error.contains("absolute"), "{error}");
+    assert!(result.readings.is_empty());
+}
+
+#[test]
+fn a_probe_that_misses_its_timeout_becomes_the_category_error() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let input = ScanInput {
+        probe_timeout: Duration::from_millis(100),
+        ..run.input(probe_registry(&["/usr/bin/sleep", "5"], label_and_bytes))
+    };
+
+    let outcome = scan(&input, &AtomicBool::new(false), &mut |_| {}).unwrap();
+
+    let ScanOutcome::Completed { report } = outcome else {
+        panic!("the Scan was cancelled");
+    };
+    let error = probe_result(&report).error.as_deref().unwrap();
+    assert!(error.contains("did not finish"), "{error}");
+}
+
+#[test]
+fn the_production_probe_timeout_is_ten_seconds() {
+    assert_eq!(PROBE_TIMEOUT, Duration::from_secs(10));
+}
+
+#[test]
+fn cancelling_during_a_probe_yields_cancelled() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let input = run.input(probe_registry(&["/usr/bin/sleep", "5"], label_and_bytes));
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+
+    let outcome = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        scan(&input, &cancel, &mut |_| {})
+    });
+
+    assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the probe ran on"
+    );
+}
+
+#[test]
+fn a_second_scan_while_one_runs_is_refused() {
+    let session = ScanSession::default();
+    let first = session.begin().unwrap();
+    assert!(matches!(session.begin(), Err(ScanError::Busy)));
+
+    drop(first);
+    let second = session.begin().unwrap();
+    drop(second);
+
+    assert!(!session.cancel());
+    let next = session.begin().unwrap();
+    assert!(!next.cancel_flag().load(Ordering::Relaxed));
+}
+
+#[test]
+fn cancelling_the_session_sets_the_running_scans_flag() {
+    let session = ScanSession::default();
+    let run = session.begin().unwrap();
+    assert!(session.cancel());
+    assert!(run.cancel_flag().load(Ordering::Relaxed));
+
+    drop(run);
+    // Each run gets a fresh flag: the last run's cancel does not carry over.
+    let next = session.begin().unwrap();
+    assert!(!next.cancel_flag().load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_panicking_run_releases_the_session() {
+    let session = ScanSession::default();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _run = session.begin().unwrap();
+        panic!("the Scan failed");
+    }));
+    assert!(panicked.is_err());
+    assert!(session.begin().is_ok());
+}
+
+#[test]
+fn the_stored_scan_takes_a_rescanned_category() {
+    let root = fixture();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("proj/cache/blob"), &[0; 8192]);
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    let session = ScanSession::default();
+
+    let tagged = report
+        .categories
+        .iter()
+        .find(|c| c.id == "cachedir-tag")
+        .unwrap();
+    assert!(matches!(
+        session.replace_category(tagged.clone()),
+        Err(ScanError::NoPreviousScan)
+    ));
+    assert!(session.last_scan().is_none());
+
+    session.store(LastScan::new(&run.input(REGISTRY), report.clone()));
+    let last = session.last_scan().unwrap();
+    assert_eq!(last.report, report);
+    assert_eq!(last.roots, vec![root.clone()]);
+    assert_eq!(last.home, run.home);
+    assert_eq!(last.volume, report.volume);
+
+    // The rescan found the Item gone, as after a Run: its bytes left the
+    // disk, so unclaimed space is unchanged rather than taking them back.
+    let emptied = CategoryResult {
+        items: Vec::new(),
+        total_bytes: 0,
+        ..tagged.clone()
+    };
+    session.replace_category(emptied.clone()).unwrap();
+    let after = session.last_scan().unwrap().report;
+    assert_eq!(
+        after.categories.iter().find(|c| c.id == "cachedir-tag"),
+        Some(&emptied)
+    );
+    assert!(item_bytes(&after) < item_bytes(&report));
+    assert_eq!(after.unclaimed_bytes, report.unclaimed_bytes);
+
+    // Putting it back restores the original report, unclaimed space included.
+    session.replace_category(tagged.clone()).unwrap();
+    assert_eq!(session.last_scan().unwrap().report, report);
+
+    let unknown = CategoryResult {
+        id: "nope",
+        ..tagged.clone()
+    };
+    assert!(matches!(
+        session.replace_category(unknown),
+        Err(ScanError::UnknownCategory(id)) if id == "nope"
+    ));
+}
+
+/// A fake engine clock a second apart per reading, so the throttle lets
+/// every directory through and the last progress is the walk's total.
+fn every_reading() -> impl FnMut() -> u64 {
+    let mut now = 0;
+    move || {
+        now += 1000;
+        now
+    }
+}
+
+fn result<'r>(report: &'r ScanReport, id: &str) -> &'r CategoryResult {
+    report.categories.iter().find(|c| c.id == id).unwrap()
+}
+
+/// A completed rescan's result.
+fn rescanned(outcome: Result<RescanOutcome, ScanError>) -> CategoryResult {
+    match outcome.unwrap() {
+        RescanOutcome::Completed { category } => category,
+        RescanOutcome::Cancelled => panic!("the rescan was cancelled"),
+    }
+}
+
+#[test]
+fn rescan_reruns_only_the_named_detector() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &[b'c'; 8192]);
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 4096]);
+    for i in 0..20 {
+        write(&root.join(format!("src/f{i}")), b"x");
+    }
+    let registry: &'static [Detector] = Box::leak(Box::new([
+        known_path_detector(&known),
+        cachedir_tag::DETECTOR,
+    ]));
+    let run = Run::new(&root);
+    let input = run.input(registry);
+
+    let mut full = Vec::new();
+    let outcome = scan_with_clock(
+        &input,
+        &AtomicBool::new(false),
+        &mut every_reading(),
+        &mut |p| full.push(p),
+    );
+    let ScanOutcome::Completed { report } = outcome.unwrap() else {
+        panic!("the Scan was cancelled");
+    };
+    let session = ScanSession::default();
+    session.store(LastScan::new(&input, report.clone()));
+    let before = result(&report, "cachedir-tag").items[0].item.size_bytes;
+
+    write(&tagged.join("more/blob"), &[b'm'; 64 * 1024]);
+    write(&known.join("more"), &[b'k'; 64 * 1024]);
+    let last = session.last_scan().unwrap().report;
+    let mut seen = Vec::new();
+    let category = rescanned(rescan_with_clock(
+        &input,
+        &last,
+        "cachedir-tag",
+        &AtomicBool::new(false),
+        &mut every_reading(),
+        &mut |p| seen.push(p),
+    ));
+
+    assert_eq!(category.id, "cachedir-tag");
+    assert_eq!(category.items.len(), 1, "{category:?}");
+    let item = &category.items[0];
+    assert_eq!(item.item.path, tagged);
+    assert!(item.item.size_bytes > before);
+    assert_eq!(item.item.size_bytes, du(&tagged));
+    assert!(item.size_complete);
+    let (full, seen) = (full.last().unwrap(), seen.last().unwrap());
+    assert!(seen.files < full.files, "{seen:?} vs {full:?}");
+
+    session.replace_category(category.clone()).unwrap();
+    let stored = session.last_scan().unwrap().report;
+    assert_eq!(result(&stored, "cachedir-tag"), &category);
+    assert_eq!(result(&stored, "test-known"), result(&report, "test-known"));
+
+    let unknown = rescan(
+        &input,
+        &stored,
+        "nope",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&unknown, Err(ScanError::UnknownCategory(id)) if id == "nope"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn rescan_keeps_roots_under_a_skipped_walk_root_and_drops_a_nested_mount() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &[b'c'; 8192]);
+    let nested = root.join("mnt");
+    let hidden = nested.join("proj/cache");
+    write(&hidden.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    assert_eq!(result(&report, "cachedir-tag").items.len(), 2);
+
+    // As `scan_target` builds it: every mount target, `/` and the walk root
+    // included, plus a mount nested inside the walk root.
+    let mut input = run.input(REGISTRY);
+    input.skip = BTreeSet::from([PathBuf::from("/"), root.clone(), nested.clone()]);
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "cachedir-tag",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    let paths: Vec<_> = category.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![&tagged]);
+    assert_eq!(category.items[0].item.size_bytes, du(&tagged));
+    assert!(category
+        .items
+        .iter()
+        .all(|i| !i.item.path.starts_with(&nested)));
+}
+
+#[test]
+fn rescan_finds_a_known_root_the_last_scan_did_not_claim() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let pattern = run.home.join(".cache/browser/*/cache2");
+    let pattern: &'static str = Box::leak(pattern.display().to_string().into_boxed_str());
+    let registry: &'static [Detector] = Box::leak(Box::new([test_detector(
+        "test-pattern",
+        Signature::PathPattern {
+            patterns: Box::leak(Box::new([pattern])),
+        },
+    )]));
+    let input = run.input(registry);
+    let report = run.report(registry);
+    assert!(result(&report, "test-pattern").items.is_empty());
+
+    let profile = run.home.join(".cache/browser/abc.default/cache2");
+    write(&profile.join("entry"), &[b'e'; 4096]);
+    // A symlinked profile is never followed.
+    symlink(
+        run.home.join(".cache/browser/abc.default"),
+        run.home.join(".cache/browser/linked"),
+    )
+    .unwrap();
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "test-pattern",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    let paths: Vec<_> = category.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![&profile]);
+    assert_eq!(category.items[0].item.size_bytes, du(&profile));
+    assert_eq!(category.total_bytes, du(&profile));
+}
+
+#[test]
+fn rescan_drops_an_item_the_detector_no_longer_wins() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let input = run.input(REGISTRY);
+    let report = run.report(REGISTRY);
+    assert_eq!(result(&report, "cachedir-tag").items.len(), 1);
+
+    write(&tagged.join("CACHEDIR.TAG"), b"not a tag\n");
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "cachedir-tag",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert!(category.items.is_empty(), "{category:?}");
+    assert_eq!(category.total_bytes, 0);
+}
+
+#[test]
+fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let cache = run.home.join(".cache");
+    write(&cache.join("pip/wheel"), &[b'p'; 8192]);
+    write(&cache.join("thumbnails/normal/x.png"), &[b't'; 4096]);
+    let input = run.input(REGISTRY);
+    let report = run.report(REGISTRY);
+    assert!(!result(&report, "thumbnails").items.is_empty());
+
+    write(&cache.join("go-build/obj"), &[b'g'; 8192]);
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        cache_remainder::ID,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.id, cache_remainder::ID);
+    assert_eq!(category.items.len(), 1, "{category:?}");
+    assert_eq!(category.items[0].item.path, cache);
+    assert_eq!(
+        category.items[0].item.size_bytes,
+        du(&cache.join("pip")) + du(&cache.join("go-build"))
+    );
+}
+
+#[test]
+fn rescan_under_cache_is_not_blocked_by_the_grouped_remainder() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let cache = run.home.join(".cache");
+    let small = cache.join("fontconfig");
+    write(&small.join("cache"), b"small");
+    let thumbs = cache.join("thumbnails");
+    write(&thumbs.join("normal/x.png"), &[b't'; 4096]);
+    let input = run.input(REGISTRY);
+    let report = run.report(REGISTRY);
+    let group = &result(&report, cache_remainder::ID).items;
+    assert_eq!(group.len(), 1, "{group:?}");
+    assert_eq!(group[0].item.path, cache);
+
+    write(&thumbs.join("large/y.png"), &[b'u'; 64 * 1024]);
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "thumbnails",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    let paths: Vec<_> = category.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![&thumbs]);
+    assert_eq!(category.items[0].item.size_bytes, du(&thumbs));
+
+    // A root at or under an entry the group lists is still another
+    // Category's: the stored Scan never had this detector, so only the
+    // grouped Item can reject it.
+    write(&small.join("sub/blob"), b"x");
+    for path in [small.clone(), small.join("sub")] {
+        let registry: &'static [Detector] =
+            Box::leak(Box::new([thumbnails::DETECTOR, known_path_detector(&path)]));
+        let category = rescanned(rescan(
+            &run.input(registry),
+            &report,
+            "test-known",
+            &AtomicBool::new(false),
+            &mut |_| {},
+        ));
+        assert!(category.items.is_empty(), "{path:?}: {category:?}");
+    }
+}
+
+#[test]
+fn rescan_reruns_the_probe_of_a_probe_detector() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let registry = probe_registry(&["/usr/bin/echo", "images 4096"], label_and_bytes);
+    let input = run.input(registry);
+    let report = run.report(registry);
+
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "test-probe",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.readings, probe_result(&report).readings);
+    assert_eq!(category.total_bytes, 4096);
+    assert_eq!(category.error, None);
+}
+
+#[test]
+fn a_cancelled_rescan_has_no_result() {
+    let root = fixture();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let input = run.input(REGISTRY);
+    let report = run.report(REGISTRY);
+
+    let outcome = rescan(
+        &input,
+        &report,
+        "cachedir-tag",
+        &AtomicBool::new(true),
+        &mut |_| {},
+    );
+
+    assert_eq!(outcome.unwrap(), RescanOutcome::Cancelled);
+}
+
+fn mount(target: &str, fsroot: &str) -> VolumeMount {
+    VolumeMount {
+        target: target.into(),
+        fsroot: fsroot.into(),
+        subvolume: None,
+        options: vec!["rw".into()],
+    }
+}
+
+#[test]
+fn the_scan_target_walks_the_kept_mounts_and_skips_every_mount_target() {
+    let root = fixture();
+    let mut scanned = volume(&root);
+    scanned.mounts = vec![
+        mount("/", "/@"),
+        mount("/home", "/@home"),
+        mount("/.snapshots", "/@/.snapshots"),
+    ];
+    let mut other = volume(&root);
+    other.uuid = "other".into();
+    other.mounts = vec![mount("/boot", "/")];
+
+    let (volume, roots, skip) = scan_target(vec![other, scanned.clone()], &scanned.uuid).unwrap();
+
+    assert_eq!(volume, scanned);
+    assert_eq!(roots, vec![PathBuf::from("/"), PathBuf::from("/home")]);
+    assert_eq!(
+        skip,
+        BTreeSet::from(["/", "/home", "/.snapshots", "/boot"].map(PathBuf::from))
+    );
+}
+
+#[test]
+fn a_scan_of_an_unknown_volume_is_volume_not_found() {
+    let root = fixture();
+    let outcome = scan_target(vec![volume(&root)], "nope");
+    assert!(
+        matches!(&outcome, Err(ScanError::VolumeNotFound(id)) if id == "nope"),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn the_host_has_the_executables_of_its_absolute_path_dirs() {
+    let root = fixture();
+    let bin = root.join("bin");
+    write(&bin.join("gio"), b"#!/bin/sh\n");
+    fs::set_permissions(bin.join("gio"), fs::Permissions::from_mode(0o755)).unwrap();
+    write(&bin.join("readme"), b"not a command\n");
+    symlink(bin.join("gio"), bin.join("gio-link")).unwrap();
+    symlink(bin.join("missing"), bin.join("dangling")).unwrap();
+    fs::create_dir_all(bin.join("subdir")).unwrap();
+    let path = env::join_paths([bin.clone(), root.join("absent"), PathBuf::from("bin")]).unwrap();
+
+    let host = host_context(Some(&path));
+
+    assert_eq!(
+        host.commands,
+        BTreeSet::from(["gio".to_owned(), "gio-link".to_owned()])
+    );
+    assert_eq!(host_context(None), HostContext::default());
+}
+
+#[test]
+fn a_scan_walks_with_one_to_eight_threads() {
+    assert!((1..=MAX_THREADS).contains(&threads().get()));
+    assert_eq!(MAX_THREADS, 8);
+}
+
+#[test]
+fn an_app_scan_or_rescan_is_refused_while_another_runs() {
+    let root = fixture();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(REGISTRY), run.report(REGISTRY)));
+
+    let mut refused = Vec::new();
+    let outcome = run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "cachedir-tag",
+        &mut |_| refused.push(matches!(session.begin(), Err(ScanError::Busy))),
+    );
+
+    assert!(matches!(outcome, Ok(RescanOutcome::Completed { .. })));
+    assert!(!refused.is_empty() && refused.iter().all(|&busy| busy));
+    assert!(session.begin().is_ok(), "the rescan kept the session busy");
+}
+
+#[test]
+fn an_app_scan_cancelled_before_its_walk_starts_is_cancelled() {
+    let session = ScanSession::default();
+    let run = session.begin().unwrap();
+
+    // The window a command leaves between taking the slot and the walk.
+    assert!(session.cancel());
+    let outcome = run_scan(&session, run, "no-such-volume", &mut |_| {});
+
+    assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
+    assert!(session.last_scan().is_none());
+    assert!(session.begin().is_ok(), "the Scan kept the session busy");
+}
+
+#[test]
+fn an_app_rescan_cancelled_before_its_walk_starts_is_cancelled() {
+    let root = fixture();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(REGISTRY), report.clone()));
+    let guard = session.begin().unwrap();
+
+    assert!(session.cancel());
+    let outcome = run_rescan(&session, guard, "cachedir-tag", &mut |_| {});
+
+    assert_eq!(outcome.unwrap(), RescanOutcome::Cancelled);
+    assert_eq!(session.last_scan().unwrap().report, report);
+    assert!(session.begin().is_ok(), "the rescan kept the session busy");
+}
+
+#[test]
+fn an_app_rescan_before_any_scan_is_refused_and_frees_the_session() {
+    let session = ScanSession::default();
+    assert!(matches!(
+        run_rescan(
+            &session,
+            session.begin().unwrap(),
+            "cachedir-tag",
+            &mut |_| {}
+        ),
+        Err(ScanError::NoPreviousScan)
+    ));
+    assert!(session.begin().is_ok());
+}
+
+#[test]
+fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(REGISTRY), report));
+    write(&tagged.join("blob"), &[b'c'; 64 * 1024]);
+
+    let mut seen = Vec::new();
+    let category = rescanned(run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "cachedir-tag",
+        &mut |p| {
+            seen.push(p);
+        },
+    ));
+
+    assert_eq!(category.items[0].item.path, tagged);
+    assert_eq!(category.items[0].item.size_bytes, du(&tagged));
+    assert!(!seen.is_empty());
+    let stored = session.last_scan().unwrap().report;
+    assert_eq!(result(&stored, "cachedir-tag"), &category);
+    assert!(session.begin().is_ok(), "the rescan kept the session busy");
+}

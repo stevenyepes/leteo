@@ -9,8 +9,12 @@ mod commands;
 /// rather than panicking.
 pub fn run() {
     let result = tauri::Builder::default()
+        .manage(adapters::scan::ScanSession::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info::get_app_info,
+            commands::scan::start_scan,
+            commands::scan::cancel_scan,
+            commands::scan::rescan_category,
             commands::volumes::list_volumes,
         ])
         .run(tauri::generate_context!());

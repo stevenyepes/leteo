@@ -1,0 +1,1147 @@
+//! The Scan engine's I/O: it walks a Volume without crossing filesystems or
+//! following symlinks, and hands what it saw to `leteo_core` to classify.
+//!
+//! - `evidence`: what one directory holds — each child's kind, the mtimes
+//!   and bounded contents the registry asks for — and its git context.
+//! - `walker`: the parallel walk that lists each directory once, counts its
+//!   bytes for the owner a visitor names, and never leaves the root's device.
+//! - `probe`: runs a `Signature::Probe` detector's command and parses it.
+//! - [`scan`]: the pipeline over all three: walk and classify, size what was
+//!   claimed, the `~/.cache` remainder, the probes, then the report
+//!   `leteo_core` assembles.
+//! - [`rescan`]: one Category again, from the paths it can claim rather than
+//!   a full walk.
+//! - [`ScanSession`]: one Scan at a time, its cancel flag, and the last
+//!   Scan a rescan builds on.
+//! - [`run_scan`] and [`run_rescan`]: a Scan and a rescan as the app runs
+//!   them, from the machine's Volumes, `$HOME` and `PATH`.
+
+mod evidence;
+mod probe;
+mod walker;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::num::NonZeroUsize;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use leteo_core::detectors::cache_remainder::{self, CacheEntry};
+use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
+use leteo_core::detectors::walk::{visit_with, Visit as CoreVisit};
+use leteo_core::detectors::{detector_in, Candidate, Detector, Signature, REGISTRY};
+use leteo_core::domain::{
+    walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item,
+    ProgressThrottle, ProjectContext, RescanOutcome, ScanOutcome, ScanProgress, ScanReport,
+    Settings, Volume,
+};
+
+use self::evidence::{child_context, entry_kind, Wanted};
+use self::probe::ProbeError;
+use self::walker::{walk, Decision, Dir, Listed, Owner, Unit, Visit, WalkOptions};
+use super::process::ToolError;
+use super::volumes::{self, VolumeDetectError};
+
+/// How long each probe may run in production.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most worker threads a Scan walks with in production.
+const MAX_THREADS: usize = 8;
+
+/// Everything one Scan runs on.
+#[derive(Debug)]
+pub struct ScanInput<'a> {
+    /// The Volume being scanned, echoed in the report.
+    pub volume: Volume,
+    /// The directories to walk, one per mount kept by `walk_mounts`.
+    pub roots: Vec<PathBuf>,
+    /// Paths never entered: the machine's other mount targets (S7).
+    pub skip: BTreeSet<PathBuf>,
+    /// The user's home directory, which a leading `~` expands to.
+    pub home: &'a Path,
+    /// What is known about the machine, such as which commands it has.
+    pub host: &'a HostContext,
+    /// The settings pre-selection and agent checkouts follow.
+    pub settings: &'a Settings,
+    /// The time pre-selection is judged at, in Unix seconds.
+    pub now: i64,
+    /// The detectors to run, in tie-break order.
+    pub registry: &'static [Detector],
+    /// Worker threads for the walk.
+    pub threads: NonZeroUsize,
+    /// How long each probe may run.
+    pub probe_timeout: Duration,
+}
+
+/// Why a Scan or a rescan could not run or finish.
+#[derive(Debug)]
+pub enum ScanError {
+    /// Another Scan or rescan is running.
+    Busy,
+    /// A rescan was asked for before any Scan completed in this session.
+    NoPreviousScan,
+    /// A rescan named a Category no detector has.
+    UnknownCategory(String),
+    /// No detected Volume has this id.
+    VolumeNotFound(String),
+    /// The machine's Volumes could not be detected.
+    Volumes(VolumeDetectError),
+    /// A root to walk could not be `lstat`ed, or is not a directory.
+    RootUnreadable {
+        /// The root.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// The walk itself failed: no worker could start, or one panicked.
+    Walk(io::Error),
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("a Scan is already running"),
+            Self::NoPreviousScan => f.write_str("no Scan has run yet"),
+            Self::UnknownCategory(id) => write!(f, "unknown Category: {id}"),
+            Self::VolumeNotFound(id) => write!(f, "no Volume with id {id}"),
+            Self::Volumes(e) => e.fmt(f),
+            Self::RootUnreadable { path, source } => {
+                write!(f, "could not read {}: {source}", path.display())
+            }
+            Self::Walk(e) => write!(f, "the Scan failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // Shown as this error, so its source is this error's source.
+            Self::Volumes(e) => e.source(),
+            Self::RootUnreadable { source, .. } => Some(source),
+            Self::Walk(e) => Some(e),
+            Self::Busy
+            | Self::NoPreviousScan
+            | Self::UnknownCategory(_)
+            | Self::VolumeNotFound(_) => None,
+        }
+    }
+}
+
+impl From<VolumeDetectError> for ScanError {
+    fn from(e: VolumeDetectError) -> Self {
+        Self::Volumes(e)
+    }
+}
+
+/// The app's Scan state: which run, if any, holds the busy slot, and the
+/// last completed Scan.
+///
+/// A Scan and a rescan share the one slot, so only one runs at a time. A
+/// clone shares the slot and the last Scan, so a run can own one on another
+/// thread.
+#[derive(Debug, Default, Clone)]
+pub struct ScanSession {
+    /// The running Scan's cancel flag, or `None` when nothing runs.
+    running: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// The last completed Scan, with each rescan's result swapped in.
+    last: Arc<Mutex<Option<LastScan>>>,
+}
+
+impl ScanSession {
+    /// Takes the busy slot for a new run, with a fresh cancel flag.
+    ///
+    /// # Errors
+    ///
+    /// [`ScanError::Busy`] while another run holds the slot.
+    pub fn begin(&self) -> Result<RunGuard, ScanError> {
+        let mut running = lock(&self.running);
+        if running.is_some() {
+            return Err(ScanError::Busy);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *running = Some(Arc::clone(&cancel));
+        Ok(RunGuard {
+            slot: Arc::clone(&self.running),
+            cancel,
+        })
+    }
+
+    /// Sets the running Scan's cancel flag and returns `true`, or returns
+    /// `false` when nothing runs. A later run is never affected: it gets a
+    /// fresh flag.
+    pub fn cancel(&self) -> bool {
+        match lock(&self.running).as_ref() {
+            Some(cancel) => {
+                cancel.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Keeps `last` as the Scan a rescan builds on, replacing any earlier one.
+    pub fn store(&self, last: LastScan) {
+        *lock(&self.last) = Some(last);
+    }
+
+    /// A copy of the last completed Scan, or `None` before the first.
+    pub fn last_scan(&self) -> Option<LastScan> {
+        lock(&self.last).clone()
+    }
+
+    /// Swaps a rescanned Category's `result` into the stored report, leaving
+    /// its `unclaimedBytes` as the Scan's walk measured it.
+    ///
+    /// # Errors
+    ///
+    /// - [`ScanError::NoPreviousScan`]: no Scan has been stored;
+    /// - [`ScanError::UnknownCategory`]: the report has no Category with
+    ///   `result.id`; the report is unchanged.
+    pub fn replace_category(&self, result: CategoryResult) -> Result<(), ScanError> {
+        let mut last = lock(&self.last);
+        let last = last.as_mut().ok_or(ScanError::NoPreviousScan)?;
+        let id = result.id;
+        if core_scan::replace_category(&mut last.report, result) {
+            Ok(())
+        } else {
+            Err(ScanError::UnknownCategory(id.to_owned()))
+        }
+    }
+}
+
+/// One run's hold on the [`ScanSession`]'s busy slot. Dropping it frees the
+/// slot, so a run that errors or panics releases it too.
+#[derive(Debug)]
+pub struct RunGuard {
+    slot: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl RunGuard {
+    /// The flag [`ScanSession::cancel`] sets for this run.
+    pub fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut running = lock(&self.slot);
+        if running
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &self.cancel))
+        {
+            *running = None;
+        }
+    }
+}
+
+/// A completed Scan and the inputs a rescan of it needs.
+#[derive(Debug, Clone)]
+pub struct LastScan {
+    /// The report, with each rescan's result swapped in.
+    pub report: ScanReport,
+    /// The Volume that was scanned.
+    pub volume: Volume,
+    /// The roots that were walked.
+    pub roots: Vec<PathBuf>,
+    /// The paths the walk never entered.
+    pub skip: BTreeSet<PathBuf>,
+    /// The home directory a leading `~` expanded to.
+    pub home: PathBuf,
+}
+
+impl LastScan {
+    /// The Scan of `input` that produced `report`.
+    pub fn new(input: &ScanInput<'_>, report: ScanReport) -> Self {
+        Self {
+            report,
+            volume: input.volume.clone(),
+            roots: input.roots.clone(),
+            skip: input.skip.clone(),
+            home: input.home.to_path_buf(),
+        }
+    }
+}
+
+/// Locks `mutex`, recovering the data if a holder panicked: every value it
+/// guards is whole after each write.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Scans the Volume whose UUID is `volume_id`, as the app runs it, and keeps
+/// a completed report in `session` for rescans.
+///
+/// `run` is `session`'s busy slot, taken by the caller before the run is
+/// handed to another thread, so a cancel sent in between is not lost; it is
+/// freed when the Scan returns. A run cancelled before it starts gives
+/// [`ScanOutcome::Cancelled`] without detecting the Volumes. The Volume and the
+/// machine's other mount targets come from [`volumes::detect`]; the roots
+/// are its mounts kept by [`walk_mounts`]; `home` is `$HOME` resolved by
+/// [`volumes::home_path`]; the host's commands are those on `PATH`. The
+/// whole [`REGISTRY`] runs with default [`Settings`], on at most
+/// [`MAX_THREADS`] workers.
+///
+/// # Errors
+///
+/// - [`ScanError::Volumes`]: the machine's Volumes could not be detected;
+/// - [`ScanError::VolumeNotFound`]: no detected Volume has `volume_id`;
+/// - and those of [`scan`].
+pub fn run_scan(
+    session: &ScanSession,
+    run: RunGuard,
+    volume_id: &str,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanOutcome, ScanError> {
+    if run.cancel_flag().load(Ordering::Relaxed) {
+        return Ok(ScanOutcome::Cancelled);
+    }
+    let (volume, roots, skip) = scan_target(volumes::detect()?, volume_id)?;
+    let home = home();
+    let host = host_context(env::var_os("PATH").as_deref());
+    let settings = Settings::default();
+    let input = ScanInput {
+        volume,
+        roots,
+        skip,
+        home: &home,
+        host: &host,
+        settings: &settings,
+        now: unix_now(),
+        registry: REGISTRY,
+        threads: threads(),
+        probe_timeout: PROBE_TIMEOUT,
+    };
+    let outcome = scan(&input, run.cancel_flag(), progress)?;
+    if let ScanOutcome::Completed { report } = &outcome {
+        session.store(LastScan::new(&input, report.clone()));
+    }
+    Ok(outcome)
+}
+
+/// Rescans the Category `id` over the last Scan in `session`, as the app
+/// runs it, and swaps a completed result into the stored report.
+///
+/// `run` is `session`'s busy slot, taken by the caller as [`run_scan`]'s
+/// is, and freed when the rescan returns. The Volume, roots, skip
+/// set and `home` are the last Scan's; the host and settings are built as
+/// [`run_scan`] builds them.
+///
+/// # Errors
+///
+/// - [`ScanError::NoPreviousScan`]: no Scan has completed in this session;
+/// - and those of [`rescan`].
+pub fn run_rescan(
+    session: &ScanSession,
+    run: RunGuard,
+    id: &str,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<RescanOutcome, ScanError> {
+    let LastScan {
+        report,
+        volume,
+        roots,
+        skip,
+        home,
+        ..
+    } = session.last_scan().ok_or(ScanError::NoPreviousScan)?;
+    let host = host_context(env::var_os("PATH").as_deref());
+    let settings = Settings::default();
+    let input = ScanInput {
+        volume,
+        roots,
+        skip,
+        home: &home,
+        host: &host,
+        settings: &settings,
+        now: unix_now(),
+        registry: REGISTRY,
+        threads: threads(),
+        probe_timeout: PROBE_TIMEOUT,
+    };
+    let outcome = rescan(&input, &report, id, run.cancel_flag(), progress)?;
+    if let RescanOutcome::Completed { category } = &outcome {
+        session.replace_category(category.clone())?;
+    }
+    Ok(outcome)
+}
+
+/// The Volume among `volumes` whose UUID is `volume_id`, the roots to walk
+/// on it and the paths the walk must not enter: every mount target on the
+/// machine (S7), the walk roots and `/` included. The walk tests the set
+/// only against the children it lists, so a root is never skipped itself,
+/// only reached from another; a rescan root is rejected only by a skipped
+/// path strictly inside its walk root.
+///
+/// # Errors
+///
+/// [`ScanError::VolumeNotFound`] when no Volume has `volume_id`.
+fn scan_target(
+    volumes: Vec<Volume>,
+    volume_id: &str,
+) -> Result<(Volume, Vec<PathBuf>, BTreeSet<PathBuf>), ScanError> {
+    let skip = volumes
+        .iter()
+        .flat_map(|v| &v.mounts)
+        .map(|m| PathBuf::from(&m.target))
+        .collect();
+    let volume = volumes
+        .into_iter()
+        .find(|v| v.uuid == volume_id)
+        .ok_or_else(|| ScanError::VolumeNotFound(volume_id.to_owned()))?;
+    let roots = walk_mounts(&volume)
+        .into_iter()
+        .map(|m| PathBuf::from(&m.target))
+        .collect();
+    Ok((volume, roots, skip))
+}
+
+/// `$HOME`, resolved as Volume detection resolves it. With `$HOME` unset
+/// it is empty, so no `~` path matches anything under an absolute root.
+fn home() -> PathBuf {
+    volumes::home_path(env::var_os("HOME")).unwrap_or_default()
+}
+
+/// The commands on `path`, a `PATH` value: the names of the executable
+/// files in its absolute directories. A relative entry would depend on the
+/// working directory and is ignored, as is a directory that cannot be read.
+fn host_context(path: Option<&OsStr>) -> HostContext {
+    let commands = path
+        .into_iter()
+        .flat_map(env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| is_executable(&entry.path()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    HostContext { commands }
+}
+
+/// Whether `path` is, or links to, a regular file someone may execute.
+fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// The current time in Unix seconds; 0 if the clock is before 1970.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Worker threads for a Scan: one per available core, at most
+/// [`MAX_THREADS`], and one when the core count is unknown.
+fn threads() -> NonZeroUsize {
+    let cores = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    NonZeroUsize::new(MAX_THREADS).map_or(cores, |max| cores.min(max))
+}
+
+/// What the visitor hands the coordinator about one directory.
+#[derive(Debug)]
+enum Found {
+    /// A detector claimed it: the `n`th Item, sized once the walk is done.
+    Item(usize, Item),
+    /// An unclaimed directory directly inside `~/.cache`: the `m`th entry.
+    CacheEntry(usize, PathBuf),
+    /// It could not be listed and no detector claimed it.
+    Denied(DeniedPath),
+}
+
+/// Runs one Scan of `input.roots` and assembles its report.
+///
+/// In order:
+///
+/// 1. every root is `lstat`ed; its device bounds the walk below it;
+/// 2. the walk offers each directory to the registry through
+///    [`visit_with`]. A claimed directory is sized whole as one Item and
+///    nothing inside it is classified; an unclaimed one is descended into.
+///    An unclaimed directory directly inside `home/.cache` sizes as a cache
+///    entry. A directory that cannot be listed is still offered, with no
+///    entries: claimed, it is an Item whose size is incomplete (S4);
+///    unclaimed, it is a [`DeniedPath`];
+/// 3. the walk's counted bytes are totalled;
+/// 4. the `~/.cache` entries no detector claimed become the remainder;
+/// 5. each `Signature::Probe` detector runs its command, with no shell and
+///    for at most `input.probe_timeout`. Its readings count towards its
+///    Category's total but are never Items and never reduce
+///    `unclaimedBytes`; a failure becomes that Category's error and the
+///    Scan still completes (S5);
+/// 6. `leteo_core` assembles the report, pre-selection included.
+///
+/// `progress` receives what the walk has counted so far, on the calling
+/// thread after a directory is listed, at most once per
+/// [`ProgressThrottle::INTERVAL_MS`]. The first directory is always reported.
+///
+/// # Errors
+///
+/// - [`ScanError::RootUnreadable`]: a root cannot be `lstat`ed or is not a
+///   directory;
+/// - [`ScanError::Walk`]: no worker thread could start, or one panicked.
+///
+/// A set `cancel` flag gives [`ScanOutcome::Cancelled`], never a partial
+/// report. It is checked before each directory is taken, after the walk,
+/// before each probe and before assembly.
+pub fn scan(
+    input: &ScanInput<'_>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanOutcome, ScanError> {
+    let started = Instant::now();
+    scan_with_clock(input, cancel, &mut || millis(started.elapsed()), progress)
+}
+
+/// [`scan`] with the engine's clock passed in: `clock` gives milliseconds
+/// since the Scan started, and only the progress throttle reads it, so a test
+/// can drive it.
+fn scan_with_clock(
+    input: &ScanInput<'_>,
+    cancel: &AtomicBool,
+    clock: &mut dyn FnMut() -> u64,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanOutcome, ScanError> {
+    let started = Instant::now();
+    let roots = input
+        .roots
+        .iter()
+        .map(|path| root_unit(path, input))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let cache = input.home.join(".cache");
+    let next_item = AtomicUsize::new(0);
+    let next_entry = AtomicUsize::new(0);
+    let visit = |dir: &Dir<'_>| visit_dir(dir, input, &cache, &next_item, &next_entry);
+    let wanted = Wanted::from_registry(input.registry);
+    let options = WalkOptions {
+        threads: input.threads,
+        cancel: Some(cancel),
+        skip: &input.skip,
+        wanted: &wanted,
+    };
+    let mut items = BTreeMap::new();
+    let mut entries = BTreeMap::new();
+    let mut denied = Vec::new();
+    let mut throttle = ProgressThrottle::new();
+    let walked = walk(roots, &options, visit, |listed| {
+        if throttle.should_emit(clock()) {
+            progress(ScanProgress {
+                files: listed.totals.files,
+                bytes: listed.totals.bytes,
+                current_path: listed.path.to_string_lossy().into_owned(),
+            });
+        }
+        match listed.report {
+            Some(Found::Item(n, item)) => {
+                items.insert(n, item);
+            }
+            Some(Found::CacheEntry(m, path)) => {
+                entries.insert(m, path);
+            }
+            Some(Found::Denied(path)) => denied.push(path),
+            None => {}
+        }
+    });
+    let walked = match walked {
+        Ok(walked) => walked,
+        Err(_) if cancel.load(Ordering::Relaxed) => return Ok(ScanOutcome::Cancelled),
+        Err(e) => return Err(ScanError::Walk(e)),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(ScanOutcome::Cancelled);
+    }
+    let size_of = |owner| walked.sizes.get(&owner).copied().unwrap_or(0);
+    let complete = |owner| !walked.incomplete.contains(&owner);
+
+    let mut found: BTreeMap<&'static str, Findings> = BTreeMap::new();
+    let mut claimed = Vec::with_capacity(items.len());
+    for (n, mut item) in items {
+        item.size_bytes = size_of(Owner::Item(n));
+        claimed.push(item.clone());
+        let findings = found.entry(item.detector).or_default();
+        findings.items.push((item, complete(Owner::Item(n))));
+    }
+
+    let mut incomplete_entries = Vec::new();
+    let cache_entries: Vec<CacheEntry> = entries
+        .into_iter()
+        .map(|(m, path)| {
+            if !complete(Owner::CacheEntry(m)) {
+                incomplete_entries.push(path.clone());
+            }
+            CacheEntry {
+                size_bytes: size_of(Owner::CacheEntry(m)),
+                path,
+            }
+        })
+        .collect();
+    let cache_items = remainder_items(input.home, &cache_entries, &incomplete_entries, &claimed);
+
+    for detector in input.registry {
+        if !matches!(detector.signature, Signature::Probe { .. }) {
+            continue;
+        }
+        let findings = found.entry(detector.id).or_default();
+        if run_probe(detector, input, cancel, findings).is_err() {
+            return Ok(ScanOutcome::Cancelled);
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(ScanOutcome::Cancelled);
+    }
+    let report = report(ReportInput {
+        volume: input.volume.clone(),
+        registry: input.registry,
+        found,
+        cache_items,
+        denied,
+        counted_bytes: walked.totals.bytes,
+        duration_ms: millis(started.elapsed()),
+        now: input.now,
+        settings: input.settings,
+    });
+    Ok(ScanOutcome::Completed { report })
+}
+
+/// What a rescan root was accepted as.
+#[derive(Debug)]
+enum Accepted {
+    /// The named detector wins it: one Item, sized once the walk is done.
+    Item(Item),
+    /// No detector claims it and it sits directly inside `~/.cache`.
+    CacheEntry(PathBuf),
+}
+
+/// Rescans the one Category `id` of the Scan that produced `last`, without
+/// walking the whole Volume again (S10).
+///
+/// It starts from the directories the Category can claim:
+///
+/// - for a detector: the paths its Items had in `last`, and its
+///   [`known_roots`](core_scan::known_roots), each pattern's `*` expanded by
+///   listing the directory above it;
+/// - for `cache-remainder`: every directory directly inside `home/.cache`.
+///
+/// A root is kept only if `lstat` finds a directory there, under one of
+/// `input.roots`, on that root's device, outside every `input.skip` path
+/// strictly inside that root and outside
+/// every other Category's Item in `last`: the Scan never classifies inside a
+/// claimed Item. The grouped `~/.cache` remainder Item occupies only the
+/// entries it lists ([`cache_remainder::occupied`]), not `~/.cache` itself. Each root is offered to the **full** registry, with its
+/// parent listed for evidence and the repository context the walk would
+/// reach it in, and is accepted only if `id` still wins it; for
+/// `cache-remainder`, only if no detector claims it. A root inside another
+/// accepted one is dropped, so nothing is counted twice.
+///
+/// The accepted roots are then walked as the Scan walks a claimed Item: the
+/// same counting rules, one `(dev, ino)` set across them, throttled
+/// `progress`. A detector's probe runs again. `cache-remainder` re-applies
+/// the remainder rule with every other Item in `last` as claimed. The result
+/// is assembled by [`category_result`](core_scan::category_result).
+///
+/// # Errors
+///
+/// - [`ScanError::UnknownCategory`]: `id` is neither a registry detector nor
+///   `cache-remainder`;
+/// - [`ScanError::Walk`]: no worker thread could start, or one panicked.
+///
+/// A set `cancel` flag gives [`RescanOutcome::Cancelled`]. It is checked
+/// before each root is classified, before each directory is taken, after the
+/// walk, before the probe and before assembly.
+pub fn rescan(
+    input: &ScanInput<'_>,
+    last: &ScanReport,
+    id: &str,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<RescanOutcome, ScanError> {
+    let started = Instant::now();
+    rescan_with_clock(
+        input,
+        last,
+        id,
+        cancel,
+        &mut || millis(started.elapsed()),
+        progress,
+    )
+}
+
+/// [`rescan`] with the progress throttle's clock passed in, as
+/// [`scan_with_clock`] takes it.
+fn rescan_with_clock(
+    input: &ScanInput<'_>,
+    last: &ScanReport,
+    id: &str,
+    cancel: &AtomicBool,
+    clock: &mut dyn FnMut() -> u64,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<RescanOutcome, ScanError> {
+    let detector = detector_in(input.registry, id);
+    if detector.is_none() && id != cache_remainder::ID {
+        return Err(ScanError::UnknownCategory(id.to_owned()));
+    }
+    let wanted = Wanted::from_registry(input.registry);
+    let walk_roots: Vec<(&Path, u64)> = input
+        .roots
+        .iter()
+        .filter_map(|root| {
+            let meta = fs::symlink_metadata(root).ok()?;
+            meta.is_dir().then_some((root.as_path(), meta.dev()))
+        })
+        .collect();
+    let others: Vec<&Path> = last
+        .categories
+        .iter()
+        .filter(|c| c.id != id)
+        .flat_map(|c| &c.items)
+        .flat_map(|i| cache_remainder::occupied(&i.item))
+        .collect();
+
+    let mut accepted: Vec<(PathBuf, Accepted)> = Vec::new();
+    for path in rescan_roots(input, last, id, detector) {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(RescanOutcome::Cancelled);
+        }
+        let Some((walk_root, dev)) = walk_root_of(&path, &walk_roots, &input.skip) else {
+            continue;
+        };
+        if others.iter().any(|item| path.starts_with(item)) {
+            continue;
+        }
+        if let Some(found) = accept(&path, walk_root, dev, id, input, &wanted) {
+            accepted.push((path, found));
+        }
+    }
+    // Ancestors sort before their descendants.
+    accepted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut kept: Vec<(PathBuf, Accepted)> = Vec::with_capacity(accepted.len());
+    for (path, found) in accepted {
+        if !kept.iter().any(|(k, _)| path.starts_with(k)) {
+            kept.push((path, found));
+        }
+    }
+
+    let mut units = Vec::with_capacity(kept.len());
+    for (n, (path, _)) in kept.iter().enumerate() {
+        // Gone since it was classified: it is simply not walked.
+        let Ok(mut unit) = Unit::root(path.clone(), None, Arc::default()) else {
+            continue;
+        };
+        // Owned by an Item from the start, so it is sized whole and nothing
+        // inside it is offered to the visitor.
+        unit.owner = Owner::Item(n);
+        units.push(unit);
+    }
+    let options = WalkOptions {
+        threads: input.threads,
+        cancel: Some(cancel),
+        skip: &input.skip,
+        wanted: &wanted,
+    };
+    let mut throttle = ProgressThrottle::new();
+    let walked = walk(units, &options, keep_owner, |listed: Listed<'_, ()>| {
+        if throttle.should_emit(clock()) {
+            progress(ScanProgress {
+                files: listed.totals.files,
+                bytes: listed.totals.bytes,
+                current_path: listed.path.to_string_lossy().into_owned(),
+            });
+        }
+    });
+    let walked = match walked {
+        Ok(walked) => walked,
+        Err(_) if cancel.load(Ordering::Relaxed) => return Ok(RescanOutcome::Cancelled),
+        Err(e) => return Err(ScanError::Walk(e)),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(RescanOutcome::Cancelled);
+    }
+    let size_of = |n| walked.sizes.get(&Owner::Item(n)).copied().unwrap_or(0);
+    let complete = |n| !walked.incomplete.contains(&Owner::Item(n));
+
+    let mut findings = Findings::default();
+    let mut entries = Vec::new();
+    let mut incomplete_entries = Vec::new();
+    for (n, (_, found)) in kept.into_iter().enumerate() {
+        match found {
+            Accepted::Item(mut item) => {
+                item.size_bytes = size_of(n);
+                findings.items.push((item, complete(n)));
+            }
+            Accepted::CacheEntry(path) => {
+                if !complete(n) {
+                    incomplete_entries.push(path.clone());
+                }
+                entries.push(CacheEntry {
+                    size_bytes: size_of(n),
+                    path,
+                });
+            }
+        }
+    }
+
+    let (id, category, label) = match detector {
+        Some(d) => {
+            if run_probe(d, input, cancel, &mut findings).is_err() {
+                return Ok(RescanOutcome::Cancelled);
+            }
+            (d.id, d.category, d.label)
+        }
+        None => {
+            let claimed: Vec<Item> = last
+                .categories
+                .iter()
+                .filter(|c| c.id != cache_remainder::ID)
+                .flat_map(|c| &c.items)
+                .map(|i| i.item.clone())
+                .collect();
+            findings.items = remainder_items(input.home, &entries, &incomplete_entries, &claimed);
+            (
+                cache_remainder::ID,
+                cache_remainder::CATEGORY,
+                cache_remainder::LABEL,
+            )
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(RescanOutcome::Cancelled);
+    }
+    let category =
+        core_scan::category_result(id, category, label, findings, input.now, input.settings);
+    Ok(RescanOutcome::Completed { category })
+}
+
+/// The visitor of a rescan's walk, which never runs: every root is owned by
+/// an Item, and nothing inside an Item is offered to the visitor.
+fn keep_owner(dir: &Dir<'_>) -> Visit<()> {
+    Visit {
+        decision: Decision::Descend {
+            owner: dir.unit.owner,
+            project: Arc::clone(&dir.unit.project),
+        },
+        report: None,
+    }
+}
+
+/// The directories a rescan of `id` may start from, before any is checked:
+/// see [`rescan`]. `detector` is `id`'s detector, `None` for
+/// `cache-remainder`.
+fn rescan_roots(
+    input: &ScanInput<'_>,
+    last: &ScanReport,
+    id: &str,
+    detector: Option<&Detector>,
+) -> BTreeSet<PathBuf> {
+    let mut paths = BTreeSet::new();
+    let Some(detector) = detector else {
+        paths.extend(child_dirs(&input.home.join(".cache")));
+        return paths;
+    };
+    if let Some(found) = last.categories.iter().find(|c| c.id == id) {
+        paths.extend(found.items.iter().map(|i| i.item.path.clone()));
+    }
+    let known = core_scan::known_roots(detector, input.home);
+    paths.extend(known.exact);
+    for pattern in &known.patterns {
+        paths.extend(expand_pattern(pattern));
+    }
+    paths
+}
+
+/// The paths `pattern` names once its first `*` component is replaced by
+/// each directory the directory above it holds. A pattern with a second `*`
+/// gives nothing: it is expanded one level only.
+fn expand_pattern(pattern: &Path) -> Vec<PathBuf> {
+    let star = Path::new("*");
+    let mut parts = pattern.iter();
+    let above: PathBuf = parts.by_ref().take_while(|c| *c != star).collect();
+    let below: PathBuf = parts.collect();
+    if below.iter().any(|c| c == star) {
+        return Vec::new();
+    }
+    child_dirs(&above)
+        .into_iter()
+        .map(|dir| dir.join(&below))
+        .collect()
+}
+
+/// The directories directly inside `dir`, by the type its listing reports:
+/// a symlink is not a directory. Empty when `dir` cannot be listed.
+fn child_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The walked root `path` lies under, with that root's device, when `lstat`
+/// finds a directory at `path` on that device and `path` is not at or below
+/// a skipped path strictly inside that root. A skipped path at or above the
+/// root (`/`, the root itself, another Volume's mount above it) never
+/// rejects: as in the walk, a root is never skipped itself (D59).
+fn walk_root_of<'r>(
+    path: &Path,
+    walk_roots: &[(&'r Path, u64)],
+    skip: &BTreeSet<PathBuf>,
+) -> Option<(&'r Path, u64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    let (root, dev) = walk_roots
+        .iter()
+        .find(|(root, dev)| path.starts_with(root) && meta.dev() == *dev)
+        .copied()?;
+    let skipped = skip
+        .iter()
+        .any(|s| s != root && s.starts_with(root) && path.starts_with(s));
+    (!skipped).then_some((root, dev))
+}
+
+/// What the registry makes of the rescan root `path`, below `walk_root` on
+/// `dev`, if it belongs to the Category `id`.
+fn accept(
+    path: &Path,
+    walk_root: &Path,
+    dev: u64,
+    id: &str,
+    input: &ScanInput<'_>,
+    wanted: &Wanted,
+) -> Option<Accepted> {
+    let (dir, error) = walker::evidence(path, dev, wanted)?;
+    let parent = if path == walk_root {
+        None
+    } else {
+        path.parent()
+            .and_then(|p| walker::evidence(p, dev, wanted))
+            .map(|(evidence, _)| evidence)
+    };
+    let project = project_at(walk_root, dev, &dir, parent.as_ref(), input);
+    let candidate = Candidate {
+        dir: &dir,
+        parent: parent.as_ref(),
+        project: &project,
+        home: input.home,
+        host: input.host,
+    };
+    match visit_with(input.registry, candidate) {
+        CoreVisit::Claimed(claim) if claim.detector.id == id => Some(Accepted::Item(claim.item(0))),
+        // An unreadable entry is denied by the Scan, not grouped.
+        CoreVisit::Descend
+            if id == cache_remainder::ID
+                && error.is_none()
+                && path.parent() == Some(input.home.join(".cache").as_path()) =>
+        {
+            Some(Accepted::CacheEntry(path.to_path_buf()))
+        }
+        CoreVisit::Claimed(_) | CoreVisit::Descend => None,
+    }
+}
+
+/// The repository context `dir` is classified in, as the Scan's walk reaches
+/// it from `walk_root`: the root's own context, then what each directory
+/// from `walk_root` down to `dir` itself gives through [`child_context`]. A
+/// directory above `parent` is told only by an `lstat` of its `.git`.
+fn project_at(
+    walk_root: &Path,
+    dev: u64,
+    dir: &DirEvidence,
+    parent: Option<&DirEvidence>,
+    input: &ScanInput<'_>,
+) -> ProjectContext {
+    let mut project = ProjectContext {
+        under_agent_checkout: input.settings.is_agent_checkout(walk_root, input.home),
+        ..ProjectContext::default()
+    };
+    let mut step = |evidence: &DirEvidence| {
+        if let Some(context) = child_context(&project, evidence, input.settings, input.home) {
+            project = context;
+        }
+    };
+    if let Some(parent) = parent {
+        let above: Vec<&Path> = parent
+            .path
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a.starts_with(walk_root))
+            .collect();
+        for ancestor in above.into_iter().rev() {
+            step(&git_evidence(ancestor, dev));
+        }
+        step(parent);
+    }
+    step(dir);
+    project
+}
+
+/// Evidence of `dir` holding only its `.git` entry, if it has one on `dev`:
+/// all [`child_context`] reads from a directory's listing.
+fn git_evidence(dir: &Path, dev: u64) -> DirEvidence {
+    let entries = fs::symlink_metadata(dir.join(".git"))
+        .ok()
+        .filter(|meta| meta.dev() == dev)
+        .map(|meta| Entry {
+            name: ".git".to_owned(),
+            kind: entry_kind(&meta),
+        })
+        .into_iter()
+        .collect();
+    DirEvidence {
+        path: dir.to_path_buf(),
+        dev,
+        entries,
+        ..DirEvidence::default()
+    }
+}
+
+/// The probe was stopped by the cancel flag.
+#[derive(Debug)]
+struct Cancelled;
+
+/// Runs `detector`'s command into `findings` if it is a `Signature::Probe`:
+/// its readings, or its failure as that Category's error (S5). Anything else
+/// is left as it is.
+///
+/// # Errors
+///
+/// [`Cancelled`] when `cancel` is set before or while the command runs.
+fn run_probe(
+    detector: &Detector,
+    input: &ScanInput<'_>,
+    cancel: &AtomicBool,
+    findings: &mut Findings,
+) -> Result<(), Cancelled> {
+    let Signature::Probe { argv, parse } = detector.signature else {
+        return Ok(());
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Cancelled);
+    }
+    match probe::run(argv, parse, input.probe_timeout, cancel) {
+        Ok(readings) => findings.readings = readings,
+        Err(ProbeError::Tool(ToolError::Cancelled { .. })) => return Err(Cancelled),
+        Err(e) => findings.error = Some(e.to_string()),
+    }
+    Ok(())
+}
+
+/// The `~/.cache` remainder's Items from the measured `entries`, given the
+/// `claimed` Items, with whether each size is complete. `incomplete` lists
+/// the entries something inside could not be read in.
+fn remainder_items(
+    home: &Path,
+    entries: &[CacheEntry],
+    incomplete: &[PathBuf],
+    claimed: &[Item],
+) -> Vec<(Item, bool)> {
+    cache_remainder::remainder(home, entries, claimed)
+        .into_iter()
+        .map(|item| {
+            // The grouped Item sits at `~/.cache` itself, so any unreadable
+            // entry marks it incomplete: a lower bound is never shown as exact.
+            let complete = !incomplete.iter().any(|p| p.starts_with(&item.path));
+            (item, complete)
+        })
+        .collect()
+}
+
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The walk's starting unit for one root: `lstat`ed, and a directory.
+fn root_unit(path: &Path, input: &ScanInput<'_>) -> Result<Unit, ScanError> {
+    let unreadable = |source| ScanError::RootUnreadable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let meta = fs::symlink_metadata(path).map_err(unreadable)?;
+    if !meta.is_dir() {
+        return Err(unreadable(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "not a directory",
+        )));
+    }
+    let project = ProjectContext {
+        under_agent_checkout: input.settings.is_agent_checkout(path, input.home),
+        ..ProjectContext::default()
+    };
+    Unit::root(path.to_path_buf(), None, Arc::new(project)).map_err(unreadable)
+}
+
+/// The engine's answer for one directory outside any claimed Item: what the
+/// registry makes of it, and what the coordinator should record.
+fn visit_dir(
+    dir: &Dir<'_>,
+    input: &ScanInput<'_>,
+    cache: &Path,
+    next_item: &AtomicUsize,
+    next_entry: &AtomicUsize,
+) -> Visit<Found> {
+    let unit = dir.unit;
+    let project = child_context(&unit.project, dir.evidence, input.settings, input.home)
+        .map_or_else(|| Arc::clone(&unit.project), Arc::new);
+    let candidate = Candidate {
+        dir: dir.evidence,
+        parent: unit.parent.as_deref(),
+        project: &project,
+        home: input.home,
+        host: input.host,
+    };
+    if let CoreVisit::Claimed(claim) = visit_with(input.registry, candidate) {
+        let n = next_item.fetch_add(1, Ordering::Relaxed);
+        // Sized once the walk has counted the subtree; nothing else in the
+        // Item depends on the size.
+        return Visit {
+            decision: Decision::Size(n),
+            report: Some(Found::Item(n, claim.item(0))),
+        };
+    }
+    let (owner, report) = if let Some(error) = dir.error {
+        (unit.owner, Some(Found::Denied(denied(&unit.path, error))))
+    } else if unit.owner == Owner::Unclaimed && unit.path.parent() == Some(cache) {
+        let m = next_entry.fetch_add(1, Ordering::Relaxed);
+        let entry = Found::CacheEntry(m, unit.path.clone());
+        (Owner::CacheEntry(m), Some(entry))
+    } else {
+        (unit.owner, None)
+    };
+    Visit {
+        decision: Decision::Descend { owner, project },
+        report,
+    }
+}
+
+/// A directory that could not be listed, with its owner and permission bits
+/// when an `lstat` still tells them.
+fn denied(path: &Path, error: &io::Error) -> DeniedPath {
+    let reason = if error.kind() == io::ErrorKind::PermissionDenied {
+        DeniedReason::PermissionDenied
+    } else {
+        DeniedReason::Unreadable
+    };
+    let meta = fs::symlink_metadata(path).ok();
+    DeniedPath {
+        path: path.to_string_lossy().into_owned(),
+        reason,
+        uid: meta.as_ref().map(MetadataExt::uid),
+        mode: meta.as_ref().map(|m| m.mode() & 0o7777),
+    }
+}

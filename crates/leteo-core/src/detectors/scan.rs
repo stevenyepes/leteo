@@ -1,0 +1,672 @@
+//! Assembling what a Scan found into its [`ScanReport`].
+//!
+//! The scan engine in `src-tauri` walks, sizes and probes; everything after
+//! that is pure and lives here: which paths a rescan starts from
+//! ([`known_roots`]), pre-selection, sorting and totals per Category
+//! ([`category_result`]), the report itself ([`report`]), and swapping one
+//! Category's fresh result into it ([`replace_category`]).
+//!
+//! It lives in `detectors` rather than `domain` because it reads the registry.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use super::{cache_remainder, expand_home, Detector, ProbeReading, Signature};
+use crate::domain::{
+    preselected, Category, CategoryResult, DeniedPath, Item, ScanItem, ScanReport, Settings, Volume,
+};
+
+/// The paths a detector can only ever claim, for a rescan to start from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownRoots {
+    /// Paths to check as they are.
+    pub exact: Vec<PathBuf>,
+    /// Paths holding a `*` component, which the engine expands one level by
+    /// listing the directory above it.
+    pub patterns: Vec<PathBuf>,
+}
+
+/// The paths `d` can claim wherever they are on disk, with a leading `~`
+/// expanded to `home`.
+///
+/// A [`KnownPath`](Signature::KnownPath), and each
+/// [`PathPattern`](Signature::PathPattern) pattern with no `*` component, go
+/// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
+/// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
+/// [`MarkerBeside`](Signature::MarkerBeside) and
+/// [`CacheDirTag`](Signature::CacheDirTag) can claim a directory anywhere, and
+/// a [`Probe`](Signature::Probe) claims none, so they give no roots.
+pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
+    let mut roots = KnownRoots::default();
+    match &d.signature {
+        Signature::KnownPath { path } => roots.exact.push(expand_home(path, home)),
+        Signature::PathPattern { patterns } => {
+            for pattern in patterns.iter().map(|p| expand_home(p, home)) {
+                let wild = pattern
+                    .components()
+                    .any(|c| c == Component::Normal("*".as_ref()));
+                if wild {
+                    roots.patterns.push(pattern);
+                } else {
+                    roots.exact.push(pattern);
+                }
+            }
+        }
+        Signature::MarkerBeside { .. } | Signature::CacheDirTag | Signature::Probe { .. } => {}
+    }
+    roots
+}
+
+/// What the engine found for one detector, before it is assembled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Findings {
+    /// Each Item, with whether its size is complete: false when something
+    /// inside it could not be read.
+    pub items: Vec<(Item, bool)>,
+    /// What its probe measured, if it is one.
+    pub readings: Vec<ProbeReading>,
+    /// Why its probe failed, if it did.
+    pub error: Option<String>,
+}
+
+/// One Category's result from what the engine found for it.
+///
+/// Each Item is pre-selected or not by [`preselected`] as of `now`, in Unix
+/// seconds. Items are sorted largest first, then by path. The total is the sum
+/// of the Items and the readings, saturating.
+pub fn category_result(
+    id: &'static str,
+    category: Category,
+    label: &'static str,
+    found: Findings,
+    now: i64,
+    settings: &Settings,
+) -> CategoryResult {
+    let mut items: Vec<ScanItem> = found
+        .items
+        .into_iter()
+        .map(|(item, size_complete)| ScanItem {
+            preselected: preselected(&item, now, settings),
+            item,
+            size_complete,
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.item
+            .size_bytes
+            .cmp(&a.item.size_bytes)
+            .then_with(|| a.item.path.cmp(&b.item.path))
+    });
+    let total_bytes = items
+        .iter()
+        .map(|i| i.item.size_bytes)
+        .chain(found.readings.iter().map(|r| r.size_bytes))
+        .fold(0, u64::saturating_add);
+    CategoryResult {
+        id,
+        category,
+        label,
+        items,
+        readings: found.readings,
+        total_bytes,
+        error: found.error,
+    }
+}
+
+/// Everything a completed Scan found, for [`report`] to assemble.
+#[derive(Debug)]
+pub struct ReportInput<'a> {
+    /// The Volume that was scanned.
+    pub volume: Volume,
+    /// The detectors the Scan ran, in the order their results are listed.
+    pub registry: &'static [Detector],
+    /// What each detector found, by its id. A detector with no entry found
+    /// nothing; an id not in `registry` is ignored.
+    pub found: BTreeMap<&'static str, Findings>,
+    /// The `~/.cache` remainder's Items, with whether each size is complete.
+    pub cache_items: Vec<(Item, bool)>,
+    /// The paths the walk could not read, in any order.
+    pub denied: Vec<DeniedPath>,
+    /// The on-disk bytes the walk counted.
+    pub counted_bytes: u64,
+    /// How long the Scan took, in milliseconds.
+    pub duration_ms: u64,
+    /// The time pre-selection is judged at, in Unix seconds.
+    pub now: i64,
+    /// The settings pre-selection follows.
+    pub settings: &'a Settings,
+}
+
+/// The report of a completed Scan.
+///
+/// It lists one [`CategoryResult`] per registry detector, in registry order,
+/// even one that found nothing, so every Category the Scan looked for is
+/// shown. The `cache-remainder` result comes last. `denied` is sorted by path.
+/// `unclaimedBytes` follows S9: the bytes counted minus every Item's size,
+/// `cache-remainder` Items included, saturating at zero. Probe readings are
+/// not subtracted: a probe measures space the walk may not have counted (S5).
+pub fn report(input: ReportInput<'_>) -> ScanReport {
+    let ReportInput {
+        volume,
+        registry,
+        mut found,
+        cache_items,
+        mut denied,
+        counted_bytes,
+        duration_ms,
+        now,
+        settings,
+    } = input;
+    let mut categories: Vec<CategoryResult> = registry
+        .iter()
+        .map(|d| {
+            let findings = found.remove(d.id).unwrap_or_default();
+            category_result(d.id, d.category, d.label, findings, now, settings)
+        })
+        .collect();
+    let remainder = Findings {
+        items: cache_items,
+        ..Findings::default()
+    };
+    categories.push(category_result(
+        cache_remainder::ID,
+        cache_remainder::CATEGORY,
+        cache_remainder::LABEL,
+        remainder,
+        now,
+        settings,
+    ));
+    denied.sort_by(|a, b| a.path.cmp(&b.path));
+    ScanReport {
+        volume,
+        unclaimed_bytes: unclaimed(counted_bytes, &categories),
+        categories,
+        denied,
+        duration_ms,
+    }
+}
+
+/// Swaps `result` in for the report's [`CategoryResult`] with the same id,
+/// after a rescan of that Category, and returns whether one was found. When
+/// none is, the report is left unchanged.
+///
+/// `unclaimedBytes` is left as the Scan's walk measured it (D64). A rescan
+/// walks only the Category's roots, so it never re-measures unclaimed space:
+/// an Item that grew did not take bytes from it, and an Item a Run removed
+/// does not give its bytes back to it, since they are no longer on disk.
+pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool {
+    let Some(slot) = report.categories.iter_mut().find(|c| c.id == result.id) else {
+        return false;
+    };
+    *slot = result;
+    true
+}
+
+/// `counted_bytes` minus the size of every Item in `categories`, saturating
+/// at zero (S9).
+fn unclaimed(counted_bytes: u64, categories: &[CategoryResult]) -> u64 {
+    let claimed = categories
+        .iter()
+        .flat_map(|c| &c.items)
+        .map(|i| i.item.size_bytes)
+        .fold(0, u64::saturating_add);
+    counted_bytes.saturating_sub(claimed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detectors::{never_orphaned, remove_tree, StalenessSignal, REGISTRY};
+    use crate::domain::{CleanMethod, DeniedReason, Safety, Staleness, VolumeMount};
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn no_readings(_: &str) -> Vec<ProbeReading> {
+        Vec::new()
+    }
+
+    const fn detector(id: &'static str, signature: Signature) -> Detector {
+        Detector {
+            id,
+            label: "Test",
+            signature,
+            category: Category::BuildArtifacts,
+            safety: Safety::Regenerates,
+            staleness: StalenessSignal::Unknown,
+            files_of_interest: &[],
+            files_to_read: &[],
+            recurrence_tip: None,
+            clean: remove_tree,
+            orphaned: never_orphaned,
+            note: None,
+        }
+    }
+
+    static TEST_REGISTRY: &[Detector] = &[
+        detector(
+            "known",
+            Signature::KnownPath {
+                path: "~/.cache/known",
+            },
+        ),
+        detector("tagged", Signature::CacheDirTag),
+        detector(
+            "probe",
+            Signature::Probe {
+                argv: &["true"],
+                parse: no_readings,
+            },
+        ),
+    ];
+
+    fn item(path: &str, size_bytes: u64, safety: Safety, staleness: Staleness) -> Item {
+        Item {
+            path: PathBuf::from(path),
+            category: Category::BuildArtifacts,
+            safety,
+            clean: CleanMethod::RemoveTree {
+                path: PathBuf::from(path),
+            },
+            size_bytes,
+            staleness,
+            orphaned: false,
+            detector: "known",
+            label: "Test",
+            recurrence_tip: None,
+            note: None,
+        }
+    }
+
+    fn sized(path: &str, size_bytes: u64) -> (Item, bool) {
+        let item = item(path, size_bytes, Safety::Regenerates, Staleness::Unknown);
+        (item, true)
+    }
+
+    fn reading(size_bytes: u64) -> ProbeReading {
+        ProbeReading {
+            label: "Images".into(),
+            size_bytes,
+        }
+    }
+
+    fn volume() -> Volume {
+        Volume {
+            uuid: "u".into(),
+            fs_type: "ext4".into(),
+            encrypted: false,
+            size_bytes: 1000,
+            used_bytes: 500,
+            avail_bytes: 500,
+            mounts: vec![VolumeMount {
+                target: "/".into(),
+                fsroot: "/".into(),
+                subvolume: None,
+                options: vec!["rw".into()],
+            }],
+            contains_home: true,
+        }
+    }
+
+    fn denied(path: &str) -> DeniedPath {
+        DeniedPath {
+            path: path.into(),
+            reason: DeniedReason::PermissionDenied,
+            uid: Some(0),
+            mode: Some(0o700),
+        }
+    }
+
+    fn input(settings: &Settings) -> ReportInput<'_> {
+        ReportInput {
+            volume: volume(),
+            registry: TEST_REGISTRY,
+            found: BTreeMap::new(),
+            cache_items: Vec::new(),
+            denied: Vec::new(),
+            counted_bytes: 0,
+            duration_ms: 7,
+            now: NOW,
+            settings,
+        }
+    }
+
+    fn ids(report: &ScanReport) -> Vec<&'static str> {
+        report.categories.iter().map(|c| c.id).collect()
+    }
+
+    fn found(items: Vec<(Item, bool)>) -> Findings {
+        Findings {
+            items,
+            ..Findings::default()
+        }
+    }
+
+    fn result(id: &'static str, found: Findings) -> CategoryResult {
+        category_result(
+            id,
+            Category::BuildArtifacts,
+            "Test",
+            found,
+            NOW,
+            &Settings::default(),
+        )
+    }
+
+    #[test]
+    fn every_registry_detector_appears_once_in_order_then_the_remainder() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.found.insert("tagged", found(vec![sized("/a", 1)]));
+        let report = report(input);
+        assert_eq!(
+            ids(&report),
+            ["known", "tagged", "probe", "cache-remainder"]
+        );
+        let known = &report.categories[0];
+        assert!(known.items.is_empty());
+        assert_eq!(known.total_bytes, 0);
+        assert_eq!(known.label, "Test");
+        let last = &report.categories[3];
+        assert_eq!(last.label, cache_remainder::LABEL);
+        assert_eq!(last.category, cache_remainder::CATEGORY);
+    }
+
+    #[test]
+    fn the_real_registry_is_listed_in_its_own_order() {
+        let settings = Settings::default();
+        let report = report(ReportInput {
+            registry: REGISTRY,
+            ..input(&settings)
+        });
+        let mut want: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
+        want.push(cache_remainder::ID);
+        assert_eq!(ids(&report), want);
+    }
+
+    #[test]
+    fn an_id_outside_the_registry_is_ignored() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.found.insert("nope", found(vec![sized("/a", 1)]));
+        let report = report(input);
+        assert_eq!(
+            ids(&report),
+            ["known", "tagged", "probe", "cache-remainder"]
+        );
+        assert!(report.categories.iter().all(|c| c.items.is_empty()));
+    }
+
+    #[test]
+    fn total_bytes_includes_readings() {
+        let probe = Findings {
+            items: vec![sized("/a", 10)],
+            readings: vec![reading(100), reading(1000)],
+            error: None,
+        };
+        assert_eq!(result("probe", probe).total_bytes, 1110);
+    }
+
+    #[test]
+    fn total_bytes_saturates() {
+        let probe = Findings {
+            items: vec![sized("/a", u64::MAX)],
+            readings: vec![reading(1)],
+            error: None,
+        };
+        assert_eq!(result("probe", probe).total_bytes, u64::MAX);
+    }
+
+    #[test]
+    fn readings_and_error_are_kept() {
+        let probe = Findings {
+            readings: vec![reading(5)],
+            error: Some("docker timed out".into()),
+            ..Findings::default()
+        };
+        let r = result("probe", probe);
+        assert_eq!(r.readings, [reading(5)]);
+        assert_eq!(r.error.as_deref(), Some("docker timed out"));
+    }
+
+    #[test]
+    fn unclaimed_bytes_subtracts_every_item_including_the_remainder_but_not_readings() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 1000;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        input.found.insert(
+            "probe",
+            Findings {
+                readings: vec![reading(400)],
+                ..Findings::default()
+            },
+        );
+        input.cache_items = vec![sized("/home/u/.cache", 50)];
+        assert_eq!(report(input).unclaimed_bytes, 850);
+    }
+
+    #[test]
+    fn unclaimed_bytes_saturates_at_zero() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 10;
+        input
+            .found
+            .insert("known", found(vec![sized("/a", u64::MAX), sized("/b", 5)]));
+        assert_eq!(report(input).unclaimed_bytes, 0);
+    }
+
+    #[test]
+    fn an_emerald_stale_item_is_preselected_and_an_amber_one_is_not() {
+        let stale = Staleness::Explicit { at: NOW - 30 * DAY };
+        let r = result(
+            "known",
+            found(vec![
+                (
+                    item("/emerald", 2, Safety::Regenerates, stale.clone()),
+                    true,
+                ),
+                (item("/amber", 1, Safety::YourCall, stale), true),
+            ]),
+        );
+        let picked: Vec<(&Path, bool)> = r
+            .items
+            .iter()
+            .map(|i| (i.item.path.as_path(), i.preselected))
+            .collect();
+        assert_eq!(
+            picked,
+            [(Path::new("/emerald"), true), (Path::new("/amber"), false)]
+        );
+    }
+
+    #[test]
+    fn preselection_follows_now_and_settings() {
+        let at = Staleness::Explicit { at: NOW - 3 * DAY };
+        let lax = Settings {
+            stale_after_days: 2,
+            ..Settings::default()
+        };
+        let found = || found(vec![(item("/a", 1, Safety::Regenerates, at.clone()), true)]);
+        let strict = category_result(
+            "k",
+            Category::BuildArtifacts,
+            "T",
+            found(),
+            NOW,
+            &Settings::default(),
+        );
+        let loose = category_result("k", Category::BuildArtifacts, "T", found(), NOW, &lax);
+        assert!(!strict.items[0].preselected);
+        assert!(loose.items[0].preselected);
+    }
+
+    #[test]
+    fn items_are_sorted_by_size_descending_then_path() {
+        let r = result(
+            "known",
+            found(vec![
+                sized("/b", 5),
+                sized("/c", 9),
+                sized("/a", 5),
+                sized("/d", 1),
+            ]),
+        );
+        let order: Vec<(&Path, u64)> = r
+            .items
+            .iter()
+            .map(|i| (i.item.path.as_path(), i.item.size_bytes))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Path::new("/c"), 9),
+                (Path::new("/a"), 5),
+                (Path::new("/b"), 5),
+                (Path::new("/d"), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn size_complete_is_carried_per_item() {
+        let (a, _) = sized("/a", 2);
+        let (b, _) = sized("/b", 1);
+        let r = result("known", found(vec![(a, false), (b, true)]));
+        let complete: Vec<bool> = r.items.iter().map(|i| i.size_complete).collect();
+        assert_eq!(complete, [false, true]);
+    }
+
+    #[test]
+    fn denied_is_sorted_by_path() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.denied = vec![denied("/root"), denied("/lost+found"), denied("/proc/1")];
+        let report = report(input);
+        let paths: Vec<&str> = report.denied.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["/lost+found", "/proc/1", "/root"]);
+        assert_eq!(report.duration_ms, 7);
+        assert_eq!(report.volume, volume());
+    }
+
+    #[test]
+    fn known_roots_of_a_known_path_is_its_expanded_path() {
+        let d = detector(
+            "k",
+            Signature::KnownPath {
+                path: "~/.cache/thumbnails",
+            },
+        );
+        let roots = known_roots(&d, Path::new("/home/ana"));
+        assert_eq!(roots.exact, [PathBuf::from("/home/ana/.cache/thumbnails")]);
+        assert!(roots.patterns.is_empty());
+    }
+
+    #[test]
+    fn known_roots_splits_patterns_by_whether_they_hold_a_star() {
+        let d = detector(
+            "p",
+            Signature::PathPattern {
+                patterns: &[
+                    "~/.config/Code/Cache",
+                    "~/.cache/mozilla/firefox/*/cache2",
+                    "/var/cache/*",
+                    "~/.cache/not*wild",
+                ],
+            },
+        );
+        let roots = known_roots(&d, Path::new("/home/ana"));
+        assert_eq!(
+            roots.exact,
+            [
+                PathBuf::from("/home/ana/.config/Code/Cache"),
+                PathBuf::from("/home/ana/.cache/not*wild"),
+            ]
+        );
+        assert_eq!(
+            roots.patterns,
+            [
+                PathBuf::from("/home/ana/.cache/mozilla/firefox/*/cache2"),
+                PathBuf::from("/var/cache/*"),
+            ]
+        );
+    }
+
+    #[test]
+    fn known_roots_of_signatures_that_claim_anywhere_are_empty() {
+        let marker = detector(
+            "m",
+            Signature::MarkerBeside {
+                dir_name: "target",
+                marker: "Cargo.toml",
+            },
+        );
+        for d in [&marker, &TEST_REGISTRY[1], &TEST_REGISTRY[2]] {
+            assert_eq!(
+                known_roots(d, Path::new("/home/ana")),
+                KnownRoots::default(),
+                "{}",
+                d.id
+            );
+        }
+    }
+
+    #[test]
+    fn replace_category_swaps_one_result_and_leaves_the_others() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 1000;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        input.found.insert("tagged", found(vec![sized("/t", 200)]));
+        input.cache_items = vec![sized("/home/u/.cache", 50)];
+        let mut report = report(input);
+        assert_eq!(report.unclaimed_bytes, 650);
+        let before = report.clone();
+
+        let fresh = result("tagged", found(vec![sized("/t", 20)]));
+        assert!(replace_category(&mut report, fresh.clone()));
+
+        assert_eq!(ids(&report), ids(&before));
+        assert_eq!(report.categories[1], fresh);
+        for i in [0, 2, 3] {
+            assert_eq!(report.categories[i], before.categories[i]);
+        }
+        assert_eq!(report.unclaimed_bytes, before.unclaimed_bytes);
+        assert_eq!(report.denied, before.denied);
+        assert_eq!(report.volume, before.volume);
+        assert_eq!(report.duration_ms, before.duration_ms);
+    }
+
+    #[test]
+    fn replace_category_leaves_unclaimed_bytes_when_an_item_grows_past_them() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 110;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        let mut report = report(input);
+        assert_eq!(report.unclaimed_bytes, 10);
+
+        let grown = result("known", found(vec![sized("/a", 150)]));
+        assert!(replace_category(&mut report, grown));
+        assert_eq!(report.unclaimed_bytes, 10);
+
+        // An Item a Run removed takes its bytes with it, not into unclaimed.
+        let emptied = result("known", Findings::default());
+        assert!(replace_category(&mut report, emptied));
+        assert_eq!(report.unclaimed_bytes, 10);
+    }
+
+    #[test]
+    fn replace_category_with_an_unknown_id_changes_nothing() {
+        let settings = Settings::default();
+        let mut report = report(ReportInput {
+            counted_bytes: 10,
+            ..input(&settings)
+        });
+        let before = report.clone();
+        let fresh = result("nope", found(vec![sized("/a", 5)]));
+        assert!(!replace_category(&mut report, fresh));
+        assert_eq!(report, before);
+    }
+}
