@@ -34,9 +34,12 @@ pub struct KnownRoots {
 /// [`PathPattern`](Signature::PathPattern) pattern with no `*` component, go
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
-/// [`MarkerBeside`](Signature::MarkerBeside) and
-/// [`CacheDirTag`](Signature::CacheDirTag) can claim a directory anywhere, so
-/// they give no roots. A [`Probe`](Signature::Probe) gives the path it
+/// [`MarkerBeside`](Signature::MarkerBeside),
+/// [`CacheDirTag`](Signature::CacheDirTag) and
+/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere, and
+/// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
+/// the [`HostContext`](crate::domain::HostContext) knows, so they give no
+/// roots. A [`Probe`](Signature::Probe) gives the path it
 /// [`claims`](Signature::Probe::claims) to `exact`, and nothing if it claims
 /// none.
 pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
@@ -56,13 +59,16 @@ pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
             }
         }
         Signature::Probe { claims, .. } => roots.exact.extend(claims.map(|p| expand_home(p, home))),
-        Signature::MarkerBeside { .. } | Signature::CacheDirTag => {}
+        Signature::MarkerBeside { .. }
+        | Signature::CacheDirTag
+        | Signature::NamedTag { .. }
+        | Signature::ConfiguredTargetDir => {}
     }
     roots
 }
 
 /// Whether the engine runs `d`'s probe, given the Items the walk claimed for
-/// it (D85).
+/// it (D105).
 ///
 /// A [`Probe`](Signature::Probe) that claims nothing runs on every Scan and
 /// rescan. One that [`claims`](Signature::Probe::claims) a path runs only when
@@ -79,7 +85,9 @@ pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
         Signature::KnownPath { .. }
         | Signature::PathPattern { .. }
         | Signature::MarkerBeside { .. }
-        | Signature::CacheDirTag => false,
+        | Signature::CacheDirTag
+        | Signature::NamedTag { .. }
+        | Signature::ConfiguredTargetDir => false,
     }
 }
 
@@ -117,6 +125,7 @@ pub fn category_result(
         .into_iter()
         .map(|(item, size_complete)| ScanItem {
             preselected: preselected(&item, now, settings),
+            command: item.clean.display(),
             item,
             size_complete,
         })
@@ -216,6 +225,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         categories,
         denied,
         duration_ms,
+        snapper_configured: false,
     }
 }
 
@@ -260,7 +270,7 @@ fn unclaimed(
 mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
-    use crate::domain::{CleanMethod, Safety, Staleness, VolumeMount};
+    use crate::domain::{CleanMethod, PrivilegedOp, Safety, Staleness, VolumeMount};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -319,6 +329,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -607,6 +618,53 @@ mod tests {
     }
 
     #[test]
+    fn each_item_carries_its_clean_command_as_displayed() {
+        let with = |path: &str, size_bytes: u64, clean: CleanMethod| {
+            let mut item = item(path, size_bytes, Safety::Regenerates, Staleness::Unknown);
+            item.clean = clean;
+            (item, true)
+        };
+        let methods = [
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/u/my project/target"),
+            },
+            CleanMethod::ToolCommand {
+                argv: vec![
+                    "cargo".into(),
+                    "clean".into(),
+                    "--target-dir".into(),
+                    "/a b".into(),
+                ],
+            },
+            CleanMethod::Privileged {
+                op: PrivilegedOp::JournalVacuum {
+                    max_size_bytes: 200_000_000,
+                },
+            },
+        ];
+        let r = result(
+            "known",
+            found(vec![
+                with("/c", 3, methods[0].clone()),
+                with("/b", 2, methods[1].clone()),
+                with("/a", 1, methods[2].clone()),
+            ]),
+        );
+        for (scan_item, method) in r.items.iter().zip(&methods) {
+            assert_eq!(scan_item.item.clean, *method);
+            assert_eq!(scan_item.command, method.display());
+        }
+        assert_eq!(r.items.len(), 3);
+        assert!(r.items[0].command.contains("'/home/u/my project/target'"));
+    }
+
+    #[test]
+    fn report_leaves_snapper_configured_false() {
+        let settings = Settings::default();
+        assert!(!report(input(&settings)).snapper_configured);
+    }
+
+    #[test]
     fn denied_is_sorted_by_path() {
         let settings = Settings::default();
         let mut input = input(&settings);
@@ -720,7 +778,21 @@ mod tests {
                 marker: "Cargo.toml",
             },
         );
-        for d in [&marker, &TEST_REGISTRY[1], &TEST_REGISTRY[2]] {
+        let named = detector(
+            "n",
+            Signature::NamedTag {
+                dir_name: "target",
+                tag_text: "created by cargo",
+            },
+        );
+        let configured = detector("c", Signature::ConfiguredTargetDir);
+        for d in [
+            &marker,
+            &named,
+            &configured,
+            &TEST_REGISTRY[1],
+            &TEST_REGISTRY[2],
+        ] {
             assert_eq!(
                 known_roots(d, Path::new("/home/ana")),
                 KnownRoots::default(),

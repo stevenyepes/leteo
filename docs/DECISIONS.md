@@ -1838,7 +1838,352 @@ Rejected: **keeping the walk's count and recomputing**, which misreports the
 after-Run number. **Marking `unclaimedBytes` stale after a rescan and hiding it**,
 which hides a number that is still right for the space the rescan did not touch.
 
-## 2026-10-07 — D83: Docker is one Probe detector whose probe output becomes Items (amends D75)
+## 2026-10-07 — D83: an orphan `target/` needs the name `target` and cargo's tag (amends D35)
+
+cargo writes the same `CACHEDIR.TAG` into `~/.cargo/registry` as into every
+`target/`, byte for byte, and anyone can commit a tag. An orphan target is
+emerald and starts ticked (D16), so the tag alone must never make one. The
+`cargo-target` detector's `Signature::MarkerOrTag` claims a directory only when
+it is named `target` and either its parent holds a `Cargo.toml` regular file or
+it holds a valid `CACHEDIR.TAG` whose text contains `created by cargo`. The tag
+branch refuses a protected root exactly as `CacheDirTag` does: D35's refusal now
+covers this signature too, so a `target` holding `.git` is never claimed. The
+Item is orphaned when no `Cargo.toml` sits beside it and it is not a configured
+shared target dir (D84).
+
+A tagged directory with any other name is left to the generic `cachedir-tag`
+detector, which never pre-selects it. That departs from the mockup's orphan row
+`~/.cache/stratos-bar-arch-target`, which is now a System & apps cache, not an
+Orphan target (OPEN_QUESTIONS).
+
+Rejected:
+
+- **The tag alone.** A cloned repository with cargo's tag text in `docs/` would
+  get `docs/` ticked for `rm -rf`, and the registry would be an orphan target.
+- **Accepting other names when cargo-shaped content is present**
+  (`.rustc_info.json`, a `debug/` or `release/` child). It is weaker evidence
+  for an Item that starts ticked; it stays an open question.
+
+## 2026-10-07 — D84: the configured shared target dir is its own detector, cleaned by `RemoveTree` (amends D29)
+
+A target dir set by `build.target-dir` or `CARGO_TARGET_DIR` has no `Cargo.toml`
+beside it, but it is live, so it is never an orphan. It gets its own detector,
+`cargo-shared-target`, with `Signature::ConfiguredTargetDir`: a directory listed
+in `HostContext::cargo_target_dirs` (D89) that holds cargo's tag and is not a
+protected root. Its clean method is `RemoveTree`, since `cargo clean` needs a
+manifest and this dir has none, and the path shown is the exact path removed.
+
+D29's ranking gains the two new signatures: `ConfiguredTargetDir` is 3, beside
+`KnownPath` and `PathPattern`, and `MarkerOrTag` is 2, beside `MarkerBeside`. A
+configured dir named `target` matches both and goes to `cargo-shared-target`.
+So every non-orphan `cargo-target` Item has a `Cargo.toml` beside it, and its
+command is exactly `cargo clean --manifest-path <parent>/Cargo.toml
+--target-dir <path>`.
+
+Rejected:
+
+- **`cargo clean --target-dir <dir>` with no manifest**, which fails outside a
+  package.
+- **One detector for both**, which breaks the rule that every non-orphan
+  `cargo-target` command pins its manifest and target dir.
+- **Leaving the shared dir to `cachedir-tag`**, which never pre-selects it but
+  files the user's live build cache under System & apps.
+
+## 2026-10-07 — D85: `~/.cargo/registry` and `~/.cargo/git` are cleaned by `rm` of their cache subdirs
+
+On the pinned 1.97.0 toolchain `cargo clean gc` exists, but it fails with "the
+`cargo clean gc` command is unstable, and only available on the nightly
+channel", and every `--max-*` flag is unstable. So `cargo-registry` removes the
+present ones of `cache`, `index` and `src`, and `cargo-git` the present ones of
+`checkouts` and `db`, in one `rm -rf --one-file-system --` over their sorted
+paths. With none present, the directory goes as one tree. The directory itself,
+its `CACHEDIR.TAG` and the `.package-cache` lock stay. Both carry the note
+"Close running cargo builds first."
+
+Each directory is claimed whole by a `KnownPath` detector (3), so the generic
+`cachedir-tag` (1) no longer takes `~/.cargo/registry` by its tag.
+
+Rejected:
+
+- **`cargo clean gc`**, nightly-only on the toolchain Leteo pins.
+- **A `PathPattern` on `~/.cargo/registry/*`**, which never fires: the tagged
+  parent is claimed first and the walk does not descend into it.
+- **`RemoveTree` of the whole directory**, which also drops the tag and the lock
+  a running cargo holds.
+
+## 2026-10-07 — D86: owners are computed in `Claim::item`, for Build artifacts only
+
+An Item's `owner` is set generically in `Claim::item` from the
+`ProjectContext`, and only for `Category::BuildArtifacts`. The `Detector`
+struct gains no field. The kind follows **BuildLeftover > AgentCheckout >
+Worktree > Repo**: a path below `<pkgbuild_dir>/src/` is a Build leftover, a
+path under an agent root (D22) an Agent checkout, a linked worktree (or one
+whose gitdir is missing) a Worktree, and a path in a repository a Repo. The
+group key is the PKGBUILD dir for a Build leftover, else `worktree_of`, else
+`repo_root`.
+
+An agent checkout that is a linked worktree groups under its main repository.
+One that is an independent clone groups on its own, since only the remote URL
+could tie it to the repo. "Orphan" is not an owner kind: it stays
+`Item::orphaned`.
+
+Rejected:
+
+- **A per-detector owner field**, which every Build detector would repeat.
+- **Owners on every Category**, when only Build artifacts group by checkout.
+- **An `Orphan` owner kind**, which would duplicate `orphaned` and could
+  disagree with it.
+
+## 2026-10-07 — D87: the stale-worktree rule, and its threshold from Settings (amends D23)
+
+`stale_worktree(item, now, settings)` is pure. A worktree is stale when its
+gitdir is missing, or when its last activity, the later of its last reflog
+commit and the Item's own staleness time, is known and strictly older than
+`Settings::stale_after_days`. That defaults to 14, D23's 14 days, which are now
+a setting rather than a constant. With no evidence of activity at all, it is
+not stale, as `Unknown` is never stale under D16. An Item outside a linked
+worktree is never stale here.
+
+The rule only labels the Item. Pre-selection is unchanged: D16 still ticks an
+emerald Item only when it is orphaned or its own staleness is old, so a stale
+worktree's `target/` does not start ticked for being in a stale worktree.
+
+Rejected:
+
+- **D23's 14 days as a constant**, a second threshold beside the one the user
+  already sets.
+- **Treating no evidence as stale**, which would label a worktree Leteo knows
+  nothing about.
+- **Ticking a stale worktree's Items**, which changes D16 and needs the user's
+  decision (OPEN_QUESTIONS).
+
+## 2026-10-07 — D88: directory mtimes enter the evidence, read by `NewestMtime`
+
+cargo touches `target/.rustc_info.json` and the profile dirs (`debug`,
+`release`, custom profiles, `<triple>/`) on each build, but `DirEvidence` held
+file mtimes only. It gains `dir_mtimes`, every child directory's mtime. A new
+`StalenessSignal::NewestMtime { files, child_dirs }` reads the newest of the
+named files and, when asked, every child directory, from the claimed directory
+only, never its parent. A tie goes to the first candidate.
+
+Rejected:
+
+- **A list of well-known profile names**, which misses custom profiles and
+  target triples.
+- **Falling back to the parent**, as the other signals do, which would read a
+  project's own mtimes as its build output's.
+
+## 2026-10-07 — D89: the shared-target-dir set is scan-wide host data; core only parses
+
+The configured target dirs are `HostContext::cargo_target_dirs`, a set, never
+per-directory evidence. Core provides only the pure parser
+`adapters::cargo_config::target_dir`, a TOML subset that reads `build.target-dir`
+and returns `None` for anything it does not support (D5). Later, the engine
+fills the set from `~/.cargo/config.toml` (or legacy `~/.cargo/config`), read in
+full rather than through the 4 KiB per-dir read, and from the `CARGO_TARGET_DIR`
+and `CARGO_BUILD_TARGET_DIR` environment variables. A set is needed because the
+recurrence tip (D90) suggests `CARGO_TARGET_DIR`, which no config file shows.
+
+Rejected:
+
+- **`config.toml` in `files_to_read`**, which reads every `config.toml` on the
+  Volume and lands `~/.cargo`'s content where no `target/` candidate can see it.
+- **One optional path from the config alone**, which flags the dir a user made
+  by following Leteo's own tip as an orphan, and pre-selects it.
+- **A TOML crate**, a dependency Gate the purity gate also rejects.
+
+## 2026-10-07 — D90: the recurrence tip is scoped by a post-pass
+
+`cargo-target` carries the copy-only tip (D21). After the walk,
+`scope_recurrence_tip`, a pure pass like D38's, keeps it only on `cargo-target`
+Items whose group holds at least two `cargo-target` Items, one of them a
+Worktree or an Agent checkout. Every other `cargo-target` Item loses it,
+including one with no owner or no group. The tip's snippet points at
+`~/.cache/cargo-target`, a directory not named `target`, so D83 can never flag
+it as an orphan.
+
+Rejected:
+
+- **The tip on every target Item**, which tells a lone repo it builds its
+  dependencies twice.
+- **Deciding per directory during the walk**, where a claim cannot see its
+  sibling checkouts.
+
+## 2026-10-07 — D91: a rustup toolchain named with a leading `-` is removed by `RemoveTree`
+
+`rustup-toolchain` claims each `~/.rustup/toolchains/*` (D37) as its own amber
+Item and cleans it with `rustup toolchain uninstall <name>`, so rustup updates
+its own records. A name starting with `-` would be read as an option, and a
+name that is not UTF-8 cannot be passed on, so either is removed as one tree.
+
+Rejected:
+
+- **`--` before the name**, which rustup's parser was not shown to accept.
+- **Not claiming such a toolchain**, which hides its space from the user.
+
+## 2026-10-07 — D92: a `target/` is claimed only when it holds cargo's tag (amends D83)
+
+When `--target-dir` is passed, cargo 1.97 checks that directory's `CACHEDIR.TAG`
+and refuses to clean without one: "cannot clean `<path>`: missing or invalid
+`CACHEDIR.TAG` file". D83 also claimed a tag-less `target/` through the
+`Cargo.toml` beside it, so its Item showed a `cargo clean --manifest-path …
+--target-dir …` that would fail, was pre-selected when stale (D16), and its Run
+would free nothing.
+
+`cargo-target` now does what cargo does. `Signature::MarkerOrTag` is replaced by
+`Signature::NamedTag`: a directory named `target` holding a valid `CACHEDIR.TAG`
+whose text contains `created by cargo`, whether or not a `Cargo.toml` sits
+beside it. A tag-less `target/` is not claimed, and the walk descends into it.
+The `Cargo.toml` beside a claimed `target/` still decides its clean method and
+whether it is an orphan. The specificity stays 2. Since the tag is now always
+read through `valid_tag`, D35's protected-root refusal covers every match: a
+`target/` holding `.git`, or that is the project's repo root, is never claimed,
+even beside a `Cargo.toml`.
+
+Rejected:
+
+- **Claiming it and removing it with `rm -rf`.** It would pre-select a
+  directory that cargo itself will not call its own.
+- **Claiming it as `YourCall`.** Safety belongs to a detector, not to an Item,
+  and the registry has no per-Item safety to give one `target/` amber.
+
+## 2026-10-07 — D93: `cargo clean` pins `build.build-dir` to the shown path (amends D83, D84)
+
+On the pinned 1.97.0 toolchain `build.build-dir` is stable, and `cargo clean`
+removes the build dir as well as the target dir. `--target-dir` does not
+override it. With `[build] build-dir = "<dir>"` in a project's, an ancestor's or
+`~/.cargo/config.toml`, or with `CARGO_BUILD_BUILD_DIR` set, D84's `cargo clean
+--manifest-path <parent>/Cargo.toml --target-dir <path>` also removed `<dir>`:
+a directory never shown, possibly a build cache shared by every project, and
+not counted in the Item's size. That broke the rule that nothing is deleted
+without first being shown.
+
+The command is now `cargo clean --manifest-path <parent>/Cargo.toml
+--target-dir <path> --config build.build-dir="<path>"`. A `--config` on the
+command line overrides every config file and `CARGO_BUILD_BUILD_DIR`, so the
+build dir is the shown path, and cargo deletes only what was shown. The value is
+a TOML basic string with `\` and `"` escaped; a claimed path has no control
+characters. The argv has no shell, so nothing else is quoted. The Item's size is
+unchanged.
+
+Rejected:
+
+- **`rm -rf --one-file-system --` for every `target/`.** It removes only the
+  shown path, but loses cargo's own check that the directory holds its tag.
+
+## 2026-10-07 — D94: `NewestMtime` also reads `deps/`, `.fingerprint/` and `incremental/` (amends D88)
+
+D88 read a cargo target dir's staleness from `.rustc_info.json` and the profile
+dirs' own mtimes, and said each build touches them. Neither holds.
+`.rustc_info.json` is rustc's info cache: cargo rewrites it only when that cache
+is stale, after a new rustc or a change of flags or environment. A profile dir's
+own mtime changes only when a direct entry is added, removed or renamed, such as
+an uplifted binary. `cargo check`, `cargo test`, clippy and rust-analyzer write
+only into `<profile>/deps`, `<profile>/.fingerprint` and
+`<profile>/incremental`. A library worked on every day without `cargo build`
+could therefore look more than 14 days stale and be pre-selected for a full
+rebuild (D16), the outcome D16 rejects.
+
+`DirEvidence` gains `nested_dir_mtimes`, keyed `"<child>/<name>"`: for every
+child directory on the Scan's device, the `lstat` mtime of each directory inside
+it whose name is in `nested_dirs_of_interest()`, a union over `REGISTRY` like
+`files_of_interest()`. Only directories count, never a symlink, and only on the
+Scan's device. `StalenessSignal::NewestMtime` gains `nested_dirs`. It compares
+the files, then the child dirs when `child_dirs` is set, then every nested entry
+whose inner name is listed, in key order. The first wins a tie, and a nested
+winner is reported as its key, such as `debug/deps`. `cargo-target` and
+`cargo-shared-target` list `deps`, `.fingerprint` and `incremental`, and share
+one `RUSTC_INFO` constant. A non-profile child such as `doc/` still counts as a
+child dir.
+
+Rejected:
+
+- **Profile dirs alone**, D88 as it was, which miss `check`, `test`, clippy and
+  rust-analyzer.
+- **The newest mtime over the whole tree**, which would cost a full `stat` walk
+  of every `target/` for a staleness signal, where three named `lstat`s per
+  child directory are enough.
+
+## 2026-10-07 — D95: the tip names `$HOME`, and `~/.cargo/config` wins over `config.toml` (amends D89, D90)
+
+D90's snippet was `export CARGO_TARGET_DIR=~/.cache/cargo-target`. fish expands
+`~` only at the start of a token, so there it stores a literal `~`, and cargo
+builds into `./~/.cache/cargo-target` inside every project. The obvious cleanup
+of that directory is `rm -rf ~`, which a cleaner must not invite. The snippet is
+now `export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`, which bash, zsh and
+fish all expand. It still points at a directory not named `target`, so D83 still
+cannot flag it as an orphan.
+
+D89 said the engine reads `~/.cargo/config.toml`, or the legacy
+`~/.cargo/config` when it is absent. cargo does the opposite: when both exist
+it reads the file without the extension. The engine reads `~/.cargo/config`
+when it exists, else `~/.cargo/config.toml`. Nothing reads either file yet, so
+only the docs change.
+
+Rejected:
+
+- **`${HOME}` or an unquoted `$HOME`**, which work too, but the quoted form
+  also survives a home path holding spaces.
+
+## 2026-10-07 — D96: a mixed-safety Category card takes the emerald tone
+
+A CategoryResult can contain both regenerating and user-decision Items. Its
+Overview card uses the safe tone when at least one Item regenerates, and its
+toggle selects or clears only those emerald Items. The card detail counts its
+amber Items as needing the user's call. An all-amber card has no toggle and
+opens its Category through **Choose items**. This keeps amber Items opt-in even
+when they share a Category with safe output.
+
+## 2026-10-07 — D97: selection is keyed by Item path and reseeded after a Scan
+
+The frontend selection store holds Item paths. On every completed Scan report,
+it replaces the selection with precisely the paths of Items that are both
+preselected and regenerating. A Rescan therefore loses manual ticks once its
+new report lands; navigation between rail entries preserves them until then.
+Paths match the concrete Items in the report and need no new frontend ID.
+
+## 2026-10-07 — D98: Capacity divides by used plus available bytes
+
+The Capacity bar divides kept, selected reclaim and free bytes by the Scan
+Volume's `usedBytes + availBytes`. Filesystem reserved space may make this sum
+different from `sizeBytes`; the three bar segments still fill the bar together.
+Selected bytes remain the raw sum shown in the stat, but bar reclaim is clamped
+to `usedBytes`, so kept never becomes negative and **Free after plan** cannot
+claim more reclaim than the Volume reports as used. A zero denominator gives
+zero shares.
+
+## 2026-10-07 — D99: the snapper presence probe is global and read-only
+
+`src-tauri/src/adapters/snapper.rs` checks `/etc/snapper/configs` after a
+completed Scan. It accepts a real directory with any readable entry as
+configured; it does not parse configs, follow a directory symlink or run
+`snapper`. Errors and empty directories return false. This is a machine-wide
+presence signal, not proof that snapper has a config for the scanned Volume.
+Overview combines it with `fsType === 'btrfs'` to show a cautious warning.
+
+## 2026-10-07 — D100: Capacity widths use a CSSOM custom property
+
+The Capacity bar's CSS reads `--share` for each segment width. Overview sets
+that property through `style.setProperty()` in `useLayoutEffect` when shares
+change. This gives the segments live widths without a JSX `style=` prop or an
+injected stylesheet, and is compatible with production `style-src 'self'`.
+
+## 2026-10-07 — D101: core supplies each Scan Item's display command
+
+`ScanItem.command` is made by `CleanMethod::display()` in `leteo-core` when
+the Scan builds an Item. The UI renders that string verbatim. It does not
+reconstruct or re-quote a deletion line from the structured method, so the
+command the user sees keeps core's quoting and escaping rules.
+
+## 2026-10-07 — D102: a card previews its largest Item's command
+
+Items arrive largest first. An Overview card shows the first Item's command
+line, then `and N more` when N other distinct command lines occur in the same
+Category. The count is of distinct commands, not of remaining Items, so the
+preview stays short while making clear that the card can represent more than
+one action. The Category screen is where the individual Items belong.
+
+## 2026-10-07 — D103: Docker is one Probe detector whose probe output becomes Items (amends D75)
 
 The first Probe detector, `docker`, reads `docker system df` into up to five
 Containers Items (build cache, dangling images, unused images, stopped
@@ -1969,9 +2314,9 @@ in D12's op set.
 Rejected: **adding the rows with the detector**, which writes a deletion path
 without the approval the Gate requires.
 
-## 2026-10-07 — D84: a Docker data root the probe could not account for is kept as a reading
+## 2026-10-07 — D104: a Docker data root the probe could not account for is kept as a reading
 
-`docker` claims `/var/lib/docker` (D83), and a claimed directory is never listed
+`docker` claims `/var/lib/docker` (D103), and a claimed directory is never listed
 as denied (D74). On success the probe's Items replace the walk's Item there, and
 a root-only socket turns it into the gated prune. In every other case — output
 that does not parse, any other non-zero exit (daemon down, a config-file
@@ -1996,7 +2341,7 @@ as root would be a new deletion path, which AGENTS.md §6 gates.
 
 The reading's bytes are not subtracted from `unclaimedBytes` (D79), so what the
 walk counted under the data root is reported twice, the same accepted double
-count as the gated Item in D83.
+count as the gated Item in D103.
 
 Rejected: **returning the path to the engine's `denied` list**, which breaks
 D74's rule that a claimed directory is never denied, and needs a `Findings`
@@ -2006,10 +2351,10 @@ whose `error` must stay `None`; a daemon that is down is an error, not a denial.
 **Keeping the walked Item**, which carries the root prune as its clean method
 and would offer it for a daemon that is not there.
 
-## 2026-10-07 — D85: a Probe that claims a path runs only on the Volume holding it (amends D75, D83)
+## 2026-10-07 — D105: a Probe that claims a path runs only on the Volume holding it (amends D75, D103)
 
 D75 ran every Probe on every Scan and rescan. With `docker` claiming
-`/var/lib/docker` (D83), a Scan of `/home` on its own filesystem listed five
+`/var/lib/docker` (D103), a Scan of `/home` on its own filesystem listed five
 Containers Items at `/var/lib/docker` and added their bytes to its
 `totalBytes`, though those bytes are on `/`. Nothing tied the probe's findings
 to the Volume being scanned.
@@ -2023,7 +2368,7 @@ Category is empty: no Items, no readings, no `error`, no `denied`. The rule is
 `leteo_core::detectors::scan::probe_runs`; the engine only calls it. A Probe
 that claims nothing still runs on every Scan, as D75 says.
 
-Docker's Items, its gated prune and D84's leftover reading now appear only on
+Docker's Items, its gated prune and D104's leftover reading now appear only on
 the Volume holding `/var/lib/docker`, so Reconciliation per Volume can
 attribute their bytes. A custom `data-root` or rootless Docker now shows no
 Docker Items at all, rather than Items at the wrong path; supporting them stays
@@ -2036,9 +2381,9 @@ against the Scan's roots in the engine**, which is business logic in
 `src-tauri`, and ignores the skip set and btrfs subvolumes, where a path under
 a root can still be on another filesystem.
 
-## 2026-10-07 — D86: the five user-level Docker prunes are allowlist rows (amends D83)
+## 2026-10-07 — D106: the five user-level Docker prunes are allowlist rows (amends D103)
 
-D83 held the five `docker … prune` commands out of `USER_PROGRAMS`, so
+D103 held the five `docker … prune` commands out of `USER_PROGRAMS`, so
 `Plan::from_selection` refused every user-level Docker Item with
 `UnlistedProgram`. On the common setup, a user in the `docker` group, the
 Containers Category was display-only. Adding them is a deletion code path,
@@ -2047,7 +2392,7 @@ spec OQ1, in the rework direction that addressed the critic's findings.
 
 `USER_PROGRAMS` now has exactly five `docker` rows, one per Item:
 `builder prune -f`, `image prune -f`, `image prune -a -f`, `container prune -f`
-and `volume prune -f`. D83's line that the five Items are refused with
+and `volume prune -f`. D103's line that the five Items are refused with
 `UnlistedProgram` no longer holds; the gated `DockerPrune` is unchanged.
 
 **Each row is `Tail::Empty`.** The argv must be exactly the row, in that order,
@@ -2073,9 +2418,9 @@ flag such as `-a` or `--all` widen a prune past what the user was shown.
 **Switching the detector's argvs to `/usr/bin/docker`**, which departs from the
 commands the ticket wrote and the canvas shows.
 
-## 2026-10-07 — D87: the Docker probe and prunes pin `/usr/bin/docker --host unix:///var/run/docker.sock` (amends D83, D86)
+## 2026-10-07 — D107: the Docker probe and prunes pin `/usr/bin/docker --host unix:///var/run/docker.sock` (amends D103, D106)
 
-D86 made the five user-level prunes plannable, but they ran bare `docker`, and
+D106 made the five user-level prunes plannable, but they ran bare `docker`, and
 the probe ran `/usr/bin/docker` with no endpoint. Both inherit the user's
 environment, so `DOCKER_HOST`, `DOCKER_CONTEXT` and `currentContext` in
 `~/.docker/config.json` choose the daemon. With a remote context active, the
@@ -2099,21 +2444,21 @@ with real tabs and no shell. The five prunes, and the only five `docker` rows
 - `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`
 
 Each row is still `Tail::Empty`, and the program matcher still takes `docker`
-or `/usr/bin/docker`. D86's unpinned rows are gone. Any other spelling is
+or `/usr/bin/docker`. D106's unpinned rows are gone. Any other spelling is
 `UnlistedProgram`: the endpoint as `-H` or as one word `--host=…`, another
 endpoint (`tcp://…`, `ssh://…`), `--context`, `--host` after the subcommand, a
 second `--host`, and a pinned prune with `-a`, `--all` or `--filter` added.
 These rows change a code path that deletes files, which AGENTS.md §6 gates. The
 user approved exactly these five rows and the probe argv at the gate review of
-this rework's ticket list, which also makes D86's approval explicit.
+this rework's ticket list, which also makes D106's approval explicit.
 
 That socket is the rootful daemon, whose data root is `/var/lib/docker`, the
-path the Items are listed at and the one D85 checks against the Volume. The
+path the Items are listed at and the one D105 checks against the Volume. The
 docker CLI resolves its endpoint with `--host` first: a `--host` selects the
 default context, ahead of `DOCKER_HOST`, `DOCKER_CONTEXT` and `currentContext`.
 So the user-level path no longer follows a remote or non-default endpoint, in
 the Scan or in a Run. If the environment makes the pinned command fail instead,
-the probe's failure is the Category's error (D84), never a prune of another
+the probe's failure is the Category's error (D104), never a prune of another
 daemon. The privileged `DockerPrune` was already safe: `leteo-helper` clears
 its environment, so it always reaches the root socket. The socket-permission
 stderr names the same socket with `--host`, so `classify_failure` is unchanged.
@@ -2128,10 +2473,10 @@ Still unchecked, like spec OQ6: how the real CLI behaves with `--host` while
 is set for a unix socket. Both need a manual check on a machine with Docker.
 The Run's environment as a whole stays with OPEN_QUESTIONS §7.
 
-This reverses D86's rejection of **switching the detector's argvs to
+This reverses D106's rejection of **switching the detector's argvs to
 `/usr/bin/docker`**: the Run must resolve the same binary the Scan probed, and a
 bare `docker` resolved through `PATH` could run a different one. It also closes
-D86's note that the prunes run bare `docker` while the probe runs
+D106's note that the prunes run bare `docker` while the probe runs
 `/usr/bin/docker`. The rendered rows now depart from the canvas, which writes
 bare `docker … prune`.
 
@@ -2142,21 +2487,21 @@ the environment in `process::run`**, which is OPEN_QUESTIONS §7's decision for
 every tool command, not Docker's alone. **`-H` instead of `--host`**, which is
 the same flag but harder to read in a shown command.
 
-## 2026-10-07 — D88: a symlinked Docker data root is not followed; a root-only leftover keeps its own blocks (amends D84, D85)
+## 2026-10-07 — D108: a symlinked Docker data root is not followed; a root-only leftover keeps its own blocks (amends D104, D105)
 
 **A symlinked `/var/lib/docker` shows nothing.** Moving Docker to another disk
 by making `/var/lib/docker` a symlink to it is common. The walk never follows a
 symlink (AGENTS.md §2), so it never claims the link, and on the target's Volume
 the target is an ordinary directory that `docker` does not claim. With no walked
-Item, D85 keeps the probe from running on any Volume, so the Containers Category
+Item, D105 keeps the probe from running on any Volume, so the Containers Category
 is empty everywhere: no Items, no readings, no `error`, no `denied`. This is the
-same outcome as a custom `data-root` in D85, and is accepted for the same
+same outcome as a custom `data-root` in D105, and is accepted for the same
 reason: supporting either stays out of scope (spec OQ5, OPEN_QUESTIONS §8). The
 target, typically root-only `0710`, can still show as a denied path on its own
 Volume. `a_symlinked_data_root_is_not_claimed_so_the_probe_does_not_run` in
 `detectors/docker.rs` pins it.
 
-**D84's "measured at 0 bytes" is imprecise.** A root-only leftover is measured
+**D104's "measured at 0 bytes" is imprecise.** A root-only leftover is measured
 at the directory's own blocks only, because the walk cannot enter it: 4096
 bytes on ext4, 0 only where a directory reports no blocks, such as btrfs. The
 lower-bound label is unchanged and still the only sign that the size is

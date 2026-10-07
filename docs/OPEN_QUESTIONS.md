@@ -95,22 +95,22 @@ Scan, and how the Reconciliation reports a tree that was not shown.
 ## 8. Docker data outside /var/lib/docker
 
 **For the Containers screen.** `docker` claims `/var/lib/docker`, and its probe
-runs only on the Volume whose walk claimed that path ([D85](DECISIONS.md)).
+runs only on the Volume whose walk claimed that path ([D105](DECISIONS.md)).
 
 **Question.** How should Leteo show Docker data that does not live in a
 directory at `/var/lib/docker`?
 
 - A custom `data-root` in `/etc/docker/daemon.json` puts it elsewhere.
 - A symlinked `/var/lib/docker` points elsewhere, and the walk never follows a
-  symlink ([D88](DECISIONS.md)).
+  symlink ([D108](DECISIONS.md)).
 - Rootless Docker keeps it in `~/.local/share/docker` behind
   `$XDG_RUNTIME_DIR/docker.sock`, which the pinned rootful socket does not
-  reach ([D87](DECISIONS.md)).
+  reach ([D107](DECISIONS.md)).
 
-**What is settled.** In all three, the walk claims nothing, D85 keeps the probe
+**What is settled.** In all three, the walk claims nothing, D105 keeps the probe
 from running on any Volume, and Docker shows nothing.
 
-**What is open.** A Category D85 kept from probing is indistinguishable from one
+**What is open.** A Category D105 kept from probing is indistinguishable from one
 where Docker has nothing to free: no Items, no error, no `denied`, no readings.
 The user cannot tell "not probed on this Volume" from "nothing to free".
 

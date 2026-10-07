@@ -54,6 +54,9 @@ pub struct ScanReport {
     pub unclaimed_bytes: u64,
     /// How long the Scan took, in milliseconds.
     pub duration_ms: u64,
+    /// Whether snapper has at least one config on this machine. Core always
+    /// sets `false`; the app's snapper adapter fills it in after the walk.
+    pub snapper_configured: bool,
 }
 
 /// What one detector found in a Scan.
@@ -93,6 +96,8 @@ pub struct ScanItem {
     /// False when something inside it could not be read, so its size is a
     /// lower bound.
     pub size_complete: bool,
+    /// `item.clean.display()`: the exact shell-quoted line that removes it.
+    pub command: String,
 }
 
 /// A path the walk could not read.
@@ -196,6 +201,16 @@ mod tests {
             label: "Cargo target",
             recurrence_tip: None,
             note: None,
+            owner: None,
+        }
+    }
+
+    fn scan_item() -> ScanItem {
+        ScanItem {
+            item: item(),
+            preselected: true,
+            size_complete: false,
+            command: item().clean.display(),
         }
     }
 
@@ -204,11 +219,7 @@ mod tests {
             id: "cargo-target",
             category: Category::BuildArtifacts,
             label: "Cargo target",
-            items: vec![ScanItem {
-                item: item(),
-                preselected: true,
-                size_complete: false,
-            }],
+            items: vec![scan_item()],
             readings: vec![ProbeReading {
                 label: "images".into(),
                 size_bytes: 7,
@@ -245,6 +256,7 @@ mod tests {
             }],
             unclaimed_bytes: 3,
             duration_ms: 42,
+            snapper_configured: true,
         }
     }
 
@@ -255,10 +267,15 @@ mod tests {
         let report = &json["report"];
         assert_eq!(report["unclaimedBytes"], 3);
         assert_eq!(report["durationMs"], 42);
+        assert_eq!(report["snapperConfigured"], true);
         assert_eq!(report["volume"]["fsType"], "btrfs");
         assert_eq!(report["volume"]["containsHome"], true);
         assert_eq!(report["categories"][0]["id"], "cargo-target");
         assert_eq!(report["denied"][0]["reason"], "permission-denied");
+        assert_eq!(
+            report["categories"][0]["items"][0]["command"],
+            "rm -rf --one-file-system -- /home/u/p/target"
+        );
 
         let json = serde_json::to_value(ScanOutcome::Cancelled).unwrap();
         assert_eq!(json, json!({ "outcome": "cancelled" }));
@@ -325,16 +342,15 @@ mod tests {
 
     #[test]
     fn scan_item_flattens_the_item_beside_its_own_fields() {
-        let scan_item = ScanItem {
-            item: item(),
-            preselected: true,
-            size_complete: false,
-        };
-        let json = serde_json::to_value(&scan_item).unwrap();
+        let json = serde_json::to_value(scan_item()).unwrap();
         let mut expected = serde_json::to_value(item()).unwrap();
         let fields = expected.as_object_mut().unwrap();
         fields.insert("preselected".into(), json!(true));
         fields.insert("sizeComplete".into(), json!(false));
+        fields.insert(
+            "command".into(),
+            json!("rm -rf --one-file-system -- /home/u/p/target"),
+        );
         assert_eq!(json, expected);
         assert!(json.get("item").is_none());
         assert_eq!(json["sizeBytes"], 2048);

@@ -16,17 +16,17 @@
 //! succeeds its Items replace it. When the probe neither succeeds nor meets a
 //! root-only socket — `docker` missing, the daemon down, any other failure —
 //! the walked data root is kept as a reading, so a tree left behind after
-//! Docker was removed is still shown, but nothing offers to remove it (D84).
+//! Docker was removed is still shown, but nothing offers to remove it (D104).
 //!
 //! The five Items measure what the daemon reports, which the walk may never
 //! count, so like every Probe detector's output they are not subtracted from
-//! `unclaimedBytes` (D83). The gated Item and the leftover reading carry the
+//! `unclaimedBytes` (D103). The gated Item and the leftover reading carry the
 //! walked size of `/var/lib/docker`, so those bytes are counted both in the
-//! Containers total and in `unclaimedBytes`, which is accepted (D83, D84).
+//! Containers total and in `unclaimedBytes`, which is accepted (D103, D104).
 //!
 //! The group-socket rule: when `docker` runs as the user — the socket is open
 //! to the `docker` group, which is root-equivalent anyway — the prunes are
-//! user-level commands, each an exact row of the Plan's allowlist (D86). Only
+//! user-level commands, each an exact row of the Plan's allowlist (D106). Only
 //! a socket the user may not open maps to the gated
 //! [`DockerPrune`](PrivilegedOp::DockerPrune) run as root through polkit (D12).
 //!
@@ -35,7 +35,7 @@
 //! root is `/var/lib/docker`, the path the Items are listed at. The docker CLI
 //! takes `--host` over `DOCKER_HOST`, `DOCKER_CONTEXT` and the config's
 //! `currentContext`, so neither the Scan nor a Run follows the environment to
-//! a remote or rootless daemon, and both run the same binary (D87).
+//! a remote or rootless daemon, and both run the same binary (D107).
 
 use super::scan::Findings;
 use super::{never_orphaned, Candidate, Detector, ProbeRun, Signature, StalenessSignal};
@@ -52,7 +52,7 @@ const DATA_ROOT: &str = "/var/lib/docker";
 const DOCKER: &str = "/usr/bin/docker";
 
 /// The rootful daemon's socket, passed as `--host` to the probe and every
-/// prune so neither follows `DOCKER_HOST` or a context (D87).
+/// prune so neither follows `DOCKER_HOST` or a context (D107).
 const HOST: &str = "unix:///var/run/docker.sock";
 
 /// The probe: what the daemon could free, one tab-separated row per Type. The
@@ -224,7 +224,7 @@ fn data_root(walked: &[(Item, bool)]) -> Option<(u64, bool)> {
 
 /// The data root the walk claimed, as a reading: a trace of a tree the probe
 /// could not account for, such as one left behind after Docker was removed. A
-/// reading has no clean method, so nothing here is plannable (D84). Its label
+/// reading has no clean method, so nothing here is plannable (D104). Its label
 /// marks an incomplete size as a lower bound; a root-only tree is measured at
 /// the directory's own blocks only (4096 bytes on ext4, 0 on btrfs), so the
 /// label is then the only sign that the size is a lower bound.
@@ -260,6 +260,7 @@ fn gated(walked: &[(Item, bool)]) -> (Item, bool) {
         label: DETECTOR.label,
         recurrence_tip: None,
         note: Some(GATED_NOTE),
+        owner: None,
     };
     (item, complete)
 }
@@ -279,6 +280,7 @@ fn item(p: &Prune, size_bytes: u64) -> Item {
         label: p.label,
         recurrence_tip: None,
         note: p.note,
+        owner: None,
     }
 }
 

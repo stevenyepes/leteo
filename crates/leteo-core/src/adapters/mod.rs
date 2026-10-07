@@ -9,6 +9,8 @@
 //!   Volumes.
 //! - [`pacman`]: the parser for `pacman -Qdtq` output into the set of
 //!   orphan package names.
+//! - [`cargo_config`]: the parser for a cargo config file into its
+//!   `build.target-dir`, resolved against home.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
 //!   `btrfs subvolume get-default /` into snapper snapshot numbers.
 //! - [`git`]: the parsers for a linked worktree's `.git` file and for a
@@ -21,6 +23,7 @@
 //! [`crate::ports`] when a domain rule needs one. They run the tool and hand
 //! its text to the parsers in this module.
 
+pub mod cargo_config;
 pub mod docker;
 pub mod findmnt;
 pub mod git;

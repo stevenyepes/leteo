@@ -51,6 +51,7 @@ use self::evidence::{child_context, entry_kind, Wanted};
 use self::probe::ProbeError;
 use self::walker::{walk, Decision, Dir, Listed, Owner, Unit, Visit, WalkOptions};
 use super::process::ToolError;
+use super::snapper;
 use super::volumes::{self, VolumeDetectError};
 
 /// How long each probe may run in production.
@@ -293,7 +294,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// are its mounts kept by [`walk_mounts`]; `home` is `$HOME` resolved by
 /// [`volumes::home_path`]; the host's commands are those on `PATH`. The
 /// whole [`REGISTRY`] runs with default [`Settings`], on at most
-/// [`MAX_THREADS`] workers.
+/// [`MAX_THREADS`] workers. A completed report's `snapper_configured` is
+/// [`snapper::configured`] on [`snapper::CONFIGS_DIR`], set before it is
+/// stored, so a rescan keeps it.
 ///
 /// # Errors
 ///
@@ -325,8 +328,9 @@ pub fn run_scan(
         threads: threads(),
         probe_timeout: PROBE_TIMEOUT,
     };
-    let outcome = scan(&input, run.cancel_flag(), progress)?;
-    if let ScanOutcome::Completed { report } = &outcome {
+    let mut outcome = scan(&input, run.cancel_flag(), progress)?;
+    if let ScanOutcome::Completed { report } = &mut outcome {
+        report.snapper_configured = snapper::configured(Path::new(snapper::CONFIGS_DIR));
         session.store(LastScan::new(&input, report.clone()));
     }
     Ok(outcome)
@@ -429,7 +433,10 @@ fn host_context(path: Option<&OsStr>) -> HostContext {
         .filter(|entry| is_executable(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    HostContext { commands }
+    HostContext {
+        commands,
+        ..HostContext::default()
+    }
 }
 
 /// Whether `path` is, or links to, a regular file someone may execute.
@@ -455,7 +462,7 @@ fn threads() -> NonZeroUsize {
 #[derive(Debug)]
 enum Found {
     /// A detector claimed it: the `n`th Item, sized once the walk is done.
-    Item(usize, Item),
+    Item(usize, Box<Item>),
     /// An unclaimed directory directly inside `~/.cache`: the `m`th entry.
     CacheEntry(usize, PathBuf),
     /// It could not be listed and no detector claimed it.
@@ -547,7 +554,7 @@ fn scan_with_clock(
         }
         match listed.report {
             Some(Found::Item(n, item)) => {
-                items.insert(n, item);
+                items.insert(n, *item);
             }
             Some(Found::CacheEntry(m, path)) => {
                 entries.insert(m, path);
@@ -622,7 +629,7 @@ fn scan_with_clock(
 #[derive(Debug)]
 enum Accepted {
     /// The named detector wins it: one Item, sized once the walk is done.
-    Item(Item),
+    Item(Box<Item>),
     /// No detector claims it and it sits directly inside `~/.cache`.
     CacheEntry(PathBuf),
 }
@@ -781,7 +788,7 @@ fn rescan_with_clock(
         match found {
             Accepted::Item(mut item) => {
                 item.size_bytes = size_of(n);
-                findings.items.push((item, complete(n)));
+                findings.items.push((*item, complete(n)));
             }
             Accepted::CacheEntry(path) => {
                 if !complete(n) {
@@ -944,7 +951,9 @@ fn accept(
         host: input.host,
     };
     match visit_with(input.registry, candidate) {
-        CoreVisit::Claimed(claim) if claim.detector.id == id => Some(Accepted::Item(claim.item(0))),
+        CoreVisit::Claimed(claim) if claim.detector.id == id => {
+            Some(Accepted::Item(Box::new(claim.item(0))))
+        }
         // An unreadable entry is denied by the Scan, not grouped.
         CoreVisit::Descend
             if id == cache_remainder::ID
@@ -1021,7 +1030,7 @@ struct Cancelled;
 /// [`probe_runs`](core_scan::probe_runs) on this walk, and replaces `findings`
 /// with what its `read` makes of the outcome and of the Items the walk claimed
 /// for it (S5). This only routes: what an outcome means is the detector's to
-/// decide, and whether it runs is `leteo_core`'s (D85). Anything else is left
+/// decide, and whether it runs is `leteo_core`'s (D105). Anything else is left
 /// as it is.
 ///
 /// # Errors
@@ -1132,7 +1141,7 @@ fn visit_dir(
         // Item depends on the size.
         return Visit {
             decision: Decision::Size(n),
-            report: Some(Found::Item(n, claim.item(0))),
+            report: Some(Found::Item(n, Box::new(claim.item(0)))),
         };
     }
     let (owner, report) = if let Some(error) = dir.error {

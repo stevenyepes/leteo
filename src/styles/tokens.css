@@ -38,6 +38,10 @@
   --accent-emerald: #10b981;
   --accent-emerald-glow: rgba(16, 185, 129, 0.2);
   --accent-emerald-halo: rgba(16, 185, 129, 0.6); /* measured: Volume dot glow */
+  --accent-emerald-400: #34d399;
+  --accent-emerald-tint: rgba(16, 185, 129, 0.1);
+  --accent-emerald-wash: rgba(16, 185, 129, 0.18);
+  --accent-emerald-legend: rgba(16, 185, 129, 0.45);
   --accent-ruby: #ef4444;
   --accent-ruby-glow: rgba(239, 68, 68, 0.2);
 
@@ -52,6 +56,7 @@
   --accent-violet-wash: rgba(139, 92, 246, 0.15);
   --accent-violet-halo: rgba(139, 92, 246, 0.35);
   --accent-violet-ring: rgba(139, 92, 246, 0.7);
+  --accent-violet-faint: rgba(139, 92, 246, 0.06);
 
   /*
    * Accents and greys (added: Tailwind amber-500 and slate-300/400; amber-400 text
@@ -59,7 +64,12 @@
    */
   --accent-amber: #f59e0b;
   --accent-amber-400: #fbbf24;
+  --accent-amber-200: #fde68a;
   --accent-amber-glow: rgba(245, 158, 11, 0.1);
+  --accent-amber-wash: rgba(245, 158, 11, 0.08);
+  --accent-amber-edge: rgba(245, 158, 11, 0.25);
+  --accent-gray-700: #374151;
+  --accent-gray-600: #4b5563;
   --slate-300: #cbd5e1;
   --slate-400: #94a3b8;
 
@@ -82,6 +92,27 @@
   --tone-brand: var(--accent-violet-300);
   --tone-brand-fill: var(--accent-violet-wash); /* brand tile */
   --tone-brand-edge: var(--border-glass-focus); /* brand tile border, same value */
+  --tone-kept: var(--accent-gray-700);
+  --tone-safe-bright: var(--accent-emerald-400);
+  --tone-safe-fill: var(--accent-emerald-tint);
+  --tone-free-fill: var(--accent-emerald-wash);
+  --tone-free-legend: var(--accent-emerald-legend);
+  --tone-decision-fill: var(--accent-amber-glow);
+  --tone-note-fill: var(--accent-amber-wash);
+  --tone-note-edge: var(--accent-amber-edge);
+  --tone-note-title: var(--accent-amber-200);
+  --tone-card-selected: var(--accent-violet-faint);
+  --tone-toggle-edge: var(--accent-gray-600);
+  --tone-tag-fill: var(--border-glass); /* same white at 0.05 */
+  --tone-tag-text: var(--slate-300);
+  --tone-surface: var(--bg-panel);
+  --tone-surface-edge: var(--border-glass);
+  --tone-surface-hover: var(--bg-panel-hover);
+  --tone-text: var(--text-primary);
+  --tone-subtle: var(--text-secondary);
+  --tone-muted: var(--text-muted);
+  --tone-control: var(--text-control);
+  --tone-on-primary: var(--text-on-primary);
 
   /* Text colours (copied) */
   --text-primary: #f3f4f6;

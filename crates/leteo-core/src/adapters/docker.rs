@@ -5,7 +5,7 @@
 //! The docker [detector](crate::detectors::docker::DETECTOR) probes
 //! `/usr/bin/docker --host unix:///var/run/docker.sock system df --format '{{.Type}}\t{{.TotalCount}}\t{{.Active}}\t{{.Size}}\t{{.Reclaimable}}'`.
 //! Its `read` gives the stdout of a run that succeeded to [`parse_system_df`],
-//! and the stderr of a run that failed to [`classify_failure`] (D83, D87).
+//! and the stderr of a run that failed to [`classify_failure`] (D103, D107).
 
 use std::fmt;
 

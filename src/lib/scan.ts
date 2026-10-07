@@ -64,6 +64,8 @@ export interface ScanItem extends Item {
   preselected: boolean;
   /** False when something inside could not be read, so `sizeBytes` is a lower bound. */
   sizeComplete: boolean;
+  /** The exact shell-quoted line that removes it, built by core. Show verbatim. */
+  command: string;
 }
 
 /** One measurement parsed from a probe's output. */
@@ -115,6 +117,8 @@ export interface ScanReport {
    */
   unclaimedBytes: number;
   durationMs: number;
+  /** Whether snapper has a config on this machine (not per Volume). */
+  snapperConfigured: boolean;
 }
 
 /** How a Scan ended. A cancelled Scan reports nothing. */

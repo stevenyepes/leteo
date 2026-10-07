@@ -589,8 +589,8 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         },
     ),
     // The docker prunes, each exactly as the docker detector emits it, so no
-    // flag can widen one (D86), and each pinned to the rootful daemon's
-    // socket, so none follows DOCKER_HOST or a context elsewhere (D87).
+    // flag can widen one (D106), and each pinned to the rootful daemon's
+    // socket, so none follows DOCKER_HOST or a context elsewhere (D107).
     (
         "docker",
         &["--host", DOCKER_SOCKET, "builder", "prune", "-f"],
@@ -619,7 +619,7 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
 ];
 
 /// The only daemon a docker prune may target: the rootful one, whose data
-/// root is `/var/lib/docker` (D87).
+/// root is `/var/lib/docker` (D107).
 const DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
 
 /// The `find` actions that run another program. The find row already
@@ -722,8 +722,8 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// removed, so it must only be absolute and hold no `..`. A `uv` must name
 /// its `--cache-dir`: without one, uv takes the cache from config files and
 /// the environment, which the Plan does not pin (D67). The other listed
-/// argvs, `gio trash --empty` and the five `docker --host … prune` (D86,
-/// D87), take no operand and pass.
+/// argvs, `gio trash --empty` and the five `docker --host … prune` (D106,
+/// D107), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -1183,6 +1183,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -2158,6 +2159,7 @@ mod tests {
         };
         let host = HostContext {
             commands: commands.iter().map(|c| c.to_string()).collect(),
+            ..HostContext::default()
         };
         (trash::DETECTOR.clean)(&Candidate {
             dir: &dir,
@@ -2579,11 +2581,11 @@ mod tests {
     }
 
     /// The program and endpoint every docker prune the detector emits starts
-    /// with (D87).
+    /// with (D107).
     const DOCKER_PINNED: [&str; 3] = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"];
 
     /// The subcommands of the five user-level prunes the docker detector
-    /// emits, after [`DOCKER_PINNED`] (D86).
+    /// emits, after [`DOCKER_PINNED`] (D106).
     const DOCKER_PRUNES: [&[&str]; 5] = [
         &["builder", "prune", "-f"],
         &["image", "prune", "-f"],
@@ -2617,7 +2619,7 @@ mod tests {
     fn a_docker_prune_with_any_other_argument_or_program_path_is_unlisted() {
         // Each row is `Tail::Empty` and pins `--host` to the rootful socket:
         // no flag can widen a prune or point it at another daemon, and only
-        // the five pinned prunes are listed (D86, D87). An argv never holds
+        // the five pinned prunes are listed (D106, D107). An argv never holds
         // `~`, which the shell rule refuses, so a home-local docker is
         // written expanded.
         let sock = "unix:///var/run/docker.sock";

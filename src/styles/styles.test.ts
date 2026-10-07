@@ -47,17 +47,27 @@ describe('tokens.css', () => {
     '--accent-cyan-glow',
     '--accent-emerald',
     '--accent-emerald-glow',
+    '--accent-emerald-400',
+    '--accent-emerald-tint',
+    '--accent-emerald-wash',
+    '--accent-emerald-legend',
     '--accent-ruby',
     '--accent-ruby-glow',
     '--accent-amber',
     '--accent-amber-glow',
     '--accent-amber-400',
+    '--accent-amber-200',
+    '--accent-amber-wash',
+    '--accent-amber-edge',
+    '--accent-gray-700',
+    '--accent-gray-600',
     '--accent-violet-200',
     '--accent-violet-300',
     '--accent-violet-600',
     '--accent-violet-tint',
     '--accent-violet-halo',
     '--accent-violet-ring',
+    '--accent-violet-faint',
     '--slate-300',
     '--slate-400',
     '--text-primary',
@@ -77,6 +87,27 @@ describe('tokens.css', () => {
     '--tone-brand-fill',
     '--tone-brand-edge',
     '--tone-safe-halo',
+    '--tone-kept',
+    '--tone-safe-bright',
+    '--tone-safe-fill',
+    '--tone-free-fill',
+    '--tone-free-legend',
+    '--tone-decision-fill',
+    '--tone-note-fill',
+    '--tone-note-edge',
+    '--tone-note-title',
+    '--tone-card-selected',
+    '--tone-toggle-edge',
+    '--tone-tag-fill',
+    '--tone-tag-text',
+    '--tone-surface',
+    '--tone-surface-edge',
+    '--tone-surface-hover',
+    '--tone-text',
+    '--tone-subtle',
+    '--tone-muted',
+    '--tone-control',
+    '--tone-on-primary',
     '--accent-violet-wash',
     '--accent-emerald-halo',
     '--brand-tile-size',
@@ -118,6 +149,10 @@ describe('tokens.css', () => {
     ['--accent-violet-300', 'c4b5fd'],
     ['--accent-violet-600', '7c3aed'],
     ['--accent-amber-400', 'fbbf24'],
+    ['--accent-amber-200', 'fde68a'],
+    ['--accent-emerald-400', '34d399'],
+    ['--accent-gray-700', '374151'],
+    ['--accent-gray-600', '4b5563'],
     ['--text-control', 'd1d5db'],
     ['--text-on-primary', 'ffffff'],
   ])('%s is #%s', (name, hex) => {
@@ -173,6 +208,12 @@ describe('tokens.css', () => {
     ['--accent-amber-glow', 'rgba(245, 158, 11, 0.1)'],
     ['--accent-violet-wash', 'rgba(139, 92, 246, 0.15)'],
     ['--accent-emerald-halo', 'rgba(16, 185, 129, 0.6)'],
+    ['--accent-emerald-tint', 'rgba(16, 185, 129, 0.1)'],
+    ['--accent-emerald-wash', 'rgba(16, 185, 129, 0.18)'],
+    ['--accent-emerald-legend', 'rgba(16, 185, 129, 0.45)'],
+    ['--accent-amber-wash', 'rgba(245, 158, 11, 0.08)'],
+    ['--accent-amber-edge', 'rgba(245, 158, 11, 0.25)'],
+    ['--accent-violet-faint', 'rgba(139, 92, 246, 0.06)'],
     ['--border-glass-focus', 'rgba(139, 92, 246, 0.4)'],
     ['--border-hairline', 'rgba(255, 255, 255, 0.06)'],
     ['--border-control', 'rgba(255, 255, 255, 0.1)'],
@@ -213,6 +254,27 @@ describe('tokens.css', () => {
     ['--tone-brand-fill', '--accent-violet-wash'],
     ['--tone-brand-edge', '--border-glass-focus'],
     ['--tone-safe-halo', '--accent-emerald-halo'],
+    ['--tone-kept', '--accent-gray-700'],
+    ['--tone-safe-bright', '--accent-emerald-400'],
+    ['--tone-safe-fill', '--accent-emerald-tint'],
+    ['--tone-free-fill', '--accent-emerald-wash'],
+    ['--tone-free-legend', '--accent-emerald-legend'],
+    ['--tone-decision-fill', '--accent-amber-glow'],
+    ['--tone-note-fill', '--accent-amber-wash'],
+    ['--tone-note-edge', '--accent-amber-edge'],
+    ['--tone-note-title', '--accent-amber-200'],
+    ['--tone-card-selected', '--accent-violet-faint'],
+    ['--tone-toggle-edge', '--accent-gray-600'],
+    ['--tone-tag-fill', '--border-glass'],
+    ['--tone-tag-text', '--slate-300'],
+    ['--tone-surface', '--bg-panel'],
+    ['--tone-surface-edge', '--border-glass'],
+    ['--tone-surface-hover', '--bg-panel-hover'],
+    ['--tone-text', '--text-primary'],
+    ['--tone-subtle', '--text-secondary'],
+    ['--tone-muted', '--text-muted'],
+    ['--tone-control', '--text-control'],
+    ['--tone-on-primary', '--text-on-primary'],
   ])('maps %s to %s', (alias, accent) => {
     expect(tokenValue(alias)).toBe(`var(${accent})`);
   });
@@ -292,7 +354,76 @@ describe('no remote styles or fonts', () => {
   });
 });
 
+function stylesheetRules(cssSource: string) {
+  const css = cssSource.replace(/\/\*[\s\S]*?\*\//g, '');
+  const frames: { selector: string; bodyStart: number; mediaQuery: string | null }[] = [];
+  const rules: { selector: string; body: string; mediaQuery: string | null }[] = [];
+  let boundary = 0;
+
+  for (let index = 0; index < css.length; index += 1) {
+    if (css[index] === '{') {
+      const selector = css.slice(boundary, index).trim();
+      frames.push({
+        selector,
+        bodyStart: index + 1,
+        mediaQuery: selector.startsWith('@media')
+          ? selector
+          : (frames[frames.length - 1]?.mediaQuery ?? null),
+      });
+      boundary = index + 1;
+    } else if (css[index] === '}') {
+      const frame = frames.pop();
+      if (frame) {
+        rules.push({
+          selector: frame.selector,
+          body: css.slice(frame.bodyStart, index),
+          mediaQuery: frame.mediaQuery,
+        });
+      }
+      boundary = index + 1;
+    }
+  }
+
+  return rules;
+}
+
 describe('base stylesheet', () => {
+  it('fits the capacity gaps inside the bar width', () => {
+    const rules = stylesheetRules(appCss);
+    const barRule = rules.find(
+      (rule) => rule.selector === '.capacity__bar' && rule.mediaQuery === null,
+    );
+    const segmentRule = rules.find(
+      (rule) => rule.selector === '.capacity__segment' && rule.mediaQuery === null,
+    );
+    expect(barRule?.body).toMatch(/--capacity-gap:\s*calc\(var\(--space-1\)\s*\/\s*2\)\s*;/);
+    const gapVariable = /(?:^|;)\s*gap:\s*var\((--[\w-]+)\)\s*;/.exec(barRule?.body ?? '')?.[1];
+    expect(gapVariable).toBe('--capacity-gap');
+    expect(segmentRule?.body).toContain(
+      `width: calc(var(--share, 0) * (100% - 2 * var(${gapVariable})));`,
+    );
+  });
+
+  it('animates capacity shares except when reduced motion is requested', () => {
+    const rules = stylesheetRules(appCss);
+    expect(
+      rules.some(
+        (rule) =>
+          rule.selector === '.capacity__segment' &&
+          rule.mediaQuery === null &&
+          /(?:^|;)\s*transition:\s*width var\(--transition-smooth\)\s*;/.test(rule.body),
+      ),
+    ).toBe(true);
+    expect(
+      rules.some(
+        (rule) =>
+          rule.selector === '.capacity__segment' &&
+          rule.mediaQuery === '@media (prefers-reduced-motion: reduce)' &&
+          /(?:^|;)\s*transition:\s*none\s*;/.test(rule.body),
+      ),
+    ).toBe(true);
+  });
+
   it('reads every value through a token', () => {
     expect(appCss).toMatch(/background(-color)?:\s*var\(--bg-app\)/);
     expect(appCss).toMatch(/font-family:\s*var\(--font-sans\)/);

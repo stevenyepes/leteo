@@ -68,6 +68,10 @@ element.
 | `--accent-emerald` | `#10b981` | copied from Demeteo `src/App.css` |
 | `--accent-emerald-glow` | `rgba(16, 185, 129, 0.2)` | copied from Demeteo `src/App.css` |
 | `--accent-emerald-halo` | `rgba(16, 185, 129, 0.6)` | measured: `overview`, Volume dot `box-shadow: 0 0 8px` |
+| `--accent-emerald-400` | `#34d399` | measured: `overview`, free Capacity figure |
+| `--accent-emerald-tint` | `rgba(16, 185, 129, 0.1)` | measured: `overview`, safe badge fill |
+| `--accent-emerald-wash` | `rgba(16, 185, 129, 0.18)` | measured: `overview`, free Capacity segment |
+| `--accent-emerald-legend` | `rgba(16, 185, 129, 0.45)` | measured: `overview`, free legend marker |
 | `--accent-ruby` | `#ef4444` | copied from Demeteo `src/App.css` |
 | `--accent-ruby-glow` | `rgba(239, 68, 68, 0.2)` | copied from Demeteo `src/App.css` |
 | `--accent-violet-200` | `#ddd6fe` | measured: `overview`, selected rail entry text |
@@ -77,9 +81,15 @@ element.
 | `--accent-violet-wash` | `rgba(139, 92, 246, 0.15)` | measured: `overview`, brand tile background |
 | `--accent-violet-halo` | `rgba(139, 92, 246, 0.35)` | measured: `overview`, Review plan `box-shadow` |
 | `--accent-violet-ring` | `rgba(139, 92, 246, 0.7)` | measured: `overview`, `:focus-visible` outline in the artboard's `<style>` |
+| `--accent-violet-faint` | `rgba(139, 92, 246, 0.06)` | measured: `overview`, selected card fill |
 | `--accent-amber` | `#f59e0b` | added (Tailwind amber-500); matches the Snapshots dot on `overview` |
 | `--accent-amber-400` | `#fbbf24` | measured: `overview`, amber text ("Needs your call" figure) |
+| `--accent-amber-200` | `#fde68a` | measured: `overview`, snapshot note title |
 | `--accent-amber-glow` | `rgba(245, 158, 11, 0.1)` | measured: `run-results`, amber badge fill |
+| `--accent-amber-wash` | `rgba(245, 158, 11, 0.08)` | measured: `overview`, snapshot note fill |
+| `--accent-amber-edge` | `rgba(245, 158, 11, 0.25)` | measured: `overview`, snapshot note border |
+| `--accent-gray-700` | `#374151` | measured: `overview`, kept Capacity segment |
+| `--accent-gray-600` | `#4b5563` | measured: `overview`, unselected toggle edge |
 | `--slate-300` | `#cbd5e1` | added (Tailwind slate-300); matches the `sudo` badge text on `overview` |
 | `--slate-400` | `#94a3b8` | added (Tailwind slate-400); matches the section labels on `overview` |
 | `--tone-safe` | `var(--accent-emerald)` | added |
@@ -100,6 +110,27 @@ element.
 | `--tone-brand` | `var(--accent-violet-300)` | added |
 | `--tone-brand-fill` | `var(--accent-violet-wash)` | added |
 | `--tone-brand-edge` | `var(--border-glass-focus)` | added; matches the brand tile `border` on `overview` (`rgba(139,92,246,0.4)`) |
+| `--tone-kept` | `var(--accent-gray-700)` | added; kept Capacity segment |
+| `--tone-safe-bright` | `var(--accent-emerald-400)` | added; free Capacity figure |
+| `--tone-safe-fill` | `var(--accent-emerald-tint)` | added; safe badge fill |
+| `--tone-free-fill` | `var(--accent-emerald-wash)` | added; free Capacity segment |
+| `--tone-free-legend` | `var(--accent-emerald-legend)` | added; free legend marker |
+| `--tone-decision-fill` | `var(--accent-amber-glow)` | added; amber badge fill |
+| `--tone-note-fill` | `var(--accent-amber-wash)` | added; snapshot note fill |
+| `--tone-note-edge` | `var(--accent-amber-edge)` | added; snapshot note border |
+| `--tone-note-title` | `var(--accent-amber-200)` | added; snapshot note title |
+| `--tone-card-selected` | `var(--accent-violet-faint)` | added; selected card fill |
+| `--tone-toggle-edge` | `var(--accent-gray-600)` | added; unselected toggle edge |
+| `--tone-tag-fill` | `var(--border-glass)` | added; `sudo` tag fill |
+| `--tone-tag-text` | `var(--slate-300)` | added; `sudo` tag text |
+| `--tone-surface` | `var(--bg-panel)` | added; panel fill |
+| `--tone-surface-edge` | `var(--border-glass)` | added; panel border |
+| `--tone-surface-hover` | `var(--bg-panel-hover)` | added; panel hover fill |
+| `--tone-text` | `var(--text-primary)` | added; primary text |
+| `--tone-subtle` | `var(--text-secondary)` | added; secondary text |
+| `--tone-muted` | `var(--text-muted)` | added; muted text |
+| `--tone-control` | `var(--text-control)` | added; outlined control text |
+| `--tone-on-primary` | `var(--text-on-primary)` | added; primary button text |
 | `--text-primary` | `#f3f4f6` | copied from Demeteo `src/App.css` |
 | `--text-secondary` | `#9ca3af` | copied from Demeteo `src/App.css` |
 | `--text-muted` | `#6b7280` | copied from Demeteo `src/App.css` |
@@ -254,22 +285,48 @@ detection failed" either way.
 
 ### Overview
 
-The landing screen and the only one built so far. The page header shows the title
-"Overview" in Outfit at `--text-2xl`, and under it a mono meta line with the app
-version, read from the backend through `getAppInfo()`; if there is no backend the
-version is left blank rather than guessed. On the right the header holds the two
-scan actions, both disabled with the reason in a tooltip and in their accessible
-description:
+The landing screen shows the selected Volume's latest completed Scan. The header
+shows "Overview" in Outfit at `--text-2xl`, with the backend app version beneath
+it in mono; if there is no backend the version stays blank. **Rescan** starts a
+Scan of the selected Volume and is disabled, with an accessible reason, while a
+Scan is running or no Volume is selected. **Review plan** stays disabled with its
+reason; no Plan review is built yet.
 
-- **Rescan** (secondary, outlined): "No Volume detected yet, so there is nothing to
-  scan."
-- **Review plan** (primary, violet fill with a halo): "Nothing is selected yet. Scan
-  a Volume and choose Items to build a Plan."
+A completed Scan shows a **Capacity** glass panel. Its four stats are **Free
+now**, **Selected to reclaim**, **Free after plan** and **Needs your call**. Their
+values use `--font-mono`; hints show the percentage, category count or amber
+Item count. The bar has kept, selected-to-reclaim and free segments, with a
+matching legend. It uses the Scan Volume's used and available bytes; selected
+reclaim is capped at used bytes for the bar and the free-after-plan figure.
+Toggling a Category updates the figures and bar immediately.
 
-Below the header a two-column grid of glass panels holds a wide "Volumes" panel
-and a narrower "Summary" panel. Nothing has been scanned yet, so both show their
-empty state: "No scan yet", a hint, and in Volumes a disabled violet "Scan" button.
-There is no sample data: no sizes, paths or counts.
+On a btrfs Volume, when snapper is configured on the machine, an amber note
+explains that snapshots can keep deleted data on disk until they are pruned, so
+less space may be freed than deleted. **Inspect snapshots** opens the Snapshots
+rail entry. The note makes no promise to add a snapshot Step.
+
+**What can go** is a grid of cards for Categories with Items. Each card shows
+its label, Item count, total size in mono, safety badge, a `sudo` tag when any
+Item needs privilege, and the largest Item's exact command in mono. When there
+are other distinct commands, it adds `and N more`. An incomplete Item size
+marks the card size with `≥`. A card with any regenerating Item is emerald and
+has an `aria-pressed` toggle for those Items; amber Items in that card remain
+the user's decision and its detail says how many need a call. An all-amber card
+has no toggle and offers **Choose items**, opening that Category. Amber Items
+never start selected.
+
+The screen also handles these states:
+
+- **First run:** "No Scan yet" with a **Scan <mount point>** action, or a
+  disabled action when no Volume is available. No sample sizes or paths appear.
+- **Scanning:** live files, bytes and current path in mono, plus **Cancel**.
+  Cancelling restores the previous completed report, if there was one.
+- **Error:** the Scan error appears in an alert with **Try again**.
+- **Empty result:** the Capacity panel remains, followed by "Nothing to reclaim
+  here" when no Category contains Items. Category errors with no Items appear
+  separately below the cards or empty state.
+- **Permission denied:** unreadable paths and their reasons are listed below
+  the result; their sizes are not counted.
 
 ### Other rail entries
 
@@ -279,6 +336,18 @@ artifacts on the canvas, the other categories below, and [History](#history). Se
 actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts is meant to list build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
+
+Each Build artifacts Item carries an owner, shown as its badge, and Items are
+grouped by it (D86). The owner kinds are **Repo**, **Worktree**, **Agent
+checkout** and **Build leftover** (output under a PKGBUILD's `src/`, which
+makepkg left behind). A repo's worktrees and agent checkouts group under the
+repo; a Build leftover groups under its PKGBUILD directory. An orphaned `target/`
+is not an owner kind: it keeps the Orphan flag. A Rust `target/` row may carry
+the recurrence tip (cyan), a snippet to copy,
+`export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`, which works in bash, zsh
+and fish; nothing writes shell config (D21, D95). The
+tip shows only in a group with at least two `target/` Items, one of them in a
+Worktree or an Agent checkout, so a lone repo never sees it (D90).
 
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
@@ -292,30 +361,36 @@ keyboard focus ring, and a key legend sits under each table.
 **Package caches.** Drawn in `docs/design/package-caches.dc.html`, not built. It
 lists user-global tool caches (cargo registry and git, npm, pnpm, yarn, bun, uv,
 pip, Go, Gradle, Maven and NuGet), each with its own command, such as
-`npm cache clean --force` or `go clean -modcache` (emerald). The pacman cache is a
-gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`, and
-the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains that no
-project pins are flagged "no project pins this" (D15), and like the Maven repository,
-which can hold artifacts no remote has, they stay amber. A Go build cache marked
-"built 2 days ago" shows an emerald row left unticked because it is not stale.
+`npm cache clean --force` or `go clean -modcache` (emerald). The cargo registry
+(`~/.cargo/registry`) and cargo git (`~/.cargo/git`) rows regenerate (emerald), each
+one Item whose command is an `rm` of its cache subdirs only, with a note to close
+running cargo builds first (D85). Each installed rustup toolchain is its own row,
+`rustup toolchain uninstall <name>`, and is the user's call (amber), never
+pre-selected: a project that pins it would download it again (D91). The pacman cache
+is a gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`,
+and the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains
+that no project pins are flagged "no project pins this" (D15), and like the Maven
+repository, which can hold artifacts no remote has, they stay amber. A Go build
+cache marked "built 2 days ago" shows an emerald row left unticked because it is not
+stale.
 
 **Containers.** Drawn in `docs/design/containers.dc.html`, not built. Docker and
 Podman are separate kinds, and each row has its own prune: build cache and dangling
 images (emerald), unused images, stopped containers and volumes (amber: unused images
 are pulled again when next needed, so they are gone offline, and the other two hold
 data). The canvas draws all images emerald; the detector makes unused images amber,
-a departure (D83). The canvas also writes each prune bare, such as
+a departure (D103). The canvas also writes each prune bare, such as
 `docker volume prune -f`; Leteo renders it as
 `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the shown
-command names the daemon it prunes (D87). A system Docker daemon whose socket is root-only shows one gated
+command names the daemon it prunes (D107). A system Docker daemon whose socket is root-only shows one gated
 row through `docker-prune` (D12). The canvas writes it `docker system prune -a -f`; Leteo
 renders it as `/usr/bin/docker system prune --force --all`, which is what
-`PrivilegedOp::commands` emits (D83). When built, the screen must render the
-Category's `readings`, or D84's leftover data root, which has no owner or mode, is
-invisible. It must not show a Category D85 kept from probing as an empty "nothing to
+`PrivilegedOp::commands` emits (D103). When built, the screen must render the
+Category's `readings`, or D104's leftover data root, which has no owner or mode, is
+invisible. It must not show a Category D105 kept from probing as an empty "nothing to
 free" state; "Docker data lives on another Volume" is the message it needs
 (OPEN_QUESTIONS §8). It must never sum Containers `totalBytes` with `unclaimedBytes`:
-the walked data root is counted in both (D83, D84). libvirt VM images are amber; a root-owned one in
+the walked data root is counted in both (D103, D104). libvirt VM images are amber; a root-owned one in
 `/var/lib/libvirt/images` shows as permission denied, with the `sudo virsh` command
 for the user to run. Loose VM images that libvirt does not manage belong to Large
 files & games.
@@ -501,15 +576,14 @@ sheet backdrop `rgba(0,0,0,0.6)`. None is a token yet; add one when code needs i
 
 ### States
 
-Drawn in `docs/design/states.dc.html`, not built, on the Package caches screen;
-every screen uses them. First run shows "No Scan yet", a Volume
-picker and a violet "Scan" button. Scanning shows files, bytes and the current path
-as live output (cyan), with a Cancel button (ruby). Empty says nothing is
-reclaimable, and error shows the failing command and its output (ruby). Stale data
-shows the Scan's age in a hint (cyan) and dims the rows until a Rescan. The row
-states are permission denied (the Item, the command for the user to run and Copy
-only), protected (a slate lock, not selectable, with the reason) and "built N days
-ago" on an emerald row left unticked because it is not stale (D16).
+The `docs/design/states.dc.html` artboard draws shared states on the Package
+caches screen. Overview implements first run, scanning, empty, error and
+permission denied as described above. The artboard also shows stale data with
+the Scan's age in a cyan hint and dimmed rows until a Rescan. Its future
+Category row states include permission denied (the Item, a command for the user
+to run and Copy only), protected (a slate lock, not selectable, with the reason)
+and "built N days ago" on an emerald row left unticked because it is not stale
+(D16). Those Category row states are not built yet.
 
 ## Departures from the canvas
 
@@ -531,14 +605,16 @@ Where the app knowingly differs from the canvas:
    borrows the canvas's Retry from the states artboard (see
    [Rail](#rail)).
 4. **Rail entries carry no size or status trailer.** The canvas draws sizes and an
-   amber dot on Snapshots; that is scan output, which does not exist yet.
-5. **Header actions are disabled, and Review plan has no size badge.** The Overview
-   header shows the app version in its meta line instead of the canvas's
-   `last scan …` line (the canvas draws no version).
+   amber dot on Snapshots; the current rail does not surface Scan totals there.
+5. **Review plan stays disabled and has no size badge.** Rescan is active when a
+   Volume is selected and no Scan is running. The Overview header shows the app
+   version in its meta line instead of the canvas's `last scan …` line (the
+   canvas draws no version).
 6. **The selected rail entry has a leading violet bar.** The canvas draws only the
    tint, the text colour and the weight.
-7. **The Overview body** is still the scaffold's empty Volumes and Summary panels,
-   not the canvas's Capacity panel, snapshot notice and category grid.
+7. **Amber cards use `Choose items` instead of a toggle.** An all-amber
+   Category needs Item-by-Item opt-in; a mixed card's emerald toggle affects
+   only its regenerating Items.
 8. **Plain CSS instead of Tailwind.** The canvas, like Demeteo, is styled with
    Tailwind; Leteo uses plain CSS on custom properties (`tokens.css`, `fonts.css`,
    `app.css`) because Tailwind is not in the approved dependency set (D2).
@@ -578,6 +654,11 @@ Where the app knowingly differs from the canvas:
     `… used · … free` in mono, because sizes are machine values and how full a
     Volume is matters more to a cleaner than its size. The in-repo artboards still
     copy the canvas line.
+17. **Capacity stat values use mono.** Sizes and counts are machine values,
+    including the four stat figures that the canvas draws in the heading face.
+18. **The snapshot note describes possible pinned data.** It does not repeat the
+    canvas's promise that Leteo adds a snapshot Step; the current Overview only
+    links to Snapshots.
 
 ## Fonts
 

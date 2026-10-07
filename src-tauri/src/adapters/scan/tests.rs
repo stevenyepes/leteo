@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
-    cache_remainder, cachedir_tag, chromium, firefox, jetbrains, thumbnails, trash, vscode,
-    Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target,
+    chromium, firefox, jetbrains, rustup, thumbnails, trash, vscode, Candidate, Detector, ProbeRun,
+    Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, ProbeReading, Safety,
@@ -34,6 +35,11 @@ static WALK_REGISTRY: &[Detector] = &[
     vscode::DETECTOR,
     firefox::DETECTOR,
     chromium::DETECTOR,
+    cargo_registry::DETECTOR,
+    cargo_git::DETECTOR,
+    rustup::DETECTOR,
+    cargo_shared_target::DETECTOR,
+    cargo_target::DETECTOR,
     cachedir_tag::DETECTOR,
 ];
 
