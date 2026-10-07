@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_with, Visit};
-use super::{union_over, Candidate, Claim, Detector};
+use super::{nested_dirs, union_over, Candidate, Claim, Detector};
 use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, ProjectContext};
 
 /// The home directory of [`matches_at`] and [`item_at`].
@@ -44,12 +44,33 @@ pub fn item_at(
     host: &HostContext,
     size_bytes: u64,
 ) -> Item {
+    item_in(detector, dir, None, host, size_bytes)
+}
+
+/// [`item_at`], with `parent` as the directory's parent.
+pub fn item_beside(
+    detector: &'static Detector,
+    dir: &DirEvidence,
+    parent: &DirEvidence,
+    host: &HostContext,
+    size_bytes: u64,
+) -> Item {
+    item_in(detector, dir, Some(parent), host, size_bytes)
+}
+
+fn item_in(
+    detector: &'static Detector,
+    dir: &DirEvidence,
+    parent: Option<&DirEvidence>,
+    host: &HostContext,
+    size_bytes: u64,
+) -> Item {
     let project = ProjectContext::default();
     let claim = Claim {
         detector,
         candidate: Candidate {
             dir,
-            parent: None,
+            parent,
             project: &project,
             home: Path::new(HOME),
             host,
@@ -65,6 +86,7 @@ const ROOT_DEV: u64 = 1;
 enum Node {
     Dir {
         dev: u64,
+        mtime: Option<i64>,
     },
     File {
         size: u64,
@@ -87,7 +109,7 @@ impl Node {
     /// directory holding it, `parent_dev`.
     fn dev(&self, parent_dev: u64) -> u64 {
         match self {
-            Self::Dir { dev } => *dev,
+            Self::Dir { dev, .. } => *dev,
             Self::File { .. } | Self::Symlink => parent_dev,
         }
     }
@@ -98,11 +120,13 @@ impl Node {
 ///
 /// Built by chaining: declaring a path creates its missing ancestors as
 /// directories, and a directory sits on its parent's device unless declared
-/// with [`Tree::dir_on`].
+/// with [`Tree::dir_on`]. A subtree sits in the project passed to
+/// [`Tree::scan`] unless declared with [`Tree::project`].
 #[derive(Debug)]
 pub struct Tree {
     root: PathBuf,
     nodes: BTreeMap<PathBuf, Node>,
+    projects: BTreeMap<PathBuf, ProjectContext>,
 }
 
 impl Tree {
@@ -110,7 +134,14 @@ impl Tree {
     pub fn new(root: &str) -> Self {
         Self {
             root: PathBuf::from(root),
-            nodes: BTreeMap::from([(PathBuf::new(), Node::Dir { dev: ROOT_DEV })]),
+            nodes: BTreeMap::from([(
+                PathBuf::new(),
+                Node::Dir {
+                    dev: ROOT_DEV,
+                    mtime: None,
+                },
+            )]),
+            projects: BTreeMap::new(),
         }
     }
 
@@ -122,7 +153,7 @@ impl Tree {
 
     /// A directory on device `dev`; what is declared beneath it inherits it.
     pub fn dir_on(self, rel: &str, dev: u64) -> Self {
-        self.insert(rel, Node::Dir { dev })
+        self.insert(rel, Node::Dir { dev, mtime: None })
     }
 
     /// A regular file of `size` bytes whose contents no test reads.
@@ -145,13 +176,22 @@ impl Tree {
         self.insert(rel, node)
     }
 
-    /// Sets the modification time, in Unix seconds, of a file declared
-    /// earlier.
+    /// Sets the modification time, in Unix seconds, of a file or directory
+    /// declared earlier.
     pub fn mtime(mut self, rel: &str, at: i64) -> Self {
         match self.nodes.get_mut(Path::new(rel)) {
-            Some(Node::File { mtime, .. }) => *mtime = Some(at),
-            _ => panic!("{rel} is not a declared file"),
+            Some(Node::File { mtime, .. } | Node::Dir { mtime, .. }) => *mtime = Some(at),
+            _ => panic!("{rel} is not a declared file or directory"),
         }
+        self
+    }
+
+    /// The project of the subtree at `rel`, a directory created if missing.
+    /// A walk gives each directory the project of its nearest declared
+    /// ancestor-or-self.
+    pub fn project(mut self, rel: &str, ctx: ProjectContext) -> Self {
+        self.ensure_dir(Path::new(rel));
+        self.projects.insert(PathBuf::from(rel), ctx);
         self
     }
 
@@ -177,7 +217,11 @@ impl Tree {
     /// directory, in path order.
     ///
     /// Each directory's evidence holds contents only for the registry's
-    /// `files_to_read` and mtimes only for its `files_of_interest`. A claimed
+    /// `files_to_read`, file mtimes only for its `files_of_interest`, the
+    /// mtime of every child directory that has one, and the mtime of every
+    /// directory named in its `nested_dirs` inside a child directory, when
+    /// the walk may enter both. Each directory sits in
+    /// the project declared nearest above it, or else in `project`. A claimed
     /// directory is sized as its whole subtree and nothing inside it is
     /// classified. The walk never follows a symlink, and never enters or sizes
     /// a directory on another device.
@@ -196,6 +240,7 @@ impl Tree {
             host,
             to_read: union_over(registry, |d| d.files_to_read),
             of_interest: union_over(registry, |d| d.files_of_interest),
+            nested_of_interest: union_over(registry, nested_dirs),
         };
         let mut items = Vec::new();
         walk.visit(Path::new(""), None, &mut items);
@@ -227,11 +272,12 @@ impl Tree {
     /// parent's device, and returns the device `rel` is on.
     fn ensure_dir(&mut self, rel: &Path) -> u64 {
         match self.nodes.get(rel) {
-            Some(Node::Dir { dev }) => *dev,
+            Some(Node::Dir { dev, .. }) => *dev,
             Some(_) => panic!("{} is not a directory", rel.display()),
             None => {
                 let dev = self.ensure_dir(rel.parent().unwrap());
-                self.nodes.insert(rel.to_path_buf(), Node::Dir { dev });
+                let node = Node::Dir { dev, mtime: None };
+                self.nodes.insert(rel.to_path_buf(), node);
                 dev
             }
         }
@@ -265,7 +311,7 @@ impl Tree {
     /// The device of the directory `rel`.
     fn dev_of(&self, rel: &Path) -> u64 {
         match self.nodes.get(rel) {
-            Some(Node::Dir { dev }) => *dev,
+            Some(Node::Dir { dev, .. }) => *dev,
             _ => panic!("{} is not a directory", rel.display()),
         }
     }
@@ -288,15 +334,16 @@ struct Walk<'a> {
     host: &'a HostContext,
     to_read: BTreeSet<&'static str>,
     of_interest: BTreeSet<&'static str>,
+    nested_of_interest: BTreeSet<&'static str>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, items: &mut Vec<Item>) {
         let dir = self.evidence(rel);
         let candidate = Candidate {
             dir: &dir,
             parent,
-            project: self.project,
+            project: self.project_of(rel),
             home: self.home,
             host: self.host,
         };
@@ -312,6 +359,14 @@ impl Walk<'_> {
         }
     }
 
+    /// The project of the nearest declared ancestor-or-self of `rel`, or
+    /// else the scan's.
+    fn project_of(&self, rel: &Path) -> &'a ProjectContext {
+        rel.ancestors()
+            .find_map(|dir| self.tree.projects.get(dir))
+            .unwrap_or(self.project)
+    }
+
     fn evidence(&self, rel: &Path) -> DirEvidence {
         let mut ev = DirEvidence {
             path: self.tree.absolute(rel),
@@ -324,16 +379,43 @@ impl Walk<'_> {
                 name: name.to_string(),
                 kind: node.kind(),
             });
-            if let Node::File { content, mtime, .. } = node {
-                if let Some(text) = content.as_ref().filter(|_| self.to_read.contains(name)) {
-                    ev.contents.insert(name.to_string(), text.clone());
+            match node {
+                Node::File { content, mtime, .. } => {
+                    if let Some(text) = content.as_ref().filter(|_| self.to_read.contains(name)) {
+                        ev.contents.insert(name.to_string(), text.clone());
+                    }
+                    if let Some(at) = mtime.filter(|_| self.of_interest.contains(name)) {
+                        ev.mtimes.insert(name.to_string(), at);
+                    }
                 }
-                if let Some(at) = mtime.filter(|_| self.of_interest.contains(name)) {
-                    ev.mtimes.insert(name.to_string(), at);
+                Node::Dir { mtime, .. } => {
+                    if let Some(at) = mtime {
+                        ev.dir_mtimes.insert(name.to_string(), *at);
+                    }
+                    if self.tree.may_enter(rel, node) {
+                        self.nested_mtimes(path, name, &mut ev);
+                    }
                 }
+                _ => {}
             }
         }
         ev
+    }
+
+    /// Records in `ev` the mtime of each directory inside the child `child`,
+    /// named `name`, that is of interest and that the walk may enter.
+    fn nested_mtimes(&self, child: &Path, name: &str, ev: &mut DirEvidence) {
+        for (path, node) in self.tree.children(child) {
+            let inner = path.file_name().unwrap().to_str().unwrap();
+            if let Node::Dir {
+                mtime: Some(at), ..
+            } = node
+            {
+                if self.nested_of_interest.contains(inner) && self.tree.may_enter(child, node) {
+                    ev.nested_dir_mtimes.insert(format!("{name}/{inner}"), *at);
+                }
+            }
+        }
     }
 }
 
@@ -342,10 +424,13 @@ mod tests {
     use super::*;
     use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
     use crate::detectors::{
-        cachedir_tag, chromium, firefox, jetbrains, thumbnails, trash, vscode, Signature,
-        StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
+        firefox, jetbrains, rustup, thumbnails, trash, vscode, Signature, StalenessSignal,
+        CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
-    use crate::domain::{preselected, Category, CleanMethod, Safety, Settings, Staleness};
+    use crate::domain::{
+        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Safety, Settings, Staleness,
+    };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
         CleanMethod::RemoveTree {
@@ -425,9 +510,9 @@ mod tests {
             .file_with("proj/Cargo.toml", "[package]\n")
             .file("proj/Cargo.lock", 10)
             .mtime("proj/Cargo.lock", 1_700_000_000)
-            .file_with("proj/target/CACHEDIR.TAG", &tag())
+            .file_with("proj/target/CACHEDIR.TAG", &cargo_tag())
             .file("proj/target/debug/app", 1000);
-        assert_eq!(ids(&scan(&tree, REGISTRY)), ["cachedir-tag"]);
+        assert_eq!(ids(&scan(&tree, REGISTRY)), ["cargo-target"]);
         for registry in [MARKER_FIRST, MARKER_LAST] {
             let items = scan(&tree, registry);
             assert_eq!(ids(&items), ["marker"]);
@@ -521,6 +606,164 @@ mod tests {
         let items = scan(&tree, REGISTRY);
         assert_eq!(ids(&items), ["cachedir-tag"]);
         assert_eq!(items[0].path, PathBuf::from("/home/ana/.cache/thumbs"));
+    }
+
+    const PINNED_AT: i64 = 1_700_000_000;
+
+    /// Whether the parent's evidence holds [`PINNED_AT`] as the directory's
+    /// own mtime.
+    fn dir_mtime_is_pinned(c: &Candidate<'_>) -> bool {
+        let mtime = c
+            .parent
+            .zip(c.dir.name())
+            .and_then(|(p, name)| p.dir_mtime(name));
+        mtime == Some(PINNED_AT)
+    }
+
+    /// [`MARKER`], orphaned when its parent recorded [`PINNED_AT`] for it.
+    static DIR_MTIME_PROBE: &[Detector] = &[Detector {
+        id: "dir-mtime-probe",
+        orphaned: dir_mtime_is_pinned,
+        ..MARKER
+    }];
+
+    fn gitdir_missing(c: &Candidate<'_>) -> bool {
+        c.project.gitdir_missing
+    }
+
+    /// [`MARKER`], orphaned when its project's gitdir is missing.
+    static PROJECT_PROBE: &[Detector] = &[Detector {
+        id: "project-probe",
+        orphaned: gitdir_missing,
+        ..MARKER
+    }];
+
+    fn orphaned_by_path(items: &[Item]) -> Vec<(String, bool)> {
+        items
+            .iter()
+            .map(|item| (item.path.display().to_string(), item.orphaned))
+            .collect()
+    }
+
+    #[test]
+    fn the_evidence_holds_the_mtime_of_every_child_dir_but_no_symlink() {
+        let tree = Tree::new(HOME)
+            .dir("a")
+            .mtime("a", 1)
+            .dir("b")
+            .file("f", 10)
+            .mtime("f", 2)
+            .symlink("link", "a");
+        let walk = Walk {
+            tree: &tree,
+            registry: MARKER_ONLY,
+            project: &ProjectContext::default(),
+            home: Path::new(HOME),
+            host: &HostContext::default(),
+            to_read: BTreeSet::new(),
+            of_interest: BTreeSet::new(),
+            nested_of_interest: BTreeSet::new(),
+        };
+        let ev = walk.evidence(Path::new(""));
+        assert_eq!(ev.dir_mtimes, BTreeMap::from([("a".to_string(), 1)]));
+        assert_eq!(ev.mtimes, BTreeMap::new());
+    }
+
+    #[test]
+    fn the_evidence_holds_the_mtime_of_each_listed_dir_inside_a_child_dir() {
+        let tree = Tree::new(HOME)
+            .dir("debug/deps")
+            .mtime("debug/deps", 1)
+            .dir("debug/build")
+            .mtime("debug/build", 2)
+            .dir("debug/incremental")
+            .file("debug/.fingerprint", 10)
+            .mtime("debug/.fingerprint", 3)
+            .dir("release/deps/deep/deps")
+            .mtime("release/deps", 4)
+            .mtime("release/deps/deep/deps", 5)
+            .dir_on("mnt/deps", 2)
+            .mtime("mnt/deps", 6)
+            .dir_on("away", 2)
+            .dir("away/deps")
+            .mtime("away/deps", 7)
+            .symlink("link", "debug");
+        let walk = Walk {
+            tree: &tree,
+            registry: MARKER_ONLY,
+            project: &ProjectContext::default(),
+            home: Path::new(HOME),
+            host: &HostContext::default(),
+            to_read: BTreeSet::new(),
+            of_interest: BTreeSet::new(),
+            nested_of_interest: BTreeSet::from(["deps", ".fingerprint", "incremental"]),
+        };
+        let ev = walk.evidence(Path::new(""));
+        assert_eq!(
+            ev.nested_dir_mtimes,
+            BTreeMap::from([
+                ("debug/deps".to_string(), 1),
+                ("release/deps".to_string(), 4)
+            ])
+        );
+    }
+
+    #[test]
+    fn a_dir_mtime_reaches_the_parent_evidence_during_a_scan() {
+        let tree = Tree::new(HOME)
+            .file_with("pinned/Cargo.toml", "[package]\n")
+            .dir("pinned/target")
+            .mtime("pinned/target", PINNED_AT)
+            .file_with("unset/Cargo.toml", "[package]\n")
+            .dir("unset/target");
+        assert_eq!(
+            orphaned_by_path(&scan(&tree, DIR_MTIME_PROBE)),
+            [
+                ("/home/ana/pinned/target".into(), true),
+                ("/home/ana/unset/target".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_nearest_declared_project_wins_for_its_subtree_only() {
+        let missing = ProjectContext {
+            gitdir_missing: true,
+            ..ProjectContext::default()
+        };
+        let tree = Tree::new(HOME)
+            .file_with("free/Cargo.toml", "[package]\n")
+            .dir("free/target")
+            .project("outer", missing.clone())
+            .file_with("outer/Cargo.toml", "[package]\n")
+            .dir("outer/target")
+            .file_with("outer/deeper/Cargo.toml", "[package]\n")
+            .dir("outer/deeper/target")
+            .project("outer/inner", ProjectContext::default())
+            .file_with("outer/inner/Cargo.toml", "[package]\n")
+            .dir("outer/inner/target")
+            .file_with("own/Cargo.toml", "[package]\n")
+            .project("own/target", missing.clone());
+        assert_eq!(
+            orphaned_by_path(&scan(&tree, PROJECT_PROBE)),
+            [
+                ("/home/ana/free/target".into(), false),
+                ("/home/ana/outer/deeper/target".into(), true),
+                ("/home/ana/outer/inner/target".into(), false),
+                ("/home/ana/outer/target".into(), true),
+                ("/home/ana/own/target".into(), true),
+            ]
+        );
+        let items = tree.scan(
+            PROJECT_PROBE,
+            &missing,
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        let free = items.iter().find(|i| i.path.ends_with("free/target"));
+        assert!(free.expect("free/target is claimed").orphaned);
+        let inner = items.iter().find(|i| i.path.ends_with("inner/target"));
+        assert!(!inner.expect("inner/target is claimed").orphaned);
     }
 
     /// A home holding one directory for each System & apps detector, plus
@@ -646,8 +889,430 @@ mod tests {
         );
         let gio = HostContext {
             commands: BTreeSet::from(["gio".to_string()]),
+            cargo_target_dirs: BTreeSet::new(),
         };
         assert_eq!(trash_of(&gio).clean.display(), "gio trash --empty");
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// The `CACHEDIR.TAG` cargo writes in every target dir.
+    fn cargo_tag() -> String {
+        format!(
+            "{CACHEDIR_TAG_SIGNATURE}\n\
+             # This file is a cache directory tag created by cargo.\n\
+             # For information about cache directory tags see https://bford.info/cachedir/\n"
+        )
+    }
+
+    /// The Item at `path`, which the scan must have claimed.
+    fn item_of<'a>(items: &'a [Item], path: &str) -> &'a Item {
+        items
+            .iter()
+            .find(|item| item.path == Path::new(path))
+            .unwrap_or_else(|| panic!("{path} is claimed: {items:?}"))
+    }
+
+    #[test]
+    fn an_orphan_target_is_removed_by_rm_but_the_configured_target_dir_is_not_orphan() {
+        let tag = cargo_tag();
+        let tree = Tree::new(HOME)
+            .file_with("old/target/CACHEDIR.TAG", &tag)
+            .file("old/target/debug/app", 1000)
+            .file_with("shared/target/CACHEDIR.TAG", &tag)
+            .file("shared/target/debug/app", 2000);
+        let configured = HostContext {
+            cargo_target_dirs: crate::adapters::cargo_config::target_dir(
+                "[build]\ntarget-dir = \"/home/ana/shared/target\"\n",
+                Path::new("/home/ana"),
+            )
+            .into_iter()
+            .collect(),
+            ..HostContext::default()
+        };
+        let scan_on = |host| tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), host);
+
+        let items = scan_on(&configured);
+        let old = item_of(&items, "/home/ana/old/target");
+        assert_eq!(old.detector, cargo_target::DETECTOR.id);
+        assert!(old.orphaned);
+        assert_eq!(
+            old.clean.display(),
+            "rm -rf --one-file-system -- /home/ana/old/target"
+        );
+        assert!(preselected(old, NOW, &Settings::default()));
+        let shared = item_of(&items, "/home/ana/shared/target");
+        assert_eq!(shared.detector, cargo_shared_target::DETECTOR.id);
+        assert!(!shared.orphaned);
+        assert_eq!(
+            shared.clean,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/shared/target")
+            }
+        );
+
+        let items = scan_on(&HostContext::default());
+        let shared = item_of(&items, "/home/ana/shared/target");
+        assert_eq!(shared.detector, cargo_target::DETECTOR.id);
+        assert!(shared.orphaned);
+    }
+
+    #[test]
+    fn a_cargo_tag_alone_never_makes_an_orphan_target() {
+        let cargo = cargo_tag();
+        let claimed_by_cargo_target = |tree: Tree, path: &str| {
+            scan(&tree, REGISTRY).iter().any(|item| {
+                item.detector == cargo_target::DETECTOR.id && item.path == Path::new(path)
+            })
+        };
+
+        let docs = Tree::new(HOME)
+            .file_with("proj/docs/CACHEDIR.TAG", &cargo)
+            .file("proj/docs/index.html", 100);
+        assert!(!claimed_by_cargo_target(docs, "/home/ana/proj/docs"));
+
+        let repo = Tree::new(HOME)
+            .file("target/.git/HEAD", 20)
+            .file_with("target/CACHEDIR.TAG", &cargo)
+            .file("target/debug/app", 1000);
+        assert!(!claimed_by_cargo_target(repo, "/home/ana/target"));
+
+        let other_tag = Tree::new(HOME)
+            .file_with("proj/target/CACHEDIR.TAG", &tag())
+            .file("proj/target/debug/app", 1000);
+        assert!(!claimed_by_cargo_target(other_tag, "/home/ana/proj/target"));
+
+        let repo_beside_a_manifest = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file("proj/target/.git/HEAD", 20)
+            .file_with("proj/target/CACHEDIR.TAG", &cargo)
+            .file("proj/target/debug/app", 1000);
+        assert!(!claimed_by_cargo_target(
+            repo_beside_a_manifest,
+            "/home/ana/proj/target"
+        ));
+
+        let repo_root = ProjectContext {
+            repo_root: Some(Path::new(HOME).join("proj/target")),
+            ..ProjectContext::default()
+        };
+        let repo_root_beside_a_manifest = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .project("proj/target", repo_root)
+            .file_with("proj/target/CACHEDIR.TAG", &cargo)
+            .file("proj/target/debug/app", 1000);
+        assert!(!claimed_by_cargo_target(
+            repo_root_beside_a_manifest,
+            "/home/ana/proj/target"
+        ));
+    }
+
+    #[test]
+    fn a_tagless_target_beside_a_manifest_is_not_claimed() {
+        let tree = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file("proj/target/debug/app", 1000);
+        let items = scan(&tree, REGISTRY);
+        let target = Path::new("/home/ana/proj/target");
+        assert!(!items.iter().any(|item| item.path == target), "{items:?}");
+    }
+
+    /// The repo every checkout in [`checkouts_tree`] but `solo` belongs to.
+    const LETEO: &str = "/home/ana/Projects/leteo";
+
+    /// The project of the checkout at `rel`, a linked worktree of
+    /// `worktree_of` if given, under an agent checkout root as the default
+    /// [`Settings`] say.
+    fn checkout(rel: &str, worktree_of: Option<&str>) -> ProjectContext {
+        let root = Path::new(HOME).join(rel);
+        ProjectContext {
+            under_agent_checkout: Settings::default().is_agent_checkout(&root, Path::new(HOME)),
+            repo_root: Some(root),
+            worktree_of: worktree_of.map(PathBuf::from),
+            ..ProjectContext::default()
+        }
+    }
+
+    /// A home holding the repo `leteo`, two worktrees of it, an agent
+    /// checkout that is also a worktree of it, and the lone repo `solo`; each
+    /// a Rust project with a `target/` cargo built and tagged.
+    fn checkouts_tree() -> Tree {
+        let tag = cargo_tag();
+        let checkouts = [
+            ("Projects/leteo", None),
+            ("Projects/leteo-wt-a", Some(LETEO)),
+            ("Projects/leteo-wt-b", Some(LETEO)),
+            ("Projects/Agentic/projects/p1/repos/leteo_wt_x", Some(LETEO)),
+            ("Projects/solo", None),
+        ];
+        checkouts
+            .into_iter()
+            .fold(Tree::new(HOME), |tree, (rel, worktree_of)| {
+                tree.project(rel, checkout(rel, worktree_of))
+                    .file_with(&format!("{rel}/Cargo.toml"), "[package]\n")
+                    .file_with(&format!("{rel}/target/CACHEDIR.TAG"), &tag)
+                    .file(&format!("{rel}/target/debug/app"), 1000)
+            })
+    }
+
+    #[test]
+    fn a_repo_its_worktrees_and_an_agent_checkout_group_under_one_repo() {
+        let mut items = scan(&checkouts_tree(), REGISTRY);
+        cargo_target::scope_recurrence_tip(&mut items);
+        let targets: Vec<&Item> = items
+            .iter()
+            .filter(|item| item.detector == cargo_target::DETECTOR.id)
+            .collect();
+        assert_eq!(targets.len(), 5, "{items:?}");
+
+        let owner = |item: &Item| {
+            item.owner
+                .clone()
+                .expect("a checkout's target has an owner")
+        };
+        let leteo: Vec<&Item> = targets
+            .iter()
+            .copied()
+            .filter(|item| owner(item).group.as_deref() == Some(Path::new(LETEO)))
+            .collect();
+        assert_eq!(leteo.len(), 4, "{leteo:?}");
+        let count = |kind| leteo.iter().filter(|item| owner(item).kind == kind).count();
+        assert_eq!(
+            [
+                count(OwnerKind::Repo),
+                count(OwnerKind::Worktree),
+                count(OwnerKind::AgentCheckout),
+            ],
+            [1, 2, 1]
+        );
+        assert!(leteo.iter().all(|item| item.recurrence_tip.is_some()));
+
+        let solo = item_of(&items, "/home/ana/Projects/solo/target");
+        assert_eq!(solo.detector, cargo_target::DETECTOR.id);
+        assert_eq!(owner(solo).kind, OwnerKind::Repo);
+        assert_eq!(solo.recurrence_tip, None);
+    }
+
+    /// The project of everything below the makepkg dir `rel`, which holds a
+    /// `PKGBUILD`.
+    fn pkgbuild(rel: &str) -> ProjectContext {
+        ProjectContext {
+            pkgbuild_dir: Some(Path::new(HOME).join(rel)),
+            ..ProjectContext::default()
+        }
+    }
+
+    /// The makepkg dir `aur/foo`, with a Rust project unpacked and built in
+    /// its `src/`.
+    fn makepkg_src_tree() -> Tree {
+        Tree::new(HOME)
+            .project("aur/foo", pkgbuild("aur/foo"))
+            .file_with("aur/foo/PKGBUILD", "pkgname=foo\n")
+            .file_with("aur/foo/src/foo/Cargo.toml", "[package]\n")
+            .file_with("aur/foo/src/foo/target/CACHEDIR.TAG", &cargo_tag())
+            .file("aur/foo/src/foo/target/release/foo", 1000)
+    }
+
+    /// The makepkg dir `aur/bar`, a Rust project itself, built beside its
+    /// `PKGBUILD` and not in `src/`.
+    fn makepkg_beside_tree() -> Tree {
+        Tree::new(HOME)
+            .project("aur/bar", pkgbuild("aur/bar"))
+            .file_with("aur/bar/PKGBUILD", "pkgname=bar\n")
+            .file_with("aur/bar/Cargo.toml", "[package]\n")
+            .file_with("aur/bar/target/CACHEDIR.TAG", &cargo_tag())
+            .file("aur/bar/target/release/bar", 1000)
+    }
+
+    #[test]
+    fn a_target_inside_a_makepkg_src_dir_is_a_build_leftover() {
+        let items = scan(&makepkg_src_tree(), REGISTRY);
+        let foo = item_of(&items, "/home/ana/aur/foo/src/foo/target");
+        assert_eq!(foo.detector, cargo_target::DETECTOR.id);
+        let owner = foo.owner.as_ref().expect("a makepkg target has an owner");
+        assert_eq!(owner.kind, OwnerKind::BuildLeftover);
+        assert_eq!(owner.group.as_deref(), Some(Path::new("/home/ana/aur/foo")));
+
+        let items = scan(&makepkg_beside_tree(), REGISTRY);
+        let bar = item_of(&items, "/home/ana/aur/bar/target");
+        assert_eq!(bar.detector, cargo_target::DETECTOR.id);
+        let kind = bar.owner.as_ref().map(|owner| owner.kind);
+        assert_ne!(kind, Some(OwnerKind::BuildLeftover));
+    }
+
+    /// Every non-orphan `cargo-target` command pins its manifest, its target
+    /// dir and cargo's build dir to the shown path, so nothing else is
+    /// removed (D93).
+    #[test]
+    fn every_non_orphan_target_command_pins_its_manifest_target_and_build_dir() {
+        let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
+        let mut checked = 0;
+        for item in trees.iter().flat_map(|tree| scan(tree, REGISTRY)) {
+            if item.detector != cargo_target::DETECTOR.id || item.orphaned {
+                continue;
+            }
+            let CleanMethod::ToolCommand { argv } = &item.clean else {
+                panic!("{} is cleaned by {:?}", item.path.display(), item.clean);
+            };
+            let after = |flag: &str| {
+                let at = argv.iter().position(|arg| arg == flag);
+                at.and_then(|i| argv.get(i + 1)).map(String::as_str)
+            };
+            let manifest = item.path.parent().unwrap().join("Cargo.toml");
+            assert_eq!(after("--manifest-path"), manifest.to_str(), "{argv:?}");
+            assert_eq!(after("--target-dir"), item.path.to_str(), "{argv:?}");
+            let build_dir = format!("build.build-dir=\"{}\"", item.path.display());
+            assert_eq!(
+                after("--config").map(String::from),
+                Some(build_dir),
+                "{argv:?}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "only {checked} non-orphan targets checked");
+    }
+
+    const DAY: i64 = 86_400;
+
+    #[test]
+    fn a_worktree_with_a_missing_gitdir_is_stale_and_a_recently_used_one_is_not() {
+        let gone = ProjectContext {
+            repo_root: Some(Path::new(HOME).join("wt-gone")),
+            gitdir_missing: true,
+            ..ProjectContext::default()
+        };
+        let fresh = ProjectContext {
+            repo_root: Some(Path::new(HOME).join("wt-fresh")),
+            worktree_of: Some(Path::new(HOME).join("repo")),
+            last_commit_at: Some(NOW - 3 * DAY),
+            ..ProjectContext::default()
+        };
+        let tag = cargo_tag();
+        let tree = Tree::new(HOME)
+            .project("wt-gone", gone)
+            .file_with("wt-gone/Cargo.toml", "[package]\n")
+            .file_with("wt-gone/target/CACHEDIR.TAG", &tag)
+            .file("wt-gone/target/debug/app", 1000)
+            .project("wt-fresh", fresh)
+            .file_with("wt-fresh/Cargo.toml", "[package]\n")
+            .file_with("wt-fresh/target/CACHEDIR.TAG", &tag)
+            .file("wt-fresh/target/debug/app", 1000)
+            .file("wt-fresh/target/.rustc_info.json", 100)
+            .mtime("wt-fresh/target/debug", NOW - DAY)
+            .mtime("wt-fresh/target/.rustc_info.json", NOW - DAY);
+        let items = scan(&tree, REGISTRY);
+        let settings = Settings::default();
+
+        let gone = item_of(&items, "/home/ana/wt-gone/target");
+        assert_eq!(gone.detector, cargo_target::DETECTOR.id);
+        assert!(stale_worktree(gone, NOW, &settings));
+
+        let fresh = item_of(&items, "/home/ana/wt-fresh/target");
+        assert_eq!(fresh.detector, cargo_target::DETECTOR.id);
+        assert!(!stale_worktree(fresh, NOW, &settings));
+        assert!(
+            matches!(fresh.staleness, Staleness::EvidenceMtime { at, .. } if at == NOW - DAY),
+            "{:?}",
+            fresh.staleness
+        );
+    }
+
+    #[test]
+    fn a_target_used_only_by_cargo_check_is_not_stale() {
+        let tree = Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file_with("proj/target/CACHEDIR.TAG", &cargo_tag())
+            .file("proj/target/.rustc_info.json", 100)
+            .mtime("proj/target/.rustc_info.json", NOW - 30 * DAY)
+            .file("proj/target/debug/deps/libproj.rmeta", 1000)
+            .mtime("proj/target/debug", NOW - 30 * DAY)
+            .mtime("proj/target/debug/deps", NOW - DAY);
+        let items = scan(&tree, REGISTRY);
+
+        let target = item_of(&items, "/home/ana/proj/target");
+        assert_eq!(target.detector, cargo_target::DETECTOR.id);
+        assert_eq!(
+            target.staleness,
+            Staleness::EvidenceMtime {
+                file: "debug/deps".into(),
+                at: NOW - DAY,
+            }
+        );
+        assert!(!preselected(target, NOW, &Settings::default()));
+    }
+
+    #[test]
+    fn rust_toolchains_are_amber_and_cargo_caches_are_claimed_whole() {
+        let toolchains = [
+            "stable-x86_64-unknown-linux-gnu",
+            "1.97.0-x86_64-unknown-linux-gnu",
+        ];
+        let tree = toolchains
+            .iter()
+            .fold(Tree::new(HOME), |tree, name| {
+                let rel = format!(".rustup/toolchains/{name}");
+                tree.file(&format!("{rel}/bin/rustc"), 1000)
+                    .file(&format!("{rel}/lib/librustc_driver.so"), 2000)
+            })
+            .symlink(
+                ".rustup/toolchains/stable",
+                ".rustup/toolchains/stable-x86_64-unknown-linux-gnu",
+            )
+            .file_with(".cargo/registry/CACHEDIR.TAG", &cargo_tag())
+            .file(".cargo/registry/cache/index.crates.io/serde.crate", 100)
+            .file(".cargo/registry/index/index.crates.io/config.json", 10)
+            .file(".cargo/registry/src/index.crates.io/serde/lib.rs", 50)
+            .file(".cargo/git/db/dep/HEAD", 20)
+            .file(".cargo/git/checkouts/dep/abc/lib.rs", 30);
+        let items = scan(&tree, REGISTRY);
+        let settings = Settings::default();
+
+        for name in toolchains {
+            let path = format!("/home/ana/.rustup/toolchains/{name}");
+            let toolchain = item_of(&items, &path);
+            assert_eq!(toolchain.detector, rustup::DETECTOR.id);
+            assert_eq!(toolchain.category, Category::PackageCaches);
+            assert_eq!(toolchain.safety, Safety::YourCall);
+            assert_eq!(toolchain.size_bytes, 3000);
+            assert!(!preselected(toolchain, NOW, &settings));
+            let orphaned = Item {
+                orphaned: true,
+                ..toolchain.clone()
+            };
+            assert!(!preselected(&orphaned, NOW, &settings));
+            assert_eq!(
+                toolchain.clean.display(),
+                format!("rustup toolchain uninstall {name}")
+            );
+        }
+        let toolchain_items = items
+            .iter()
+            .filter(|item| item.detector == rustup::DETECTOR.id)
+            .count();
+        assert_eq!(toolchain_items, toolchains.len(), "{items:?}");
+        let link = Path::new("/home/ana/.rustup/toolchains/stable");
+        assert!(
+            !items.iter().any(|item| item.path.starts_with(link)),
+            "{items:?}"
+        );
+
+        let registry = item_of(&items, "/home/ana/.cargo/registry");
+        assert_eq!(registry.detector, cargo_registry::DETECTOR.id);
+        assert_eq!(
+            registry.clean.display(),
+            "rm -rf --one-file-system -- /home/ana/.cargo/registry/cache \
+             /home/ana/.cargo/registry/index /home/ana/.cargo/registry/src"
+        );
+        let git = item_of(&items, "/home/ana/.cargo/git");
+        assert_eq!(git.detector, cargo_git::DETECTOR.id);
+        assert_eq!(
+            git.clean.display(),
+            "rm -rf --one-file-system -- /home/ana/.cargo/git/checkouts /home/ana/.cargo/git/db"
+        );
+        for cache in [registry, git] {
+            assert_eq!(cache.category, Category::PackageCaches);
+            assert_eq!(cache.safety, Safety::Regenerates);
+        }
     }
 
     /// Stands in for a package-cache detector that claims `~/.cache/<name>`.

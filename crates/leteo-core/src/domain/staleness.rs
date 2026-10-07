@@ -10,7 +10,7 @@
 pub enum Staleness {
     /// The modification time of a named evidence file.
     EvidenceMtime {
-        /// The evidence file the time was read from.
+        /// The evidence file or directory the time was read from.
         file: String,
         /// Its modification time, in Unix seconds.
         at: i64,

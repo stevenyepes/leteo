@@ -192,6 +192,7 @@ mod tests {
             label: "Cargo target",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 

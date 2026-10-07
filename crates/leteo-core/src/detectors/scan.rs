@@ -33,9 +33,12 @@ pub struct KnownRoots {
 /// [`PathPattern`](Signature::PathPattern) pattern with no `*` component, go
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
-/// [`MarkerBeside`](Signature::MarkerBeside) and
-/// [`CacheDirTag`](Signature::CacheDirTag) can claim a directory anywhere, and
-/// a [`Probe`](Signature::Probe) claims none, so they give no roots.
+/// [`MarkerBeside`](Signature::MarkerBeside),
+/// [`CacheDirTag`](Signature::CacheDirTag) and
+/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
+/// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
+/// the [`HostContext`](crate::domain::HostContext) knows, and a
+/// [`Probe`](Signature::Probe) claims none, so they give no roots.
 pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
     let mut roots = KnownRoots::default();
     match &d.signature {
@@ -52,7 +55,11 @@ pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
                 }
             }
         }
-        Signature::MarkerBeside { .. } | Signature::CacheDirTag | Signature::Probe { .. } => {}
+        Signature::MarkerBeside { .. }
+        | Signature::CacheDirTag
+        | Signature::NamedTag { .. }
+        | Signature::ConfiguredTargetDir
+        | Signature::Probe { .. } => {}
     }
     roots
 }
@@ -275,6 +282,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -602,7 +610,21 @@ mod tests {
                 marker: "Cargo.toml",
             },
         );
-        for d in [&marker, &TEST_REGISTRY[1], &TEST_REGISTRY[2]] {
+        let named = detector(
+            "n",
+            Signature::NamedTag {
+                dir_name: "target",
+                tag_text: "created by cargo",
+            },
+        );
+        let configured = detector("c", Signature::ConfiguredTargetDir);
+        for d in [
+            &marker,
+            &named,
+            &configured,
+            &TEST_REGISTRY[1],
+            &TEST_REGISTRY[2],
+        ] {
             assert_eq!(
                 known_roots(d, Path::new("/home/ana")),
                 KnownRoots::default(),

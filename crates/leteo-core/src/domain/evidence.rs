@@ -53,8 +53,19 @@ pub struct DirEvidence {
     /// non-UTF-8 tail is still read and a huge one is never read whole.
     pub contents: BTreeMap<String, String>,
     /// File name → modification time in Unix seconds, only for the files of
-    /// interest.
+    /// interest. It holds files only; child directories are in
+    /// [`DirEvidence::dir_mtimes`].
     pub mtimes: BTreeMap<String, i64>,
+    /// Child directory name → modification time in Unix seconds, for every child
+    /// directory (from an `lstat`; a symlink is never a directory here).
+    pub dir_mtimes: BTreeMap<String, i64>,
+    /// `"<child>/<grandchild>"` → modification time in Unix seconds, such as
+    /// `"debug/deps"`, for every grandchild directory whose name is in
+    /// [`nested_dirs_of_interest`](crate::detectors::nested_dirs_of_interest)
+    /// and whose parent is a child directory. Both sit on the Scan's device
+    /// (from an `lstat`; a symlink is never a directory here, at either
+    /// level).
+    pub nested_dir_mtimes: BTreeMap<String, i64>,
     /// The size of the whole subtree in bytes, once measured.
     pub size_bytes: Option<u64>,
 }
@@ -89,6 +100,20 @@ impl DirEvidence {
         self.mtimes.get(name).copied()
     }
 
+    /// The modification time of the named child directory, in Unix seconds,
+    /// if it was recorded.
+    pub fn dir_mtime(&self, name: &str) -> Option<i64> {
+        self.dir_mtimes.get(name).copied()
+    }
+
+    /// The modification time of the directory `name` inside the child
+    /// directory `child`, in Unix seconds, if it was recorded.
+    pub fn nested_dir_mtime(&self, child: &str, name: &str) -> Option<i64> {
+        self.nested_dir_mtimes
+            .get(&format!("{child}/{name}"))
+            .copied()
+    }
+
     fn has_entry(&self, name: &str, kind: EntryKind) -> bool {
         self.entries
             .iter()
@@ -108,11 +133,15 @@ pub struct ProjectContext {
     pub worktree_of: Option<PathBuf>,
     /// Whether the directory sits under an agent checkout root.
     pub under_agent_checkout: bool,
-    /// The time of the repository's last commit, in Unix seconds.
+    /// The time of the newest entry in the checkout's own reflog
+    /// (`<gitdir>/logs/HEAD`), in Unix seconds. For a linked worktree that is
+    /// the worktree's own reflog, not the main repository's.
     pub last_commit_at: Option<i64>,
-    /// Whether this is a linked worktree whose `gitdir:` path does not exist
-    /// (D23). `false` for a main checkout and outside any repository.
-    pub prunable: bool,
+    /// Whether this is a linked git worktree whose `.git` file points at a gitdir
+    /// that no longer exists: what git calls prunable (D23).
+    pub gitdir_missing: bool,
+    /// The nearest ancestor directory holding a regular file named `PKGBUILD`.
+    pub pkgbuild_dir: Option<PathBuf>,
 }
 
 /// What the Scan knows about the machine it runs on.
@@ -124,6 +153,11 @@ pub struct ProjectContext {
 pub struct HostContext {
     /// The names of the commands found on `PATH`.
     pub commands: BTreeSet<String>,
+    /// The directories the user configured as cargo's shared target dir: from
+    /// `build.target-dir` in `~/.cargo/config.toml` (parsed by
+    /// [`crate::adapters::cargo_config::target_dir`]) and from `CARGO_TARGET_DIR` /
+    /// `CARGO_BUILD_TARGET_DIR`. Filled by the engine before the walk.
+    pub cargo_target_dirs: BTreeSet<PathBuf>,
 }
 
 impl HostContext {
@@ -191,8 +225,34 @@ mod tests {
     }
 
     #[test]
-    fn a_default_project_is_not_prunable() {
-        assert!(!ProjectContext::default().prunable);
+    fn dir_mtime_looks_up_by_child_dir_name() {
+        let ev = DirEvidence {
+            mtimes: BTreeMap::from([("Cargo.lock".into(), 1_700_000_000)]),
+            dir_mtimes: BTreeMap::from([("debug".into(), 1_800_000_000)]),
+            ..DirEvidence::default()
+        };
+        assert_eq!(ev.dir_mtime("debug"), Some(1_800_000_000));
+        assert_eq!(ev.dir_mtime("release"), None);
+        assert_eq!(ev.dir_mtime("Cargo.lock"), None);
+        assert_eq!(ev.mtime("debug"), None);
+    }
+
+    #[test]
+    fn nested_dir_mtime_looks_up_by_child_and_grandchild_name() {
+        let ev = DirEvidence {
+            dir_mtimes: BTreeMap::from([("debug".into(), 1_800_000_000)]),
+            nested_dir_mtimes: BTreeMap::from([("debug/deps".into(), 1_900_000_000)]),
+            ..DirEvidence::default()
+        };
+        assert_eq!(ev.nested_dir_mtime("debug", "deps"), Some(1_900_000_000));
+        assert_eq!(ev.nested_dir_mtime("release", "deps"), None);
+        assert_eq!(ev.nested_dir_mtime("debug", "incremental"), None);
+        assert_eq!(ev.dir_mtime("debug/deps"), None);
+    }
+
+    #[test]
+    fn a_default_project_has_no_missing_gitdir() {
+        assert!(!ProjectContext::default().gitdir_missing);
     }
 
     #[test]
@@ -204,6 +264,7 @@ mod tests {
     fn has_command_looks_up_by_name() {
         let host = HostContext {
             commands: BTreeSet::from(["gio".to_string()]),
+            ..HostContext::default()
         };
         assert!(host.has_command("gio"));
         assert!(!host.has_command("gi"));

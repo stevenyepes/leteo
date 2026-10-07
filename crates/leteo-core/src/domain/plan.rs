@@ -1149,6 +1149,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -2124,6 +2125,7 @@ mod tests {
         };
         let host = HostContext {
             commands: commands.iter().map(|c| c.to_string()).collect(),
+            ..HostContext::default()
         };
         (trash::DETECTOR.clean)(&Candidate {
             dir: &dir,
