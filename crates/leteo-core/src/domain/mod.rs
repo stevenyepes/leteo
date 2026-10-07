@@ -4,11 +4,15 @@ mod app_info;
 mod category;
 mod clean_method;
 mod evidence;
+mod fingerprint;
 mod item;
 mod owner;
+mod plan;
 mod preselect;
 mod privileged_op;
 mod safety;
+mod scan;
+mod scan_result;
 mod settings;
 mod staleness;
 mod volume;
@@ -18,11 +22,18 @@ pub use category::Category;
 pub(crate) use clean_method::is_unsafe_display_char;
 pub use clean_method::CleanMethod;
 pub use evidence::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES};
+pub use fingerprint::Fingerprint;
 pub use item::{Item, RecurrenceTip};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};
+pub use plan::{Plan, PlanError, ScanContextError, Step, StepId, StepKind, UnsafePath};
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use safety::Safety;
+pub use scan::{
+    CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,
+    ScanItem, ScanOutcome, ScanProgress, ScanReport,
+};
+pub use scan_result::{ItemId, ScanResult};
 pub use settings::{matches_root, Settings};
 pub use staleness::Staleness;
-pub use volume::{is_pseudo_fs, mark_home, Volume, VolumeMount};
+pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};

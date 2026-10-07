@@ -103,6 +103,49 @@ pub fn mark_home(volumes: &mut [Volume], home: &Path) {
     }
 }
 
+/// Last fsroot components of the snapshot containers D49 names: snapper's
+/// nested `.snapshots`, the Arch Wiki's `@snapshots` and archinstall's
+/// `@.snapshots`.
+const SNAPSHOT_CONTAINERS: &[&str] = &[".snapshots", "@snapshots", "@.snapshots"];
+
+/// The mounts of `volume` a Scan walks, so that no byte is counted twice
+/// (D41, D77, D81). A mount is dropped when another mount on the same
+/// subvolume has an fsroot that is a strict ancestor of its own, compared
+/// component by component — a bind of `/@home/ana/share` sits under `/@home`.
+/// On btrfs a different subvolume is never covered by an ancestor fsroot: the
+/// top level (`/`) does not cover `/@`, whose walk it cannot enter. Non-btrfs
+/// mounts have no subvolume, so any ancestor fsroot covers them. Of mounts
+/// with equal `fsroot`s only the first is kept. A btrfs snapshot container
+/// (`/@/.snapshots`, `/@snapshots`, `/@.snapshots`) is never walked; a
+/// snapshot booted as `/` is. Kept mounts stay in findmnt order.
+pub fn walk_mounts(volume: &Volume) -> Vec<&VolumeMount> {
+    let btrfs = volume.fs_type == "btrfs";
+    let mounts = &volume.mounts;
+    mounts
+        .iter()
+        .enumerate()
+        .filter(|&(index, mount)| {
+            let fsroot = Path::new(&mount.fsroot);
+            let container = fsroot
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| SNAPSHOT_CONTAINERS.contains(&name));
+            if btrfs && container {
+                return false;
+            }
+            !mounts.iter().enumerate().any(|(other_index, other)| {
+                let other_fsroot = Path::new(&other.fsroot);
+                if other_fsroot == fsroot {
+                    other_index < index
+                } else {
+                    other.subvolume == mount.subvolume && fsroot.starts_with(other_fsroot)
+                }
+            })
+        })
+        .map(|(_, mount)| mount)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +169,41 @@ mod tests {
                 .collect(),
             contains_home: false,
         }
+    }
+
+    /// A Volume whose mounts have the given fsroots. On btrfs each mount's
+    /// subvolume is its fsroot, as the volumes adapter falls back to when a
+    /// mount has no `subvol=` option.
+    fn with_fsroots(fs_type: &str, mounts: &[(&str, &str)]) -> Volume {
+        let btrfs = fs_type == "btrfs";
+        let mounts: Vec<_> = mounts
+            .iter()
+            .map(|&(target, fsroot)| (target, fsroot, btrfs.then_some(fsroot)))
+            .collect();
+        with_subvolumes(fs_type, &mounts)
+    }
+
+    fn with_subvolumes(fs_type: &str, mounts: &[(&str, &str, Option<&str>)]) -> Volume {
+        Volume {
+            fs_type: fs_type.into(),
+            mounts: mounts
+                .iter()
+                .map(|(target, fsroot, subvolume)| VolumeMount {
+                    target: (*target).into(),
+                    fsroot: (*fsroot).into(),
+                    subvolume: subvolume.map(Into::into),
+                    options: vec!["rw".into()],
+                })
+                .collect(),
+            ..volume("u", &[])
+        }
+    }
+
+    fn walked(volume: &Volume) -> Vec<&str> {
+        walk_mounts(volume)
+            .iter()
+            .map(|m| m.target.as_str())
+            .collect()
     }
 
     fn flagged(volumes: &[Volume]) -> Vec<&str> {
@@ -269,5 +347,109 @@ mod tests {
         vs[0].contains_home = true;
         mark_home(&mut vs, Path::new("relative"));
         assert!(flagged(&vs).is_empty());
+    }
+
+    #[test]
+    fn walk_mounts_keeps_sibling_btrfs_subvolumes() {
+        let v = with_fsroots("btrfs", &[("/", "/@"), ("/home", "/@home")]);
+        assert_eq!(walked(&v), ["/", "/home"]);
+    }
+
+    #[test]
+    fn walk_mounts_drops_a_bind_mount_under_the_root_in_either_order() {
+        let v = with_fsroots("ext4", &[("/", "/"), ("/srv/x", "/home/u/x")]);
+        assert_eq!(walked(&v), ["/"]);
+        let v = with_fsroots("ext4", &[("/srv/x", "/home/u/x"), ("/", "/")]);
+        assert_eq!(walked(&v), ["/"]);
+    }
+
+    #[test]
+    fn walk_mounts_keeps_the_first_of_equal_fsroots() {
+        let v = with_fsroots("ext4", &[("/data", "/"), ("/mnt/data", "/")]);
+        assert_eq!(walked(&v), ["/data"]);
+    }
+
+    #[test]
+    fn walk_mounts_drops_a_nested_subvolume() {
+        let v = with_fsroots("btrfs", &[("/", "/@"), ("/.snapshots", "/@/.snapshots")]);
+        assert_eq!(walked(&v), ["/"]);
+    }
+
+    #[test]
+    fn walk_mounts_keeps_subvolumes_beside_a_mounted_btrfs_top_level() {
+        let mounts = [
+            ("/", "/@"),
+            ("/home", "/@home"),
+            ("/run/timeshift/backup", "/"),
+        ];
+        let v = with_fsroots("btrfs", &mounts);
+        assert_eq!(walked(&v), ["/", "/home", "/run/timeshift/backup"]);
+
+        let v = with_fsroots("btrfs", &[mounts[2], mounts[0], mounts[1]]);
+        assert_eq!(walked(&v), ["/run/timeshift/backup", "/", "/home"]);
+    }
+
+    #[test]
+    fn walk_mounts_never_walks_a_nested_snapshot_container() {
+        let v = with_fsroots(
+            "btrfs",
+            &[
+                ("/.snapshots", "/@/.snapshots"),
+                ("/", "/@"),
+                ("/home", "/@home"),
+            ],
+        );
+        assert_eq!(walked(&v), ["/", "/home"]);
+    }
+
+    #[test]
+    fn walk_mounts_never_walks_a_flat_snapshot_container() {
+        for container in ["/@snapshots", "/@.snapshots"] {
+            let v = with_fsroots(
+                "btrfs",
+                &[("/", "/@"), ("/home", "/@home"), ("/.snapshots", container)],
+            );
+            assert_eq!(walked(&v), ["/", "/home"], "{container}");
+        }
+    }
+
+    #[test]
+    fn walk_mounts_walks_a_booted_snapshot_but_not_its_container() {
+        let v = with_fsroots(
+            "btrfs",
+            &[
+                ("/", "/@snapshots/42/snapshot"),
+                ("/home", "/@home"),
+                ("/.snapshots", "/@snapshots"),
+            ],
+        );
+        assert_eq!(walked(&v), ["/", "/home"]);
+    }
+
+    #[test]
+    fn walk_mounts_drops_a_subdirectory_bind_on_the_same_subvolume() {
+        let v = with_subvolumes(
+            "btrfs",
+            &[
+                ("/srv/share", "/@home/ana/share", Some("/@home")),
+                ("/", "/@", Some("/@")),
+                ("/home", "/@home", Some("/@home")),
+            ],
+        );
+        assert_eq!(walked(&v), ["/", "/home"]);
+    }
+
+    #[test]
+    fn walk_mounts_keeps_a_subvolume_nested_under_another_mounted_one() {
+        let v = with_fsroots("btrfs", &[("/home", "/@home"), ("/vm", "/@home/ana/vm")]);
+        assert_eq!(walked(&v), ["/home", "/vm"]);
+    }
+
+    #[test]
+    fn walk_mounts_keeps_a_snapshot_named_directory_off_btrfs() {
+        let v = with_fsroots("ext4", &[("/data", "/"), ("/mnt/snap", "/.snapshots")]);
+        assert_eq!(walked(&v), ["/data"]);
+        let v = with_fsroots("ext4", &[("/mnt/snap", "/.snapshots")]);
+        assert_eq!(walked(&v), ["/mnt/snap"]);
     }
 }

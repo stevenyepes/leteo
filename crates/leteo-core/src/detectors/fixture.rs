@@ -1142,7 +1142,7 @@ mod tests {
 
     /// Every non-orphan `cargo-target` command pins its manifest, its target
     /// dir and cargo's build dir to the shown path, so nothing else is
-    /// removed (D63).
+    /// removed (D93).
     #[test]
     fn every_non_orphan_target_command_pins_its_manifest_target_and_build_dir() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];

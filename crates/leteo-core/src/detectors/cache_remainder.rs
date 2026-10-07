@@ -12,6 +12,13 @@ use crate::domain::{is_unsafe_display_char, Category, CleanMethod, Item, Safety,
 /// The id of every Item [`remainder`] returns.
 pub const ID: &str = "cache-remainder";
 
+/// The name the remainder is listed under in a Scan's results, as a
+/// detector's `label` names what it claims.
+pub const LABEL: &str = "Cache remainder";
+
+/// The rail screen every Item [`remainder`] returns is listed under.
+pub const CATEGORY: Category = Category::SystemApps;
+
 /// The size above which a remainder entry is an Item of its own: 50 MiB.
 /// Exactly 50 MiB is grouped with the small entries.
 pub const THRESHOLD_BYTES: u64 = 50 * 1024 * 1024;
@@ -88,6 +95,24 @@ pub fn remainder(home: &Path, entries: &[CacheEntry], claimed: &[Item]) -> Vec<I
     items
 }
 
+/// The paths `item` really occupies on disk: its own path, except for the
+/// grouped "Other cache entries" Item [`remainder`] returns, which sits at
+/// `~/.cache` but holds only the entries its clean method lists after `--`.
+///
+/// A rescan must not treat that grouped Item as a claim on all of
+/// `~/.cache`, or every other detector there would find nothing.
+pub fn occupied(item: &Item) -> Vec<&Path> {
+    match &item.clean {
+        CleanMethod::ToolCommand { argv } if item.detector == ID => argv
+            .iter()
+            .skip_while(|a| *a != "--")
+            .skip(1)
+            .map(Path::new)
+            .collect(),
+        _ => vec![item.path.as_path()],
+    }
+}
+
 fn item(
     path: PathBuf,
     size_bytes: u64,
@@ -97,7 +122,7 @@ fn item(
 ) -> Item {
     Item {
         path,
-        category: Category::SystemApps,
+        category: CATEGORY,
         safety,
         clean,
         size_bytes,
@@ -183,6 +208,7 @@ mod tests {
         for item in &items {
             assert_eq!(item.detector, ID);
             assert_eq!(item.category, Category::SystemApps);
+            assert_eq!(item.category, CATEGORY);
             assert_eq!(item.staleness, Staleness::Unknown);
             assert!(!item.orphaned);
         }
@@ -225,6 +251,36 @@ mod tests {
 
         let whole = [claimed("/home/ana/.cache")];
         assert_eq!(remainder(Path::new(HOME), &entries, &whole), []);
+    }
+
+    #[test]
+    fn the_group_occupies_only_the_entries_it_lists() {
+        let entries = [
+            entry("big", THRESHOLD_BYTES + 1),
+            entry("zsh", 3),
+            entry("fontconfig", 1),
+        ];
+        let items = remainder(Path::new(HOME), &entries, &[]);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(occupied(&items[0]), [Path::new("/home/ana/.cache/big")]);
+        assert_eq!(
+            occupied(&items[1]),
+            [
+                Path::new("/home/ana/.cache/fontconfig"),
+                Path::new("/home/ana/.cache/zsh"),
+            ]
+        );
+
+        let claim = claimed("/home/ana/.cache/thumbnails");
+        assert_eq!(occupied(&claim), [Path::new("/home/ana/.cache/thumbnails")]);
+        // Another detector's tool command is not a group of entries.
+        let tool = Item {
+            clean: CleanMethod::ToolCommand {
+                argv: vec!["rm".into(), "--".into(), "/home/ana/.cache/x".into()],
+            },
+            ..claimed("/home/ana/.cache/tool")
+        };
+        assert_eq!(occupied(&tool), [Path::new("/home/ana/.cache/tool")]);
     }
 
     #[test]

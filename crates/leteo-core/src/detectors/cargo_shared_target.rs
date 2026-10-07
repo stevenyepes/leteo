@@ -19,7 +19,7 @@ use crate::domain::{Category, Safety};
 ///
 /// Its staleness reads like `cargo-target`'s: the newest of
 /// `.rustc_info.json`, the child directories and the `deps/`, `.fingerprint/`
-/// and `incremental/` inside each (D64).
+/// and `incremental/` inside each (D94).
 pub const DETECTOR: Detector = Detector {
     id: "cargo-shared-target",
     label: "Rust shared build output",

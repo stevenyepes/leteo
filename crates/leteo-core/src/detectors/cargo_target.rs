@@ -20,7 +20,7 @@ const MANIFEST: &str = "Cargo.toml";
 
 /// How to stop each checkout building its own copy of every dependency. Copy
 /// only: nothing writes shell config (D21). `$HOME` rather than `~`, which
-/// fish leaves literal after `=` (D65).
+/// fish leaves literal after `=` (D95).
 const TIP: RecurrenceTip = RecurrenceTip {
     text: "Every checkout of this repo builds its own target/. A shared target dir builds each dependency once.",
     snippet: r#"export CARGO_TARGET_DIR="$HOME/.cache/cargo-target""#,
@@ -28,7 +28,7 @@ const TIP: RecurrenceTip = RecurrenceTip {
 
 /// Claims a directory named `target` holding the `CACHEDIR.TAG` cargo writes,
 /// whether or not a `Cargo.toml` sits beside it; one without the tag is not
-/// claimed, since `cargo clean --target-dir` refuses it (D62). The
+/// claimed, since `cargo clean --target-dir` refuses it (D92). The
 /// `Cargo.toml` beside it decides how it is cleaned and whether it is an
 /// orphan.
 ///
@@ -36,7 +36,7 @@ const TIP: RecurrenceTip = RecurrenceTip {
 /// and the `deps/`, `.fingerprint/` and `incremental/` inside each, read from
 /// `target/` alone: `cargo check`, `test` and rust-analyzer write only into
 /// those, and a profile dir's own mtime changes only when a direct entry does
-/// (D64).
+/// (D94).
 pub const DETECTOR: Detector = Detector {
     id: "cargo-target",
     label: "Rust build output",
@@ -66,7 +66,7 @@ pub const DETECTOR: Detector = Detector {
 /// `cargo clean` also removes cargo's `build.build-dir`, which `--target-dir`
 /// does not override, so it is pinned to the same path: cargo removes exactly
 /// the claimed directory and nothing a config or the environment could
-/// redirect it to (D63).
+/// redirect it to (D93).
 fn cargo_clean(c: &Candidate<'_>) -> CleanMethod {
     let path = &c.dir.path;
     match path.parent() {
@@ -307,7 +307,7 @@ mod tests {
     }
 
     /// fish expands `~` only at the start of a token, so `VAR=~/…` would
-    /// store a literal `~` and cargo would build into `./~/…` (D65).
+    /// store a literal `~` and cargo would build into `./~/…` (D95).
     #[test]
     fn the_tip_snippet_names_home_without_a_tilde() {
         assert!(!TIP.snippet.contains('~'));

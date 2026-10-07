@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// How many bytes of a file the walker reads into [`DirEvidence::contents`].
-/// Enough for every signature a detector checks; `CACHEDIR.TAG` needs 43.
-pub const MAX_READ_BYTES: usize = 4096;
+/// How many bytes of a file a Scan reads, 64 KiB: the first bytes of each file
+/// the walker reads into [`DirEvidence::contents`], and the tail of a gitdir's
+/// `logs/HEAD`. Enough for every signature a detector checks; `CACHEDIR.TAG`
+/// needs 43.
+///
+/// It is the single read bound: `src-tauri` defines no second one.
+pub const MAX_READ_BYTES: usize = 65_536;
 
 /// What a directory entry is, as reported without following symlinks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +248,16 @@ mod tests {
         assert_eq!(ev.nested_dir_mtime("release", "deps"), None);
         assert_eq!(ev.nested_dir_mtime("debug", "incremental"), None);
         assert_eq!(ev.dir_mtime("debug/deps"), None);
+    }
+
+    #[test]
+    fn a_default_project_has_no_missing_gitdir() {
+        assert!(!ProjectContext::default().gitdir_missing);
+    }
+
+    #[test]
+    fn the_read_bound_is_64_kib() {
+        assert_eq!(MAX_READ_BYTES, 64 * 1024);
     }
 
     #[test]

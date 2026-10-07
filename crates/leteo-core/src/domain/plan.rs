@@ -1,0 +1,2660 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+use super::fingerprint::Encoder;
+use super::{Category, CleanMethod, Fingerprint, Item, ItemId, OpError, PrivilegedOp, ScanResult};
+
+/// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(transparent)]
+pub struct StepId(u32);
+
+impl StepId {
+    /// The id as a number; the first Step is `1`.
+    pub fn get(&self) -> u32 {
+        self.0
+    }
+}
+
+/// What a Step runs. Every argv runs without a shell; there is deliberately
+/// no kind that holds a shell string.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum StepKind {
+    /// One argv, run as the user.
+    UserCommand {
+        /// The full argv, program first.
+        argv: Vec<String>,
+    },
+    /// A validated op, run as root through polkit: a Gate.
+    Privileged {
+        /// The op to run.
+        op: PrivilegedOp,
+    },
+}
+
+/// One action in a [`Plan`], covering one or more Items that run the same
+/// command.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    id: StepId,
+    title: String,
+    category: Category,
+    item_ids: Vec<ItemId>,
+    item_paths: Vec<PathBuf>,
+    display: String,
+    kind: StepKind,
+    needs_root: bool,
+    expected_bytes: u64,
+    depends_on: Vec<StepId>,
+}
+
+impl Step {
+    /// The Step's position in its Plan.
+    pub fn id(&self) -> StepId {
+        self.id
+    }
+
+    /// The distinct labels of the covered Items, in id order, joined by `", "`.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The Category every covered Item is listed under.
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    /// The covered Items, in ascending order.
+    pub fn item_ids(&self) -> &[ItemId] {
+        &self.item_ids
+    }
+
+    /// The covered Items' paths, in the same order as [`Step::item_ids`].
+    pub fn item_paths(&self) -> &[PathBuf] {
+        &self.item_paths
+    }
+
+    /// The exact command line shown to the user: [`CleanMethod::display`] of
+    /// the covered Items. Shown only, never run.
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    /// What the Step runs.
+    pub fn kind(&self) -> &StepKind {
+        &self.kind
+    }
+
+    /// Whether the Step runs as root, which makes it a Gate. True exactly
+    /// when [`Step::kind`] is [`StepKind::Privileged`].
+    pub fn needs_root(&self) -> bool {
+        self.needs_root
+    }
+
+    /// The covered Items' sizes summed, saturating at `u64::MAX`.
+    pub fn expected_bytes(&self) -> u64 {
+        self.expected_bytes
+    }
+
+    /// The Steps that must finish before this one. Each comes earlier in the
+    /// Plan, and a user-level Step never depends on a gated one.
+    pub fn depends_on(&self) -> &[StepId] {
+        &self.depends_on
+    }
+
+    /// The total order Steps sort by inside their group.
+    fn sort_key(&self) -> (Category, Reverse<u64>, &str, Option<ItemId>) {
+        (
+            self.category,
+            Reverse(self.expected_bytes),
+            &self.display,
+            self.item_ids.first().copied(),
+        )
+    }
+}
+
+/// The Steps that remove a selection of Items, in the order they run.
+///
+/// A Plan exists only through [`Plan::from_selection`], so it is never
+/// deserialised.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    steps: Vec<Step>,
+    fingerprint: Fingerprint,
+}
+
+/// Why a remove path in [`PlanError::UnsafeRemovePath`] was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafePath {
+    /// The path is `/`.
+    Root,
+    /// The path is the home directory.
+    Home,
+    /// The path holds the home directory.
+    HomeAncestor,
+    /// The path is a mount point.
+    MountRoot,
+    /// The path holds a mount point, so removing it would reach another
+    /// filesystem.
+    HoldsMountPoint,
+    /// The path is not absolute.
+    Relative,
+    /// The path has a `..` component.
+    ParentComponent,
+    /// The path is not valid UTF-8.
+    NonUtf8,
+    /// The command names no path, so it would act on the working directory.
+    MissingOperand,
+    /// The path has a trailing `/`, a `//` or a `.` component. The checks
+    /// compare it as a [`Path`], which drops these, but the raw string runs,
+    /// and a trailing `/` makes `rm` and `find` follow a symlink.
+    NotCanonical,
+}
+
+/// Why the context in [`PlanError::InvalidScanContext`] is unusable. Each
+/// one would silently switch off a remove-path refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanContextError {
+    /// The home directory is empty or relative.
+    HomeNotAbsolute,
+    /// The home directory is `/`.
+    HomeIsRoot,
+    /// The home directory has a `..` component.
+    HomeHasParentComponent,
+    /// The mount list is empty; it always holds at least `/`.
+    NoMountPoints,
+    /// A mount point is not absolute.
+    MountPointNotAbsolute,
+}
+
+/// Why [`Plan::from_selection`] refused a selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    /// The Scan's home or mount list is unusable, so no selection is checked.
+    InvalidScanContext(ScanContextError),
+    /// No Item is selected.
+    EmptySelection,
+    /// A selected id names no Item of the Scan.
+    UnknownItem(ItemId),
+    /// An Item's path is not valid UTF-8, so it cannot be shown exactly.
+    NonUtf8ItemPath(ItemId),
+    /// An Item's command is an empty argv.
+    EmptyArgv {
+        /// The Item.
+        item: ItemId,
+    },
+    /// An Item's argv runs a shell, a command wrapper or a shell string.
+    ShellString {
+        /// The Item.
+        item: ItemId,
+        /// The refused argv.
+        argv: Vec<String>,
+    },
+    /// A user-level Item's argv matches no row of the allowlist of programs
+    /// and leading arguments a Plan may run.
+    UnlistedProgram {
+        /// The Item.
+        item: ItemId,
+        /// The refused argv.
+        argv: Vec<String>,
+    },
+    /// An Item would remove a path that must never be removed.
+    UnsafeRemovePath {
+        /// The Item.
+        item: ItemId,
+        /// The refused path.
+        path: String,
+        /// Why it was refused.
+        reason: UnsafePath,
+    },
+    /// An Item's `find` lacks `-xdev`, so it could delete into a filesystem
+    /// mounted below a path. The allowlist rows pin `-xdev` and
+    /// `--one-file-system` first, so this is defence in depth (D66).
+    CrossesFilesystems {
+        /// The Item.
+        item: ItemId,
+        /// The refused argv.
+        argv: Vec<String>,
+    },
+    /// An Item's privileged op failed [`PrivilegedOp::validate`].
+    InvalidOp {
+        /// The Item.
+        item: ItemId,
+        /// Why the op failed.
+        error: OpError,
+    },
+    /// Two user-level Steps run the same command: two Items that never
+    /// merge, or Items in different Categories. The second run would free
+    /// nothing and its bytes would be counted twice (D54, D69).
+    DuplicateCommand {
+        /// The lead Item of the first Step, the lower id.
+        first: ItemId,
+        /// The lead Item of the second Step, the higher id.
+        second: ItemId,
+    },
+    /// One user-level Step removes a tree that another Step's tree equals
+    /// or holds, so the inner tree would be counted twice and its Step would
+    /// run on a tree already gone (D69).
+    OverlappingRemoval {
+        /// The lead Item of the Step whose tree holds the other.
+        outer: ItemId,
+        /// The lead Item of the Step whose tree lies inside it.
+        inner: ItemId,
+    },
+    /// A Step covering several Items does not remove one of them: the Item's
+    /// path lies under none of the trees the Step's command removes (D68).
+    ItemOutsideStep {
+        /// The Item the Step would claim but not remove.
+        item: ItemId,
+        /// The Step's display.
+        step_display: String,
+    },
+    /// The Plan is not the one the user reviewed.
+    FingerprintMismatch {
+        /// The fingerprint of the Plan the user reviewed.
+        reviewed: Fingerprint,
+        /// The fingerprint of this Plan.
+        actual: Fingerprint,
+    },
+}
+
+impl fmt::Display for UnsafePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => write!(f, "it is the root directory"),
+            Self::Home => write!(f, "it is the home directory"),
+            Self::HomeAncestor => write!(f, "it holds the home directory"),
+            Self::MountRoot => write!(f, "it is a mount point"),
+            Self::HoldsMountPoint => write!(f, "it holds a mount point"),
+            Self::Relative => write!(f, "it is not absolute"),
+            Self::ParentComponent => write!(f, "it has a `..` component"),
+            Self::NonUtf8 => write!(f, "it is not valid UTF-8"),
+            Self::MissingOperand => {
+                write!(f, "no path is named, so the working directory would be")
+            }
+            Self::NotCanonical => write!(f, "it is not written in canonical form"),
+        }
+    }
+}
+
+impl fmt::Display for ScanContextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HomeNotAbsolute => write!(f, "the home directory is not absolute"),
+            Self::HomeIsRoot => write!(f, "the home directory is the root directory"),
+            Self::HomeHasParentComponent => {
+                write!(f, "the home directory has a `..` component")
+            }
+            Self::NoMountPoints => write!(f, "no mount point is listed"),
+            Self::MountPointNotAbsolute => write!(f, "a mount point is not absolute"),
+        }
+    }
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidScanContext(error) => {
+                write!(f, "the Scan cannot be planned against: {error}")
+            }
+            Self::EmptySelection => write!(f, "no Item is selected"),
+            Self::UnknownItem(id) => write!(f, "Item {} is not in this Scan", id.0),
+            Self::NonUtf8ItemPath(id) => write!(f, "Item {} has a path that is not UTF-8", id.0),
+            Self::EmptyArgv { item } => write!(f, "Item {} has an empty command", item.0),
+            Self::ShellString { item, argv } => {
+                write!(
+                    f,
+                    "Item {} runs a shell or a shell string: {argv:?}",
+                    item.0
+                )
+            }
+            Self::UnlistedProgram { item, argv } => {
+                write!(
+                    f,
+                    "Item {} runs a program Leteo does not plan: {argv:?}",
+                    item.0
+                )
+            }
+            Self::UnsafeRemovePath { item, path, reason } => {
+                write!(f, "Item {} would remove {path:?}: {reason}", item.0)
+            }
+            Self::CrossesFilesystems { item, argv } => {
+                write!(
+                    f,
+                    "Item {} could remove across filesystems: {argv:?}",
+                    item.0
+                )
+            }
+            Self::InvalidOp { item, error } => {
+                write!(f, "Item {} has an invalid op: {error}", item.0)
+            }
+            Self::DuplicateCommand { first, second } => {
+                write!(f, "Items {} and {} run the same command", first.0, second.0)
+            }
+            Self::OverlappingRemoval { outer, inner } => {
+                write!(
+                    f,
+                    "Item {} removes a tree that holds what Item {} removes",
+                    outer.0, inner.0
+                )
+            }
+            Self::ItemOutsideStep { item, step_display } => {
+                write!(
+                    f,
+                    "Item {} is not removed by its Step: {step_display}",
+                    item.0
+                )
+            }
+            Self::FingerprintMismatch { reviewed, actual } => {
+                write!(
+                    f,
+                    "the Plan changed since it was reviewed: {reviewed} became {actual}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+impl Plan {
+    /// Builds the Plan that removes the `selected` Items of `scan`.
+    ///
+    /// The Scan's home and mount list are checked first, before the
+    /// selection is read: an unusable one refuses every selection.
+    ///
+    /// The selection is a set: order and repeats do not matter. Items with
+    /// the same Category and the same [`CleanMethod::commands`] share one
+    /// Step, except that a `rm`, `find` or `cargo` command never merges.
+    /// User-level Steps come first, then gated ones; each group is sorted by
+    /// Category, then largest first. Refuses the whole selection if any Item
+    /// fails a check; the first failure in id order wins. A merged Step must
+    /// remove every covered Item's path, and no two user-level Steps may run
+    /// the same command or remove nested trees, or the selection is refused
+    /// too.
+    pub fn from_selection(scan: &ScanResult, selected: &[ItemId]) -> Result<Self, PlanError> {
+        check_scan_context(scan)?;
+        let ids: BTreeSet<ItemId> = selected.iter().copied().collect();
+        if ids.is_empty() {
+            return Err(PlanError::EmptySelection);
+        }
+        let items = ids
+            .into_iter()
+            .map(|id| {
+                scan.item(id)
+                    .map(|item| (id, item))
+                    .ok_or(PlanError::UnknownItem(id))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for &(id, item) in &items {
+            validate(scan, id, item)?;
+        }
+        let groups = group(&items);
+        for group in &groups {
+            check_merged_step(group)?;
+        }
+        check_user_steps(&groups)?;
+        let mut steps = Vec::new();
+        for group in groups {
+            if let Some(&(id, lead)) = group.first() {
+                steps.push(build_step(id, lead, &group)?);
+            }
+        }
+        let steps = order(steps);
+        let fingerprint = fingerprint(&steps);
+        Ok(Self { steps, fingerprint })
+    }
+
+    /// The Steps, in the order they run.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    /// The digest of the ordered Steps the user reviews.
+    pub fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
+    }
+
+    /// Whether this Plan is the one the user reviewed: `Ok` only when
+    /// `reviewed` equals [`Plan::fingerprint`].
+    pub fn check_fingerprint(&self, reviewed: Fingerprint) -> Result<(), PlanError> {
+        if reviewed == self.fingerprint {
+            Ok(())
+        } else {
+            Err(PlanError::FingerprintMismatch {
+                reviewed,
+                actual: self.fingerprint,
+            })
+        }
+    }
+
+    /// One line per Step, in order: `"{id}. {display}"`, or
+    /// `"{id}. [gate] {display}"` for a gated Step. Renders only; checks
+    /// nothing.
+    pub fn dry_run(&self) -> Vec<String> {
+        self.steps
+            .iter()
+            .map(|step| {
+                let gate = if step.needs_root { "[gate] " } else { "" };
+                format!("{}. {gate}{}", step.id.0, step.display)
+            })
+            .collect()
+    }
+}
+
+/// Refuses a Scan whose home or mount list would switch off a remove-path
+/// refusal: home must be absolute, not `/` and free of `..`, and every mount
+/// point, of which there is at least one, must be absolute.
+fn check_scan_context(scan: &ScanResult) -> Result<(), PlanError> {
+    let home = scan.home();
+    let error = if !home.is_absolute() {
+        Some(ScanContextError::HomeNotAbsolute)
+    } else if home == Path::new("/") {
+        Some(ScanContextError::HomeIsRoot)
+    } else if home.components().any(|c| c == Component::ParentDir) {
+        Some(ScanContextError::HomeHasParentComponent)
+    } else if scan.mount_points().is_empty() {
+        Some(ScanContextError::NoMountPoints)
+    } else if scan.mount_points().iter().any(|mount| !mount.is_absolute()) {
+        Some(ScanContextError::MountPointNotAbsolute)
+    } else {
+        None
+    };
+    error.map_or(Ok(()), |error| Err(PlanError::InvalidScanContext(error)))
+}
+
+/// The per-Item checks of [`Plan::from_selection`], in order.
+fn validate(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(), PlanError> {
+    if item.path.to_str().is_none() {
+        return Err(PlanError::NonUtf8ItemPath(id));
+    }
+    if let CleanMethod::Privileged { op } = &item.clean {
+        op.validate()
+            .map_err(|error| PlanError::InvalidOp { item: id, error })?;
+    }
+    let privileged = matches!(item.clean, CleanMethod::Privileged { .. });
+    for argv in item.clean.commands() {
+        check_shell_rule(id, &argv)?;
+        if !privileged && !is_listed(&argv) {
+            return Err(PlanError::UnlistedProgram { item: id, argv });
+        }
+    }
+    check_remove_paths(scan, id, &item.clean)
+}
+
+/// Characters that never belong in a program name: one of them means a
+/// command line was squeezed into argv[0].
+const PROGRAM_SHELL_CHARS: &str = ";|&<>$`(){}*?!~#'\"";
+
+/// Programs that run a command line rather than a command.
+const SHELLS: &[&str] = &[
+    "sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh", "busybox",
+];
+
+/// Programs that run another argv, which would then escape these checks.
+const WRAPPERS: &[&str] = &[
+    "env",
+    "xargs",
+    "sudo",
+    "doas",
+    "su",
+    "runuser",
+    "pkexec",
+    "nohup",
+    "nice",
+    "ionice",
+    "timeout",
+    "setsid",
+    "stdbuf",
+    "chroot",
+    "flock",
+    "watch",
+    "script",
+    "systemd-run",
+    "nsenter",
+    "unshare",
+    "flatpak-spawn",
+    "bwrap",
+    "setpriv",
+    "chrt",
+    "taskset",
+];
+
+/// Interpreters, which run code given inline or from a file.
+const INTERPRETERS: &[&str] = &[
+    "python", "python3", "perl", "node", "ruby", "php", "lua", "awk", "gawk", "mawk", "nawk",
+    "tclsh",
+];
+
+/// What may follow the leading arguments of a [`USER_PROGRAMS`] row.
+enum Tail {
+    /// One or more operands, each path-checked by [`check_remove_paths`].
+    Operands,
+    /// One or more `find` starting points, each path-checked by
+    /// [`check_remove_paths`], then exactly these arguments. No starting
+    /// point may read as an option or an operator.
+    StartPointsThen(&'static [&'static str]),
+    /// Nothing at all.
+    Empty,
+    /// Only `allowed` flags, each at most once, as `--flag <v>` or
+    /// `--flag=<v>`; every `required` flag must be among them.
+    Flags {
+        allowed: &'static [&'static str],
+        required: &'static [&'static str],
+    },
+}
+
+/// The leading arguments every `rm` must start with: recursive, forced,
+/// bounded to one filesystem, then the end of options. Everything after them
+/// is an operand, so none can hide before the `--` (D65).
+const RM_PREFIX: &[&str] = &["-rf", "--one-file-system", "--"];
+
+/// The arguments every `find` must end with: bounded to one filesystem,
+/// sparing the starting points, deleting. Nothing else may appear, so no
+/// `find` follows a symlink or writes a file (D66).
+const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
+
+/// The closed allowlist for user-level argvs: a program, the leading
+/// arguments it must start with and the shape of the rest, so a trailing
+/// flag cannot move or widen the removed tree past the path check (D64).
+/// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
+/// adds a new tool command adds its row here.
+const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
+    ("rm", RM_PREFIX, Tail::Operands),
+    ("find", &[], Tail::StartPointsThen(FIND_SUFFIX)),
+    ("gio", &["trash", "--empty"], Tail::Empty),
+    (
+        "cargo",
+        &["clean"],
+        Tail::Flags {
+            allowed: &["--manifest-path", "--target-dir"],
+            required: &["--manifest-path"],
+        },
+    ),
+    (
+        "uv",
+        &["cache", "clean"],
+        Tail::Flags {
+            allowed: &["--cache-dir"],
+            required: &["--cache-dir"],
+        },
+    ),
+];
+
+/// The `find` actions that run another program. The find row already
+/// refuses them; the shell rule keeps them as defence in depth, since it runs
+/// before the allowlist and on privileged argvs too (D66).
+const FIND_EXEC_ACTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
+
+/// Shell syntax that has no business in an argument of an argv run without
+/// a shell.
+const SHELL_SUBSTRINGS: &[&str] = &["$(", "`", "${", "&&", "||", ";", "|", ">", "<"];
+
+/// The shell rule: refuses an empty argv, and one that runs a shell, a
+/// command wrapper, an interpreter, a `find` that runs programs, or holds
+/// shell syntax.
+fn check_shell_rule(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(PlanError::EmptyArgv { item: id });
+    };
+    let name = basename(program);
+    let refused = program
+        .chars()
+        .any(|c| c.is_whitespace() || PROGRAM_SHELL_CHARS.contains(c))
+        || SHELLS.contains(&name)
+        || WRAPPERS.contains(&name)
+        || INTERPRETERS.contains(&name)
+        || (name == "find" && args.iter().any(|a| FIND_EXEC_ACTIONS.contains(&a.as_str())))
+        || args
+            .iter()
+            .any(|a| SHELL_SUBSTRINGS.iter().any(|s| a.contains(s)));
+    if refused {
+        return Err(PlanError::ShellString {
+            item: id,
+            argv: argv.to_vec(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `argv` matches a row of [`USER_PROGRAMS`]: its program is the
+/// bare name or `/usr/bin/<name>`, its arguments start with the row's, and
+/// the rest fits the row's [`Tail`]. Any other path to the program, such as
+/// `~/.local/bin/rm`, does not match.
+fn is_listed(argv: &[String]) -> bool {
+    let Some((program, args)) = argv.split_first() else {
+        return false;
+    };
+    USER_PROGRAMS.iter().any(|(name, prefix, tail)| {
+        (program == name || program.strip_prefix("/usr/bin/") == Some(name))
+            && args.len() >= prefix.len()
+            && args.iter().zip(*prefix).all(|(arg, want)| arg == want)
+            && tail_fits(tail, &args[prefix.len()..])
+    })
+}
+
+/// Whether `rest`, the arguments after a row's leading ones, fits `tail`.
+/// A flag takes the next argument as its value without looking at it. Only a
+/// trailing flag, left with no value, fits and reaches the remove-path rule
+/// as `MissingOperand`. A flag whose value is another flag swallows it; when
+/// the swallowed flag's own value follows, that value fits no flag and the
+/// argv is refused as `UnlistedProgram`.
+fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
+    let (allowed, required) = match tail {
+        Tail::Operands => return !rest.is_empty(),
+        Tail::StartPointsThen(suffix) => {
+            let Some(split) = rest.len().checked_sub(suffix.len()) else {
+                return false;
+            };
+            let (starts, end) = rest.split_at(split);
+            return !starts.is_empty()
+                && starts.iter().all(|a| is_find_start_point(a))
+                && end.iter().zip(*suffix).all(|(arg, want)| arg == want);
+        }
+        Tail::Empty => return rest.is_empty(),
+        Tail::Flags { allowed, required } => (allowed, required),
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let Some(&flag) = allowed.iter().find(|&&flag| {
+            arg == flag || arg.strip_prefix(flag).is_some_and(|v| v.starts_with('='))
+        }) else {
+            return false;
+        };
+        if seen.contains(&flag) {
+            return false;
+        }
+        seen.push(flag);
+        if arg == flag {
+            rest.next();
+        }
+    }
+    required.iter().all(|flag| seen.contains(flag))
+}
+
+/// The remove-path rule, for user-level Items only. The removed paths are
+/// the ones [`removed_trees`] reads. It refuses a `rm`, `find` or
+/// `cargo clean` that names no such path, a flag left without its value,
+/// and a removed path that is relative, has a `..`, or is `/`, home, an
+/// ancestor of home or a mount point. A `cargo` `--manifest-path` is not
+/// removed, so it must only be absolute and hold no `..`. A `uv` must name
+/// its `--cache-dir`: without one, uv takes the cache from config files and
+/// the environment, which the Plan does not pin (D67). The only other listed
+/// argv, `gio trash --empty`, takes no operand and passes.
+/// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
+/// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
+/// still checks `find` once every path passes.
+fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Result<(), PlanError> {
+    let refuse = |path: &str, reason| PlanError::UnsafeRemovePath {
+        item: id,
+        path: path.to_string(),
+        reason,
+    };
+    if let CleanMethod::ToolCommand { argv } = clean {
+        if let Some((program, args)) = argv.split_first() {
+            if basename(program) == "cargo" {
+                let manifests = flag_values(args, "--manifest-path")
+                    .ok_or_else(|| refuse("", UnsafePath::MissingOperand))?;
+                for manifest in manifests {
+                    if let Some(reason) = lexical_reason(Path::new(manifest)) {
+                        return Err(refuse(manifest, reason));
+                    }
+                }
+            }
+        }
+    }
+    let operands = match removed_trees(clean) {
+        Ok(Some(operands)) => operands,
+        Ok(None) => return Ok(()),
+        Err(reason) => {
+            let path = match clean {
+                CleanMethod::RemoveTree { path } => path.to_string_lossy().into_owned(),
+                _ => String::new(),
+            };
+            return Err(refuse(&path, reason));
+        }
+    };
+    for operand in operands {
+        if let Some(reason) = unsafe_reason(scan, operand) {
+            return Err(refuse(operand, reason));
+        }
+    }
+    if let CleanMethod::ToolCommand { argv } = clean {
+        check_one_filesystem(id, argv)?;
+    }
+    Ok(())
+}
+
+/// The trees a user-level command removes: the path of a `RemoveTree`, the
+/// operands of `rm`, the starting points of `find`, the `--target-dir` of
+/// `cargo clean` and the `--cache-dir` of `uv`. `Ok(None)` when the command
+/// names no tree — a Privileged op, an empty argv, or any other program, of
+/// which only `gio trash --empty` is listed. `Err` for a `RemoveTree` path
+/// that is not UTF-8 (`NonUtf8`), and for a `rm`, `find`, `cargo` or `uv`
+/// that names no tree or leaves a flag without its value (`MissingOperand`),
+/// and for a `rm` that does not start with [`RM_PREFIX`] (`MissingOperand`).
+fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
+    let (program, args) = match clean {
+        CleanMethod::RemoveTree { path } => {
+            return path
+                .to_str()
+                .map(|path| Some(vec![path]))
+                .ok_or(UnsafePath::NonUtf8);
+        }
+        CleanMethod::ToolCommand { argv } => match argv.split_first() {
+            Some(split) => split,
+            None => return Ok(None),
+        },
+        CleanMethod::Privileged { .. } => return Ok(None),
+    };
+    let trees = match basename(program) {
+        "rm" => rm_operands(args).ok_or(UnsafePath::MissingOperand)?,
+        "find" => find_start_points(args),
+        "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
+        "uv" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
+        _ => return Ok(None),
+    };
+    if trees.is_empty() {
+        Err(UnsafePath::MissingOperand)
+    } else {
+        Ok(Some(trees))
+    }
+}
+
+/// Refuses a merged user-level Step that claims an Item it does not remove,
+/// naming the first such Item by id: its path lies under none of the trees
+/// [`removed_trees`] reads from the Step's command. Only a Step covering more than one Item is checked.
+/// A single Item may sit above what its command removes, as the `~/.cache`
+/// remainder does over the children it names. A command that names no tree,
+/// such as `gio trash --empty`, is not checked (D68).
+fn check_merged_step(group: &[(ItemId, &Item)]) -> Result<(), PlanError> {
+    let [(_, lead), _, ..] = group else {
+        return Ok(());
+    };
+    // validate has already refused every `Err`; `None` names no tree.
+    let Ok(Some(trees)) = removed_trees(&lead.clean) else {
+        return Ok(());
+    };
+    match group
+        .iter()
+        .find(|(_, item)| !trees.iter().any(|tree| item.path.starts_with(tree)))
+    {
+        Some(&(item, _)) => Err(PlanError::ItemOutsideStep {
+            item,
+            step_display: lead.clean.display(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses two user-level Steps that would remove the same thing twice. Two
+/// Steps running the same command are `DuplicateCommand`; otherwise, a Step
+/// whose removed tree equals or holds, component by component, a tree of
+/// another Step is `OverlappingRemoval`. Steps are compared by lead Item id
+/// and the first failing pair wins. A command that names no tree, such as
+/// `gio trash --empty`, is only checked for duplicates. Gated Steps are not
+/// checked (D69).
+fn check_user_steps(groups: &[Group<'_>]) -> Result<(), PlanError> {
+    let mut leads: Vec<(ItemId, &Item)> = groups
+        .iter()
+        .filter_map(|group| group.first().copied())
+        .filter(|(_, item)| !item.needs_root())
+        .collect();
+    leads.sort_by_key(|&(id, _)| id);
+    let mut seen: BTreeMap<Vec<Vec<String>>, ItemId> = BTreeMap::new();
+    for &(id, lead) in &leads {
+        let commands = lead.clean.commands();
+        if let Some(&first) = seen.get(&commands) {
+            return Err(PlanError::DuplicateCommand { first, second: id });
+        }
+        seen.insert(commands, id);
+    }
+    // validate has already refused every `Err`; `None` names no tree.
+    let trees: Vec<(ItemId, Vec<&Path>)> = leads
+        .iter()
+        .filter_map(|&(id, lead)| match removed_trees(&lead.clean) {
+            Ok(Some(trees)) => Some((id, trees.into_iter().map(Path::new).collect())),
+            _ => None,
+        })
+        .collect();
+    for (i, (first, first_trees)) in trees.iter().enumerate() {
+        for (second, second_trees) in &trees[i + 1..] {
+            if holds(first_trees, second_trees) {
+                return Err(PlanError::OverlappingRemoval {
+                    outer: *first,
+                    inner: *second,
+                });
+            }
+            if holds(second_trees, first_trees) {
+                return Err(PlanError::OverlappingRemoval {
+                    outer: *second,
+                    inner: *first,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a tree of `outer` equals or holds a tree of `inner`.
+fn holds(outer: &[&Path], inner: &[&Path]) -> bool {
+    inner
+        .iter()
+        .any(|tree| outer.iter().any(|ancestor| tree.starts_with(ancestor)))
+}
+
+/// Refuses a `find` without `-xdev` or its synonym `-mount`. The find row
+/// pins `-xdev` through [`FIND_SUFFIX`], so a listed argv always passes; this
+/// stays as defence in depth, should a row ever loosen that suffix (D66).
+/// Other programs pass: a listed `rm` starts with [`RM_PREFIX`], which
+/// carries `--one-file-system`.
+fn check_one_filesystem(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
+    let Some((program, args)) = argv.split_first() else {
+        return Ok(());
+    };
+    let bounded = basename(program) != "find" || args.iter().any(|a| a == "-xdev" || a == "-mount");
+    if bounded {
+        Ok(())
+    } else {
+        Err(PlanError::CrossesFilesystems {
+            item: id,
+            argv: argv.to_vec(),
+        })
+    }
+}
+
+/// The paths `rm` removes: every argument after [`RM_PREFIX`]. `None` when
+/// `args` do not start with that prefix, so no argument is skipped unchecked.
+fn rm_operands(args: &[String]) -> Option<Vec<&str>> {
+    if args.len() < RM_PREFIX.len() || args.iter().zip(RM_PREFIX).any(|(arg, flag)| arg != flag) {
+        return None;
+    }
+    Some(args[RM_PREFIX.len()..].iter().map(String::as_str).collect())
+}
+
+/// The starting points of `find`: the arguments before the first option or
+/// expression operator. On a listed argv, that is everything before
+/// [`FIND_SUFFIX`].
+fn find_start_points(args: &[String]) -> Vec<&str> {
+    args.iter()
+        .map(String::as_str)
+        .take_while(|a| is_find_start_point(a))
+        .collect()
+}
+
+/// Whether `find` reads `arg` as a starting point rather than an option or
+/// an expression operator.
+fn is_find_start_point(arg: &str) -> bool {
+    !arg.starts_with('-') && !matches!(arg, "(" | ")" | "!" | ",")
+}
+
+/// Every value of `flag` in `args`, given as `flag <v>` or `flag=<v>`, in
+/// order. `None` when `flag` is the last argument, with no value after it.
+fn flag_values<'a>(args: &'a [String], flag: &str) -> Option<Vec<&'a str>> {
+    let mut values = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            values.push(args.next()?.as_str());
+        } else if let Some(value) = arg.strip_prefix(flag).and_then(|v| v.strip_prefix('=')) {
+            values.push(value);
+        }
+    }
+    Some(values)
+}
+
+/// Why `path` cannot be shown exactly, if it cannot: it is relative, or has
+/// a `..` component.
+fn lexical_reason(path: &Path) -> Option<UnsafePath> {
+    if !path.is_absolute() {
+        Some(UnsafePath::Relative)
+    } else if path.components().any(|c| c == Component::ParentDir) {
+        Some(UnsafePath::ParentComponent)
+    } else {
+        None
+    }
+}
+
+/// Why removing `operand` is refused, if it is. The root, home and mount
+/// checks compare it as a [`Path`], which drops a trailing `/`, a `//` and a
+/// `.` component, so `/home/ana/` is still home. The raw string is what runs,
+/// so any operand that passes them must also be canonical; that check comes
+/// last so a path refused for what it names keeps that reason. A path that
+/// holds a mount point is refused too: `--one-file-system` and `-xdev` would
+/// only skip the mount, leaving a removal nobody was shown.
+///
+/// Every check here is lexical. The Run's preflight must resolve each
+/// operand, symlinks included, and re-run these refusals on the resolved
+/// path, refusing the Run on any hit; otherwise a symlinked ancestor of home
+/// lets an operand that names home under another path pass (D62).
+fn unsafe_reason(scan: &ScanResult, operand: &str) -> Option<UnsafePath> {
+    let path = Path::new(operand);
+    if let Some(reason) = lexical_reason(path) {
+        Some(reason)
+    } else if path == Path::new("/") {
+        Some(UnsafePath::Root)
+    } else if path == scan.home() {
+        Some(UnsafePath::Home)
+    } else if scan.home().starts_with(path) {
+        Some(UnsafePath::HomeAncestor)
+    } else if scan.mount_points().iter().any(|mount| path == mount) {
+        Some(UnsafePath::MountRoot)
+    } else if scan
+        .mount_points()
+        .iter()
+        .any(|mount| mount.starts_with(path) && mount != path)
+    {
+        Some(UnsafePath::HoldsMountPoint)
+    } else if !is_canonical(operand) {
+        Some(UnsafePath::NotCanonical)
+    } else {
+        None
+    }
+}
+
+/// Whether `operand` has no trailing `/`, no `//` and no `.` component.
+/// Symlinks are not resolved here; the Run's preflight must resolve them
+/// and re-run [`unsafe_reason`] on the result.
+fn is_canonical(operand: &str) -> bool {
+    !(operand.len() > 1 && operand.ends_with('/')
+        || operand.contains("//")
+        || operand.contains("/./")
+        || operand.ends_with("/."))
+}
+
+/// The Items one Step covers, in ascending id order.
+type Group<'a> = Vec<(ItemId, &'a Item)>;
+
+/// What Items merge by: their Category and their exact commands.
+type MergeKey = (Category, Vec<Vec<String>>);
+
+/// The Items of each Step. `items` must be in ascending id order. Two
+/// never-merging Items with the same command still get a Step each, which
+/// [`check_user_steps`] refuses.
+fn group<'a>(items: &[(ItemId, &'a Item)]) -> Vec<Group<'a>> {
+    let mut groups = Vec::new();
+    let mut merged: BTreeMap<MergeKey, Group<'a>> = BTreeMap::new();
+    for &(id, item) in items {
+        if never_merges(&item.clean) {
+            groups.push(vec![(id, item)]);
+        } else {
+            merged
+                .entry((item.category, item.clean.commands()))
+                .or_default()
+                .push((id, item));
+        }
+    }
+    groups.extend(merged.into_values());
+    groups
+}
+
+/// Whether an Item always gets a Step of its own: each such command removes
+/// one tree, which merging would hide.
+fn never_merges(clean: &CleanMethod) -> bool {
+    match clean {
+        CleanMethod::RemoveTree { .. } => true,
+        CleanMethod::ToolCommand { argv } => argv
+            .first()
+            .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo")),
+        CleanMethod::Privileged { .. } => false,
+    }
+}
+
+/// The text after the last `/` of a program name.
+fn basename(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+/// The Step covering `group`, whose lowest-id Item is `lead`. Its id is
+/// assigned by [`order`].
+fn build_step(lead_id: ItemId, lead: &Item, group: &[(ItemId, &Item)]) -> Result<Step, PlanError> {
+    let kind = match &lead.clean {
+        CleanMethod::Privileged { op } => StepKind::Privileged { op: op.clone() },
+        user => match user.commands().into_iter().next() {
+            Some(argv) => StepKind::UserCommand { argv },
+            None => return Err(PlanError::EmptyArgv { item: lead_id }),
+        },
+    };
+    let mut labels: Vec<&str> = Vec::new();
+    for (_, item) in group {
+        if !labels.contains(&item.label) {
+            labels.push(item.label);
+        }
+    }
+    Ok(Step {
+        id: StepId(0),
+        title: labels.join(", "),
+        category: lead.category,
+        item_ids: group.iter().map(|&(id, _)| id).collect(),
+        item_paths: group.iter().map(|(_, item)| item.path.clone()).collect(),
+        display: lead.clean.display(),
+        needs_root: matches!(kind, StepKind::Privileged { .. }),
+        kind,
+        expected_bytes: group
+            .iter()
+            .fold(0, |sum: u64, (_, item)| sum.saturating_add(item.size_bytes)),
+        depends_on: Vec::new(),
+    })
+}
+
+/// User-level Steps, then gated ones, each group in [`Step::sort_key`]
+/// order, numbered from 1.
+fn order(steps: Vec<Step>) -> Vec<Step> {
+    let (mut ordered, mut gated): (Vec<Step>, Vec<Step>) =
+        steps.into_iter().partition(|step| !step.needs_root);
+    ordered.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    gated.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    ordered.append(&mut gated);
+    // Every Step covers an Item held in memory, so there are never more
+    // than u32::MAX of them and the zip drops none.
+    ordered
+        .into_iter()
+        .zip(1..=u32::MAX)
+        .map(|(mut step, id)| {
+            step.id = StepId(id);
+            step
+        })
+        .collect()
+}
+
+/// The version tag every fingerprint starts with. Bump it when the encoding
+/// below changes.
+const FINGERPRINT_VERSION: &str = "leteo-plan-v1";
+
+/// Hashes what each ordered Step does and to what. Titles are cosmetic and
+/// Item ids are Scan-scoped, so neither is hashed.
+fn fingerprint(steps: &[Step]) -> Fingerprint {
+    let mut encoder = Encoder::new();
+    encoder.str(FINGERPRINT_VERSION);
+    encoder.len(steps.len());
+    for step in steps {
+        let commands = match &step.kind {
+            StepKind::UserCommand { argv } => {
+                encoder.u8(0);
+                vec![argv.clone()]
+            }
+            StepKind::Privileged { op } => {
+                encoder.u8(1);
+                op.commands()
+            }
+        };
+        encoder.len(commands.len());
+        for argv in &commands {
+            encoder.len(argv.len());
+            for arg in argv {
+                encoder.str(arg);
+            }
+        }
+        encoder.u8(u8::from(step.needs_root));
+        encoder.str(rail_id(step.category));
+        encoder.str(&step.display);
+        encoder.len(step.item_paths.len());
+        for path in &step.item_paths {
+            // from_selection refuses a non-UTF-8 path, so the lossy form is
+            // the exact one.
+            encoder.str(&path.to_string_lossy());
+        }
+        encoder.u64(step.expected_bytes);
+        encoder.len(step.depends_on.len());
+        for dep in &step.depends_on {
+            encoder.u64(u64::from(dep.0));
+        }
+    }
+    Fingerprint::from_hash(encoder.finish())
+}
+
+/// The Category's serde name, spelled out so a serde rename cannot silently
+/// change every fingerprint.
+fn rail_id(category: Category) -> &'static str {
+    match category {
+        Category::BuildArtifacts => "build-artifacts",
+        Category::PackageCaches => "package-caches",
+        Category::Containers => "containers",
+        Category::Snapshots => "snapshots",
+        Category::LargeFilesGames => "large-files",
+        Category::SystemApps => "system-apps",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Safety, Staleness};
+
+    const HOME: &str = "/home/ana";
+
+    /// The one `uv cache clean` shape the uv row admits: its cache pinned.
+    const UV_CLEAN: &[&str] = &["uv", "cache", "clean", "--cache-dir", "/home/ana/.cache/uv"];
+
+    fn item(path: &str, category: Category, size: u64, clean: CleanMethod) -> Item {
+        Item {
+            path: PathBuf::from(path),
+            category,
+            safety: Safety::Regenerates,
+            clean,
+            size_bytes: size,
+            staleness: Staleness::Unknown,
+            orphaned: false,
+            detector: "test",
+            label: "Test",
+            recurrence_tip: None,
+            note: None,
+            owner: None,
+        }
+    }
+
+    fn tool(argv: &[&str]) -> CleanMethod {
+        CleanMethod::ToolCommand {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
+    fn tree(path: &str) -> CleanMethod {
+        CleanMethod::RemoveTree {
+            path: PathBuf::from(path),
+        }
+    }
+
+    fn privileged(op: PrivilegedOp) -> CleanMethod {
+        CleanMethod::Privileged { op }
+    }
+
+    fn cargo_clean(project: &str) -> CleanMethod {
+        tool(&[
+            "cargo",
+            "clean",
+            "--manifest-path",
+            &format!("{project}/Cargo.toml"),
+            "--target-dir",
+            &format!("{project}/target"),
+        ])
+    }
+
+    fn scan(items: Vec<Item>) -> ScanResult {
+        ScanResult::new(
+            PathBuf::from(HOME),
+            vec![
+                PathBuf::from("/"),
+                PathBuf::from("/home"),
+                PathBuf::from("/mnt/data"),
+            ],
+            items,
+        )
+    }
+
+    fn ids(positions: &[usize]) -> Vec<ItemId> {
+        positions.iter().map(|&n| ItemId(n)).collect()
+    }
+
+    fn plan_all(scan: &ScanResult) -> Plan {
+        let all: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
+        Plan::from_selection(scan, &all).unwrap()
+    }
+
+    /// Privileged and user-level Items across five Categories, a Privileged
+    /// one first in Scan order.
+    fn mixed_scan() -> ScanResult {
+        scan(vec![
+            item(
+                "/var/cache/pacman/pkg",
+                Category::PackageCaches,
+                4096,
+                privileged(PrivilegedOp::PaccacheTrim {
+                    keep: 2,
+                    keep_uninstalled: 0,
+                }),
+            ),
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                100,
+                tree("/home/ana/p/target"),
+            ),
+            item(
+                "/var/lib/systemd/coredump",
+                Category::SystemApps,
+                300,
+                privileged(PrivilegedOp::CoredumpClean),
+            ),
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                200,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/.snapshots",
+                Category::Snapshots,
+                9000,
+                privileged(PrivilegedOp::SnapperDelete {
+                    config: "root".into(),
+                    ids: vec![12],
+                }),
+            ),
+            item(
+                "/home/ana/Games/big.iso",
+                Category::LargeFilesGames,
+                5000,
+                tree("/home/ana/Games/big.iso"),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_selection_with_two_uv_items_yields_one_uv_cache_clean_step() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/.cache/uv/wheels-v5",
+                Category::PackageCaches,
+                1024,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/.cache/uv/archive-v0",
+                Category::PackageCaches,
+                2048,
+                tool(UV_CLEAN),
+            ),
+        ]);
+        let plan = Plan::from_selection(&scan, &ids(&[1, 0, 1])).unwrap();
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(
+            step.kind(),
+            &StepKind::UserCommand {
+                argv: UV_CLEAN.iter().map(|a| a.to_string()).collect(),
+            }
+        );
+        assert_eq!(step.item_ids(), ids(&[0, 1]));
+        assert_eq!(
+            step.item_paths(),
+            [
+                PathBuf::from("/home/ana/.cache/uv/wheels-v5"),
+                PathBuf::from("/home/ana/.cache/uv/archive-v0"),
+            ]
+        );
+        assert_eq!(step.expected_bytes(), 3072);
+        assert_eq!(
+            step.display(),
+            "uv cache clean --cache-dir /home/ana/.cache/uv"
+        );
+        assert_eq!(step.title(), "Test");
+        assert!(!step.needs_root());
+    }
+
+    #[test]
+    fn a_merged_step_refuses_an_item_outside_its_removed_tree() {
+        let uv = scan(vec![
+            item(
+                "/home/ana/.cache/uv/wheels-v5",
+                Category::PackageCaches,
+                1024,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/.local/share/uv",
+                Category::PackageCaches,
+                2048,
+                tool(UV_CLEAN),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&uv, &ids(&[0, 1])),
+            Err(PlanError::ItemOutsideStep {
+                item: ItemId(1),
+                step_display: "uv cache clean --cache-dir /home/ana/.cache/uv".into(),
+            })
+        );
+        // Alone, either Item is one Step and is not checked against its tree.
+        assert!(Plan::from_selection(&uv, &ids(&[1])).is_ok());
+
+        // `gio trash --empty` names no tree: it empties the Trash through gio,
+        // so Items at unrelated paths still merge.
+        let gio = &["gio", "trash", "--empty"];
+        let trash = scan(vec![
+            item(
+                "/home/ana/.local/share/Trash",
+                Category::SystemApps,
+                10,
+                tool(gio),
+            ),
+            item(
+                "/home/ana/.cache/trash",
+                Category::SystemApps,
+                20,
+                tool(gio),
+            ),
+        ]);
+        let plan = plan_all(&trash);
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(step.item_ids(), ids(&[0, 1]));
+        assert_eq!(step.expected_bytes(), 30);
+    }
+
+    #[test]
+    fn rm_fallbacks_and_cargo_clean_stay_one_step_per_path() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/a/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/a/target"),
+            ),
+            item(
+                "/home/ana/b/target",
+                Category::BuildArtifacts,
+                20,
+                tree("/home/ana/b/target"),
+            ),
+            item(
+                "/home/ana/c/target",
+                Category::BuildArtifacts,
+                30,
+                cargo_clean("/home/ana/c"),
+            ),
+            item(
+                "/home/ana/d/target",
+                Category::BuildArtifacts,
+                40,
+                cargo_clean("/home/ana/d"),
+            ),
+        ]);
+        let plan = plan_all(&scan);
+        assert_eq!(plan.steps().len(), 4);
+        let mut covered: Vec<ItemId> = Vec::new();
+        for step in plan.steps() {
+            assert_eq!(step.item_ids().len(), 1, "{step:?}");
+            covered.extend(step.item_ids());
+        }
+        covered.sort();
+        assert_eq!(covered, ids(&[0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn user_level_steps_precede_every_privileged_step() {
+        let scan = mixed_scan();
+        assert!(scan.item(ItemId(0)).unwrap().needs_root());
+        assert!(!scan.item(ItemId(1)).unwrap().needs_root());
+        let plan = plan_all(&scan);
+        let steps = plan.steps();
+        let last_user = steps.iter().rposition(|s| !s.needs_root()).unwrap();
+        let first_gate = steps.iter().position(Step::needs_root).unwrap();
+        assert!(last_user < first_gate, "{:?}", plan.dry_run());
+        assert_eq!(steps.iter().filter(|s| s.needs_root()).count(), 3);
+        assert_eq!(steps.iter().filter(|s| !s.needs_root()).count(), 3);
+    }
+
+    #[test]
+    fn steps_sort_by_category_then_size_descending() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                100,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/a/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/a/target"),
+            ),
+            item(
+                "/home/ana/c/target",
+                Category::BuildArtifacts,
+                500,
+                tree("/home/ana/c/target"),
+            ),
+            item(
+                "/home/ana/.local/share/uv",
+                Category::PackageCaches,
+                900,
+                tool(&[
+                    "uv",
+                    "cache",
+                    "clean",
+                    "--cache-dir=/home/ana/.local/share/uv",
+                ]),
+            ),
+            item(
+                "/home/ana/b/target",
+                Category::BuildArtifacts,
+                500,
+                tree("/home/ana/b/target"),
+            ),
+        ]);
+        let plan = plan_all(&scan);
+        let displays: Vec<&str> = plan.steps().iter().map(Step::display).collect();
+        assert_eq!(
+            displays,
+            [
+                "rm -rf --one-file-system -- /home/ana/b/target",
+                "rm -rf --one-file-system -- /home/ana/c/target",
+                "rm -rf --one-file-system -- /home/ana/a/target",
+                "uv cache clean --cache-dir=/home/ana/.local/share/uv",
+                "uv cache clean --cache-dir /home/ana/.cache/uv",
+            ]
+        );
+        let step_ids: Vec<u32> = plan.steps().iter().map(|s| s.id().get()).collect();
+        assert_eq!(step_ids, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn an_unknown_item_id_is_refused() {
+        let scan = mixed_scan();
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 9, 7])),
+            Err(PlanError::UnknownItem(ItemId(7)))
+        );
+    }
+
+    #[test]
+    fn every_step_display_equals_its_clean_method_display() {
+        let scan = mixed_scan();
+        let plan = plan_all(&scan);
+        for step in plan.steps() {
+            for &id in step.item_ids() {
+                assert_eq!(step.display(), scan.item(id).unwrap().clean.display());
+            }
+        }
+    }
+
+    #[test]
+    fn dry_run_lists_every_step_in_order() {
+        let scan = scan(vec![
+            item(
+                "/var/log/journal",
+                Category::SystemApps,
+                1 << 30,
+                privileged(PrivilegedOp::JournalVacuum {
+                    max_size_bytes: 1 << 29,
+                }),
+            ),
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                100,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/p/target"),
+            ),
+        ]);
+        let plan = plan_all(&scan);
+        assert_eq!(
+            plan.dry_run(),
+            [
+                "1. rm -rf --one-file-system -- /home/ana/p/target",
+                "2. uv cache clean --cache-dir /home/ana/.cache/uv",
+                "3. [gate] /usr/bin/journalctl --vacuum-size=536870912",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_privileged_item_becomes_one_gated_step() {
+        let op = PrivilegedOp::CoredumpClean;
+        let scan = scan(vec![item(
+            "/var/lib/systemd/coredump",
+            Category::SystemApps,
+            300,
+            privileged(op.clone()),
+        )]);
+        let plan = plan_all(&scan);
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(step.kind(), &StepKind::Privileged { op: op.clone() });
+        assert!(step.needs_root());
+        assert_eq!(step.display(), privileged(op).display());
+        assert_eq!(step.id().get(), 1);
+    }
+
+    #[test]
+    fn equal_user_commands_in_different_categories_are_refused() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                100,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/.local/share/Trash",
+                Category::SystemApps,
+                10,
+                tool(&["gio", "trash", "--empty"]),
+            ),
+            item(
+                "/home/ana/.cache/trash",
+                Category::PackageCaches,
+                20,
+                tool(&["gio", "trash", "--empty"]),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[2, 1, 0])),
+            Err(PlanError::DuplicateCommand {
+                first: ItemId(1),
+                second: ItemId(2),
+            })
+        );
+        // Either one alone still plans.
+        assert!(Plan::from_selection(&scan, &ids(&[0, 2])).is_ok());
+    }
+
+    #[test]
+    fn user_steps_removing_nested_or_equal_trees_are_refused() {
+        let overlap = |outer: CleanMethod, inner: CleanMethod| {
+            // The inner Step's Item comes first, so the refusal must not
+            // depend on which Item has the lower id.
+            let scan = scan(vec![
+                item("/home/ana/x", Category::PackageCaches, 10, inner),
+                item("/home/ana/y", Category::BuildArtifacts, 20, outer),
+            ]);
+            Plan::from_selection(&scan, &ids(&[0, 1]))
+        };
+        let refused = Err(PlanError::OverlappingRemoval {
+            outer: ItemId(1),
+            inner: ItemId(0),
+        });
+        assert_eq!(overlap(tree("/home/ana/.cache"), tool(UV_CLEAN)), refused);
+        assert_eq!(
+            overlap(tree("/home/ana/p"), cargo_clean("/home/ana/p")),
+            refused
+        );
+        assert_eq!(
+            overlap(
+                tool(&[
+                    "find",
+                    "/home/ana/.local/share/Trash",
+                    "-xdev",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ]),
+                tree("/home/ana/.local/share/Trash/files"),
+            ),
+            refused
+        );
+        // Equal trees under different commands overlap too, as a `cargo
+        // clean` does with the fallback for its own target; the lower lead
+        // id is then the outer one.
+        let equal = scan(vec![
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/p/target"),
+            ),
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                10,
+                cargo_clean("/home/ana/p"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&equal, &ids(&[0, 1])),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(0),
+                inner: ItemId(1),
+            })
+        );
+        // The first overlap in lead-id order wins.
+        let two = scan(vec![
+            item(
+                "/home/ana/a",
+                Category::BuildArtifacts,
+                1,
+                tree("/home/ana/a"),
+            ),
+            item(
+                "/home/ana/b",
+                Category::BuildArtifacts,
+                1,
+                tree("/home/ana/b"),
+            ),
+            item(
+                "/home/ana/b/x",
+                Category::BuildArtifacts,
+                1,
+                tree("/home/ana/b/x"),
+            ),
+            item(
+                "/home/ana/a/x",
+                Category::BuildArtifacts,
+                1,
+                tree("/home/ana/a/x"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&two, &ids(&[0, 1, 2, 3])),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(0),
+                inner: ItemId(3),
+            })
+        );
+    }
+
+    #[test]
+    fn sibling_trees_and_unnamed_trees_do_not_overlap() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/a/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/a/target"),
+            ),
+            item(
+                "/home/ana/b/target",
+                Category::BuildArtifacts,
+                20,
+                cargo_clean("/home/ana/b"),
+            ),
+            // A shared name prefix is not a shared tree.
+            item(
+                "/home/ana/a/target-old",
+                Category::BuildArtifacts,
+                30,
+                tree("/home/ana/a/target-old"),
+            ),
+            // `gio trash --empty` names no tree, so it never overlaps.
+            item(
+                "/home/ana/.local/share/Trash",
+                Category::SystemApps,
+                40,
+                tool(&["gio", "trash", "--empty"]),
+            ),
+            item(
+                "/home/ana/.local/share/Trash/files",
+                Category::SystemApps,
+                50,
+                tree("/home/ana/.local/share/Trash/files"),
+            ),
+        ]);
+        assert_eq!(plan_all(&scan).steps().len(), 5);
+    }
+
+    #[test]
+    fn gated_steps_are_not_checked_for_overlap() {
+        let scan = scan(vec![
+            item(
+                "/var/lib/systemd/coredump",
+                Category::SystemApps,
+                10,
+                privileged(PrivilegedOp::CoredumpClean),
+            ),
+            item(
+                "/var/lib/systemd/coredump",
+                Category::LargeFilesGames,
+                20,
+                privileged(PrivilegedOp::CoredumpClean),
+            ),
+        ]);
+        assert_eq!(plan_all(&scan).steps().len(), 2);
+    }
+
+    #[test]
+    fn identical_privileged_ops_merge_into_one_step() {
+        let mut second = item(
+            "/var/lib/systemd/coredump/old",
+            Category::SystemApps,
+            200,
+            privileged(PrivilegedOp::CoredumpClean),
+        );
+        second.label = "Old dumps";
+        let scan = scan(vec![
+            item(
+                "/var/lib/systemd/coredump",
+                Category::SystemApps,
+                100,
+                privileged(PrivilegedOp::CoredumpClean),
+            ),
+            second,
+        ]);
+        let plan = plan_all(&scan);
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(step.item_ids(), ids(&[0, 1]));
+        assert_eq!(step.expected_bytes(), 300);
+        assert_eq!(step.title(), "Test, Old dumps");
+        assert!(step.needs_root());
+    }
+
+    #[test]
+    fn duplicate_rm_fallbacks_are_refused() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/p/target"),
+            ),
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                100,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/p/target",
+                Category::LargeFilesGames,
+                10,
+                tree("/home/ana/p/target"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[2, 1, 0])),
+            Err(PlanError::DuplicateCommand {
+                first: ItemId(0),
+                second: ItemId(2),
+            })
+        );
+    }
+
+    #[test]
+    fn depends_on_never_points_forward_or_from_user_to_gate() {
+        let plan = plan_all(&mixed_scan());
+        for step in plan.steps() {
+            for dep in step.depends_on() {
+                assert!(dep < &step.id(), "{step:?}");
+                let target = &plan.steps()[(dep.get() - 1) as usize];
+                assert!(step.needs_root() || !target.needs_root(), "{step:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_selection_is_refused() {
+        assert_eq!(
+            Plan::from_selection(&mixed_scan(), &[]),
+            Err(PlanError::EmptySelection)
+        );
+    }
+
+    #[test]
+    fn an_unusable_scan_context_is_refused() {
+        let mounts = ["/", "/home", "/mnt/data"];
+        let context = |home: &str, mounts: &[&str]| {
+            ScanResult::new(
+                PathBuf::from(home),
+                mounts.iter().map(PathBuf::from).collect(),
+                vec![item(
+                    "/home/ana/p/target",
+                    Category::BuildArtifacts,
+                    10,
+                    tree("/home/ana/p/target"),
+                )],
+            )
+        };
+        let rows: [(&str, &[&str], ScanContextError); 6] = [
+            ("", &mounts, ScanContextError::HomeNotAbsolute),
+            ("home/ana", &mounts, ScanContextError::HomeNotAbsolute),
+            ("/", &mounts, ScanContextError::HomeIsRoot),
+            (
+                "/home/ana/../bob",
+                &mounts,
+                ScanContextError::HomeHasParentComponent,
+            ),
+            (HOME, &[], ScanContextError::NoMountPoints),
+            (
+                HOME,
+                &["/", "mnt/data"],
+                ScanContextError::MountPointNotAbsolute,
+            ),
+        ];
+        for (home, mounts, error) in rows {
+            let scan = context(home, mounts);
+            assert_eq!(
+                Plan::from_selection(&scan, &ids(&[0])),
+                Err(PlanError::InvalidScanContext(error)),
+                "{home:?} {mounts:?}"
+            );
+            // The context is checked before the selection is read.
+            assert_eq!(
+                Plan::from_selection(&scan, &[]),
+                Err(PlanError::InvalidScanContext(error))
+            );
+        }
+        assert!(Plan::from_selection(&context(HOME, &mounts), &ids(&[0])).is_ok());
+    }
+
+    #[test]
+    fn an_unvalidated_privileged_op_is_refused() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/p/target"),
+            ),
+            item(
+                "/.snapshots",
+                Category::Snapshots,
+                100,
+                privileged(PrivilegedOp::SnapperDelete {
+                    config: "root".into(),
+                    ids: vec![0],
+                }),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Err(PlanError::InvalidOp {
+                item: ItemId(1),
+                error: OpError::SnapshotIdZero,
+            })
+        );
+    }
+
+    #[test]
+    fn a_shell_string_argv_is_refused() {
+        let refused: &[&[&str]] = &[
+            &["sh", "-c", "rm -rf ~"],
+            &["/bin/bash", "-c", "rm -rf ~"],
+            &["env", "rm", "-rf", "/x"],
+            &["find", "/x", "-exec", "rm", "{}", ";"],
+            &["uv cache clean"],
+            &["uv", "cache", "clean", "$(rm -rf ~)"],
+            &["uv", "cache", "clean", "`rm -rf ~`"],
+            &["uv", "cache", "clean;rm"],
+            &["uv", "cache", "clean|rm"],
+            &["uv", "cache", "clean&&rm"],
+            &["uv", "cache", "clean>/x"],
+            &["watch", "rm -rf ~"],
+            &["script", "-qc", "rm -rf ~"],
+            &["systemd-run", "--user", "rm", "-rf", "/home/ana"],
+            &["systemd-run", "rm", "-rf", "/home/ana"],
+            &["python3", "-c", "__import__('shutil').rmtree('/home/ana')"],
+            &["perl", "-e", "x"],
+            &["node", "-e", "x"],
+            &["awk", "BEGIN{}"],
+            &["/usr/bin/env", "rm"],
+        ];
+        for argv in refused {
+            let scan = scan(vec![
+                item(
+                    "/home/ana/p/target",
+                    Category::BuildArtifacts,
+                    10,
+                    tree("/home/ana/p/target"),
+                ),
+                item(
+                    "/home/ana/.cache/x",
+                    Category::PackageCaches,
+                    10,
+                    tool(argv),
+                ),
+            ]);
+            assert_eq!(
+                Plan::from_selection(&scan, &ids(&[0, 1])),
+                Err(PlanError::ShellString {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+        let scan = scan(vec![item(
+            "/home/ana/.cache/x",
+            Category::PackageCaches,
+            10,
+            tool(&[]),
+        )]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0])),
+            Err(PlanError::EmptyArgv { item: ItemId(0) })
+        );
+    }
+
+    #[test]
+    fn a_program_off_the_allowlist_is_refused() {
+        let refused: &[&[&str]] = &[
+            &["cargo", "run"],
+            &["cargo", "install", "x"],
+            &["uv", "run", "python", "-c", "x"],
+            &["uvx", "x"],
+            &["gio", "remove", "/home/ana"],
+            &["gio", "trash", "/home/ana/Documents"],
+            &["gio", "trash", "-f", "/home/ana"],
+            &["gio", "trash", "--empty", "/home/ana"],
+            &["npm", "cache", "clean", "--force"],
+            &["npm", "cache", "clean", "--force", "--cache", "/home/ana"],
+            &["uv", "cache", "prune"],
+            // A bare `uv cache clean` lets config files and the environment
+            // pick the cache it removes (D67).
+            &["uv", "cache", "clean"],
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+                "build.build-dir=/home/ana",
+            ],
+            &["cargo", "clean", "--target-dir", "/home/ana/p/target"],
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path=/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--manifest-path=/home/ana/q/Cargo.toml",
+            ],
+            &["uv", "cache", "clean", "--config-file", "/tmp/uv.toml"],
+            &["uv", "cache", "clean", "--directory", "/home/ana/evil"],
+            &[
+                "uv",
+                "cache",
+                "clean",
+                "--cache-dir",
+                "/home/ana/.cache/uv",
+                "--offline",
+            ],
+            &["mytool", "--clean"],
+            &[
+                "/home/ana/.local/bin/rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                "/home/ana/.cache/x",
+            ],
+            // GNU `rm` permutes its arguments, so an operand before `--` is
+            // removed too; the rm row admits nothing there (D65).
+            &[
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "/home/ana",
+                "--",
+                "/home/ana/.cache/x",
+            ],
+            &[
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "/mnt/data",
+                "--",
+                "/home/ana/.cache/x",
+            ],
+            &[
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "relative",
+                "--",
+                "/home/ana/.cache/x",
+            ],
+            &["rm", "-rf", "/home/ana/x"],
+            &["rm", "-rf", "--one-file-system", "--"],
+            &["rm", "-rf", "--"],
+            &["rm", "-rf"],
+            &["rm", "-rf", "--", "/home/ana/.cache/x"],
+            &["/usr/bin/rm", "-rf", "/home/ana/.cache/x"],
+            // The find row is `find <start>… -xdev -mindepth 1 -delete`, so
+            // nothing can follow a symlink or write a file (D66).
+            &[
+                "find",
+                "/home/ana/.local/share/Trash/files",
+                "-xdev",
+                "-follow",
+                "-mindepth",
+                "1",
+                "-delete",
+            ],
+            &[
+                "find",
+                "/home/ana/.local/share/Trash/files",
+                "-xdev",
+                "-fprint",
+                "/home/ana/.bashrc",
+            ],
+            &[
+                "find",
+                "/home/ana/.local/share/Trash/files",
+                "-xdev",
+                "-fprint0",
+                "/home/ana/.bashrc",
+            ],
+            &[
+                "find",
+                "/home/ana/.local/share/Trash/files",
+                "-xdev",
+                "-fprintf",
+                "/home/ana/.ssh/authorized_keys",
+                "x",
+            ],
+            &[
+                "find",
+                "/home/ana/.local/share/Trash/files",
+                "-xdev",
+                "-fls",
+                "/home/ana/Documents/thesis.tex",
+            ],
+            &[
+                "find",
+                "/home/ana/.cache/x",
+                "-xdev",
+                "-files0-from",
+                "/tmp/l",
+                "-delete",
+            ],
+            &[
+                "find",
+                "-L",
+                "/home/ana/.cache/x",
+                "-xdev",
+                "-mindepth",
+                "1",
+                "-delete",
+            ],
+            &[
+                "find",
+                "/home/ana/.cache/x",
+                "-mount",
+                "-mindepth",
+                "1",
+                "-delete",
+            ],
+            &[
+                "find",
+                "/home/ana/.cache/x",
+                "-xdev",
+                "-type",
+                "f",
+                "-delete",
+            ],
+            &[
+                "find",
+                "/home/ana/.cache/x",
+                "!",
+                "-xdev",
+                "-mindepth",
+                "1",
+                "-delete",
+            ],
+            &["find", "-xdev", "-mindepth", "1", "-delete"],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    /// The Trash detector's own clean method for a Trash holding `files/`
+    /// and `info/`, on a host with `commands`.
+    fn trash_clean(commands: &[&str]) -> CleanMethod {
+        use crate::detectors::{trash, Candidate};
+        use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext};
+
+        let dir = DirEvidence {
+            path: PathBuf::from("/home/ana/.local/share/Trash"),
+            entries: ["files", "info"]
+                .map(|name| Entry {
+                    name: name.to_string(),
+                    kind: EntryKind::Dir,
+                })
+                .to_vec(),
+            ..DirEvidence::default()
+        };
+        let host = HostContext {
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            ..HostContext::default()
+        };
+        (trash::DETECTOR.clean)(&Candidate {
+            dir: &dir,
+            parent: None,
+            project: &ProjectContext::default(),
+            home: std::path::Path::new(HOME),
+            host: &host,
+        })
+    }
+
+    #[test]
+    fn no_real_clean_method_trips_a_refusal() {
+        let ops = vec![
+            PrivilegedOp::PaccacheTrim {
+                keep: 2,
+                keep_uninstalled: 1,
+            },
+            PrivilegedOp::JournalVacuum {
+                max_size_bytes: 1 << 29,
+            },
+            PrivilegedOp::RemoveOrphans {
+                packages: vec!["lib32-gcc-libs".into(), "gtk+".into(), "foo@1.2_x".into()],
+            },
+            PrivilegedOp::FlatpakUninstallUnused,
+            PrivilegedOp::CoredumpClean,
+            PrivilegedOp::SnapperDelete {
+                config: "root".into(),
+                ids: vec![12, 13],
+            },
+            PrivilegedOp::DockerPrune { all: true },
+        ];
+        // Fails to compile when a variant is added, so it joins the list.
+        for op in &ops {
+            match op {
+                PrivilegedOp::PaccacheTrim { .. }
+                | PrivilegedOp::JournalVacuum { .. }
+                | PrivilegedOp::RemoveOrphans { .. }
+                | PrivilegedOp::FlatpakUninstallUnused
+                | PrivilegedOp::CoredumpClean
+                | PrivilegedOp::SnapperDelete { .. }
+                | PrivilegedOp::DockerPrune { .. } => {}
+            }
+        }
+        let gio = trash_clean(&["gio"]);
+        assert_eq!(gio.display(), "gio trash --empty");
+        let find = trash_clean(&[]);
+        assert!(find
+            .display()
+            .starts_with("find /home/ana/.local/share/Trash/files "));
+        assert!(find.display().ends_with(" -delete"));
+
+        let mut items: Vec<Item> = ops
+            .into_iter()
+            .map(|op| item("/var/lib/x", Category::SystemApps, 10, privileged(op)))
+            .collect();
+        items.push(item(
+            "/home/ana/.local/share/Trash",
+            Category::SystemApps,
+            10,
+            gio,
+        ));
+        items.push(item(
+            "/home/ana/.local/share/Trash",
+            Category::SystemApps,
+            10,
+            find,
+        ));
+        items.push(item(
+            "/home/ana/p/target",
+            Category::BuildArtifacts,
+            10,
+            cargo_clean("/home/ana/p"),
+        ));
+        let scan = scan(items);
+        for (id, item) in scan.items() {
+            assert!(
+                Plan::from_selection(&scan, &[id]).is_ok(),
+                "{:?}",
+                item.clean
+            );
+        }
+        assert_eq!(plan_all(&scan).steps().len(), 10);
+    }
+
+    /// What `from_selection` gives for one user-level Item with
+    /// `clean`, after a harmless Item that must not mask it.
+    fn plan_with(clean: CleanMethod) -> Result<Plan, PlanError> {
+        let scan = scan(vec![
+            item(
+                "/home/ana/q/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/q/target"),
+            ),
+            item("/home/ana/.cache/x", Category::BuildArtifacts, 10, clean),
+        ]);
+        Plan::from_selection(&scan, &ids(&[0, 1]))
+    }
+
+    fn unsafe_path(path: &str, reason: UnsafePath) -> Result<Plan, PlanError> {
+        Err(PlanError::UnsafeRemovePath {
+            item: ItemId(1),
+            path: path.to_string(),
+            reason,
+        })
+    }
+
+    #[test]
+    fn an_rm_fallback_at_root_home_or_a_mount_root_is_refused() {
+        let rows = [
+            ("/", UnsafePath::Root),
+            ("//", UnsafePath::Root),
+            ("/home/ana", UnsafePath::Home),
+            ("/home/ana/", UnsafePath::Home),
+            ("/home//ana", UnsafePath::Home),
+            ("/home", UnsafePath::HomeAncestor),
+            ("/home/", UnsafePath::HomeAncestor),
+            ("/mnt/data", UnsafePath::MountRoot),
+            ("/mnt/data/", UnsafePath::MountRoot),
+        ];
+        for (path, reason) in rows {
+            assert_eq!(plan_with(tree(path)), unsafe_path(path, reason), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_non_canonical_remove_path_is_refused() {
+        // `Path` would read each as a child of home, but the raw string runs:
+        // a trailing `/` makes rm and find follow a symlink into its target.
+        let trees = [
+            "/home/ana/.cache/link/",
+            "/home/ana//.cache/x",
+            "/home/ana/./.cache/x",
+            "/home/ana/.cache/x/.",
+        ];
+        for path in trees {
+            assert_eq!(
+                plan_with(tree(path)),
+                unsafe_path(path, UnsafePath::NotCanonical),
+                "{path}"
+            );
+        }
+        let link = "/home/ana/.cache/link/";
+        let commands: [&[&str]; 3] = [
+            &["rm", "-rf", "--one-file-system", "--", link],
+            &["find", link, "-xdev", "-mindepth", "1", "-delete"],
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target/",
+            ],
+        ];
+        for argv in commands {
+            let path = argv
+                .iter()
+                .find(|a| a.ends_with('/'))
+                .copied()
+                .unwrap_or("");
+            assert_eq!(
+                plan_with(tool(argv)),
+                unsafe_path(path, UnsafePath::NotCanonical),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rm_operands_are_read_only_after_the_pinned_prefix() {
+        let args = |args: &[&str]| -> Vec<String> { args.iter().map(|a| a.to_string()).collect() };
+        // An unlisted prefix is not skipped: no operand is read past it.
+        assert_eq!(rm_operands(&args(&["-r", "-f", "/", "x"])), None);
+        assert_eq!(rm_operands(&args(&["-rf", "--one-file-system"])), None);
+        assert_eq!(
+            rm_operands(&args(&["-rf", "--one-file-system", "--", "/home/ana/x"])),
+            Some(vec!["/home/ana/x"])
+        );
+        // So the removed-tree reader refuses it, whoever calls it.
+        assert_eq!(
+            removed_trees(&tool(&["rm", "-r", "-f", "/", "x"])),
+            Err(UnsafePath::MissingOperand)
+        );
+    }
+
+    #[test]
+    fn an_rm_inside_a_tool_command_is_checked_like_a_fallback() {
+        let rm = [
+            "rm",
+            "-rf",
+            "--one-file-system",
+            "--",
+            "/home/ana/.cache/a",
+            HOME,
+        ];
+        assert_eq!(plan_with(tool(&rm)), unsafe_path(HOME, UnsafePath::Home));
+        assert_eq!(
+            plan_with(tool(&[
+                "/usr/bin/rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                "/mnt/data"
+            ])),
+            unsafe_path("/mnt/data", UnsafePath::MountRoot)
+        );
+        let find = [
+            "find",
+            "/home/ana/.cache/a",
+            "/",
+            "-xdev",
+            "-mindepth",
+            "1",
+            "-delete",
+        ];
+        assert_eq!(plan_with(tool(&find)), unsafe_path("/", UnsafePath::Root));
+        // After `--`, an operand that looks like an option is still a path.
+        assert_eq!(
+            plan_with(tool(&["rm", "-rf", "--one-file-system", "--", "-x"])),
+            unsafe_path("-x", UnsafePath::Relative)
+        );
+        // `cargo clean` removes its `--target-dir`, `uv` its `--cache-dir`.
+        let manifest = "/home/ana/p/Cargo.toml";
+        let cargo = |rest: &[&str]| {
+            let mut argv = vec!["cargo", "clean", "--manifest-path", manifest];
+            argv.extend_from_slice(rest);
+            plan_with(tool(&argv))
+        };
+        assert_eq!(
+            cargo(&["--target-dir", HOME]),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            cargo(&["--target-dir=/"]),
+            unsafe_path("/", UnsafePath::Root)
+        );
+        assert_eq!(
+            cargo(&["--target-dir", "/mnt/data"]),
+            unsafe_path("/mnt/data", UnsafePath::MountRoot)
+        );
+        // A repeated `--target-dir` does not reach the path check: the
+        // allowlist admits each flag once (D64).
+        let repeated = ["--target-dir", "/home/ana/p/target", "--target-dir=/home"];
+        let mut argv = vec!["cargo", "clean", "--manifest-path", manifest];
+        argv.extend_from_slice(&repeated);
+        assert_eq!(
+            cargo(&repeated),
+            Err(PlanError::UnlistedProgram {
+                item: ItemId(1),
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+            })
+        );
+        // Without `--target-dir`, cargo picks a tree nobody was shown.
+        assert_eq!(cargo(&[]), unsafe_path("", UnsafePath::MissingOperand));
+        assert_eq!(
+            cargo(&["--target-dir"]),
+            unsafe_path("", UnsafePath::MissingOperand)
+        );
+        // A flag whose value is another flag takes that flag as its value,
+        // which leaves the swallowed flag's value off the row.
+        let swallowed = [
+            "cargo",
+            "clean",
+            "--target-dir",
+            "--manifest-path",
+            manifest,
+        ];
+        assert_eq!(
+            plan_with(tool(&swallowed)),
+            Err(PlanError::UnlistedProgram {
+                item: ItemId(1),
+                argv: swallowed.iter().map(|a| a.to_string()).collect(),
+            })
+        );
+        let relative = [
+            "cargo",
+            "clean",
+            "--manifest-path",
+            "p/Cargo.toml",
+            "--target-dir",
+            "/home/ana/p/target",
+        ];
+        assert_eq!(
+            plan_with(tool(&relative)),
+            unsafe_path("p/Cargo.toml", UnsafePath::Relative)
+        );
+        let parent = [
+            "cargo",
+            "clean",
+            "--manifest-path=/home/ana/p/../Cargo.toml",
+            "--target-dir",
+            "/home/ana/p/target",
+        ];
+        assert_eq!(
+            plan_with(tool(&parent)),
+            unsafe_path("/home/ana/p/../Cargo.toml", UnsafePath::ParentComponent)
+        );
+        assert_eq!(
+            plan_with(tool(&["uv", "cache", "clean", "--cache-dir", HOME])),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            plan_with(tool(&["uv", "cache", "clean", "--cache-dir=/mnt/data"])),
+            unsafe_path("/mnt/data", UnsafePath::MountRoot)
+        );
+        assert_eq!(
+            plan_with(tool(&["uv", "cache", "clean", "--cache-dir"])),
+            unsafe_path("", UnsafePath::MissingOperand)
+        );
+    }
+
+    #[test]
+    fn a_removal_that_could_cross_filesystems_is_refused() {
+        // A `rm` without `--one-file-system` or a `find` without `-xdev` is
+        // off its allowlist row (D65, D66).
+        let argv = ["find", "/home/ana/.cache/x", "-mindepth", "1", "-delete"];
+        assert_eq!(
+            plan_with(tool(&argv)),
+            Err(PlanError::UnlistedProgram {
+                item: ItemId(1),
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+            })
+        );
+        // The filesystem check stays behind the row as defence in depth.
+        let unbounded: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        assert_eq!(
+            check_one_filesystem(ItemId(1), &unbounded),
+            Err(PlanError::CrossesFilesystems {
+                item: ItemId(1),
+                argv: unbounded.clone(),
+            })
+        );
+        let mount = ["find", "/home/ana/.cache/x", "-mount", "-delete"].map(String::from);
+        assert_eq!(check_one_filesystem(ItemId(1), &mount), Ok(()));
+        // `/mnt` holds the `/mnt/data` mount, which the flags alone would
+        // only skip, not refuse.
+        assert_eq!(
+            plan_with(tree("/mnt")),
+            unsafe_path("/mnt", UnsafePath::HoldsMountPoint)
+        );
+        assert_eq!(
+            plan_with(tool(&["rm", "-rf", "--one-file-system", "--", "/mnt"])),
+            unsafe_path("/mnt", UnsafePath::HoldsMountPoint)
+        );
+        assert_eq!(
+            plan_with(tool(&[
+                "find",
+                "/mnt",
+                "-xdev",
+                "-mindepth",
+                "1",
+                "-delete"
+            ])),
+            unsafe_path("/mnt", UnsafePath::HoldsMountPoint)
+        );
+        assert!(plan_with(tree("/mnt/data/games/old")).is_ok());
+    }
+
+    #[test]
+    fn relative_parent_and_non_utf8_remove_paths_are_refused() {
+        assert_eq!(
+            plan_with(tree("home/ana/.cache/x")),
+            unsafe_path("home/ana/.cache/x", UnsafePath::Relative)
+        );
+        assert_eq!(
+            plan_with(tool(&["find", ".", "-xdev", "-mindepth", "1", "-delete"])),
+            unsafe_path(".", UnsafePath::Relative)
+        );
+        assert_eq!(
+            plan_with(tree("/home/ana/x/..")),
+            unsafe_path("/home/ana/x/..", UnsafePath::ParentComponent)
+        );
+        // A `rm` or `find` with no operand is off its allowlist row (D65,
+        // D66), so only `cargo clean` reaches MissingOperand.
+        // A NonUtf8 row needs a non-UTF-8 PathBuf, which only `std::os` or
+        // `unsafe` can build; neither is allowed in this crate.
+    }
+
+    #[test]
+    fn a_path_under_home_is_allowed() {
+        assert!(plan_with(tree("/home/ana/.cache/x")).is_ok());
+        assert!(plan_with(tree("/mnt/data/games/old")).is_ok());
+        let rm = ["rm", "-rf", "--one-file-system", "--", "/home/ana/.cache/x"];
+        assert!(plan_with(tool(&rm)).is_ok());
+        let find = [
+            "find",
+            "/home/ana/.cache/x",
+            "/home/ana/.cache/y",
+            "-xdev",
+            "-mindepth",
+            "1",
+            "-delete",
+        ];
+        assert!(plan_with(tool(&find)).is_ok());
+        assert!(plan_with(tool(UV_CLEAN)).is_ok());
+        let uv = ["uv", "cache", "clean", "--cache-dir=/home/ana/.cache/uv"];
+        assert!(plan_with(tool(&uv)).is_ok());
+        assert!(plan_with(cargo_clean("/home/ana/p")).is_ok());
+        let cargo = [
+            "cargo",
+            "clean",
+            "--manifest-path=/home/ana/p/Cargo.toml",
+            "--target-dir=/home/ana/p/target",
+        ];
+        assert!(plan_with(tool(&cargo)).is_ok());
+        let swapped = [
+            "cargo",
+            "clean",
+            "--target-dir",
+            "/home/ana/p/target",
+            "--manifest-path",
+            "/home/ana/p/Cargo.toml",
+        ];
+        assert!(plan_with(tool(&swapped)).is_ok());
+        assert!(plan_with(tool(&["gio", "trash", "--empty"])).is_ok());
+        // A gated op is checked by validate, not by the remove-path rule.
+        assert!(plan_with(privileged(PrivilegedOp::CoredumpClean)).is_ok());
+    }
+
+    /// Two merged uv Items, two standalone `RemoveTree` Items and a gate.
+    fn fingerprint_scan() -> ScanResult {
+        scan(vec![
+            item(
+                "/home/ana/.cache/uv/wheels-v5",
+                Category::PackageCaches,
+                1024,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/.cache/uv/archive-v0",
+                Category::PackageCaches,
+                2048,
+                tool(UV_CLEAN),
+            ),
+            item(
+                "/home/ana/a/target",
+                Category::BuildArtifacts,
+                10,
+                tree("/home/ana/a/target"),
+            ),
+            item(
+                "/home/ana/b/target",
+                Category::BuildArtifacts,
+                20,
+                tree("/home/ana/b/target"),
+            ),
+            item(
+                "/var/lib/systemd/coredump",
+                Category::SystemApps,
+                300,
+                privileged(PrivilegedOp::CoredumpClean),
+            ),
+        ])
+    }
+
+    #[test]
+    fn the_fingerprint_is_stable_and_tracks_the_selection() {
+        let scan = fingerprint_scan();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4])).unwrap();
+        let again = Plan::from_selection(&scan, &ids(&[4, 3, 2, 1, 0, 2])).unwrap();
+        assert_eq!(again.fingerprint(), plan.fingerprint());
+
+        let one_uv = Plan::from_selection(&scan, &ids(&[0, 2, 3, 4])).unwrap();
+        assert_eq!(one_uv.steps().len(), plan.steps().len());
+        assert_ne!(one_uv.fingerprint(), plan.fingerprint());
+
+        let one_tree = Plan::from_selection(&scan, &ids(&[0, 1, 2, 4])).unwrap();
+        assert_ne!(one_tree.fingerprint(), plan.fingerprint());
+    }
+
+    #[test]
+    fn check_fingerprint_refuses_a_different_plan() {
+        let scan = fingerprint_scan();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4])).unwrap();
+        let other = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3])).unwrap();
+        assert_eq!(plan.check_fingerprint(plan.fingerprint()), Ok(()));
+        assert_eq!(
+            plan.check_fingerprint(other.fingerprint()),
+            Err(PlanError::FingerprintMismatch {
+                reviewed: other.fingerprint(),
+                actual: plan.fingerprint(),
+            })
+        );
+    }
+
+    // The fingerprint hashes rail_id, not the serde name, so a serde rename
+    // must not pass unnoticed.
+    #[test]
+    fn category_rail_ids_match_serde() {
+        let every = [
+            Category::BuildArtifacts,
+            Category::PackageCaches,
+            Category::Containers,
+            Category::Snapshots,
+            Category::LargeFilesGames,
+            Category::SystemApps,
+        ];
+        for category in every {
+            assert_eq!(
+                serde_json::to_string(&category).unwrap(),
+                format!("\"{}\"", rail_id(category))
+            );
+        }
+    }
+
+    #[test]
+    fn plan_serialises_to_the_pinned_json_shape() {
+        let scan = fingerprint_scan();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 4])).unwrap();
+        // Pinned: a change here means every reviewed Plan stops matching, so
+        // bump FINGERPRINT_VERSION with it.
+        assert_eq!(plan.fingerprint().to_string(), "66ae756a965e368f");
+        let expected = concat!(
+            r#"{"steps":["#,
+            r#"{"id":1,"title":"Test","category":"package-caches","itemIds":[0,1],"#,
+            r#""itemPaths":["/home/ana/.cache/uv/wheels-v5","/home/ana/.cache/uv/archive-v0"],"#,
+            r#""display":"uv cache clean --cache-dir /home/ana/.cache/uv","#,
+            r#""kind":{"kind":"user-command","#,
+            r#""argv":["uv","cache","clean","--cache-dir","/home/ana/.cache/uv"]},"#,
+            r#""needsRoot":false,"expectedBytes":3072,"dependsOn":[]},"#,
+            r#"{"id":2,"title":"Test","category":"system-apps","itemIds":[4],"#,
+            r#""itemPaths":["/var/lib/systemd/coredump"],"#,
+            r#""display":"/usr/bin/find /var/lib/systemd/coredump -xdev -mindepth 1 "#,
+            r#"-maxdepth 1 -type f -name 'core.*' -delete","#,
+            r#""kind":{"kind":"privileged","op":{"op":"coredump-clean"}},"#,
+            r#""needsRoot":true,"expectedBytes":300,"dependsOn":[]}],"#,
+            r#""fingerprint":"66ae756a965e368f"}"#,
+        );
+        assert_eq!(serde_json::to_string(&plan).unwrap(), expected);
+    }
+}

@@ -3,6 +3,11 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({
+  /** Stands in for the IPC channel: it only holds the handler the wrapper sets. */
+  Channel: class Channel<T> {
+    id = 0;
+    onmessage: (response: T) => void = () => {};
+  },
   invoke: vi.fn(async (cmd: string): Promise<unknown> => {
     switch (cmd) {
       case 'get_app_info':
@@ -46,6 +51,12 @@ vi.mock('@tauri-apps/api/core', () => ({
             containsHome: true,
           },
         ];
+      case 'start_scan':
+        return { outcome: 'cancelled' };
+      case 'cancel_scan':
+        return false;
+      case 'rescan_category':
+        return { outcome: 'cancelled' };
       default:
         throw new Error(`unmocked Tauri command: ${cmd}`);
     }
