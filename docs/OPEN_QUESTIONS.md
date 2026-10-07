@@ -57,7 +57,7 @@ bcachefs machine, to become core fixtures.
 ## 7. Pinning the working directory, environment and config of a tool Step
 
 **For the run engine.** A Step has no working-directory or environment field, so
-neither the Plan nor its fingerprint pins them ([D56](DECISIONS.md)).
+neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md)).
 
 **Question.** How does the Run make sure a tool command removes the tree its Step
 shows, when uv and cargo read where that tree is from outside the argv?
@@ -70,7 +70,7 @@ shows, when uv and cargo read where that tree is from outside the argv?
 - cargo reads `build.build-dir`, which `cargo clean` also removes, from
   `.cargo/config.toml` in the working directory and its ancestors, from
   `$CARGO_HOME/config.toml`, and from `CARGO_BUILD_BUILD_DIR`. The argv cannot pin it
-  without admitting `--config`, which D53 refused.
+  without admitting `--config`, which D64 refused.
 
 **What is settled.** The Run starts every tool command from a fixed working
 directory and with `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE`

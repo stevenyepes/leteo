@@ -1,0 +1,23 @@
+[package]
+name = "leteo-helper"
+description = "Polkit root helper for Leteo: runs one allowlisted privileged op read from stdin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# This crate runs as root, so each dependency is an AGENTS.md §6 Gate item and
+# the set stays exactly these two. The `depends_only_on_leteo_core_and_serde_json`
+# test in src/lib.rs fails the gate if another one, or a feature, slips in.
+[dependencies]
+leteo-core = { path = "../leteo-core" }
+serde_json = "1"
+
+# The process pkexec runs. src/main.rs only hands `leteo_helper::run` the real
+# stdin, stderr, system and audit log; the library holds the logic and tests.
+[[bin]]
+name = "leteo-helper"

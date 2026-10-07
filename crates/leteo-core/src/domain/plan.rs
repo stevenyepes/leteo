@@ -218,7 +218,7 @@ pub enum PlanError {
     },
     /// An Item's `find` lacks `-xdev`, so it could delete into a filesystem
     /// mounted below a path. The allowlist rows pin `-xdev` and
-    /// `--one-file-system` first, so this is defence in depth (D55).
+    /// `--one-file-system` first, so this is defence in depth (D66).
     CrossesFilesystems {
         /// The Item.
         item: ItemId,
@@ -234,7 +234,7 @@ pub enum PlanError {
     },
     /// Two user-level Steps run the same command: two Items that never
     /// merge, or Items in different Categories. The second run would free
-    /// nothing and its bytes would be counted twice (D43, D58).
+    /// nothing and its bytes would be counted twice (D54, D69).
     DuplicateCommand {
         /// The lead Item of the first Step, the lower id.
         first: ItemId,
@@ -243,7 +243,7 @@ pub enum PlanError {
     },
     /// One user-level Step removes a tree that another Step's tree equals
     /// or holds, so the inner tree would be counted twice and its Step would
-    /// run on a tree already gone (D58).
+    /// run on a tree already gone (D69).
     OverlappingRemoval {
         /// The lead Item of the Step whose tree holds the other.
         outer: ItemId,
@@ -251,7 +251,7 @@ pub enum PlanError {
         inner: ItemId,
     },
     /// A Step covering several Items does not remove one of them: the Item's
-    /// path lies under none of the trees the Step's command removes (D57).
+    /// path lies under none of the trees the Step's command removes (D68).
     ItemOutsideStep {
         /// The Item the Step would claim but not remove.
         item: ItemId,
@@ -555,17 +555,17 @@ enum Tail {
 
 /// The leading arguments every `rm` must start with: recursive, forced,
 /// bounded to one filesystem, then the end of options. Everything after them
-/// is an operand, so none can hide before the `--` (D54).
+/// is an operand, so none can hide before the `--` (D65).
 const RM_PREFIX: &[&str] = &["-rf", "--one-file-system", "--"];
 
 /// The arguments every `find` must end with: bounded to one filesystem,
 /// sparing the starting points, deleting. Nothing else may appear, so no
-/// `find` follows a symlink or writes a file (D55).
+/// `find` follows a symlink or writes a file (D66).
 const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 
 /// The closed allowlist for user-level argvs: a program, the leading
 /// arguments it must start with and the shape of the rest, so a trailing
-/// flag cannot move or widen the removed tree past the path check (D53).
+/// flag cannot move or widen the removed tree past the path check (D64).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
 const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
@@ -592,7 +592,7 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
 
 /// The `find` actions that run another program. The find row already
 /// refuses them; the shell rule keeps them as defence in depth, since it runs
-/// before the allowlist and on privileged argvs too (D55).
+/// before the allowlist and on privileged argvs too (D66).
 const FIND_EXEC_ACTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
 
 /// Shell syntax that has no business in an argument of an argv run without
@@ -689,7 +689,7 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// ancestor of home or a mount point. A `cargo` `--manifest-path` is not
 /// removed, so it must only be absolute and hold no `..`. A `uv` must name
 /// its `--cache-dir`: without one, uv takes the cache from config files and
-/// the environment, which the Plan does not pin (D56). The only other listed
+/// the environment, which the Plan does not pin (D67). The only other listed
 /// argv, `gio trash --empty`, takes no operand and passes.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
@@ -776,7 +776,7 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
 /// [`removed_trees`] reads from the Step's command. Only a Step covering more than one Item is checked.
 /// A single Item may sit above what its command removes, as the `~/.cache`
 /// remainder does over the children it names. A command that names no tree,
-/// such as `gio trash --empty`, is not checked (D57).
+/// such as `gio trash --empty`, is not checked (D68).
 fn check_merged_step(group: &[(ItemId, &Item)]) -> Result<(), PlanError> {
     let [(_, lead), _, ..] = group else {
         return Ok(());
@@ -803,7 +803,7 @@ fn check_merged_step(group: &[(ItemId, &Item)]) -> Result<(), PlanError> {
 /// another Step is `OverlappingRemoval`. Steps are compared by lead Item id
 /// and the first failing pair wins. A command that names no tree, such as
 /// `gio trash --empty`, is only checked for duplicates. Gated Steps are not
-/// checked (D58).
+/// checked (D69).
 fn check_user_steps(groups: &[Group<'_>]) -> Result<(), PlanError> {
     let mut leads: Vec<(ItemId, &Item)> = groups
         .iter()
@@ -855,7 +855,7 @@ fn holds(outer: &[&Path], inner: &[&Path]) -> bool {
 
 /// Refuses a `find` without `-xdev` or its synonym `-mount`. The find row
 /// pins `-xdev` through [`FIND_SUFFIX`], so a listed argv always passes; this
-/// stays as defence in depth, should a row ever loosen that suffix (D55).
+/// stays as defence in depth, should a row ever loosen that suffix (D66).
 /// Other programs pass: a listed `rm` starts with [`RM_PREFIX`], which
 /// carries `--one-file-system`.
 fn check_one_filesystem(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
@@ -936,7 +936,7 @@ fn lexical_reason(path: &Path) -> Option<UnsafePath> {
 /// Every check here is lexical. The Run's preflight must resolve each
 /// operand, symlinks included, and re-run these refusals on the resolved
 /// path, refusing the Run on any hit; otherwise a symlinked ancestor of home
-/// lets an operand that names home under another path pass (D51).
+/// lets an operand that names home under another path pass (D62).
 fn unsafe_reason(scan: &ScanResult, operand: &str) -> Option<UnsafePath> {
     let path = Path::new(operand);
     if let Some(reason) = lexical_reason(path) {
@@ -1939,7 +1939,7 @@ mod tests {
             &["npm", "cache", "clean", "--force", "--cache", "/home/ana"],
             &["uv", "cache", "prune"],
             // A bare `uv cache clean` lets config files and the environment
-            // pick the cache it removes (D56).
+            // pick the cache it removes (D67).
             &["uv", "cache", "clean"],
             &[
                 "cargo",
@@ -1979,7 +1979,7 @@ mod tests {
                 "/home/ana/.cache/x",
             ],
             // GNU `rm` permutes its arguments, so an operand before `--` is
-            // removed too; the rm row admits nothing there (D54).
+            // removed too; the rm row admits nothing there (D65).
             &[
                 "rm",
                 "-rf",
@@ -2011,7 +2011,7 @@ mod tests {
             &["rm", "-rf", "--", "/home/ana/.cache/x"],
             &["/usr/bin/rm", "-rf", "/home/ana/.cache/x"],
             // The find row is `find <start>… -xdev -mindepth 1 -delete`, so
-            // nothing can follow a symlink or write a file (D55).
+            // nothing can follow a symlink or write a file (D66).
             &[
                 "find",
                 "/home/ana/.local/share/Trash/files",
@@ -2366,7 +2366,7 @@ mod tests {
             unsafe_path("/mnt/data", UnsafePath::MountRoot)
         );
         // A repeated `--target-dir` does not reach the path check: the
-        // allowlist admits each flag once (D53).
+        // allowlist admits each flag once (D64).
         let repeated = ["--target-dir", "/home/ana/p/target", "--target-dir=/home"];
         let mut argv = vec!["cargo", "clean", "--manifest-path", manifest];
         argv.extend_from_slice(&repeated);
@@ -2439,7 +2439,7 @@ mod tests {
     #[test]
     fn a_removal_that_could_cross_filesystems_is_refused() {
         // A `rm` without `--one-file-system` or a `find` without `-xdev` is
-        // off its allowlist row (D54, D55).
+        // off its allowlist row (D65, D66).
         let argv = ["find", "/home/ana/.cache/x", "-mindepth", "1", "-delete"];
         assert_eq!(
             plan_with(tool(&argv)),
@@ -2497,8 +2497,8 @@ mod tests {
             plan_with(tree("/home/ana/x/..")),
             unsafe_path("/home/ana/x/..", UnsafePath::ParentComponent)
         );
-        // A `rm` or `find` with no operand is off its allowlist row (D54,
-        // D55), so only `cargo clean` reaches MissingOperand.
+        // A `rm` or `find` with no operand is off its allowlist row (D65,
+        // D66), so only `cargo clean` reaches MissingOperand.
         // A NonUtf8 row needs a non-UTF-8 PathBuf, which only `std::os` or
         // `unsafe` can build; neither is allowed in this crate.
     }

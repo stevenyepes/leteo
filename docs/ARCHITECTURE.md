@@ -25,7 +25,14 @@ through a port.
   │  detectors/  the registry and classify     │
   │  ports/      synchronous traits it needs   │◄──── adapters
   └────────────────────────────────────────────┘      pure:  crates/leteo-core/src/adapters/
-                                                       I/O:   src-tauri/src/adapters/
+                        ▲                              I/O:   src-tauri/src/adapters/
+                        │ depends on                          crates/leteo-helper/src/system.rs
+  ┌─────────── leteo-helper (root) ────────────┐
+  │  a separate process, launched only as      │
+  │  pkexec /usr/lib/leteo/leteo-helper        │
+  │  stdin:  one PrivilegedOp as JSON          │
+  │  out:    streamed stdout/stderr, exit code │
+  └────────────────────────────────────────────┘
 ```
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
@@ -36,6 +43,14 @@ and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. That adapter calls a pure function, not a
 trait, so `ports/` is still a documented, empty module. Add a port only when a
 domain rule needs one.
+
+`leteo-helper` is not part of the app process. It is a separate binary that runs
+as root, and the app reaches it only by spawning
+`pkexec /usr/lib/leteo/leteo-helper`. The app writes one `PrivilegedOp` as JSON to
+its stdin. It reads back the op's stdout and stderr, streamed live, and the
+helper's own exit code. The helper depends on `leteo-core` for `PrivilegedOp`,
+its `validate()` and `commands()`, and the pure parsers. Nothing in `src-tauri`
+calls it yet: the Run ticket wires the app side.
 
 ## Directory layout
 
@@ -71,6 +86,20 @@ domain rule needs one.
 │   │   │   └── main.rs        the bench binary: std walker vs du
 │   │   └── tests/
 │   │       └── walkers.rs
+│   ├── leteo-helper/          polkit root helper, a separate binary run by pkexec
+│   │   ├── Cargo.toml         depends on leteo-core and serde_json only
+│   │   ├── src/
+│   │   │   ├── lib.rs         run(), Refusal; the process contract and exit-code table
+│   │   │   ├── main.rs        the leteo-helper binary: hands run() the real process
+│   │   │   ├── exit.rs        Exit: the helper's own exit codes
+│   │   │   ├── input.rs       no arguments; one op from stdin, capped and re-validated
+│   │   │   ├── recheck.rs     root-side re-checks of orphans and snapper snapshots
+│   │   │   ├── system.rs      the System port, RealSystem and its probes (I/O adapters)
+│   │   │   ├── runner.rs      the Runner port, OpRunner and the && execution loop
+│   │   │   ├── audit.rs       the root-owned audit log: prepare, rotate, append
+│   │   │   └── test_support.rs  test-only fake System, fake Runner and fixtures
+│   │   └── tests/
+│   │       └── refuses_non_root.rs  the real binary refuses a normal user
 │   └── leteo-core/            pure domain crate
 │       ├── Cargo.toml
 │       └── src/
@@ -88,9 +117,9 @@ domain rule needs one.
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40)
-│           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D47)
-│           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D42–D45)
-│           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D46)
+│           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
+│           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
+│           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -111,6 +140,8 @@ domain rule needs one.
 │               ├── findmnt.rs         findmnt -P -b output into mount rows
 │               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
+│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
+│               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
@@ -185,9 +216,10 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman` and `snapshots`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
+| `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
 rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
@@ -225,6 +257,15 @@ from `leteo-core`'s `ports/` when a domain rule needs one. The first is
 path, with a fixed argv and no shell, and passes their text unparsed to the pure
 `leteo_core::adapters::volumes::volumes`. It needs no port, because no domain rule
 calls back into it.
+
+`crates/leteo-helper` is that later crate. Its I/O adapters are the probes in
+`src/system.rs`: `RealSystem` runs `pacman -Qdtq`, `findmnt -no FSROOT /` and
+`btrfs subvolume get-default /` the same way, by absolute path with a fixed argv and
+no shell, and returns their text unparsed. `recheck.rs` hands it to the pure
+`leteo_core::adapters::pacman::orphans` and
+`leteo_core::adapters::snapshots::{running_snapshots, default_snapshot}`. The
+probes sit behind the helper's own `System` port, not one in `leteo-core`'s
+`ports/`, because the re-check rule that calls them lives in the helper.
 
 **Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
 `leteo_core` calls and maps the results back. No business logic lives there. It
@@ -330,7 +371,7 @@ and is pure: nothing in `domain/plan.rs` runs, deletes or checks the disk.
 **The input is a `ScanResult`.** `domain/scan_result.rs` holds what one Scan found:
 the Items in Scan order, the home directory and every mount point of every detected
 Volume. An `ItemId` is an Item's position in that one `ScanResult`. Ids are not
-stable across Scans (D47).
+stable across Scans (D58).
 
 **The flow: `Plan::from_selection(scan, selected)`.**
 
@@ -343,32 +384,32 @@ stable across Scans (D47).
 3. Items are grouped into Steps. Items merge when they share the key
    `(Category, CleanMethod::commands())`: same rail, same exact argvs. A
    `RemoveTree`, and a `ToolCommand` whose program is `rm`, `find` or `cargo`,
-   never merges: each removes one tree, so it gets a Step of its own (D43). A Step
+   never merges: each removes one tree, so it gets a Step of its own (D54). A Step
    that merges several Items must remove each of them: every covered Item's path
    lies under one of the trees its command removes, or the selection is
-   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D57). Then no
+   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D68). Then no
    two user-level Steps may run the same command (`DuplicateCommand`) or remove
    equal or nested trees (`OverlappingRemoval`), since either would count the same
-   bytes twice (D58).
+   bytes twice (D69).
 4. Steps are ordered: user-level Steps first, then gated ones. Inside each group
    they sort by Category (rail order), then expected bytes, largest first, then
    `display`, then their first Item id. That key is a total order, so the same
    selection always yields the same Plan. Steps are numbered from 1 in that order
-   (D44).
-5. The ordered Steps are fingerprinted (D46).
+   (D55).
+5. The ordered Steps are fingerprinted (D57).
 
 A Step's argv comes from `CleanMethod::commands()` and its `display` from
 `CleanMethod::display()`, never rewritten after (D27). `StepKind` is
 `UserCommand { argv }` or `Privileged { op }`; there is no kind that holds a shell
 string, and `needs_root` is true exactly for `Privileged`, which makes the Step a
-Gate (D42).
+Gate (D53).
 
 **Refusals.** `PlanError` names the Item and why:
 
 - `InvalidScanContext`, checked before anything else and naming no Item: home is
   empty or relative, is `/` or holds `..`, the mount list is empty, or a mount
   point is relative. Each would silently switch off the `Home`, `HomeAncestor` or
-  `MountRoot` refusal below, so the builder fails closed (D49).
+  `MountRoot` refusal below, so the builder fails closed (D60).
 - `NonUtf8ItemPath`: the path cannot be shown exactly.
 - `InvalidOp`: a privileged op fails `PrivilegedOp::validate`.
 - `EmptyArgv`, and `ShellString` for an argv that runs a shell (`sh`, `bash`, …), a
@@ -379,53 +420,53 @@ Gate (D42).
   `-execdir`, `-ok` or `-okdir`, a program name holding whitespace or shell
   characters, or an argument holding shell syntax (`$(`, `` ` ``, `${`, `&&`, `||`,
   `;`, `|`, `>`, `<`). A real path with such a name makes the selection unplannable
-  (D45). This denylist runs on every argv, privileged ones included. For user-level
+  (D56). This denylist runs on every argv, privileged ones included. For user-level
   argvs the closed `find` row already refuses the exec actions; the denylist keeps
-  them as defence in depth (D55).
+  them as defence in depth (D66).
 - `UnlistedProgram`, for user-level Items only: after the denylist, every argv must
   match a row of the closed allowlist `USER_PROGRAMS` in `domain/plan.rs`, which pins
-  the whole argv shape, not a prefix (D53): exactly `rm -rf --one-file-system --`
-  followed by one or more operands (D54), exactly `find <start>… -xdev -mindepth 1
+  the whole argv shape, not a prefix (D64): exactly `rm -rf --one-file-system --`
+  followed by one or more operands (D65), exactly `find <start>… -xdev -mindepth 1
   -delete` with one or more starting points, none starting with `-` or being `(`,
-  `)`, `!` or `,` (D55), exactly
+  `)`, `!` or `,` (D66), exactly
   `gio trash --empty`, `cargo clean` with `--manifest-path` and `--target-dir` only
   (each once, either order, `--manifest-path` required), and `uv cache clean` with
-  exactly one `--cache-dir` (D56). The program is the bare name or `/usr/bin/<name>`; any
+  exactly one `--cache-dir` (D67). The program is the bare name or `/usr/bin/<name>`; any
   other path fails. `/bin/<name>` is refused on purpose even though `/bin` links to
   `/usr/bin` on Arch, so a detector emits the bare name or `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
   Privileged argvs are closed by the `PrivilegedOp` enum and `validate` instead
-  (D48).
+  (D59).
 - `UnsafeRemovePath`, for user-level Items only: every operand of `rm` (every
   argument after its fixed `-rf --one-file-system --`), every starting point of `find`
   (every argument before its fixed `-xdev -mindepth 1 -delete`), every `--target-dir` of
   `cargo clean` and every `--cache-dir` of `uv` must be absolute, hold no `..`, be
   valid UTF-8, and not be `/`, home, an ancestor of home (`HomeAncestor`), a mount
   point (`MountRoot`) or an ancestor of one (`HoldsMountPoint`). Both flags are read as `--flag <v>` or `--flag=<v>`. A `rm` or `find` that
-  names no path would act on the working directory (D45); its allowlist row already
-  refuses it (D54, D55). A `cargo clean` with no `--target-dir`, or a trailing flag with
+  names no path would act on the working directory (D56); its allowlist row already
+  refuses it (D65, D66). A `cargo clean` with no `--target-dir`, or a trailing flag with
   no value, is refused here (`MissingOperand`). A flag whose value is another flag takes
   it as the value, so the argv usually fails its allowlist row (`UnlistedProgram`). A `uv` with no `--cache-dir` is off its
-  allowlist row: uv would take the cache from config files and the environment (D56).
+  allowlist row: uv would take the cache from config files and the environment (D67).
   cargo's build-dir has the same gap and no flag to close it, so the Run has to pin
   the working directory, environment and config files (OPEN_QUESTIONS §7).
   A `cargo` `--manifest-path` is not removed, so it only has to be absolute and hold
-  no `..` (D50). A removed path that passes those checks must also be canonical — no
+  no `..` (D61). A removed path that passes those checks must also be canonical — no
   trailing `/`, no `//`, no `.` component (`NotCanonical`) — because the checks
   compare a normalised `Path` but the raw string runs. The check is lexical, so a
   symlinked ancestor slips past it: if `/home` links to `/var/home`, `/var/home/ana`
   passes every check and is home. Resolving symlinks is the Run's preflight, and it
-  is required, not optional (D51).
+  is required, not optional (D62).
 - `CrossesFilesystems`, for user-level Items only and after every path passes: a
   `find` without `-xdev` or `-mount`. No listed argv reaches it — the `rm` row pins
-  `--one-file-system` (D54) and the `find` row pins `-xdev` (D55) — so the `find`
+  `--one-file-system` (D65) and the `find` row pins `-xdev` (D66) — so the `find`
   check stays as defence in depth, should a row ever loosen.
   With `HoldsMountPoint` it carries the §2 rule that removals, like Scans, never
   cross filesystems: the operand may not hold a known mount, and the flag stops a
-  mount made after the Scan (D52).
+  mount made after the Scan (D63).
 - `DuplicateCommand`, after grouping (step 3): two user-level Steps run the same
   commands — two Items that never merge, or equal argvs in different Categories,
   such as `gio trash --empty` on two rails. It names both lead Item ids, lower
-  first (D43, D58).
+  first (D54, D69).
 - `OverlappingRemoval { outer, inner }`, after grouping (step 3) and after
   `ItemOutsideStep`: a tree one user-level Step removes equals or holds, component
   by component, a tree another removes — `RemoveTree ~/.cache` beside
@@ -433,19 +474,19 @@ Gate (D42).
   `cargo clean --target-dir /p/target` for the same project. Pairs are checked in
   lead-id order, first failure wins; for equal trees the lower id is `outer`. A
   command that names no tree, such as `gio trash --empty`, never overlaps, and gated
-  Steps are not checked (D58).
+  Steps are not checked (D69).
 - `ItemOutsideStep`, from grouping (step 3): a Step covering more than one Item
   whose command removes trees — the operands of `rm`, the starting points of `find`,
   the `--target-dir` of `cargo clean`, the `--cache-dir` of `uv` — claims an Item
   whose path lies under none of them. It names the Item and the Step's `display`.
   A Step covering one Item is not checked: the `~/.cache` remainder's Item is
-  `~/.cache` itself while its `rm` names the children (D57).
+  `~/.cache` itself while its `rm` names the children (D68).
 
 **Fingerprint.** `domain/fingerprint.rs` hashes the ordered Steps with FNV-1a 64
 over a versioned, length-prefixed encoding: for each Step its kind, its argvs, root,
 Category, `display`, Item paths, expected bytes and dependencies. Titles and Item ids
 are left out. It shows and serialises as 16 lower-case hex characters. It detects
-drift; it is not a tamper seal (D46).
+drift; it is not a tamper seal (D57).
 
 **Dry run.** `Plan::dry_run()` renders one line per Step, `"{id}. {display}"`, with
 `[gate] ` before the display of a gated Step. It renders only and checks nothing.
@@ -464,7 +505,7 @@ starting point, `cargo clean` `--target-dir` and `uv` `--cache-dir`, following
 symlinks in the operand and in its ancestors — and re-run the remove-path refusals
 (`Root`, `Home`, `HomeAncestor`, `MountRoot`, `HoldsMountPoint`) on the resolved
 path, against a resolved home too. Any hit refuses the whole Run before a Step
-starts. The Plan's checks are lexical (D51), so without this a symlinked ancestor
+starts. The Plan's checks are lexical (D62), so without this a symlinked ancestor
 of home lets `rm -rf --one-file-system` delete home. The `pkexec` helper argv and
 the Run itself belong to later work.
 
@@ -510,6 +551,61 @@ To add a command:
 Changing `src-tauri/capabilities/` is a **gated action**. It needs explicit approval
 before it is made, like adding a dependency.
 
+### The root helper
+
+Privileged work never runs in the app. It goes to `leteo-helper`, which runs as root
+and is reached only through polkit, as `pkexec /usr/lib/leteo/leteo-helper`: polkit
+decides whether it runs. The helper adds no Tauri capability or plugin, so the app
+still grants `core:default` only. Its full contract is in the `//!` docs of
+`crates/leteo-helper/src/lib.rs`. In short:
+
+- **Intent only.** The helper takes no command-line arguments, and any argument is
+  refused. stdin holds one `PrivilegedOp` as JSON, at most 64 KiB
+  (`STDIN_MAX_BYTES`), with nothing after it. The caller never sends a path, an argv
+  or a tool name: an op has no field for one, so it is refused as an unknown field
+  or an invalid name.
+- **Privilege first.** Before stdin is read, the effective uid, read from
+  `/proc/self/status`, must be 0 and `PKEXEC_UID` must be a decimal `u32`. The audit
+  line records `PKEXEC_UID` as **attribution, not authentication**: anyone already
+  root can run the helper with any value, so polkit is the gate, not the variable.
+- **Checked again as root.** The helper calls `validate()` again on the op it
+  parsed, then re-checks it against the live system. `remove-orphans` may name only
+  packages `pacman -Qdtq` lists now. `snapper-delete` must name an existing snapper
+  config, and may not touch snapshot 0, the snapshot mounted as `/` or the btrfs
+  default subvolume. A lookup that fails or prints output that does not parse
+  refuses the op: the re-check fails closed.
+- **Commands from core only.** The helper runs each argv of `leteo-core`'s
+  `PrivilegedOp::commands()`, never the one-line `command()`, and stops at the first
+  that fails. Every child runs by an absolute `/usr/bin/…` path with no shell, a
+  cleared environment holding only `PATH=/usr/bin:/usr/sbin` and `LC_ALL=C` (plus
+  `HOME=/root` for an op), a null stdin and `/` as its working directory. Probes
+  also get a 10 s deadline. An op child's stdout and stderr are pipes the helper
+  owns and relays live, so a caller that stops reading never kills a root tool
+  with `SIGPIPE` part way through.
+- **Its own exit codes.** The helper exits 0 to 9, each an `Exit` variant: `Ok`,
+  `OpFailed`, `BadInput`, `NotRoot`, `NoCaller`, `Rejected`, `ProbeFailed`,
+  `ToolMissing`, `AuditFailed` and `AuditIncomplete`. A child's exit code is never
+  passed through; it goes to stderr and the audit line. 126 and 127 are pkexec's
+  (dismissed, not authorised), 101 is a Rust panic and 128 and above is a signal,
+  so the helper never returns any of them. The table, with each code's meaning, is
+  in the crate docs.
+- **The audit log.** `/var/log/leteo/audit.jsonl`, one JSON line per op, mode 0644
+  in a root-owned directory of mode 0755, so History can read it without root. It
+  is prepared before the op runs. The directory must be a real directory owned by
+  root and writable by no group or others, and the file a regular file owned by root
+  with one link. Anything else, a symlink included, is refused, never repaired. Once
+  the file has reached 5 MiB it is renamed to `audit.jsonl.1`, replacing the copy
+  there, so one old copy is kept. No variable, argument or cargo feature moves the
+  log; only the crate's unit tests point it at a fixture directory. If the log
+  cannot be prepared, the exit is `AuditFailed` and nothing is read, probed or run.
+  Only preparation gates the op: the line is written after it, and if that write
+  fails, as on a full disk where the file already exists, the op has run and the
+  exit is `AuditIncomplete`. A `reason`, and a refusal's `args`, are cut to 1 KiB,
+  so caller-sized text cannot rotate the log's history away cheaply.
+
+Nothing in the app launches the helper yet. Installing it at that path, with its
+polkit `.policy` file, comes with packaging.
+
 ## Versions
 
 The product version lives in three fields, one per toolchain, and all of them ship:
@@ -517,11 +613,12 @@ The product version lives in three fields, one per toolchain, and all of them sh
 | Field | Read by |
 |---|---|
 | `package.json` `.version` | npm |
-| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it. |
+| `Cargo.toml` `[workspace.package] version` | Cargo. Every member crate inherits it, `leteo-helper` included. |
 | `src-tauri/tauri.conf.json` `.version` | Tauri, which names the bundles with it, and `get_app_info`, which reports it via `app.package_info().version` |
 
 `scripts/check-versions.mjs` fails if they disagree. It also checks the `leteo` and
-`leteo-core` entries in `Cargo.lock`, so a bump without a rebuild is caught. It
+`leteo-core` entries in `Cargo.lock`, so a bump without a rebuild is caught. The
+`leteo-bench` and `leteo-helper` entries are not checked yet. It
 uses Node built-ins only and runs in both halves of `scripts/checks.sh`
 (`frontend` and `rust`). To bump the version, change all three fields and
 rebuild so `Cargo.lock` follows.
