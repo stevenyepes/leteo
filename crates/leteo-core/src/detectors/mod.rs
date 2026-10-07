@@ -37,6 +37,7 @@ pub mod firefox;
 #[cfg(test)]
 mod fixture;
 pub mod jetbrains;
+pub mod scan;
 pub mod thumbnails;
 pub mod trash;
 pub mod vscode;
@@ -113,14 +114,9 @@ impl Signature {
     }
 }
 
-/// One measurement parsed from a [`Signature::Probe`]'s output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeReading {
-    /// What was measured.
-    pub label: String,
-    /// Its size in bytes.
-    pub size_bytes: u64,
-}
+/// One measurement parsed from a [`Signature::Probe`]'s output; it lives in
+/// `domain` and is re-exported here.
+pub use crate::domain::ProbeReading;
 
 /// Where a [`Detector`] finds out when its Item was last used. Each signal
 /// looks in the directory first, then in its parent.
@@ -302,27 +298,51 @@ pub fn classify_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Opt
     })
 }
 
+/// The detector in [`REGISTRY`] whose id is `id`, if any. See
+/// [`detector_in`].
+pub fn detector(id: &str) -> Option<&'static Detector> {
+    detector_in(REGISTRY, id)
+}
+
+/// The detector in `registry` whose id is `id`, if any. Ids are unique within
+/// [`REGISTRY`]; in another registry the first match wins.
+pub fn detector_in(registry: &'static [Detector], id: &str) -> Option<&'static Detector> {
+    registry.iter().find(|d| d.id == id)
+}
+
 /// Every file name whose mtime some detector in [`REGISTRY`] wants recorded.
+/// See [`files_of_interest_with`].
+pub fn files_of_interest() -> BTreeSet<&'static str> {
+    files_of_interest_with(REGISTRY)
+}
+
+/// Every file name whose mtime some detector in `registry` wants recorded.
 ///
 /// Builds a new set on each call, so the walker computes it once per Scan,
 /// not once per directory.
-pub fn files_of_interest() -> BTreeSet<&'static str> {
-    union_over(REGISTRY, |d| d.files_of_interest)
+pub fn files_of_interest_with(registry: &'static [Detector]) -> BTreeSet<&'static str> {
+    union_over(registry, |d| d.files_of_interest)
 }
 
 /// Every file name whose contents some detector in [`REGISTRY`] wants read.
+/// See [`files_to_read_with`].
+pub fn files_to_read() -> BTreeSet<&'static str> {
+    files_to_read_with(REGISTRY)
+}
+
+/// Every file name whose contents some detector in `registry` wants read.
 ///
 /// The walker reads only the first
-/// [`MAX_READ_BYTES`](crate::domain::MAX_READ_BYTES) of each such regular file
-/// and decodes them lossily (`String::from_utf8_lossy`) into
+/// [`MAX_READ_BYTES`](crate::domain::MAX_READ_BYTES) (64 KiB) of each such
+/// regular file and decodes them lossily (`String::from_utf8_lossy`) into
 /// [`DirEvidence::contents`]. A `CACHEDIR.TAG` is defined only by its first 43
 /// bytes: `read_to_string` would miss a valid tag with a non-UTF-8 tail and
 /// could read an unbounded file.
 ///
 /// Builds a new set on each call, so the walker computes it once per Scan,
 /// not once per directory.
-pub fn files_to_read() -> BTreeSet<&'static str> {
-    union_over(REGISTRY, |d| d.files_to_read)
+pub fn files_to_read_with(registry: &'static [Detector]) -> BTreeSet<&'static str> {
+    union_over(registry, |d| d.files_to_read)
 }
 
 /// Whether the candidate is a directory a [`Signature::CacheDirTag`] must
@@ -537,6 +557,42 @@ mod tests {
     #[test]
     fn files_to_read_includes_cachedir_tag() {
         assert!(files_to_read().contains(CACHEDIR_TAG));
+    }
+
+    #[test]
+    fn detector_finds_a_registry_entry_by_id() {
+        let found = super::detector("cachedir-tag").map(|d| d.id);
+        assert_eq!(found, Some(cachedir_tag::DETECTOR.id));
+        assert!(super::detector("nope").is_none());
+    }
+
+    #[test]
+    fn detector_in_looks_only_in_the_given_registry() {
+        let registry: &'static [Detector] = Box::leak(Box::new([
+            detector("a", Signature::CacheDirTag),
+            detector("b", Signature::CacheDirTag),
+        ]));
+        assert_eq!(detector_in(registry, "b").map(|d| d.id), Some("b"));
+        assert!(detector_in(registry, "cachedir-tag").is_none());
+    }
+
+    #[test]
+    fn file_helpers_read_the_given_registry() {
+        let registry: &'static [Detector] = Box::leak(Box::new([Detector {
+            files_of_interest: &["Cargo.lock"],
+            files_to_read: &[".python-version"],
+            ..detector("a", Signature::CacheDirTag)
+        }]));
+        assert_eq!(
+            files_of_interest_with(registry),
+            BTreeSet::from(["Cargo.lock"])
+        );
+        assert_eq!(
+            files_to_read_with(registry),
+            BTreeSet::from([".python-version"])
+        );
+        assert_eq!(files_to_read(), files_to_read_with(REGISTRY));
+        assert_eq!(files_of_interest(), files_of_interest_with(REGISTRY));
     }
 
     #[test]

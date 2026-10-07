@@ -11,6 +11,8 @@
 //!   orphan package names.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
 //!   `btrfs subvolume get-default /` into snapper snapshot numbers.
+//! - [`git`]: the parsers for a linked worktree's `.git` file and for a
+//!   reflog line's commit time.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -18,6 +20,7 @@
 //! its text to the parsers in this module.
 
 pub mod findmnt;
+pub mod git;
 pub mod lsblk;
 pub mod pacman;
 pub mod pairs;

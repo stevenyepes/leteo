@@ -37,12 +37,17 @@ through a port.
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today two paths run through it: `get_app_info` and `list_volumes`.
+`ports/`. Today three paths run through it: `get_app_info`, `list_volumes` and
+the Scan commands (`start_scan`, `cancel_scan` and `rescan_category`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
-parses it into `domain::Volume`s. That adapter calls a pure function, not a
-trait, so `ports/` is still a documented, empty module. Add a port only when a
-domain rule needs one.
+parses it into `domain::Volume`s. The Scan commands call the engine in
+`src-tauri/src/adapters/scan/`, which walks the disk itself and hands each
+directory's evidence to the pure `leteo_core::detectors::walk::visit_with`, then
+the findings to the pure `leteo_core::detectors::scan::report` (see
+[The Scan engine](#the-scan-engine)). Both adapters call pure functions, not
+traits, so `ports/` is still a documented, empty module (D78). Add a port only
+when a domain rule needs one.
 
 `leteo-helper` is not part of the app process. It is a separate binary that runs
 as root, and the app reaches it only by spawning
@@ -82,7 +87,7 @@ calls it yet: the Run ticket wires the app side.
 │   ├── leteo-bench/           scanner benchmark (OQ1), never an app dependency
 │   │   ├── Cargo.toml
 │   │   ├── src/
-│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb
+│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb (the Scan's walker is a copy, D71)
 │   │   │   └── main.rs        the bench binary: std walker vs du
 │   │   └── tests/
 │   │       └── walkers.rs
@@ -116,7 +121,8 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
-│           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40)
+│           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
+│           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
@@ -130,6 +136,7 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
+│           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
 │           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
 │           ├── ports/
@@ -142,6 +149,7 @@ calls it yet: the Run ticket wires the app side.
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
 │               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
+│               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
@@ -152,14 +160,22 @@ calls it yet: the Run ticket wires the app side.
 │   ├── icons/
 │   └── src/
 │       ├── main.rs
-│       ├── lib.rs             Builder: registers commands, runs the app
+│       ├── lib.rs             Builder: registers commands, manages the ScanSession, runs the app
 │       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
-│       │   └── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
+│       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
+│       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
+│       │   └── scan/          the Scan engine
+│       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
+│       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
+│       │       ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
+│       │       ├── probe.rs   runs a Probe detector's argv and parses it
+│       │       └── tests.rs   real-filesystem tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
+│           ├── scan.rs        start_scan, cancel_scan, rescan_category
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -173,6 +189,8 @@ calls it yet: the Run ticket wires the app side.
 │   │   ├── appInfo.test.ts
 │   │   ├── volumes.ts         Volume types and the typed wrapper for list_volumes
 │   │   ├── volumes.test.ts
+│   │   ├── scan.ts            Scan types and the typed wrappers for start_scan, cancel_scan, rescan_category
+│   │   ├── scan.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
 │   ├── styles/
@@ -183,7 +201,7 @@ calls it yet: the Run ticket wires the app side.
 │   ├── assets/
 │   │   └── fonts/             Inter, Outfit, Fira Code .woff2 + OFL.txt
 │   └── test/
-│       └── setup.ts           jest-dom, cleanup, Tauri invoke mock
+│       └── setup.ts           jest-dom, cleanup, Tauri invoke and Channel mock
 ├── scripts/
 │   ├── checks.sh              the gate: npm run checks
 │   ├── checks.test.mjs        probes checks.sh's own control flow
@@ -217,9 +235,9 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman` and `snapshots`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`. |
-| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots` and `git`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine among them. |
+| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
@@ -257,7 +275,11 @@ from `leteo-core`'s `ports/` when a domain rule needs one. The first is
 `src-tauri/src/adapters/volumes.rs`: it runs `findmnt` and `lsblk` by absolute
 path, with a fixed argv and no shell, and passes their text unparsed to the pure
 `leteo_core::adapters::volumes::volumes`. It needs no port, because no domain rule
-calls back into it.
+calls back into it. Its bounded runner is `src-tauri/src/adapters/process.rs`:
+absolute path, fixed argv, no shell, stdin closed, each pipe drained on its own
+thread, a deadline and an optional cancel flag that kill the tool. The Scan's
+probes run through it too. The Scan engine, `src-tauri/src/adapters/scan/`, is
+the second I/O adapter, and needs no port for the same reason (D78).
 
 `crates/leteo-helper` is that later crate. Its I/O adapters are the probes in
 `src/system.rs`: `RealSystem` runs `pacman -Qdtq`, `findmnt -no FSROOT /` and
@@ -282,7 +304,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 - `domain/` holds the value types the detectors produce and read: `Category`,
   `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
   (`DirEvidence`, `ProjectContext`, `HostContext`), `Settings` and the
-  `preselected()` rule.
+  `preselected()` rule. `domain/scan.rs` holds what a Scan reports
+  (`ScanOutcome`, `ScanReport`, `CategoryResult`, …) and `ProgressThrottle`.
 - `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
   `StalenessSignal`, `Candidate`, `Claim`), the `REGISTRY` list, and `classify`.
 - `detectors/walk.rs` holds the descent rule: `may_enter`, `Visit` and `visit`.
@@ -290,25 +313,38 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   `detectors/cachedir_tag.rs`.
 - `detectors/cache_remainder.rs` is not a detector but the `~/.cache` remainder
   post-pass, `remainder()` (D38).
+- `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
+  into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
+  It lives in `detectors/` because it reads the registry.
 - `REGISTRY` in `detectors/mod.rs` lists every detector. Its order is the tie-break.
 - `detectors/fixture.rs` is compiled only under `#[cfg(test)]`. It holds an
   in-memory directory tree and a pure walk that drives the detectors the way the
-  scan engine will, so detector tests never touch the real filesystem.
+  Scan engine does, so detector tests never touch the real filesystem.
 
 `detectors/` may import from `domain/`; `domain/` never imports from `detectors/`.
 
 **The flow: evidence → classify → claim → Item.**
 
-1. The walker in `src-tauri` (not written yet) walks one Volume and fills a
-   `DirEvidence` per directory, plus a `ProjectContext` for the repository it is in.
-   It records mtimes only for `files_of_interest()` and reads contents only for
-   `files_to_read()`. Both are unions over `REGISTRY`, so a new detector tells the
-   walker what to collect just by declaring it. Each call builds a new set, so the
-   walker computes them once per Scan, not once per directory. It reads only the
-   first `MAX_READ_BYTES` of each file to read and decodes them lossily
-   (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is defined by its first 43 bytes,
-   and `read_to_string` would miss a valid tag with a non-UTF-8 tail and could read
-   an unbounded file.
+1. The walker in `src-tauri/src/adapters/scan/walker.rs` walks one Volume and,
+   through `scan/evidence.rs`, fills a `DirEvidence` per directory, plus a
+   `ProjectContext` for the repository it is in. It records mtimes only for
+   `files_of_interest()` and reads contents only for `files_to_read()`. Both are
+   unions over the registry (`files_of_interest_with`, `files_to_read_with`), so a
+   new detector tells the walker what to collect just by declaring it. The engine
+   computes them once per Scan (`Wanted`), not once per directory. A file is read
+   only if its lstat says it is a regular file, checked again once it is open.
+   The walker reads only the first `MAX_READ_BYTES` (64 KiB, D73) of each file to
+   read and decodes them lossily (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is
+   defined by its first 43 bytes, and `read_to_string` would miss a valid tag with
+   a non-UTF-8 tail and could read an unbounded file.
+
+   A directory's `ProjectContext` is its parent's, replaced where the directory
+   holds `.git`. A `.git` directory makes it a repository root. A `.git` file makes
+   it a linked worktree: its `gitdir:` line is parsed by `adapters::git`, the
+   worktree is `prunable` when that gitdir does not exist, and the last commit time
+   comes from the tail of the gitdir's `logs/HEAD`, read up to `MAX_READ_BYTES`.
+   That gitdir may lie on another filesystem. Stat-ing it and reading one file
+   there reads that filesystem; it never walks it, so `-xdev` still holds.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
    evidence, the project, the home directory and the `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
@@ -330,8 +366,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
    (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
    never pre-selected.
-6. After the walk, the engine sizes each directory directly inside `~/.cache` as a
-   `CacheEntry` and calls `cache_remainder::remainder(home, entries, claimed)` with
+6. The walk sizes each unclaimed directory directly inside `~/.cache` as a
+   `CacheEntry`. After the walk, the engine calls `cache_remainder::remainder(home, entries, claimed)` with
    every Item the walk claimed. An entry that holds a claimed Item or lies inside one
    is left out. Each remaining entry over 50 MiB becomes an amber Item of its own; the
    rest become one emerald Item at `~/.cache` whose `rm` lists each path (D38).
@@ -363,6 +399,83 @@ pin the rule the engine runs, not a copy of it.
 
 No other file changes: the walker learns the new `files_of_interest` and
 `files_to_read` through the registry.
+
+## The Scan engine
+
+The engine is the I/O adapter `src-tauri/src/adapters/scan/`. It walks, sizes and
+probes; every rule it applies is a pure `leteo-core` function, and no core rule
+calls back into it, so there is no Scan port (D78). It is read-only: nothing in
+it removes, truncates or writes a file, and nothing in it runs as root.
+
+**Roots.** `run_scan` resolves the Volume by UUID through `volumes::detect()` and
+walks the mounts `domain::walk_mounts` keeps: a mount whose fsroot lies under
+the fsroot of another mount on the same subvolume is dropped, and of equal
+fsroots only the first is kept. A btrfs snapshot container (fsroot ending in
+`.snapshots`, `@snapshots` or `@.snapshots`) is never walked (D41, D77, D81). Each root is `lstat`ed, and its `st_dev` bounds everything below it.
+Every mount target of every detected Volume goes into the skip set: a child
+directory whose path is one of them is not entered, even on the same device,
+which catches a bind mount of the same filesystem. A root is never skipped
+itself, only reached from another root.
+
+**The walk** (`walker.rs`) is the benchmark's std walker, copied rather than
+imported (D71): a LIFO queue, scoped worker threads (at most 8, never more than
+the available cores) and one coordinator. Each directory is listed once and
+every child `lstat`ed once; nothing is followed. An entry on another `st_dev` is
+dropped before it is counted, queued or listed. Every entry counts
+`st_blocks × 512`, directories included, and a directory's own bytes go to its
+own owner, not its parent's. A non-directory with more than one link counts once
+per `(dev, ino)` in the whole Scan, for the owner it is first seen under (D76).
+The owner is `Unclaimed`, the `n`th claimed Item, or the `m`th unclaimed
+directory directly inside `~/.cache`. A directory owned by an Item is only sized,
+never classified.
+
+**Unreadable directories** (D74). A directory that cannot be listed is still
+offered to the registry with no entries. Claimed, it is an Item whose
+`sizeComplete` is `false` and is not listed as denied. Unclaimed, it is a
+`DeniedPath` (`permission-denied`, or `unreadable` for any other error), with its
+owner and mode bits when an `lstat` still tells them. An unreadable directory
+inside a claimed Item is never listed; it only clears that Item's
+`sizeComplete`. A directory that vanished during the walk is ignored.
+
+**After the walk.** The `~/.cache` remainder runs (D38). Then each
+`Signature::Probe` detector runs its argv through `adapters::process` with an
+absolute program, no shell and a 10 s deadline. Its readings go to its
+`CategoryResult.readings`, never to Items; a failure becomes that Category's
+`error`, and the Scan still completes (D75). `REGISTRY` has no Probe detector
+yet. Last, `leteo_core::detectors::scan::report` assembles the `ScanReport`:
+one `CategoryResult` per registry detector, keyed by its detector id and listed
+even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
+`denied` order and `unclaimedBytes` (D79) are decided there.
+
+**Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
+the coordinator after a directory is listed, at most once per 100 ms
+(`ProgressThrottle`). The cancel flag is checked before each directory is taken,
+after the walk, before and during each probe and before assembly. A cancelled
+Scan returns `cancelled` with no partial report.
+
+**One Scan at a time.** `ScanSession`, managed by the Tauri `Builder`, holds one
+busy slot that a Scan and a rescan share, with a fresh cancel flag per run. A
+second run is refused with `a Scan is already running`, and the slot is freed
+when the run ends, by error or panic too. `cancel_scan` signals only the run
+that holds it. A completed Scan's report and inputs are kept, in memory, for
+rescans.
+
+**Rescan** (D80). `rescan_category` needs a completed Scan in this app session.
+It re-runs one Category without a full walk, starting from that Category's last
+Item paths and its detector's `known_roots` (a `*` expanded one level), or every
+directory directly inside `~/.cache` for `cache-remainder`. A root is kept only
+if it is a directory under a walked root, on its device, outside the skip set and
+outside every other Category's Items. Each is offered to the whole registry and
+kept only if the named detector still wins it (for `cache-remainder`, only if no
+detector claims it), then sized the way a claimed Item is. The result replaces that
+`CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
+measured it (D82).
+
+**What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
+real engine on fixtures under the temp directory. Behaviour on a real Volume
+(btrfs `/.snapshots` not entered, `walk_mounts` on the real machine, cancel
+latency on a large tree) and the walk's peak memory against D25's 300 MB ceiling
+are checked by hand, not by `npm run checks`.
 
 ## Plans
 
@@ -513,8 +626,12 @@ the Run itself belong to later work.
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
-module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`, and
-`src/lib/volumes.ts`, exporting `listVolumes()`), and the UI imports that.
+module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
+`src/lib/volumes.ts`, exporting `listVolumes()`, and `src/lib/scan.ts`, exporting
+`startScan()`, `cancelScan()` and `rescanCategory()`), and the UI imports that.
+A command that streams, as the Scan's progress does, takes a `Channel` that the
+wrapper creates and whose `onmessage` it points at the caller's callback; the UI
+never sees the `Channel`.
 
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as
@@ -524,7 +641,8 @@ re-exports `core` and `import { core } from '@tauri-apps/api'` reaches `invoke()
 just the same. Other subpaths, such as `@tauri-apps/api/event`, are banned too: they
 get wrappers in `src/lib/` when a feature needs them. `npm run lint` fails on any of
 these. Tests are exempt (`src/test/**`, `*.test.ts`, `*.test.tsx`). `src/test/setup.ts`
-mocks `@tauri-apps/api/core`, and an unmocked command throws.
+mocks `@tauri-apps/api/core`, both `invoke` and a minimal `Channel`, and an
+unmocked command throws.
 `scripts/check-ipc-rule.test.mjs` plants each of these imports in a scratch copy of
 the project and checks that Biome rejects it, and that `src/lib/` and tests pass.
 
@@ -541,6 +659,14 @@ To add a command:
   `main`.
 - No Tauri plugins are registered: no filesystem, shell, opener, dialog or
   notification access.
+- **Channels need no capability.** The Scan streams its progress over a
+  `tauri::ipc::Channel`, not an event, and that adds no grant. `build.rs` calls
+  plain `tauri_build::build()` with no app manifest, so the app's own commands
+  (`start_scan` and the rest) skip the ACL check, and the channel's
+  `plugin:__TAURI_CHANNEL__|fetch` command is exempt by name. Both were checked in
+  the Tauri 2.12.1 source. `core:default` stays the only grant. An app manifest
+  added to `build.rs` later would put the app's own commands under the ACL, and
+  needs that check again.
 - `tauri.conf.json` sets a strict CSP (`default-src 'self'`). Fonts are bundled
   locally, so nothing loads from a CDN.
 - The production `csp` has `style-src 'self'` and no `'unsafe-inline'`: Vite emits

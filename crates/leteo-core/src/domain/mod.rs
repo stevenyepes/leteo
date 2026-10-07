@@ -10,6 +10,7 @@ mod plan;
 mod preselect;
 mod privileged_op;
 mod safety;
+mod scan;
 mod scan_result;
 mod settings;
 mod staleness;
@@ -26,7 +27,11 @@ pub use plan::{Plan, PlanError, ScanContextError, Step, StepId, StepKind, Unsafe
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use safety::Safety;
+pub use scan::{
+    CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,
+    ScanItem, ScanOutcome, ScanProgress, ScanReport,
+};
 pub use scan_result::{ItemId, ScanResult};
 pub use settings::{matches_root, Settings};
 pub use staleness::Staleness;
-pub use volume::{is_pseudo_fs, mark_home, Volume, VolumeMount};
+pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};
