@@ -113,6 +113,7 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item, RecurrenceTip
+│           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D56, D57)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
@@ -126,6 +127,11 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D55)
+│           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D55)
+│           │   ├── rustup.rs          ~/.rustup/toolchains/*, one amber Item per toolchain (D61)
+│           │   ├── cargo_shared_target.rs  the configured shared target dir (D54)
+│           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D53, D60)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
 │           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
@@ -139,6 +145,7 @@ calls it yet: the Run ticket wires the app side.
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
 │               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
+│               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D59)
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
@@ -213,7 +220,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman` and `snapshots`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots` and `cargo_config`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -277,15 +284,16 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 
 - `domain/` holds the value types the detectors produce and read: `Category`,
   `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
-  (`DirEvidence`, `ProjectContext`, `HostContext`), `Settings` and the
-  `preselected()` rule.
+  (`DirEvidence`, `ProjectContext`, `HostContext`), `Owner` and the
+  `stale_worktree()` rule, `Settings` and the `preselected()` rule.
 - `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
   `StalenessSignal`, `Candidate`, `Claim`), the `REGISTRY` list, and `classify`.
 - `detectors/walk.rs` holds the descent rule: `may_enter`, `Visit` and `visit`.
 - One file per detector, each exporting a `pub const DETECTOR: Detector`, such as
   `detectors/cachedir_tag.rs`.
 - `detectors/cache_remainder.rs` is not a detector but the `~/.cache` remainder
-  post-pass, `remainder()` (D38).
+  post-pass, `remainder()` (D38). `detectors/cargo_target.rs` holds a detector
+  and a second post-pass, `scope_recurrence_tip()` (D60).
 - `REGISTRY` in `detectors/mod.rs` lists every detector. Its order is the tie-break.
 - `detectors/fixture.rs` is compiled only under `#[cfg(test)]`. It holds an
   in-memory directory tree and a pure walk that drives the detectors the way the
@@ -295,34 +303,75 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 
 **The flow: evidence → classify → claim → Item.**
 
-1. The walker in `src-tauri` (not written yet) walks one Volume and fills a
-   `DirEvidence` per directory, plus a `ProjectContext` for the repository it is in.
-   It records mtimes only for `files_of_interest()` and reads contents only for
-   `files_to_read()`. Both are unions over `REGISTRY`, so a new detector tells the
-   walker what to collect just by declaring it. Each call builds a new set, so the
-   walker computes them once per Scan, not once per directory. It reads only the
+1. Before the walk, the engine fills the `HostContext` once per Scan (see
+   [The engine contract](#the-engine-contract)). The walker in `src-tauri` (not
+   written yet) then walks one Volume and fills a `DirEvidence` per directory, plus
+   a `ProjectContext` for the repository it is in. It records file mtimes only for
+   `files_of_interest()`, records `dir_mtimes`, the mtime of every child directory
+   (from `lstat`, so a symlink is never one), and reads contents only for
+   `files_to_read()`. It also records `nested_dir_mtimes`: for every child
+   directory on the Scan's device, the `lstat` mtime of each directory inside it
+   whose name is in `nested_dirs_of_interest()` (today `deps`, `.fingerprint` and
+   `incremental`), keyed `"<child>/<name>"` such as `"debug/deps"`; only a
+   directory on the same device counts, never a symlink (D64). All three are
+   unions over `REGISTRY`, so a new detector tells the walker what to collect just
+   by declaring it. Each call builds a new set, so the walker computes them once
+   per Scan, not once per directory. It reads only the
    first `MAX_READ_BYTES` of each file to read and decodes them lossily
    (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is defined by its first 43 bytes,
    and `read_to_string` would miss a valid tag with a non-UTF-8 tail and could read
    an unbounded file.
+   `ProjectContext` holds the repository root, the main repository when this is a
+   linked worktree (`worktree_of`), whether it sits under an agent checkout root,
+   `last_commit_at` (the newest entry of the checkout's own reflog), whether a
+   worktree's gitdir is missing (`gitdir_missing`, prunable in git's terms, D23)
+   and the nearest ancestor holding a `PKGBUILD` regular file (`pkgbuild_dir`).
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
    evidence, the project, the home directory and the `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
-   Scan: the commands found on `PATH`. The core never reads `PATH` itself (D39).
+   Scan: the commands found on `PATH`, and `cargo_target_dirs`, the directories
+   configured as cargo's shared target dir. The core never reads `PATH`, a cargo
+   config or the environment itself (D39, D59).
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath` and `PathPattern` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) >
-   `Probe` (0). A tie goes to the detector listed first in `REGISTRY` (D29). A
-   `PathPattern` is a list of paths in which a `*` component stands for exactly one
-   name (D37). A `Probe` never matches a
-   directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
-   signature never claims the scan root, a Volume root, the home directory or an
-   ancestor of it, or a repository root; the walk descends into them instead (D35).
+   `KnownPath`, `PathPattern` and `ConfiguredTargetDir` (3) > `MarkerBeside` and
+   `NamedTag` (2) > `CacheDirTag` (1) > `Probe` (0). A tie goes to the detector
+   listed first in `REGISTRY` (D29). A `PathPattern` is a list of paths in which a
+   `*` component stands for exactly one name (D37). A `NamedTag` matches a
+   directory with the given name that holds a valid `CACHEDIR.TAG` containing the
+   given text, whatever sits beside it; `cargo-target` uses it for a `target/`
+   holding cargo's tag (D53, D62). A tag-less `target/` beside `Cargo.toml` is not
+   claimed, since `cargo clean --target-dir` refuses it; the walk descends into
+   it. The `Cargo.toml` beside a claimed `target/` decides only its clean method
+   and whether it is an orphan. With it, the command is `cargo clean
+   --manifest-path <parent>/Cargo.toml --target-dir <path> --config
+   build.build-dir="<path>"`: `cargo clean` also removes cargo's build dir, so
+   both are pinned to the shown path (D63). A
+   `ConfiguredTargetDir` matches a directory listed in
+   `HostContext::cargo_target_dirs` that holds cargo's tag, so the configured
+   shared target dir goes to `cargo-shared-target`, never to `cargo-target` (D54).
+   A `Probe` never matches a directory, and a path that is not valid UTF-8 is never
+   claimed. A signature driven by a tag (`CacheDirTag`, `NamedTag`,
+   `ConfiguredTargetDir`) never claims the scan root, a Volume root,
+   the home directory or an ancestor of it, or a repository root; the walk descends
+   into them instead (D35).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
    orphan status come from the detector's functions; Category, Safety, id, label,
    recurrence tip and note (a caution such as "Close Firefox first.") are copied
-   from it.
+   from it. A `StalenessSignal::NewestMtime` takes the newest of the named files'
+   mtimes, then, when asked, the `dir_mtimes`, then the `nested_dir_mtimes` whose
+   inner name it lists in `nested_dirs`, from the claimed directory only, never
+   its parent; a tie goes to the earlier one, and a nested winner is reported as
+   its key, such as `debug/deps` (D58, D64). Both cargo detectors list `deps`,
+   `.fingerprint` and `incremental`: `cargo check`, `cargo test`, clippy and
+   rust-analyzer write only there, so a profile dir's own mtime would miss them. For a Build artifacts Item only, `Claim::item` also sets
+   the `owner` with `Owner::of(project, path)` (D56): its kind is the first of
+   Build leftover (below `<pkgbuild_dir>/src/`), Agent checkout, Worktree and Repo,
+   and its group is the PKGBUILD dir for a Build leftover, else the main
+   repository, else the repository root. A worktree's owner keeps its
+   `gitdir_missing` and `last_commit_at`, which `stale_worktree(item, now,
+   settings)` reads (D57).
 5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
    (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
    never pre-selected.
@@ -331,6 +380,11 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    every Item the walk claimed. An entry that holds a claimed Item or lies inside one
    is left out. Each remaining entry over 50 MiB becomes an amber Item of its own; the
    rest become one emerald Item at `~/.cache` whose `rm` lists each path (D38).
+7. Then the engine calls `cargo_target::scope_recurrence_tip(items)` once over
+   the Scan's Items. It keeps the copy-only tip (D21) on a `cargo-target` Item only
+   when its owner's group holds at least two `cargo-target` Items, one of them a
+   Worktree or an Agent checkout, and clears it on every other `cargo-target` Item
+   (D60).
 
 **Descent and sizing are decided in the core.** The scan engine must use the
 functions in `detectors/walk.rs` for both, and must not reimplement them:
@@ -347,6 +401,30 @@ functions in `detectors/walk.rs` for both, and must not reimplement them:
 `fixture.rs` decides descent and sizing through these same functions, so its tests
 pin the rule the engine runs, not a copy of it.
 
+### The engine contract
+
+Some evidence needs reads the per-directory walk does not make. The engine makes
+them itself, with no shell and without following symlinks, and hands the core
+plain data:
+
+- **The cargo config, before the walk.** Read the legacy `~/.cargo/config`
+  when it exists, else `~/.cargo/config.toml`, as cargo does (D65), whole and
+  at most 64 KiB, never through the `MAX_READ_BYTES` per-directory read: a
+  `[build]` table past 4 KiB would be cut off and the shared dir would look
+  orphaned. Pass the text to
+  `adapters::cargo_config::target_dir(text, home)` and add the result to
+  `HostContext::cargo_target_dirs`. Add the values of `CARGO_TARGET_DIR` and
+  `CARGO_BUILD_TARGET_DIR` too, when set, since the recurrence tip suggests the
+  first and no config file shows it (D59). `config.toml` is never in
+  `files_to_read`.
+- **The reflog tail, per checkout.** `ProjectContext::last_commit_at` is the time
+  of the last line of `<gitdir>/logs/HEAD`, the checkout's own reflog: for a linked
+  worktree, the worktree's, not the main repository's. The newest entry is the
+  last line and the file can be long, so read its tail, not its head.
+- **The gitdir and the PKGBUILD.** `gitdir_missing` is set when a worktree's
+  `.git` file points at a gitdir that does not exist, and `pkgbuild_dir` is the
+  nearest ancestor holding a regular file named `PKGBUILD`.
+
 ### Adding a detector
 
 1. Add one file in `crates/leteo-core/src/detectors/` holding a
@@ -357,8 +435,8 @@ pin the rule the engine runs, not a copy of it.
 3. Add one fixture test in `detectors/fixture.rs` showing that it claims the
    directory it should, and nothing else.
 
-No other file changes: the walker learns the new `files_of_interest` and
-`files_to_read` through the registry.
+No other file changes: the walker learns the new `files_of_interest`,
+`files_to_read` and `NewestMtime` `nested_dirs` through the registry.
 
 ## The IPC rule
 

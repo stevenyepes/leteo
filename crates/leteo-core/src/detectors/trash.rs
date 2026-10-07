@@ -86,6 +86,7 @@ mod tests {
     fn with_gio() -> HostContext {
         HostContext {
             commands: BTreeSet::from(["gio".to_string()]),
+            cargo_target_dirs: BTreeSet::new(),
         }
     }
 

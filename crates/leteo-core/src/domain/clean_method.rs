@@ -19,7 +19,8 @@ pub enum CleanMethod {
     /// `argv`, so what is shown is what is deleted. For example:
     ///
     /// ```text
-    /// cargo clean --manifest-path <p>/Cargo.toml --target-dir <p>/target
+    /// cargo clean --manifest-path <p>/Cargo.toml --target-dir <p>/target \
+    ///     --config 'build.build-dir="<p>/target"'
     /// ```
     ToolCommand {
         /// The full argv, program first.

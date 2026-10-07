@@ -280,6 +280,18 @@ actions) and one inert panel reading "Coming soon" with a cyan hint. Build artif
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
 
+Each Build artifacts Item carries an owner, shown as its badge, and Items are
+grouped by it (D56). The owner kinds are **Repo**, **Worktree**, **Agent
+checkout** and **Build leftover** (output under a PKGBUILD's `src/`, which
+makepkg left behind). A repo's worktrees and agent checkouts group under the
+repo; a Build leftover groups under its PKGBUILD directory. An orphaned `target/`
+is not an owner kind: it keeps the Orphan flag. A Rust `target/` row may carry
+the recurrence tip (cyan), a snippet to copy,
+`export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`, which works in bash, zsh
+and fish; nothing writes shell config (D21, D65). The
+tip shows only in a group with at least two `target/` Items, one of them in a
+Worktree or an Agent checkout, so a lone repo never sees it (D60).
+
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
 beside a "Selected" panel, a "Will run" preview and "Update plan". An amber row has
@@ -292,12 +304,18 @@ keyboard focus ring, and a key legend sits under each table.
 **Package caches.** Drawn in `docs/design/package-caches.dc.html`, not built. It
 lists user-global tool caches (cargo registry and git, npm, pnpm, yarn, bun, uv,
 pip, Go, Gradle, Maven and NuGet), each with its own command, such as
-`npm cache clean --force` or `go clean -modcache` (emerald). The pacman cache is a
-gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`, and
-the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains that no
-project pins are flagged "no project pins this" (D15), and like the Maven repository,
-which can hold artifacts no remote has, they stay amber. A Go build cache marked
-"built 2 days ago" shows an emerald row left unticked because it is not stale.
+`npm cache clean --force` or `go clean -modcache` (emerald). The cargo registry
+(`~/.cargo/registry`) and cargo git (`~/.cargo/git`) rows regenerate (emerald), each
+one Item whose command is an `rm` of its cache subdirs only, with a note to close
+running cargo builds first (D55). Each installed rustup toolchain is its own row,
+`rustup toolchain uninstall <name>`, and is the user's call (amber), never
+pre-selected: a project that pins it would download it again (D61). The pacman cache
+is a gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`,
+and the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains
+that no project pins are flagged "no project pins this" (D15), and like the Maven
+repository, which can hold artifacts no remote has, they stay amber. A Go build
+cache marked "built 2 days ago" shows an emerald row left unticked because it is not
+stale.
 
 **Containers.** Drawn in `docs/design/containers.dc.html`, not built. Docker and
 Podman are separate kinds, and each row has its own prune: images and build cache
