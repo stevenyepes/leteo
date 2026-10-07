@@ -53,3 +53,41 @@ root is missing from the picker.
 the user reclaims, and whether its sizes come from `findmnt` or need `zpool` or
 `bcachefs` as new detection tools. A real capture from a ZFS and a multi-device
 bcachefs machine, to become core fixtures.
+
+## 7. Pinning the working directory, environment and config of a tool Step
+
+**For the run engine.** A Step has no working-directory or environment field, so
+neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md)).
+
+**Question.** How does the Run make sure a tool command removes the tree its Step
+shows, when uv and cargo read where that tree is from outside the argv?
+
+- uv reads `cache-dir` from `uv.toml` or `pyproject.toml` `[tool.uv]` in the
+  working directory and its ancestors, from `~/.config/uv/uv.toml`, and from
+  `UV_CACHE_DIR` and `UV_CONFIG_FILE`. A listed `uv cache clean` names its
+  `--cache-dir`, which wins over all of them, but a config file can still change
+  how uv behaves.
+- cargo reads `build.build-dir`, which `cargo clean` also removes, from
+  `.cargo/config.toml` in the working directory and its ancestors, from
+  `$CARGO_HOME/config.toml`, and from `CARGO_BUILD_BUILD_DIR`. The argv cannot pin it
+  without admitting `--config`, which D64 refused.
+
+**What is settled.** The Run starts every tool command from a fixed working
+directory and with `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE`
+removed from its environment.
+
+**What is open.** The user's and the project's config files still apply:
+`~/.config/uv/uv.toml`, `$CARGO_HOME/config.toml`, and any `.cargo/config.toml` in
+the manifest's directory or above it. Any of them can move the removed tree. The Run
+preflight has to account for them.
+
+**Options.**
+
+- Read those files in the preflight and refuse the Step, or show the extra tree, when
+  one sets `cache-dir` or `build.build-dir`.
+- Run uv with `--no-config` and cargo with its build-dir pinned to the target dir,
+  which adds them to the allowlist rows and changes the shown argv.
+- Accept the gap and say in the Step's detail that a config file can widen it.
+
+**What would decide it.** Whether the preflight may read config files outside the
+Scan, and how the Reconciliation reports a tree that was not shown.

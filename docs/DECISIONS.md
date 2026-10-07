@@ -1077,3 +1077,486 @@ Rejected:
 - **The version tooling does not follow `leteo-helper`.** `check-versions.mjs`
   and the Promote workflow do not track its `Cargo.lock` entry (OQ7). That
   belongs to the packaging ticket.
+
+## 2026-10-06 — D53: a Step runs one argv or one validated op, never a shell string
+
+`StepKind` has two kinds. `UserCommand { argv }` runs one argv as the user,
+without a shell. `Privileged { op }` runs a `PrivilegedOp` as root through
+polkit: a Gate. There is deliberately no kind that holds a shell string, and no
+field of `Step` is ever run as one. `display` is the exact command line shown to
+the user (`CleanMethod::display()`, D27) and is never executed.
+
+The argv comes only from `CleanMethod::commands()`, and is never rewritten after
+the Step is built. `needs_root` is derived from the kind alone: it is true
+exactly for `Privileged`. A user-level argv cannot escalate, because the shell
+rule refuses `sudo`, `pkexec`, `doas` and `su` (D56).
+
+A Step also carries its Category, the ids and paths of the Items it covers,
+their summed size (saturating) and a title made of their distinct labels.
+`depends_on` exists in the shape but is empty today; when filled, a Step depends
+only on earlier ones, and a user-level Step never on a gated one. `Plan`, `Step`
+and `StepKind` are `Serialize` only.
+
+Rejected: **a `Shell` or `Script` kind** for commands that want pipes or `&&`,
+which would put a string the core cannot check one step from `sh -c`. A
+multi-pass op such as `PaccacheTrim` stays one `Privileged` Step and its passes
+are listed by `PrivilegedOp::commands()`. **`needs_root` as a free field**, which
+could disagree with the kind.
+
+## 2026-10-06 — D54: Items merge by `(Category, commands())`; tree removals never merge
+
+Two selected Items share one Step when they have the same Category and the same
+`CleanMethod::commands()`, compared exactly. A command that clears a whole cache
+for a tool, such as `uv cache clean` or `gio trash --empty`, then runs once,
+however many Items found it.
+
+A `RemoveTree`, and a `ToolCommand` whose program is `rm`, `find` or `cargo`,
+never merges. Each removes one tree, and merging would hide which. Two such
+Items with the same commands mean one tree would be counted twice, so
+`from_selection` refuses them with `DuplicateCommand`, naming both ids.
+
+Rejected: **merging by command alone, across Categories**, which would put one
+Step under two rails. **Merging by `display`**, which is a rendering of the
+argv, not the argv. **Silently dropping a duplicate**, which would hide a
+detector bug and over-report the size.
+
+## 2026-10-06 — D55: Steps run user-level first, in a total order
+
+The user-level Steps run first, then the gated ones, so a Run does everything it
+can before the first polkit prompt. Inside each group, Steps sort
+by:
+
+1. Category, in rail order (`Category` derives `Ord`, test-pinned);
+2. expected bytes, largest first;
+3. `display`;
+4. the first Item id the Step covers.
+
+The last key breaks every tie, so the key is a total order: the same selection
+of the same Scan always gives the same Steps in the same order, and so the same
+fingerprint. Steps are numbered from 1 in that order. No `HashMap`, `HashSet` or
+`DefaultHasher` is used, so nothing depends on iteration order.
+
+Rejected: **interleaving gated Steps by Category**, which would interrupt the
+Run with a polkit prompt between user-level Steps. **A stable sort on a partial
+key**, which would let the input order leak into the Plan and its fingerprint.
+
+## 2026-10-06 — D56: a Plan refuses the whole selection on any unsafe Item
+
+`from_selection` checks every selected Item in id order, and the first failure
+refuses the whole selection. It does not skip the Item and plan the rest: the
+user reviews exactly the Plan that runs, or none.
+
+- **Shell rule.** Every argv, privileged ones included, is refused
+  (`ShellString`) when it is empty (`EmptyArgv`), runs a shell (`sh`, `bash`,
+  `zsh`, `busybox`, …) or a command wrapper (`env`, `xargs`, `sudo`, `doas`,
+  `su`, `pkexec`, `nohup`, `timeout`, `chroot`, …), runs `find` with `-exec`,
+  `-execdir`, `-ok` or `-okdir`, has whitespace or a shell character in its
+  program name, or has an argument holding `$(`, `` ` ``, `${`, `&&`, `||`, `;`,
+  `|`, `>` or `<`. Programs are matched by basename.
+- **Remove-path rule**, for user-level Items. Every operand of `rm` (each
+  argument after `--`, or every non-option without one) and every starting
+  point of `find` must be absolute, valid UTF-8 and free of `..`, and must not
+  be `/`, home, an ancestor of home or a mount point. Paths compare component by
+  component. A `rm` or `find` with no operand is refused, since it would act on
+  the working directory. Privileged ops are checked by `PrivilegedOp::validate`
+  instead (D34).
+- An Item path that is not UTF-8 is refused: it cannot be shown exactly.
+
+**Names with shell metacharacters become unplannable.** The argument rule also
+catches a real path, such as a directory named `a;b`, even though argv is never
+shell-parsed. Such a name is rare, and refusing it fails safe. The user sees the
+error naming the Item and can deselect it.
+
+**Ancestors of home are refused** (`HomeAncestor`), not just home itself.
+`rm -rf --one-file-system /home` deletes home whenever `/home` is on the same
+filesystem, which `--one-file-system` does not prevent.
+
+Mount points come from the `ScanResult`, which the caller fills with every
+mount target of every detected Volume (D40). None of this checks the disk;
+preflight (missing, in use, permission denied) is the run engine's.
+
+Rejected: **exempting path operands from the argument rule**, since argv never
+reaches a shell. It is the better UX, but the rule would then rest on knowing
+which arguments are paths for every program; revisit if a real name trips it.
+**Skipping a refused Item** and planning the rest, which would run a Plan the
+user did not see in full. **Refusing only `$HOME` itself**, which leaves
+`/home` deletable.
+
+## 2026-10-06 — D57: the Plan fingerprint is FNV-1a 64 over a length-prefixed encoding
+
+`Plan::fingerprint()` digests the ordered Steps the user reviewed. The encoding
+starts with the version tag `leteo-plan-v1` and the Step count, then, per Step:
+the kind (0 user, 1 privileged), every argv the kind runs, `needs_root`, the
+Category's rail id (spelled out, so a serde rename cannot change it), `display`,
+the Item paths, the expected bytes and `depends_on`. Every string and list is
+prefixed with its length as a little-endian `u64`, so adjacent values cannot run
+into each other (`["ab", "c"]` and `["a", "bc"]` differ). Titles are cosmetic
+and Item ids are Scan-scoped (D58), so neither is hashed. Bump the version tag
+whenever the encoding changes.
+
+The hash is FNV-1a 64, written in `domain/fingerprint.rs` and checked against
+the reference vectors. It shows and serialises as 16 lower-case hex characters,
+never a JSON number, which would lose precision above 2^53 in JavaScript.
+
+It detects drift; it is not a tamper seal. FNV is not cryptographic, and nothing
+is signed. Its job is to tell the run engine that the Plan it rebuilt from its
+own `ScanResult` is not the one the user reviewed, because the Scan changed or
+the selection did. The run engine never accepts a Plan from the webview: it
+rebuilds the Plan and calls `check_fingerprint(reviewed)`, which returns
+`FingerprintMismatch` on any difference. The webview cannot add a command by
+editing a Plan, because it never sends one.
+
+Rejected: **SHA-256 or another cryptographic hash**, which needs a dependency in
+`leteo-core` (serde only, AGENTS §2) and would guard against an attacker the
+design already excludes by never accepting a Plan. **`std`'s `DefaultHasher`**,
+whose output is not stable across Rust releases. **Hashing the serialised
+JSON**, which would tie the fingerprint to serde's field order and spelling.
+
+## 2026-10-06 — D58: an `ItemId` is a position in one `ScanResult`
+
+`ScanResult` holds what one Scan found: its Items in Scan order, the home
+directory, and every mount point of every detected Volume. An `ItemId` is the
+Item's position in that list. `Item` itself gets no id field.
+
+An id is scoped to the `ScanResult` it came from. Ids are not stable across
+Scans: the same path may get another id next time, and an id from an old Scan
+may name a different Item, or none (`UnknownItem`). A selection is therefore
+only meaningful against the Scan it was made on, and the fingerprint (D57),
+which hashes paths and commands but not ids, is what catches a Plan built
+against a different one.
+
+Rejected: **an id derived from the path**, a hash or the path itself, which
+would look stable while the Item behind it changed size or method. **An `id`
+field on `Item`**, which every detector would have to fill and none can know.
+
+## 2026-10-06 — D59: user-level argvs pass a closed allowlist (amends D56)
+
+D56's shell rule is a denylist: it refuses an argv whose program, by basename,
+is a known shell or wrapper. A denylist misses whatever it does not name.
+`watch "rm -rf ~"` and `script -qc "rm -rf ~"` hand a string to `sh -c`;
+`systemd-run rm -rf /home/ana` runs another argv, past the remove-path rule, and
+without `--user` asks polkit for root from a user-level Step; `python3 -c`,
+`perl -e` and `awk` run inline code that holds none of the shell substrings.
+
+Every user-level argv comes from an in-tree detector, so the set is known. It
+now has to match a row of `USER_PROGRAMS`: a program and the leading arguments
+it must start with, such as `("cargo", &["clean"])` or
+`("uv", &["cache", "clean"])`. Anything else is `UnlistedProgram`. The program
+must be the bare name or `/usr/bin/<name>`; `~/.local/bin/rm` is not `rm`. A
+detector that adds a tool command adds its row in the same change.
+
+**Basename alone is not enough.** `cargo` and `uv` are tools we run, but
+`cargo run`, `cargo install` and `uv run python -c …` run arbitrary code. The
+row pins the subcommand too.
+
+**The denylist stays, as the first layer.** It runs before the allowlist, so a
+shell or wrapper still reports `ShellString`, which says more than
+`UnlistedProgram`, and it gains `watch`, `script`, `systemd-run`, `nsenter`,
+`unshare`, `flatpak-spawn`, `bwrap`, `setpriv`, `chrt`, `taskset` and the
+interpreters (`python`, `perl`, `node`, `ruby`, `php`, `lua`, the `awk`s,
+`tclsh`). It is also the only argv-level layer for privileged Steps.
+
+**Privileged argvs are not allowlisted here.** They come from
+`PrivilegedOp::commands()`, already closed by the op enum and
+`PrivilegedOp::validate` (D34). A second list would only have to be kept in step
+with the first.
+
+Rejected: **extending the denylist alone**, which would stay one missing name
+away from a shell. **An allowlist by basename only**, which admits `cargo run`.
+**Dropping the denylist**, which would make the error for `sh -c` less clear and
+leave privileged argvs with no argv-level check.
+
+## 2026-10-06 — D60: the plan builder fails closed on an unusable scan context
+
+The remove-path rule (D56) compares operands with the `ScanResult`'s home and
+mount list. A bad context turns those refusals off without a word: with an empty
+home (`HOME` unset) or a relative one, no absolute operand equals home or holds
+it, so `Home` and `HomeAncestor` never fire; with no mount points, `MountRoot`
+never does. A safety check that fails open on bad context is the wrong default.
+
+`from_selection` now checks the context first, before the selection is read, and
+refuses with `InvalidScanContext` when home is not absolute (an empty path is
+not), is `/` or has a `..` component, when the mount list is empty (there is
+always at least `/`), or when a mount point is relative. The error is the same
+whatever is selected.
+
+Rejected: **making `ScanResult::new` fallible**, which would move the rule away
+from the checks it protects and make every test fixture handle a `Result`; the
+builder is the one place a context is trusted, so it is the place that checks it.
+**Skipping only the context-dependent refusals**, which would plan a selection
+whose safety the user cannot see was reduced.
+
+## 2026-10-06 — D61: the tree a tool command removes is path-checked (amends D56)
+
+The remove-path rule (D56) only read operands from `rm` and `find`. Every other
+allowed program passed unchecked, yet `cargo clean` deletes its whole
+`--target-dir`, so `cargo clean --manifest-path /home/ana/p/Cargo.toml --target-dir
+/home/ana` planned and would delete home. `uv cache clean --cache-dir <p>` is the
+same shape.
+
+The rule now reads those flags too, as `--flag <v>` or `--flag=<v>`, through one
+helper. Every `--target-dir` of `cargo clean` and every `--cache-dir` of `uv` goes
+through the same checks as a `rm` operand; every value is checked, not only the one
+the tool keeps, so a harmless later flag cannot hide a dangerous earlier one.
+
+**`cargo clean` must name `--target-dir`.** Without it cargo picks the tree from
+the manifest's workspace or the working directory, which no Step shows, so the rule
+refuses it as `MissingOperand`. A flag left without its value is refused the same
+way.
+
+**`--manifest-path` must be absolute and hold no `..`.** It decides which project
+is cleaned, so it must be shown exactly, but it is not removed, so it is not checked
+against home or the mount list.
+
+**`uv` without `--cache-dir` passes.** It then cleans uv's own cache, which is what
+the detector shows; refusing it would break plain `uv cache clean`.
+
+Rejected: **refusing `cargo` outright and falling back to `rm -rf` of the target
+dir**, which loses cargo's knowledge of what it built. **A per-tool operand table**,
+which is more machinery than two arms need today; a detector that adds a tool that
+removes a tree adds its arm to `check_remove_paths`.
+
+## 2026-10-06 — D62: a removed path must be written in canonical form (amends D56)
+
+The remove-path rule (D56) compares each operand as a `Path`, which drops a
+trailing `/`, a `//` and a `.` component, so `/home/ana/` is still caught as home.
+But the argv keeps the raw string, and the difference matters when it runs:
+`rm -rf --one-file-system -- /home/ana/.cache/link/`, with `link -> /home/ana`,
+reads as a child of home and passed every check, yet the trailing `/` makes rm's
+fts resolve the symlink and delete home's contents; without the `/` only the link
+goes. A `find` start point with a trailing `/` follows the link the same way.
+
+Every removed path — a `RemoveTree` path, a `rm` operand, a `find` start point, a
+`--target-dir` or `--cache-dir` (D61) — that passes the other checks must now have
+no trailing `/` (other than `/` itself), no `//` and no `.` component, or it is
+refused as `NotCanonical`. The check runs last, so a path refused for what it names
+keeps that reason: `/home/ana/` is still `Home`, `/mnt/data/` still `MountRoot`.
+Walkers never produce such paths, so no real Item is refused.
+
+The check is lexical because `leteo-core` does no I/O. It closes the cases a string
+alone reveals; a symlinked operand written canonically is still the Run's preflight
+to resolve.
+
+Rejected: **normalising the operand before it runs**, which would make the Step
+show one string and run another; the user approves the exact command (§2).
+
+## 2026-10-06 — D63: a removal never crosses a filesystem (amends D56)
+
+§2 bounds every Scan to one filesystem, and every in-tree removal mirrors it:
+`RemoveTree` renders `--one-file-system`, the cache remainder passes it, and the
+Trash `find` passes `-xdev`. The plan builder enforced none of it for a tool command.
+`rm -rf -- /home/ana/.cache/x` and `find /home/ana/.cache/x -mindepth 1 -delete`
+both planned, and a bind mount or another Volume below the operand would be deleted
+into. The `MountRoot` refusal only caught an operand equal to a mount point, not one
+holding it.
+
+Two layers now close it:
+
+- **`HoldsMountPoint`.** A removed path of which some `scan.mount_points()` entry is
+  a strict descendant is refused, for `RemoveTree`, `rm`, `find`, `--target-dir` and
+  `--cache-dir` alike. The flags below would only skip the mount, so the Step would
+  show a removal that silently does less than it says.
+- **`CrossesFilesystems`.** A `rm` whose options lack `--one-file-system`, and a
+  `find` without `-xdev` or its synonym `-mount`, are refused. This covers a mount
+  made after the Scan, which the list cannot know. For `rm`, only arguments before
+  `--` count as options, so a `--one-file-system` operand does not satisfy it.
+
+The flag check runs after every path check, so an argv refused for its path keeps
+that reason. No real clean method is refused: each already passes the flag.
+
+Rejected: **adding the flag to the argv** when it is missing, which would make the
+Step run something other than what the detector produced and the fingerprint
+pinned. **The mount check alone**, which trusts a list taken at Scan time.
+
+## 2026-10-06 — D64: an allowlist row pins the whole argv (amends D59, D61)
+
+D59's rows pinned only the leading arguments, so the rest of each argv was open,
+and D61's path check reads only the flags it knows. A trailing argument could move
+or widen the removed tree past that check: `cargo clean … --config
+build.build-dir=/home/ana` (cargo also removes the build-dir), `uv cache clean
+--config-file /tmp/uv.toml` or `--directory /home/ana/evil` (a uv config can set
+`cache-dir`, so D61's "uv without `--cache-dir` cleans its own cache" did not hold),
+and `cargo clean --target-dir …` with no `--manifest-path` (the Run's working
+directory picks the workspace). `gio trash <path>` and `npm cache clean --cache
+<path>` had no `check_remove_paths` arm at all, so `gio trash /home/ana/Documents`
+planned; a Trash Step in the same Plan would then make it permanent.
+
+Each row of `USER_PROGRAMS` now describes the argv's whole shape:
+
+- **`gio trash --empty`**, exactly, and nothing more — the Trash detector's argv.
+- **`cargo clean`** followed only by `--manifest-path` and `--target-dir`, each at
+  most once, in either order, as `--f v` or `--f=v`. `--manifest-path` is required.
+- **`uv cache clean`** followed by nothing or one `--cache-dir`.
+- **`rm` and `find`** keep an open tail: every operand is already path-checked, and
+  D63's flag check and the `find` exec-action denylist still apply.
+
+Any other argument, including a repeated flag, is `UnlistedProgram`. The shape check
+accepts a missing `--target-dir` or a flag left without its value, so D61 still
+reports those as `MissingOperand`. A repeated `--target-dir` no longer reaches D61's
+every-value check; the allowlist refuses it first.
+
+**The `npm cache clean` and `uv cache prune` rows are dropped.** No detector produces
+them, and D59's rule is that a detector adding a tool command adds its row in the same
+change. `check_remove_paths`' fall-through now covers only `gio trash --empty`, which
+takes no operand.
+
+Rejected: **adding `check_remove_paths` arms for `gio` and `npm`**, which would
+path-check the operands those tools name but leave every unknown flag open, on them
+and on `cargo` and `uv` alike.
+
+## 2026-10-06 — D65: the `rm` row is closed (amends D64)
+
+D64 left `rm` with an open tail on the grounds that every operand is path-checked. It
+was not: with a `--`, the check read only the arguments after it. GNU `rm` permutes
+its arguments, so a non-option before `--` is removed too. `rm -rf --one-file-system
+/home/ana -- /home/ana/.cache/x` planned and would have removed the home directory,
+and the same held for a mount root or a relative path in that slot.
+
+The `rm` row of `USER_PROGRAMS` now admits exactly `rm -rf --one-file-system --`
+followed by one or more operands (`Tail::Operands`), and every argument after that
+prefix is path-checked. It is the shape both in-tree producers emit:
+`CleanMethod::RemoveTree` and the cache-remainder detector. Any other `rm` —
+an operand before `--`, no `--`, other flags, or no operand — is `UnlistedProgram`.
+The program may still be `/usr/bin/rm`.
+
+The prefix carries `--one-file-system`, so D63's flag check for `rm` and its option
+parser are deleted rather than kept as a second check: no listed `rm` can fail them.
+D63's `-xdev` check for `find` stays.
+
+Rejected: **parsing `rm`'s options the way GNU `rm` does**, which would keep the tail
+open but leave the check one getopt quirk away from a bypass.
+
+## 2026-10-06 — D66: the `find` row is closed and `Tail::Open` is gone (amends D64, D65)
+
+D64 left `find` with an open tail, guarded by the starting-point path check, D63's
+`-xdev` check and the exec-action denylist. That guarded removal through the starting
+points and nothing else. `find` also follows symlinks (`-follow`, `-L`, `-H`), reads
+its starting points from a file (`-files0-from`) and writes files (`-fprint`,
+`-fprint0`, `-fprintf`, `-fls`). `find <start> -xdev -follow -mindepth 1 -delete`
+planned and deleted a file outside its starting point, and `find <start> -xdev
+-fprint /home/ana/.bashrc` planned and would have overwritten a file nobody was shown.
+A denylist cannot close this: on some Arch hosts `find` is bfs, which adds its own
+actions, so an open tail would have to track two vocabularies.
+
+The `find` row of `USER_PROGRAMS` now admits exactly `find <start>… -xdev -mindepth 1
+-delete`: one or more starting points, then those four arguments last
+(`Tail::StartPointsThen`, with the suffix in `FIND_SUFFIX`). It is the shape the Trash
+detector emits. A starting point may not start with `-` or be `(`, `)`, `!` or `,`, so
+`find -L <start> …` is refused and the starting points the path check reads are
+exactly everything before the suffix. Any other `find` — another action, `-mount` for
+`-xdev`, an extra test, or no starting point — is `UnlistedProgram`. The privileged
+coredump `find` is closed by `PrivilegedOp` and unchanged.
+
+With `rm` (D65) and `find` closed, no row has an open tail, so `Tail::Open` is deleted.
+
+**The exec-action denylist and the `find` filesystem check stay, as defence in
+depth.** No listed argv can fail either, but both are a line of matching with no
+parser to get wrong — unlike `rm`'s option parser, which D65 deleted. The denylist
+also runs before the allowlist and on privileged argvs, and the filesystem check
+catches a later row that loosens the suffix.
+
+Rejected: **extending the denylist with `-follow`, `-L`, `-H`, `-fprint*`, `-fls` and
+`-files0-from`**, which leaves the next GNU or bfs action open by default.
+
+## 2026-10-06 — D67: `uv cache clean` must name its `--cache-dir` (amends D61, D64)
+
+D64 admitted `uv cache clean` followed by nothing or one `--cache-dir`, and the
+remove-path rule let a bare one pass because, with `--config-file` and `--directory`
+refused, no config could move that cache. That was wrong. Dropping those flags closed
+the argv route only. uv still reads `cache-dir` from `uv.toml` or `pyproject.toml`
+`[tool.uv]` in the working directory and its ancestors, from `~/.config/uv/uv.toml`,
+and from `UV_CACHE_DIR` and `UV_CONFIG_FILE`. A Step has no working-directory or
+environment field, so neither the Plan nor its fingerprint pins any of them, and a
+bare `uv cache clean` could remove a tree nobody was shown.
+
+The `uv` row of `USER_PROGRAMS` now requires exactly one `--cache-dir`, so a bare
+`uv cache clean` is `UnlistedProgram`. The tree uv cleans is always the one shown, and
+the path check covers it. `check_remove_paths` no longer lets a `uv` with no
+`--cache-dir` pass; it would be `MissingOperand` if the row ever let one through. No
+in-tree detector emits a bare `uv cache clean`.
+
+**cargo has the same gap and stays open.** `cargo clean` also removes
+`build.build-dir`, which cargo reads from `.cargo/config.toml` upward, from
+`$CARGO_HOME/config.toml` and from `CARGO_BUILD_BUILD_DIR`. The argv cannot pin it
+without admitting `--config`, which D64 refused. The Run has to start tool commands
+from a fixed working directory with `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and
+`UV_CONFIG_FILE` removed, and its preflight has to account for the user and project
+config files that can still move the removed tree. That is recorded for the run
+engine in [OPEN_QUESTIONS.md §7](OPEN_QUESTIONS.md).
+
+Rejected: **adding `--cache-dir` to the argv when it is missing**, for D61's reason:
+the Step would run something other than what the detector produced.
+
+## 2026-10-06 — D68: a merged Step must remove every Item it covers (amends D54)
+
+D54 merges Items on `(Category, commands())` alone, and the Step lists every merged
+Item's path and adds up its size. Since D67 a `uv` Step is `uv cache clean
+--cache-dir <one tree>`, so it removes exactly that tree — yet an Item at
+`~/.local/share/uv` with the same argv as one under `~/.cache/uv` merged into it.
+The review screen would have shown `~/.local/share/uv` as removed, and the
+Reconciliation would have blamed the missing bytes on something like a btrfs
+snapshot when the Plan itself over-claimed. The Plan deleted less than it said,
+never more, but "shows the user exactly what would be removed" did not hold.
+
+`from_selection` now checks every Step that covers more than one Item: each covered
+Item's path must lie, component by component, under one of the trees the Step's
+command removes — the same operands the remove-path rule reads (`removed_trees` in
+`domain/plan.rs`, shared with `check_remove_paths`). A miss is `ItemOutsideStep`,
+naming the Item and the Step's `display`.
+
+- **Refuse, not split.** Consistent with D56: the user reviews the Plan that runs,
+  or none. Splitting would give two Steps running the same command, one of which
+  frees nothing.
+- **`gio trash --empty` is exempt.** It names no tree: it empties the desktop's
+  Trash through `gio` (D39), not a path the Plan can compare an Item against.
+- **Single-Item Steps are exempt.** The `~/.cache` remainder's "Other cache
+  entries" Item has the path `~/.cache`, while its `rm` names the children it
+  removes, so "the Item lies under a removed tree" does not hold for it. Only a
+  merged Step can claim an Item by sharing a command, which is what this closes.
+
+Rejected: **silently leaving the outside Item unmerged**, which would plan a second
+Step that removes nothing. **Checking single-Item Steps too**, which would also
+catch a detector pairing a path with an unrelated argv, but needs the `~/.cache`
+remainder special-cased first.
+
+## 2026-10-06 — D69: user-level Steps may not repeat a command or nest their trees (amends D54, D68)
+
+D54 refused a repeated command only between Items that never merge, and the
+spec's §4.3 note let Items with the same argv in different Categories become two
+Steps. Two holes stayed open. Two `gio trash --empty` Items on different rails
+ran the same command twice: the second run freed nothing, and its bytes were
+counted as expected anyway. And two Steps with different commands could remove
+the same tree: a `RemoveTree ~/.cache` beside `uv cache clean --cache-dir
+~/.cache/uv`, or a `RemoveTree /p/target` beside the `cargo clean --target-dir
+/p/target` for the same project. Both planned cleanly, the inner tree's bytes
+were counted twice, and the later Step ran on a tree already gone. The
+Reconciliation would then have reported a gap between deleted and freed that was
+the Plan's own double count, the same reason D54 gives for `DuplicateCommand`.
+
+After grouping, and after D68's check on merged Steps, `from_selection` compares
+every pair of user-level Steps by their lead Item ids:
+
+- Two Steps with the same `commands()` are `DuplicateCommand`, whichever rail
+  they sit on and whether or not they merge. It names the two lead Item ids,
+  lower first. The never-merge check moved here from grouping, so there is one
+  place that refuses a repeated command.
+- Otherwise, when a tree one Step removes equals or holds, component by
+  component (`Path::starts_with`), a tree another Step removes, the selection is
+  `OverlappingRemoval { outer, inner }`, naming both lead Items. The trees are
+  the ones `removed_trees` reads, as in D68: a `RemoveTree` path, the `rm`
+  operands, the `find` starting points, the `cargo clean` `--target-dir` and the
+  `uv` `--cache-dir`. When two trees are equal, the lower lead id is `outer`.
+
+The pairs are checked in lead-id order and the first failing pair wins, like
+every other refusal of `from_selection`. A command that names no tree — `gio
+trash --empty` — is checked for duplicates only, so it plans beside a Trash
+`find`. Gated Steps are out of scope: a `PrivilegedOp` names no tree the Plan
+can compare, and identical ops in one Category already merge. A shared name
+prefix is not nesting: `/p/target` and `/p/target-old` both plan.
+
+Rejected, as in D54: **silently dropping the repeated or inner Step**, which
+hides a detector bug, and would make the Plan shown differ from the selection
+the user made. **Merging equal commands across Categories**, which would put
+one Step under two rails. **Checking overlaps inside one Step**, such as a `rm`
+naming a tree and its child: no detector emits one, and this decision is about
+Steps that count the same bytes twice.
