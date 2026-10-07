@@ -1,0 +1,172 @@
+import { formatBytes } from '../lib/format';
+import type { Category, CategoryResult, ScanReport } from '../lib/scan';
+
+export interface OverviewCard {
+  id: string;
+  category: Category;
+  label: string;
+  result: CategoryResult;
+  tone: 'safe' | 'decision';
+  emeraldPaths: readonly string[];
+  pressed: 'true' | 'false' | 'mixed';
+  sizeBytes: number;
+  size: string;
+  command: string;
+  moreCommands: number;
+  sudo: boolean;
+  detail: string;
+}
+
+export interface Capacity {
+  keptBytes: number;
+  reclaimBytes: number;
+  freeBytes: number;
+  keptShare: number;
+  reclaimShare: number;
+  freeShare: number;
+}
+
+export interface OverviewStat {
+  label: string;
+  value: string;
+  hint: string;
+}
+
+export interface OverviewData {
+  cards: OverviewCard[];
+  errors: { id: string; label: string; error: string }[];
+  selectedBytes: number;
+  capacity: Capacity;
+  stats: {
+    freeNow: OverviewStat;
+    selectedToReclaim: OverviewStat;
+    freeAfterPlan: OverviewStat;
+    needsYourCall: OverviewStat;
+  };
+  deniedHeading: string;
+}
+
+function itemCount(count: number): string {
+  return `${count} ${count === 1 ? 'item' : 'items'}`;
+}
+
+function percent(bytes: number, sizeBytes: number): number {
+  return sizeBytes === 0 ? 0 : Math.round((bytes / sizeBytes) * 100);
+}
+
+/** Derives every Overview display value from one completed Scan and its Item selection. */
+export function deriveOverview(report: ScanReport, selection: ReadonlySet<string>): OverviewData {
+  const cards: OverviewCard[] = [];
+  const errors: OverviewData['errors'] = [];
+  let selectedBytes = 0;
+  let amberBytes = 0;
+  let amberCount = 0;
+  let selectedCategories = 0;
+
+  for (const result of report.categories) {
+    const first = result.items[0];
+    if (!first) {
+      if (result.error !== null) {
+        errors.push({ id: result.id, label: result.label, error: result.error });
+      }
+      continue;
+    }
+
+    const emeraldPaths: string[] = [];
+    const commands = new Set<string>();
+    let amberInCard = 0;
+    let incomplete = false;
+    let sudo = false;
+    let categorySelected = false;
+
+    for (const item of result.items) {
+      commands.add(item.command);
+      if (item.safety === 'regenerates') {
+        emeraldPaths.push(item.path);
+      } else {
+        amberInCard += 1;
+        amberCount += 1;
+        amberBytes += item.sizeBytes;
+      }
+      if (selection.has(item.path)) {
+        selectedBytes += item.sizeBytes;
+        categorySelected = true;
+      }
+      if (!item.sizeComplete) incomplete = true;
+      if (item.clean.kind === 'privileged') sudo = true;
+    }
+
+    if (categorySelected) selectedCategories += 1;
+    const tone = emeraldPaths.length > 0 ? 'safe' : 'decision';
+    const selectedEmeraldCount = emeraldPaths.filter((path) => selection.has(path)).length;
+    const pressed =
+      selectedEmeraldCount === 0
+        ? 'false'
+        : selectedEmeraldCount === emeraldPaths.length
+          ? 'true'
+          : 'mixed';
+    const size = formatBytes(result.totalBytes);
+
+    cards.push({
+      id: result.id,
+      category: result.category,
+      label: result.label,
+      result,
+      tone,
+      emeraldPaths,
+      pressed,
+      sizeBytes: result.totalBytes,
+      size: incomplete ? `≥ ${size}` : size,
+      command: first.command,
+      moreCommands: commands.size - 1,
+      sudo,
+      detail: `${itemCount(result.items.length)}${tone === 'safe' && amberInCard > 0 ? ` · ${amberInCard} need your call` : ''}`,
+    });
+  }
+
+  const volume = report.volume;
+  const reclaimBytes = Math.min(selectedBytes, volume.usedBytes);
+  const keptBytes = volume.usedBytes - reclaimBytes;
+  const freeBytes = volume.availBytes;
+  const barTotal = volume.usedBytes + volume.availBytes;
+  const capacity: Capacity = {
+    keptBytes,
+    reclaimBytes,
+    freeBytes,
+    keptShare: barTotal === 0 ? 0 : keptBytes / barTotal,
+    reclaimShare: barTotal === 0 ? 0 : reclaimBytes / barTotal,
+    freeShare: barTotal === 0 ? 0 : freeBytes / barTotal,
+  };
+  const volumeSize = formatBytes(volume.sizeBytes);
+  const freeAfterPlan = freeBytes + reclaimBytes;
+
+  return {
+    cards,
+    errors,
+    selectedBytes,
+    capacity,
+    stats: {
+      freeNow: {
+        label: 'Free now',
+        value: formatBytes(freeBytes),
+        hint: `${percent(freeBytes, volume.sizeBytes)}% of ${volumeSize}`,
+      },
+      selectedToReclaim: {
+        label: 'Selected to reclaim',
+        value: formatBytes(selectedBytes),
+        hint: `${selectedCategories} of ${cards.length} categories`,
+      },
+      freeAfterPlan: {
+        label: 'Free after plan',
+        value: formatBytes(freeAfterPlan),
+        hint: `${percent(freeAfterPlan, volume.sizeBytes)}% of ${volumeSize}`,
+      },
+      needsYourCall: {
+        label: 'Needs your call',
+        value: formatBytes(amberBytes),
+        hint: itemCount(amberCount),
+      },
+    },
+    deniedHeading: `${report.denied.length} ${report.denied.length === 1 ? 'path' : 'paths'} couldn't be read`,
+  };
+}

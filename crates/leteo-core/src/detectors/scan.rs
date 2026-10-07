@@ -94,6 +94,7 @@ pub fn category_result(
         .into_iter()
         .map(|(item, size_complete)| ScanItem {
             preselected: preselected(&item, now, settings),
+            command: item.clean.display(),
             item,
             size_complete,
         })
@@ -190,6 +191,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         categories,
         denied,
         duration_ms,
+        snapper_configured: false,
     }
 }
 
@@ -224,7 +226,7 @@ fn unclaimed(counted_bytes: u64, categories: &[CategoryResult]) -> u64 {
 mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, StalenessSignal, REGISTRY};
-    use crate::domain::{CleanMethod, DeniedReason, Safety, Staleness, VolumeMount};
+    use crate::domain::{CleanMethod, DeniedReason, PrivilegedOp, Safety, Staleness, VolumeMount};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -544,6 +546,53 @@ mod tests {
         let r = result("known", found(vec![(a, false), (b, true)]));
         let complete: Vec<bool> = r.items.iter().map(|i| i.size_complete).collect();
         assert_eq!(complete, [false, true]);
+    }
+
+    #[test]
+    fn each_item_carries_its_clean_command_as_displayed() {
+        let with = |path: &str, size_bytes: u64, clean: CleanMethod| {
+            let mut item = item(path, size_bytes, Safety::Regenerates, Staleness::Unknown);
+            item.clean = clean;
+            (item, true)
+        };
+        let methods = [
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/u/my project/target"),
+            },
+            CleanMethod::ToolCommand {
+                argv: vec![
+                    "cargo".into(),
+                    "clean".into(),
+                    "--target-dir".into(),
+                    "/a b".into(),
+                ],
+            },
+            CleanMethod::Privileged {
+                op: PrivilegedOp::JournalVacuum {
+                    max_size_bytes: 200_000_000,
+                },
+            },
+        ];
+        let r = result(
+            "known",
+            found(vec![
+                with("/c", 3, methods[0].clone()),
+                with("/b", 2, methods[1].clone()),
+                with("/a", 1, methods[2].clone()),
+            ]),
+        );
+        for (scan_item, method) in r.items.iter().zip(&methods) {
+            assert_eq!(scan_item.item.clean, *method);
+            assert_eq!(scan_item.command, method.display());
+        }
+        assert_eq!(r.items.len(), 3);
+        assert!(r.items[0].command.contains("'/home/u/my project/target'"));
+    }
+
+    #[test]
+    fn report_leaves_snapper_configured_false() {
+        let settings = Settings::default();
+        assert!(!report(input(&settings)).snapper_configured);
     }
 
     #[test]

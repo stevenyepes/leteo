@@ -62,7 +62,14 @@ function App() {
         onRetryVolumes={detect}
       />
       <main className="app-content">
-        {active === 'overview' ? <Overview /> : <ComingSoon label={label} />}
+        {active === 'overview' ? (
+          <Overview
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={setActive}
+          />
+        ) : (
+          <ComingSoon label={label} />
+        )}
       </main>
     </div>
   );

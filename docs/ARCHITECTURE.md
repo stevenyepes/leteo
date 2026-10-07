@@ -173,6 +173,7 @@ calls it yet: the Run ticket wires the app side.
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
+│       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
 │       │   └── scan/          the Scan engine
 │       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
 │       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -200,6 +201,10 @@ calls it yet: the Run ticket wires the app side.
 │   │   ├── scan.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
+│   ├── state/                Scan session, Item selection and Overview derivations; no invoke
+│   │   ├── scan.ts            latest report and Scan progress across rail navigation
+│   │   ├── selection.ts       selected Item paths, reseeded on each new report
+│   │   └── overview.ts        pure cards, stats and Capacity values
 │   ├── styles/
 │   │   ├── tokens.css         design tokens; the only place hex colours live
 │   │   ├── fonts.css          @font-face rules
@@ -712,6 +717,13 @@ A command that streams, as the Scan's progress does, takes a `Channel` that the
 wrapper creates and whose `onmessage` it points at the caller's callback; the UI
 never sees the `Channel`.
 
+The existing Scan IPC result has two additive fields. `ScanItem.command` is
+`CleanMethod::display()` built in `leteo-core`, so the frontend displays that
+shell-quoted line verbatim rather than quoting it again. `ScanReport.snapperConfigured`
+is a machine-wide boolean filled by `src-tauri/src/adapters/snapper.rs` after a
+completed Scan; core leaves it false. The Overview uses it with the Scan
+Volume's btrfs type to decide whether to show the snapshot note.
+
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as
 `src/main.tsx` or `src/nav.ts`, is covered without touching the config. It bans the
@@ -753,6 +765,10 @@ To add a command:
   Tauri applies only under `npm run tauri dev`, is the same policy plus
   `'unsafe-inline'` in `style-src`, because Vite's dev server injects `<style>` tags
   for HMR. `src/styles/styles.test.ts` keeps the two in step.
+- Capacity segment widths come from CSS `width: calc(var(--share, 0) * 100%)`.
+  Overview sets `--share` on each segment with CSSOM's `style.setProperty()` in
+  `useLayoutEffect`; it uses no JSX `style=` prop or injected stylesheet and
+  works with the production `style-src 'self'` policy.
 
 Changing `src-tauri/capabilities/` is a **gated action**. It needs explicit approval
 before it is made, like adding a dependency.

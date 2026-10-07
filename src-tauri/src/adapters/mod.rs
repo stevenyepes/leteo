@@ -7,8 +7,10 @@
 //!
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
 //! - [`scan`]: walks a Volume and gathers the evidence `leteo_core` classifies.
+//! - [`snapper`]: lists snapper's configs directory to tell whether it is set up.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod process;
 pub mod scan;
+pub mod snapper;
 pub mod volumes;

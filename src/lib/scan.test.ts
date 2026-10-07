@@ -29,6 +29,7 @@ const category: CategoryResult = {
       note: null,
       preselected: true,
       sizeComplete: false,
+      command: 'rm -rf --one-file-system -- /home/u/p/target',
     },
   ],
   readings: [],
@@ -53,6 +54,7 @@ const completed: ScanOutcome = {
     denied: [{ path: '/root', reason: 'permission-denied', uid: 0, mode: 0o700 }],
     unclaimedBytes: 3,
     durationMs: 42,
+    snapperConfigured: false,
   },
 };
 

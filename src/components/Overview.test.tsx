@@ -1,8 +1,149 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAppInfo } from '../lib/appInfo';
+import { formatBytes } from '../lib/format';
+import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
+import { resetScan } from '../state/scan';
+import { getSelection, resetSelection } from '../state/selection';
 import { Overview } from './Overview';
 import overviewTsx from './Overview.tsx?raw';
+import type { VolumeOption } from './VolumePicker';
+
+const volume: VolumeOption = {
+  id: 'volume-uuid',
+  mountPoint: '/data',
+  fsType: 'ext4',
+  encrypted: false,
+  used: '20 GB',
+  free: '30 GB',
+};
+const navigate = vi.fn();
+const defaultInvoke = vi.mocked(invoke).getMockImplementation();
+
+function scanItem(
+  path: string,
+  sizeBytes: number,
+  safety: ScanItem['safety'],
+  preselected: boolean,
+  command: string,
+  changes: Partial<ScanItem> = {},
+): ScanItem {
+  return {
+    path,
+    category: 'build-artifacts',
+    safety,
+    clean: { kind: 'remove-tree', path },
+    sizeBytes,
+    staleness: { kind: 'unknown' },
+    orphaned: false,
+    detector: 'cargo-target',
+    label: path,
+    recurrenceTip: null,
+    note: null,
+    preselected,
+    sizeComplete: true,
+    command,
+    ...changes,
+  };
+}
+
+function category(
+  id: string,
+  label: string,
+  items: ScanItem[],
+  changes: Partial<CategoryResult> = {},
+): CategoryResult {
+  return {
+    id,
+    category: 'build-artifacts',
+    label,
+    items,
+    readings: [],
+    totalBytes: items.reduce((total, item) => total + item.sizeBytes, 0),
+    error: null,
+    ...changes,
+  };
+}
+
+const scanReport: ScanReport = {
+  volume: {
+    uuid: volume.id,
+    fsType: 'btrfs',
+    encrypted: false,
+    sizeBytes: 1_000_000_000,
+    usedBytes: 600_000_000,
+    availBytes: 300_000_000,
+    mounts: [{ target: '/data', fsroot: '/', subvolume: null, options: ['rw'] }],
+    containsHome: false,
+  },
+  categories: [
+    category('cargo-target', 'Build output', [
+      scanItem('/data/build/first', 100_000_000, 'regenerates', true, 'rm -- /data/build/first'),
+      scanItem('/data/build/second', 50_000_000, 'regenerates', false, 'rm -- /data/build/second'),
+    ]),
+    category('mixed', 'Mixed cache', [
+      scanItem('/data/mixed/safe', 40_000_000, 'regenerates', false, 'rm -- /data/mixed/safe'),
+      scanItem('/data/mixed/choice', 20_000_000, 'your-call', false, 'rm -- /data/mixed/choice'),
+    ]),
+    category('games', 'Games', [
+      scanItem('/data/game', 30_000_000, 'your-call', true, 'rm -- /data/game'),
+    ]),
+    category(
+      'paccache',
+      'Package cache',
+      [
+        scanItem('/var/cache/pacman/pkg', 10_000_000, 'regenerates', false, 'paccache -rk2 -ruk1', {
+          category: 'package-caches',
+          clean: {
+            kind: 'privileged',
+            op: { op: 'paccache-trim', keep: 2, keepUninstalled: 1 },
+          },
+        }),
+      ],
+      { category: 'package-caches' },
+    ),
+    category('empty', 'Empty category', []),
+  ],
+  denied: [
+    { path: '/data/private', reason: 'permission-denied', uid: null, mode: null },
+    { path: '/data/unreadable', reason: 'unreadable', uid: null, mode: null },
+  ],
+  unclaimedBytes: 0,
+  durationMs: 1200,
+  snapperConfigured: true,
+};
+
+interface Pending {
+  resolve: (outcome: ScanOutcome) => void;
+  reject: (reason: unknown) => void;
+}
+
+function mockScan(): Pending[] {
+  const pending: Pending[] = [];
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'start_scan') {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    if (cmd === 'cancel_scan') return true;
+    return defaultInvoke?.(cmd, args);
+  });
+  return pending;
+}
+
+function startCalls() {
+  return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_scan');
+}
+
+function progressChannel(): Channel<ScanProgress> {
+  const calls = startCalls();
+  const args: unknown = calls[calls.length - 1]?.[1];
+  if (typeof args !== 'object' || args === null || !('onProgress' in args)) {
+    throw new Error('missing progress Channel');
+  }
+  if (!(args.onProgress instanceof Channel)) throw new Error('invalid progress Channel');
+  return args.onProgress;
+}
 
 // Spy on the typed wrapper so one test can make it fail; the rest fall through
 // to the real wrapper and setup.ts's transport mock.
@@ -12,15 +153,28 @@ vi.mock('../lib/appInfo', async (importOriginal) => {
 });
 
 describe('Overview', () => {
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+    vi.mocked(getAppInfo)
+      .mockReset()
+      .mockImplementation(async () => ({ version: '0.0.0-test' }));
+    if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
+    vi.mocked(invoke).mockClear();
+    navigate.mockClear();
+  });
+
   it('renders the version in the mono font', async () => {
-    render(<Overview />);
+    render(<Overview onNavigate={navigate} />);
     const version = await screen.findByText('v0.0.0-test');
     expect(version).toHaveClass('mono');
   });
 
   it('leaves the version empty when get_app_info fails', async () => {
     vi.mocked(getAppInfo).mockClear().mockRejectedValueOnce(new Error('no backend'));
-    render(<Overview />);
+    render(<Overview onNavigate={navigate} />);
     // Wait for the rejection itself to settle, so the assertions see the final state.
     await waitFor(() =>
       expect(vi.mocked(getAppInfo).mock.settledResults[0]?.type).toBe('rejected'),
@@ -30,10 +184,459 @@ describe('Overview', () => {
   });
 
   it('shows empty states and a disabled scan action', async () => {
-    render(<Overview />);
+    render(<Overview onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
-    expect(screen.getAllByText('No scan yet').length).toBeGreaterThan(0);
+    expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+    expect(
+      screen.getByText('Leteo reads one Volume and changes nothing until you approve a Plan.'),
+    ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Scan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Scan' })).toHaveAttribute('aria-describedby');
+    expect(screen.getByRole('button', { name: 'Scan' })).toHaveAccessibleDescription(
+      'No Volume detected yet, so there is nothing to scan.',
+    );
+    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
+      'No Volume detected yet, so there is nothing to scan.',
+    );
+  });
+
+  it('starts a first Scan for the selected Volume', async () => {
+    mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    await screen.findByText('v0.0.0-test');
+    expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+    expect(
+      screen.getByText('Stays on this Volume and never follows symlinks.'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    expect(invoke).toHaveBeenCalledWith('start_scan', {
+      volumeId: volume.id,
+      onProgress: expect.any(Channel),
+    });
+  });
+
+  it('shows progress, cancels, and returns to first run after cancellation', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () =>
+      progressChannel().onmessage({ files: 1234, bytes: 4096, currentPath: '/data/build' }),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Scanning /data');
+    expect(screen.getByText('1,234')).toBeInTheDocument();
+    expect(screen.getByText(formatBytes(4096))).toBeInTheDocument();
+    expect(screen.getByText('/data/build')).toHaveAttribute('title', '/data/build');
+    expect(screen.getByText('/data/build')).toHaveClass('mono');
+    expect(screen.getByText('Nothing found so far is kept.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(invoke).toHaveBeenCalledWith('cancel_scan');
+    await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
+    expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+  });
+
+  it('shows a Scan error and retries', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.reject('access denied'));
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't scan /data");
+    expect(screen.getByRole('alert')).toHaveTextContent('access denied');
+    expect(screen.getByText('access denied')).toHaveClass('mono');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(startCalls()).toHaveLength(2);
+  });
+
+  it('enables Rescan for a Volume and disables it with a reason during a Scan', async () => {
+    mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    await screen.findByText('v0.0.0-test');
+    const rescan = screen.getByRole('button', { name: 'Rescan' });
+    expect(rescan).toBeEnabled();
+    fireEvent.click(rescan);
+    expect(invoke).toHaveBeenCalledWith('start_scan', {
+      volumeId: volume.id,
+      onProgress: expect.any(Channel),
+    });
+    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
+      'A Scan is already running.',
+    );
+  });
+
+  it('disables Scan and Rescan on another Volume while a Scan runs', async () => {
+    mockScan();
+    const { rerender } = render(<Overview volume={volume} onNavigate={navigate} />);
+    await screen.findByText('v0.0.0-test');
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    rerender(
+      <Overview volume={{ ...volume, id: 'other', mountPoint: '/other' }} onNavigate={navigate} />,
+    );
+    expect(screen.getByRole('button', { name: 'Scan /other' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Scan /other' })).toHaveAccessibleDescription(
+      'A Scan is already running.',
+    );
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
+      'A Scan is already running.',
+    );
+  });
+
+  it('shows the completed Scan capacity bar and four derived stats', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const selectedItems = scanReport.categories.flatMap((result) =>
+      result.items.filter((item) => item.preselected && item.safety === 'regenerates'),
+    );
+    const selectedPaths = new Set(selectedItems.map((item) => item.path));
+    const selectedBytes = selectedItems.reduce((sum, item) => sum + item.sizeBytes, 0);
+    const selectedCategories = scanReport.categories.filter((result) =>
+      result.items.some((item) => selectedPaths.has(item.path)),
+    ).length;
+    const categoryCount = scanReport.categories.filter((result) => result.items.length > 0).length;
+    const used = scanReport.volume.usedBytes;
+    const free = scanReport.volume.availBytes;
+    const size = scanReport.volume.sizeBytes;
+    const amberItems = scanReport.categories.flatMap((result) =>
+      result.items.filter((item) => item.safety === 'your-call'),
+    );
+    const amberBytes = amberItems.reduce((sum, item) => sum + item.sizeBytes, 0);
+    const reclaim = Math.min(selectedBytes, used);
+    const bar = screen.getByRole('img', {
+      name: `Kept ${formatBytes(used - reclaim)}, reclaim ${formatBytes(reclaim)}, free ${formatBytes(free)}`,
+    });
+    const segments = [...bar.children];
+    expect(segments).toHaveLength(3);
+    expect(segments.map((segment) => [...segment.classList])).toEqual([
+      ['capacity__segment', 'capacity__segment--kept'],
+      ['capacity__segment', 'capacity__segment--reclaim'],
+      ['capacity__segment', 'capacity__segment--free'],
+    ]);
+    expect(
+      segments.map((segment) => (segment as HTMLElement).style.getPropertyValue('--share')),
+    ).toEqual([
+      String((used - reclaim) / (used + free)),
+      String(reclaim / (used + free)),
+      String(free / (used + free)),
+    ]);
+
+    const expected = [
+      [
+        'Free now',
+        formatBytes(free),
+        `${Math.round((free / size) * 100)}% of ${formatBytes(size)}`,
+      ],
+      [
+        'Selected to reclaim',
+        formatBytes(selectedBytes),
+        `${selectedCategories} of ${categoryCount} categories`,
+      ],
+      [
+        'Free after plan',
+        formatBytes(free + reclaim),
+        `${Math.round(((free + reclaim) / size) * 100)}% of ${formatBytes(size)}`,
+      ],
+      ['Needs your call', formatBytes(amberBytes), `${amberItems.length} items`],
+    ];
+    expect(screen.getByRole('region', { name: 'Capacity' }).querySelectorAll('.stat')).toHaveLength(
+      expected.length,
+    );
+    for (const [label, value, hint] of expected) {
+      const stat = screen.getByText(label, { selector: '.stat__label' }).closest('.stat');
+      expect(stat).not.toBeNull();
+      expect(stat?.querySelector('.label')?.textContent).toBe(label);
+      const valueElement = stat?.querySelector('.stat__value');
+      expect(valueElement).toHaveClass('mono');
+      expect(valueElement?.textContent).toBe(value);
+      expect(stat?.querySelector('.stat__hint')?.textContent).toBe(hint);
+    }
+    expect(screen.getByText('Kept', { selector: '.capacity__legend-item' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Selected to reclaim', { selector: '.capacity__legend-item' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Free', { selector: '.capacity__legend-item' })).toBeInTheDocument();
+  });
+
+  it('shows the snapshot note after Capacity for btrfs with Snapper and opens Snapshots', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const note = screen.getByRole('note');
+    expect(note).toHaveClass('snapshot-note');
+    expect(note).toHaveTextContent('Snapper snapshots can pin deleted data on btrfs');
+    expect(note).toHaveTextContent(
+      'Files you remove stay on disk until the snapshots that contain them are pruned, so less space may be freed than deleted.',
+    );
+    expect(note.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('region', { name: 'Capacity' }).nextElementSibling).toBe(note);
+    expect(note.nextElementSibling).toHaveClass('category-section');
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect snapshots' }));
+    expect(navigate).toHaveBeenCalledWith('snapshots');
+  });
+
+  it.each([
+    ['btrfs without Snapper', { snapperConfigured: false }],
+    ['ext4 with Snapper', { volume: { ...scanReport.volume, fsType: 'ext4' } }],
+  ])('does not show the snapshot note for %s', async (_case, changes) => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () =>
+      pending[0]?.resolve({ outcome: 'completed', report: { ...scanReport, ...changes } }),
+    );
+
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Snapper snapshots can pin deleted data on btrfs'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Inspect snapshots' })).not.toBeInTheDocument();
+  });
+
+  it('shows one card for each non-empty Category with its Scan details', async () => {
+    const pending = mockScan();
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    expect(screen.getByRole('heading', { name: 'What can go' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Safe items regenerate on their own. Amber items are yours to decide.'),
+    ).toBeInTheDocument();
+    const cards = [...container.querySelectorAll('.category-grid > .category-card')];
+    const nonEmpty = scanReport.categories.filter((result) => result.items.length > 0);
+    expect(cards).toHaveLength(nonEmpty.length);
+    for (const [index, result] of nonEmpty.entries()) {
+      const card = cards[index];
+      expect(card).toHaveTextContent(result.label);
+      expect(card).toHaveTextContent(formatBytes(result.totalBytes));
+      expect(card?.querySelector('.category-card__size')).toHaveClass('mono');
+      const safe = result.items.some((item) => item.safety === 'regenerates');
+      expect(card?.querySelector(safe ? '.badge--safe' : '.badge--decision')).toHaveTextContent(
+        safe ? 'Safe · regenerates' : 'Your call',
+      );
+      expect(card?.querySelector('.category-card__command')).toHaveClass('mono');
+      expect(card?.querySelector('.category-card__command')?.textContent).toBe(
+        result.items[0]?.command,
+      );
+      expect(card?.querySelector('.category-card__command')).toHaveAttribute(
+        'title',
+        result.items[0]?.command,
+      );
+      expect(card?.querySelector('.badge--sudo') !== null).toBe(
+        result.items.some((item) => item.clean.kind === 'privileged'),
+      );
+    }
+    expect(container.querySelector('.category-card')).not.toHaveTextContent('Empty category');
+    expect(cards[0]).toHaveClass('category-card--selected');
+    expect(cards[2]).toHaveClass('category-card--decision');
+    expect(cards[0]?.querySelector('.category-card__more')).toHaveTextContent('and 1 more');
+    expect(cards[0]?.querySelector('.category-card__more')).not.toHaveClass('mono');
+    expect(screen.getByRole('button', { name: 'Open Build output' })).toBeInTheDocument();
+    expect(cards[0]?.querySelector('.category-card__toggle svg')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open Build output' }));
+    expect(navigate).toHaveBeenCalledWith(scanReport.categories[0]?.category);
+  });
+
+  it('seeds only preselected emerald Items from the completed Scan', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const expected = scanReport.categories.flatMap((result) =>
+      result.items
+        .filter((item) => item.preselected && item.safety === 'regenerates')
+        .map((item) => item.path),
+    );
+    expect([...getSelection()]).toEqual(expected);
+    expect(getSelection().has('/data/game')).toBe(false);
+  });
+
+  it('updates both plan stats and pressed state when an emerald toggle is clicked', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const toggle = screen.getByRole('button', { name: 'Include all of Build output' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'mixed');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      screen.getByText('Selected to reclaim', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(150_000_000));
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(450_000_000));
+    expect(getSelection().has('/data/build/second')).toBe(true);
+  });
+
+  it('handles one Space keydown on an emerald toggle exactly once', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const toggle = screen.getByRole('button', { name: 'Include all of Build output' });
+    fireEvent.keyDown(toggle, { key: ' ' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      screen.getByText('Selected to reclaim', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(150_000_000));
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(450_000_000));
+  });
+
+  it('leaves amber Items unselected when the mixed card is toggled on', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include Mixed cache' }));
+    expect(getSelection().has('/data/mixed/safe')).toBe(true);
+    expect(getSelection().has('/data/mixed/choice')).toBe(false);
+  });
+
+  it('offers item choice instead of a toggle for an all-amber card', async () => {
+    const pending = mockScan();
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    const games = [...container.querySelectorAll('.category-card')].find((card) =>
+      card.textContent?.includes('Games'),
+    );
+    expect(games).toBeDefined();
+    expect(games?.querySelector('[aria-pressed]')).toBeNull();
+    const choose = screen.getByRole('button', { name: /^Choose items in Games/ });
+    expect(games).toContainElement(choose);
+    fireEvent.click(choose);
+    expect(navigate).toHaveBeenCalledWith(scanReport.categories[2]?.category);
+  });
+
+  it('shows an empty Result without cards while keeping Capacity and the snapshot note', async () => {
+    const pending = mockScan();
+    const emptyReport: ScanReport = {
+      ...scanReport,
+      categories: scanReport.categories.map((result) => category(result.id, result.label, [])),
+      denied: [],
+    };
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: emptyReport }));
+
+    expect(screen.getByRole('heading', { name: 'Nothing to reclaim here' })).toBeInTheDocument();
+    expect(container.querySelector('.empty-state__hint')).toHaveTextContent(
+      `No reclaimable space was found on ${volume.mountPoint}.`,
+    );
+    expect(container.querySelector('.category-card')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'What can go' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Capacity' })).toBeInTheDocument();
+    expect(screen.getByRole('note')).toBeInTheDocument();
+  });
+
+  it('lists every denied path with the count and reason below the cards', async () => {
+    const pending = mockScan();
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    expect(
+      screen.getByRole('heading', { name: `${scanReport.denied.length} paths couldn't be read` }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Their size is not counted.')).toBeInTheDocument();
+    const rows = [...container.querySelectorAll('.denied-list > li')];
+    expect(rows).toHaveLength(scanReport.denied.length);
+    for (const [index, denied] of scanReport.denied.entries()) {
+      expect(rows[index]?.querySelector('.mono')).toHaveTextContent(denied.path);
+      expect(rows[index]).toHaveTextContent(
+        denied.reason === 'permission-denied' ? 'permission denied' : 'unreadable',
+      );
+    }
+    expect(screen.getByRole('heading', { name: 'What can go' })).toBeInTheDocument();
+  });
+
+  it('uses the singular heading for one denied path alongside an empty Result', async () => {
+    const pending = mockScan();
+    const deniedReport: ScanReport = {
+      ...scanReport,
+      categories: [],
+      denied: scanReport.denied.slice(0, 1),
+    };
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: deniedReport }));
+
+    expect(screen.getByRole('heading', { name: "1 path couldn't be read" })).toBeInTheDocument();
+    expect(container.querySelector('.denied-list > li .mono')).toHaveTextContent(
+      deniedReport.denied[0]?.path,
+    );
+    expect(screen.getByRole('heading', { name: 'Nothing to reclaim here' })).toBeInTheDocument();
+  });
+
+  it('lists errored results below the grid in the error tone, without a card', async () => {
+    const pending = mockScan();
+    const failed = category('failed', 'Broken cache', [], { error: 'probe failed' });
+    const report: ScanReport = {
+      ...scanReport,
+      categories: [...scanReport.categories, failed],
+      denied: [],
+    };
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report }));
+
+    const errors = container.querySelector('.category-errors');
+    expect(errors).toHaveTextContent(`${failed.label}: ${failed.error}`);
+    expect(errors?.previousElementSibling).toHaveClass('category-section');
+    expect(
+      [...container.querySelectorAll('.category-card')].some((card) =>
+        card.textContent?.includes(failed.label),
+      ),
+    ).toBe(false);
+  });
+
+  it('renders errored results with a shared label without duplicate React keys', async () => {
+    const pending = mockScan();
+    const first = category('first-probe', 'Shared label', [], { error: 'first failed' });
+    const second = category('second-probe', 'Shared label', [], { error: 'second failed' });
+    const report: ScanReport = {
+      ...scanReport,
+      categories: [first, second],
+      denied: [],
+    };
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+      await act(async () => pending[0]?.resolve({ outcome: 'completed', report }));
+
+      const lines = [...container.querySelectorAll('.category-errors > li')];
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toHaveTextContent('Shared label: first failed');
+      expect(lines[1]).toHaveTextContent('Shared label: second failed');
+      expect(
+        consoleError.mock.calls.some(
+          ([message]) =>
+            typeof message === 'string' &&
+            message.includes('Encountered two children with the same key'),
+        ),
+      ).toBe(false);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('holds no sample data: no numbers in its source', () => {
