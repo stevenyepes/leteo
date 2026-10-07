@@ -153,6 +153,7 @@ calls it yet: the Run ticket wires the app side.
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs             Builder: registers commands, runs the app
+│       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
 │       │   └── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME

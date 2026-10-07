@@ -1560,3 +1560,25 @@ the user made. **Merging equal commands across Categories**, which would put
 one Step under two rails. **Checking overlaps inside one Step**, such as a `rm`
 naming a tree and its child: no detector emits one, and this decision is about
 Steps that count the same bytes twice.
+
+## 2026-10-06 — D70: on NVIDIA, turn off explicit sync before the webview starts
+
+On the NVIDIA proprietary driver under Wayland (seen on Hyprland), the dev app
+died at webview creation with `Error 71 (Protocol error) dispatching to Wayland
+display`: WebKitGTK's DMA-BUF renderer and NVIDIA's explicit sync
+(`linux-drm-syncobj-v1`) disagree. Upstream: tauri-apps/tauri#10702, #14924.
+
+`gpu_env::configure()` runs first in `run()`, before any thread exists. When
+`/proc/driver/nvidia/version` exists it sets `__NV_DISABLE_EXPLICIT_SYNC=1`,
+`GBM_BACKEND=nvidia-drm` and `__GLX_VENDOR_LIBRARY_NAME=nvidia`, each only if
+the user has not set it. `LETEO_DISABLE_GPU=1` forces software rendering
+(`WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_DISABLE_COMPOSITING_MODE`) on any
+host. Mesa (AMD, Intel, nouveau) keeps WebKitGTK's defaults. Same approach as
+Demeteo.
+
+Rejected:
+
+- **Disabling the DMA-BUF renderer everywhere.** It fixes the crash, but costs
+  GPU rendering on every host, including the ones that never crashed.
+- **Leaving it to the user's environment.** The crash kills the app at launch,
+  with nothing pointing at the cause.
