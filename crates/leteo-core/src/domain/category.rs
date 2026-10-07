@@ -9,7 +9,9 @@
 /// caches and toolchains go to [`Category::PackageCaches`].
 ///
 /// The serde names equal the rail's `NavId` values in `src/nav.ts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Category {
     /// Per-project build output and dependency directories.
@@ -47,5 +49,23 @@ mod tests {
             let back: Category = serde_json::from_str(&json).unwrap();
             assert_eq!(back, category);
         }
+    }
+
+    // The order feeds Step order and the Plan fingerprint: changing it
+    // reorders every Plan and changes every fingerprint.
+    #[test]
+    fn category_order_follows_the_rail() {
+        let rail = [
+            Category::BuildArtifacts,
+            Category::PackageCaches,
+            Category::Containers,
+            Category::Snapshots,
+            Category::LargeFilesGames,
+            Category::SystemApps,
+        ];
+        let mut sorted = rail;
+        sorted.sort();
+        assert_eq!(sorted, rail);
+        assert!(rail.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

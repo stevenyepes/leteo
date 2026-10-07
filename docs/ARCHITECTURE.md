@@ -87,7 +87,10 @@ domain rule needs one.
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
-│           │   └── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40)
+│           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40)
+│           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D47)
+│           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D42–D45)
+│           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D46)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -318,6 +321,152 @@ pin the rule the engine runs, not a copy of it.
 
 No other file changes: the walker learns the new `files_of_interest` and
 `files_to_read` through the registry.
+
+## Plans
+
+A Plan turns the Items the user ticked into ordered Steps. It is built in the core
+and is pure: nothing in `domain/plan.rs` runs, deletes or checks the disk.
+
+**The input is a `ScanResult`.** `domain/scan_result.rs` holds what one Scan found:
+the Items in Scan order, the home directory and every mount point of every detected
+Volume. An `ItemId` is an Item's position in that one `ScanResult`. Ids are not
+stable across Scans (D47).
+
+**The flow: `Plan::from_selection(scan, selected)`.**
+
+1. The Scan's context is checked before the selection is read: an unusable home
+   or mount list is `InvalidScanContext`, whatever is selected. The selection is a
+   set: order and repeats do not matter. An empty one is `EmptySelection`, and an
+   id the Scan does not hold is `UnknownItem`.
+2. Every selected Item is checked, in id order, and the first failure refuses the
+   whole selection. The checks are below.
+3. Items are grouped into Steps. Items merge when they share the key
+   `(Category, CleanMethod::commands())`: same rail, same exact argvs. A
+   `RemoveTree`, and a `ToolCommand` whose program is `rm`, `find` or `cargo`,
+   never merges: each removes one tree, so it gets a Step of its own (D43). A Step
+   that merges several Items must remove each of them: every covered Item's path
+   lies under one of the trees its command removes, or the selection is
+   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D57). Then no
+   two user-level Steps may run the same command (`DuplicateCommand`) or remove
+   equal or nested trees (`OverlappingRemoval`), since either would count the same
+   bytes twice (D58).
+4. Steps are ordered: user-level Steps first, then gated ones. Inside each group
+   they sort by Category (rail order), then expected bytes, largest first, then
+   `display`, then their first Item id. That key is a total order, so the same
+   selection always yields the same Plan. Steps are numbered from 1 in that order
+   (D44).
+5. The ordered Steps are fingerprinted (D46).
+
+A Step's argv comes from `CleanMethod::commands()` and its `display` from
+`CleanMethod::display()`, never rewritten after (D27). `StepKind` is
+`UserCommand { argv }` or `Privileged { op }`; there is no kind that holds a shell
+string, and `needs_root` is true exactly for `Privileged`, which makes the Step a
+Gate (D42).
+
+**Refusals.** `PlanError` names the Item and why:
+
+- `InvalidScanContext`, checked before anything else and naming no Item: home is
+  empty or relative, is `/` or holds `..`, the mount list is empty, or a mount
+  point is relative. Each would silently switch off the `Home`, `HomeAncestor` or
+  `MountRoot` refusal below, so the builder fails closed (D49).
+- `NonUtf8ItemPath`: the path cannot be shown exactly.
+- `InvalidOp`: a privileged op fails `PrivilegedOp::validate`.
+- `EmptyArgv`, and `ShellString` for an argv that runs a shell (`sh`, `bash`, …), a
+  command wrapper (`env`, `xargs`, `sudo`, `pkexec`, `watch`, `script`,
+  `systemd-run`, `nsenter`, `unshare`, `flatpak-spawn`, `bwrap`, `setpriv`, `chrt`,
+  `taskset`, …), an interpreter (`python`, `python3`, `perl`, `node`, `ruby`, `php`,
+  `lua`, `awk`, `gawk`, `mawk`, `nawk`, `tclsh`), a `find` with `-exec`,
+  `-execdir`, `-ok` or `-okdir`, a program name holding whitespace or shell
+  characters, or an argument holding shell syntax (`$(`, `` ` ``, `${`, `&&`, `||`,
+  `;`, `|`, `>`, `<`). A real path with such a name makes the selection unplannable
+  (D45). This denylist runs on every argv, privileged ones included. For user-level
+  argvs the closed `find` row already refuses the exec actions; the denylist keeps
+  them as defence in depth (D55).
+- `UnlistedProgram`, for user-level Items only: after the denylist, every argv must
+  match a row of the closed allowlist `USER_PROGRAMS` in `domain/plan.rs`, which pins
+  the whole argv shape, not a prefix (D53): exactly `rm -rf --one-file-system --`
+  followed by one or more operands (D54), exactly `find <start>… -xdev -mindepth 1
+  -delete` with one or more starting points, none starting with `-` or being `(`,
+  `)`, `!` or `,` (D55), exactly
+  `gio trash --empty`, `cargo clean` with `--manifest-path` and `--target-dir` only
+  (each once, either order, `--manifest-path` required), and `uv cache clean` with
+  exactly one `--cache-dir` (D56). The program is the bare name or `/usr/bin/<name>`; any
+  other path fails. `/bin/<name>` is refused on purpose even though `/bin` links to
+  `/usr/bin` on Arch, so a detector emits the bare name or `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
+  Privileged argvs are closed by the `PrivilegedOp` enum and `validate` instead
+  (D48).
+- `UnsafeRemovePath`, for user-level Items only: every operand of `rm` (every
+  argument after its fixed `-rf --one-file-system --`), every starting point of `find`
+  (every argument before its fixed `-xdev -mindepth 1 -delete`), every `--target-dir` of
+  `cargo clean` and every `--cache-dir` of `uv` must be absolute, hold no `..`, be
+  valid UTF-8, and not be `/`, home, an ancestor of home (`HomeAncestor`), a mount
+  point (`MountRoot`) or an ancestor of one (`HoldsMountPoint`). Both flags are read as `--flag <v>` or `--flag=<v>`. A `rm` or `find` that
+  names no path would act on the working directory (D45); its allowlist row already
+  refuses it (D54, D55). A `cargo clean` with no `--target-dir`, or a trailing flag with
+  no value, is refused here (`MissingOperand`). A flag whose value is another flag takes
+  it as the value, so the argv usually fails its allowlist row (`UnlistedProgram`). A `uv` with no `--cache-dir` is off its
+  allowlist row: uv would take the cache from config files and the environment (D56).
+  cargo's build-dir has the same gap and no flag to close it, so the Run has to pin
+  the working directory, environment and config files (OPEN_QUESTIONS §7).
+  A `cargo` `--manifest-path` is not removed, so it only has to be absolute and hold
+  no `..` (D50). A removed path that passes those checks must also be canonical — no
+  trailing `/`, no `//`, no `.` component (`NotCanonical`) — because the checks
+  compare a normalised `Path` but the raw string runs. The check is lexical, so a
+  symlinked ancestor slips past it: if `/home` links to `/var/home`, `/var/home/ana`
+  passes every check and is home. Resolving symlinks is the Run's preflight, and it
+  is required, not optional (D51).
+- `CrossesFilesystems`, for user-level Items only and after every path passes: a
+  `find` without `-xdev` or `-mount`. No listed argv reaches it — the `rm` row pins
+  `--one-file-system` (D54) and the `find` row pins `-xdev` (D55) — so the `find`
+  check stays as defence in depth, should a row ever loosen.
+  With `HoldsMountPoint` it carries the §2 rule that removals, like Scans, never
+  cross filesystems: the operand may not hold a known mount, and the flag stops a
+  mount made after the Scan (D52).
+- `DuplicateCommand`, after grouping (step 3): two user-level Steps run the same
+  commands — two Items that never merge, or equal argvs in different Categories,
+  such as `gio trash --empty` on two rails. It names both lead Item ids, lower
+  first (D43, D58).
+- `OverlappingRemoval { outer, inner }`, after grouping (step 3) and after
+  `ItemOutsideStep`: a tree one user-level Step removes equals or holds, component
+  by component, a tree another removes — `RemoveTree ~/.cache` beside
+  `uv cache clean --cache-dir ~/.cache/uv`, or a `/p/target` fallback beside the
+  `cargo clean --target-dir /p/target` for the same project. Pairs are checked in
+  lead-id order, first failure wins; for equal trees the lower id is `outer`. A
+  command that names no tree, such as `gio trash --empty`, never overlaps, and gated
+  Steps are not checked (D58).
+- `ItemOutsideStep`, from grouping (step 3): a Step covering more than one Item
+  whose command removes trees — the operands of `rm`, the starting points of `find`,
+  the `--target-dir` of `cargo clean`, the `--cache-dir` of `uv` — claims an Item
+  whose path lies under none of them. It names the Item and the Step's `display`.
+  A Step covering one Item is not checked: the `~/.cache` remainder's Item is
+  `~/.cache` itself while its `rm` names the children (D57).
+
+**Fingerprint.** `domain/fingerprint.rs` hashes the ordered Steps with FNV-1a 64
+over a versioned, length-prefixed encoding: for each Step its kind, its argvs, root,
+Category, `display`, Item paths, expected bytes and dependencies. Titles and Item ids
+are left out. It shows and serialises as 16 lower-case hex characters. It detects
+drift; it is not a tamper seal (D46).
+
+**Dry run.** `Plan::dry_run()` renders one line per Step, `"{id}. {display}"`, with
+`[gate] ` before the display of a gated Step. It renders only and checks nothing.
+
+**The run engine never accepts a Plan from the webview.** `Plan` has no
+`Deserialize`. The webview shows the Plan and sends back the selection and the
+fingerprint the user reviewed. The run engine (not written yet) rebuilds the Plan
+with `from_selection` from the `ScanResult` the reviewed Plan was built from, and
+runs it only if `Plan::check_fingerprint(reviewed)` is `Ok`; otherwise it stops with
+`FingerprintMismatch`. A fresh Scan would not do: the fingerprint hashes expected
+bytes, so any drift would refuse every Run. Drift in bytes since that Scan is
+checked by preflight, not by the fingerprint.
+
+Preflight **must** resolve every removed operand — each `rm` operand, `find`
+starting point, `cargo clean` `--target-dir` and `uv` `--cache-dir`, following
+symlinks in the operand and in its ancestors — and re-run the remove-path refusals
+(`Root`, `Home`, `HomeAncestor`, `MountRoot`, `HoldsMountPoint`) on the resolved
+path, against a resolved home too. Any hit refuses the whole Run before a Step
+starts. The Plan's checks are lexical (D51), so without this a symlinked ancestor
+of home lets `rm -rf --one-file-system` delete home. The `pkexec` helper argv and
+the Run itself belong to later work.
 
 ## The IPC rule
 
