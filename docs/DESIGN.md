@@ -300,10 +300,22 @@ which can hold artifacts no remote has, they stay amber. A Go build cache marked
 "built 2 days ago" shows an emerald row left unticked because it is not stale.
 
 **Containers.** Drawn in `docs/design/containers.dc.html`, not built. Docker and
-Podman are separate kinds, and each row has its own prune: images and build cache
-(emerald), stopped containers and volumes (amber, because they hold data). A system
-Docker daemon whose socket is root-only shows one gated row, `docker system prune
--a -f` through `docker-prune` (D12). libvirt VM images are amber; a root-owned one in
+Podman are separate kinds, and each row has its own prune: build cache and dangling
+images (emerald), unused images, stopped containers and volumes (amber: unused images
+are pulled again when next needed, so they are gone offline, and the other two hold
+data). The canvas draws all images emerald; the detector makes unused images amber,
+a departure (D83). The canvas also writes each prune bare, such as
+`docker volume prune -f`; Leteo renders it as
+`/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the shown
+command names the daemon it prunes (D87). A system Docker daemon whose socket is root-only shows one gated
+row through `docker-prune` (D12). The canvas writes it `docker system prune -a -f`; Leteo
+renders it as `/usr/bin/docker system prune --force --all`, which is what
+`PrivilegedOp::commands` emits (D83). When built, the screen must render the
+Category's `readings`, or D84's leftover data root, which has no owner or mode, is
+invisible. It must not show a Category D85 kept from probing as an empty "nothing to
+free" state; "Docker data lives on another Volume" is the message it needs
+(OPEN_QUESTIONS §8). It must never sum Containers `totalBytes` with `unclaimedBytes`:
+the walked data root is counted in both (D83, D84). libvirt VM images are amber; a root-owned one in
 `/var/lib/libvirt/images` shows as permission denied, with the `sudo virsh` command
 for the user to run. Loose VM images that libvirt does not manage belong to Large
 files & games.

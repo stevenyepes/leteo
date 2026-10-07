@@ -1,4 +1,4 @@
-//! Runs one `Signature::Probe` detector's command and parses what it prints.
+//! Runs one `Signature::Probe` detector's command and returns what it prints.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -6,11 +6,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use leteo_core::detectors::ProbeReading;
-
 use crate::adapters::process::{self, ToolError};
 
-/// Why a probe gave no readings.
+/// Why a probe printed nothing to read.
 #[derive(Debug)]
 pub(super) enum ProbeError {
     /// Its argv is empty.
@@ -34,23 +32,20 @@ impl fmt::Display for ProbeError {
 }
 
 /// Runs `argv` directly, never through a shell, for at most `timeout` or
-/// until `cancel` is seen set, and parses its stdout with `parse`.
+/// until `cancel` is seen set, and returns its stdout.
 ///
 /// `argv[0]` must be absolute: a bare name would be looked up on `PATH`, so
 /// it is an error and nothing is spawned.
 pub(super) fn run(
     argv: &'static [&'static str],
-    parse: fn(&str) -> Vec<ProbeReading>,
     timeout: Duration,
     cancel: &AtomicBool,
-) -> Result<Vec<ProbeReading>, ProbeError> {
+) -> Result<String, ProbeError> {
     let (&program, args) = argv.split_first().ok_or(ProbeError::NoProgram)?;
     let path = Path::new(program);
     if !path.is_absolute() {
         return Err(ProbeError::NotAbsolute(program));
     }
     let tool = path.file_name().and_then(OsStr::to_str).unwrap_or(program);
-    let stdout =
-        process::run(tool, program, args, timeout, Some(cancel)).map_err(ProbeError::Tool)?;
-    Ok(parse(&stdout))
+    process::run(tool, program, args, timeout, Some(cancel)).map_err(ProbeError::Tool)
 }

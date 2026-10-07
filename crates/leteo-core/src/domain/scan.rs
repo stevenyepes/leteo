@@ -74,6 +74,10 @@ pub struct CategoryResult {
     pub total_bytes: u64,
     /// Why its probe failed, if it did.
     pub error: Option<String>,
+    /// Why its probe could not look, when the reason is one the user can act
+    /// on, such as a root-only socket. Not an error: the Scan and the Category
+    /// still complete.
+    pub denied: Option<DeniedReason>,
 }
 
 /// One Item as a Scan lists it. Its fields serialise flat, beside the Item's
@@ -211,6 +215,7 @@ mod tests {
             }],
             total_bytes: 2055,
             error: None,
+            denied: None,
         }
     }
 
@@ -287,6 +292,7 @@ mod tests {
             keys,
             [
                 "category",
+                "denied",
                 "error",
                 "id",
                 "items",
@@ -302,6 +308,19 @@ mod tests {
             json!([{ "label": "images", "sizeBytes": 7 }])
         );
         assert_eq!(json["error"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn category_result_serialises_denied_as_a_kebab_case_reason_or_null() {
+        let denied = CategoryResult {
+            denied: Some(DeniedReason::PermissionDenied),
+            ..category_result()
+        };
+        let json = serde_json::to_string(&denied).unwrap();
+        assert!(json.contains(r#""denied":"permission-denied""#), "{json}");
+
+        let json = serde_json::to_string(&category_result()).unwrap();
+        assert!(json.contains(r#""denied":null"#), "{json}");
     }
 
     #[test]

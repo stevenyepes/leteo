@@ -13,12 +13,15 @@
 //!   `btrfs subvolume get-default /` into snapper snapshot numbers.
 //! - [`git`]: the parsers for a linked worktree's `.git` file and for a
 //!   reflog line's commit time.
+//! - [`docker`]: the parsers for `docker system df` rows and their decimal
+//!   sizes, and the classifier for a failed `docker` command's stderr.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
 //! [`crate::ports`] when a domain rule needs one. They run the tool and hand
 //! its text to the parsers in this module.
 
+pub mod docker;
 pub mod findmnt;
 pub mod git;
 pub mod lsblk;

@@ -5,7 +5,7 @@
 //!   and bounded contents the registry asks for — and its git context.
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
-//! - `probe`: runs a `Signature::Probe` detector's command and parses it.
+//! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
 //! - [`scan`]: the pipeline over all three: walk and classify, size what was
 //!   claimed, the `~/.cache` remainder, the probes, then the report
 //!   `leteo_core` assembles.
@@ -29,6 +29,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::mem;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_with, Visit as CoreVisit};
-use leteo_core::detectors::{detector_in, Candidate, Detector, Signature, REGISTRY};
+use leteo_core::detectors::{detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY};
 use leteo_core::domain::{
     walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item,
     ProgressThrottle, ProjectContext, RescanOutcome, ScanOutcome, ScanProgress, ScanReport,
@@ -476,10 +477,11 @@ enum Found {
 /// 3. the walk's counted bytes are totalled;
 /// 4. the `~/.cache` entries no detector claimed become the remainder;
 /// 5. each `Signature::Probe` detector runs its command, with no shell and
-///    for at most `input.probe_timeout`. Its readings count towards its
-///    Category's total but are never Items and never reduce
-///    `unclaimedBytes`; a failure becomes that Category's error and the
-///    Scan still completes (S5);
+///    for at most `input.probe_timeout`. What happened — its stdout, its
+///    stderr on a non-zero exit, or that it is not installed — goes to the
+///    detector's `read` in `leteo_core`, with the Items the walk claimed for
+///    it, and `read` decides its findings. A failed probe never fails the
+///    Scan (S5);
 /// 6. `leteo_core` assembles the report, pre-selection included.
 ///
 /// `progress` receives what the walk has counted so far, on the calling
@@ -1015,9 +1017,12 @@ fn git_evidence(dir: &Path, dev: u64) -> DirEvidence {
 #[derive(Debug)]
 struct Cancelled;
 
-/// Runs `detector`'s command into `findings` if it is a `Signature::Probe`:
-/// its readings, or its failure as that Category's error (S5). Anything else
-/// is left as it is.
+/// Runs `detector`'s command if it is a `Signature::Probe` that
+/// [`probe_runs`](core_scan::probe_runs) on this walk, and replaces `findings`
+/// with what its `read` makes of the outcome and of the Items the walk claimed
+/// for it (S5). This only routes: what an outcome means is the detector's to
+/// decide, and whether it runs is `leteo_core`'s (D85). Anything else is left
+/// as it is.
 ///
 /// # Errors
 ///
@@ -1028,17 +1033,33 @@ fn run_probe(
     cancel: &AtomicBool,
     findings: &mut Findings,
 ) -> Result<(), Cancelled> {
-    let Signature::Probe { argv, parse } = detector.signature else {
+    let Signature::Probe { argv, read, .. } = detector.signature else {
         return Ok(());
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(Cancelled);
     }
-    match probe::run(argv, parse, input.probe_timeout, cancel) {
-        Ok(readings) => findings.readings = readings,
-        Err(ProbeError::Tool(ToolError::Cancelled { .. })) => return Err(Cancelled),
-        Err(e) => findings.error = Some(e.to_string()),
+    if !core_scan::probe_runs(detector, &findings.items) {
+        return Ok(());
     }
+    let outcome = probe::run(argv, input.probe_timeout, cancel);
+    let message = outcome.as_ref().err().map(ToString::to_string);
+    let message = message.as_deref().unwrap_or_default();
+    let run = match &outcome {
+        Ok(stdout) => ProbeRun::Printed { stdout },
+        Err(ProbeError::Tool(ToolError::Cancelled { .. })) => return Err(Cancelled),
+        Err(ProbeError::Tool(ToolError::Failed { stderr, .. })) => ProbeRun::Exited {
+            stderr: stderr.trim(),
+            message,
+        },
+        Err(ProbeError::Tool(ToolError::Spawn { source, .. }))
+            if source.kind() == io::ErrorKind::NotFound =>
+        {
+            ProbeRun::NotInstalled
+        }
+        Err(_) => ProbeRun::Failed { message },
+    };
+    *findings = read(run, mem::take(&mut findings.items));
     Ok(())
 }
 

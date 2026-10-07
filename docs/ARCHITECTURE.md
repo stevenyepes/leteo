@@ -135,6 +135,7 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D83)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
@@ -150,7 +151,8 @@ calls it yet: the Run ticket wires the app side.
 │               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape)
+│               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
 │   ├── build.rs
@@ -170,7 +172,7 @@ calls it yet: the Run ticket wires the app side.
 │       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
 │       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
 │       │       ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
-│       │       ├── probe.rs   runs a Probe detector's argv and parses it
+│       │       ├── probe.rs   runs a Probe detector's argv and returns its stdout
 │       │       └── tests.rs   real-filesystem tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
@@ -235,7 +237,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots` and `git`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `git` and `docker`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine among them. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -350,13 +352,14 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
    Scan: the commands found on `PATH`. The core never reads `PATH` itself (D39).
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath` and `PathPattern` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) >
-   `Probe` (0). A tie goes to the detector listed first in `REGISTRY` (D29). A
-   `PathPattern` is a list of paths in which a `*` component stands for exactly one
-   name (D37). A `Probe` never matches a
-   directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
-   signature never claims the scan root, a Volume root, the home directory or an
-   ancestor of it, or a repository root; the walk descends into them instead (D35).
+   `KnownPath`, `PathPattern` and a `Probe` that claims a path (3) >
+   `MarkerBeside` (2) > `CacheDirTag` (1). A tie goes to the detector listed first
+   in `REGISTRY` (D29). A `PathPattern` is a list of paths in which a `*` component
+   stands for exactly one name (D37). A `Probe` matches only the one directory its
+   `claims` names, and one that claims nothing never matches (D83). A path that is
+   not valid UTF-8 is never claimed. A `CacheDirTag` signature never claims the
+   scan root, a Volume root, the home directory or an ancestor of it, or a
+   repository root; the walk descends into them instead (D35).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
@@ -439,10 +442,15 @@ inside a claimed Item is never listed; it only clears that Item's
 
 **After the walk.** The `~/.cache` remainder runs (D38). Then each
 `Signature::Probe` detector runs its argv through `adapters::process` with an
-absolute program, no shell and a 10 s deadline. Its readings go to its
-`CategoryResult.readings`, never to Items; a failure becomes that Category's
-`error`, and the Scan still completes (D75). `REGISTRY` has no Probe detector
-yet. Last, `leteo_core::detectors::scan::report` assembles the `ScanReport`:
+absolute program, no shell and a 10 s deadline. The engine hands what happened
+(stdout, stderr on a non-zero exit, not installed, or another failure) and the
+Items the walk claimed for that detector to its core `read`, and the detector's
+findings are what `read` returns: Items, readings, an `error` or a typed
+`denied`. The Scan still completes (D75, D83). A Probe that `claims` a path runs
+only when the walk claimed it, so only on the Volume holding it; otherwise its
+Category is empty, with no error (`detectors::scan::probe_runs`, D85). A rescan
+follows the same rule. `docker` is the one Probe detector. Last,
+`leteo_core::detectors::scan::report` assembles the `ScanReport`:
 one `CategoryResult` per registry detector, keyed by its detector id and listed
 even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
 `denied` order and `unclaimedBytes` (D79) are decided there.
@@ -545,9 +553,14 @@ Gate (D53).
   `)`, `!` or `,` (D66), exactly
   `gio trash --empty`, `cargo clean` with `--manifest-path` and `--target-dir` only
   (each once, either order, `--manifest-path` required), and `uv cache clean` with
-  exactly one `--cache-dir` (D67). The program is the bare name or `/usr/bin/<name>`; any
-  other path fails. `/bin/<name>` is refused on purpose even though `/bin` links to
-  `/usr/bin` on Arch, so a detector emits the bare name or `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
+  exactly one `--cache-dir` (D67), and exactly
+  `docker --host unix:///var/run/docker.sock` followed by `builder prune -f`,
+  `image prune -f`, `image prune -a -f`, `container prune -f` or `volume prune -f`,
+  with nothing after (D86, D87). The pinned `--host` keeps a prune off any daemon
+  `DOCKER_HOST` or a context selects. The program is the bare name or
+  `/usr/bin/<name>`; any other path fails. `/bin/<name>` is refused on purpose even
+  though `/bin` links to `/usr/bin` on Arch, so a detector emits the bare name or
+  `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
   Privileged argvs are closed by the `PrivilegedOp` enum and `validate` instead
   (D59).
 - `UnsafeRemovePath`, for user-level Items only: every operand of `rm` (every
