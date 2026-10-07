@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{Category, CleanMethod, ProjectGroup, Safety, Staleness};
+use super::{Category, CleanMethod, Owner, ProjectGroup, Safety, Staleness};
 
 /// A hint for keeping a kind of space from growing back, with a snippet the
 /// user can copy.
@@ -42,6 +42,9 @@ pub struct Item {
     /// A caution shown beside the Item, such as "Close Firefox first.", if
     /// its detector has one.
     pub note: Option<&'static str>,
+    /// Who it belongs to, for grouping. Only Build artifacts Items have one,
+    /// and only when the project tells it (see [`Owner::of`]).
+    pub owner: Option<Owner>,
 }
 
 impl Item {
@@ -55,7 +58,7 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::PrivilegedOp;
+    use crate::domain::{OwnerKind, PrivilegedOp};
 
     fn item(clean: CleanMethod) -> Item {
         Item {
@@ -71,6 +74,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -98,9 +102,19 @@ mod tests {
         let json = serde_json::to_value(&it).unwrap();
         assert_eq!(json["note"], serde_json::Value::Null);
         assert_eq!(json["recurrenceTip"], serde_json::Value::Null);
+        assert_eq!(json["owner"], serde_json::Value::Null);
         it.note = Some("Close Firefox first.");
+        it.owner = Some(Owner {
+            kind: OwnerKind::Repo,
+            group: Some(PathBuf::from("/r")),
+            worktree: None,
+        });
         let json = serde_json::to_value(&it).unwrap();
         assert_eq!(json["note"], "Close Firefox first.");
+        assert_eq!(
+            json["owner"],
+            serde_json::json!({"kind": "repo", "group": "/r", "worktree": null})
+        );
     }
 
     #[test]

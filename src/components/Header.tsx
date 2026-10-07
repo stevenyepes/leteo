@@ -30,33 +30,48 @@ const RESCAN_REASON = 'No Volume detected yet, so there is nothing to scan.';
 const REVIEW_PLAN_REASON =
   'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
 
+interface ScanActionsProps {
+  onRescan?: () => void;
+  rescanDisabledReason?: string;
+}
+
 /*
- * The Overview's header actions. Nothing can be scanned or planned yet, so both
- * are disabled and say why: in a tooltip, and to assistive tech through
- * aria-describedby, since a disabled button's title is not reliably announced.
- * The tooltip sits on a wrapper because disabled buttons get no mouse events in
- * some webviews (WebKitGTK among them), so a title on the button may never show.
+ * A selected Volume can be rescanned while no Scan runs. Disabled actions say why
+ * through a tooltip and aria-describedby. The tooltip sits on a wrapper because
+ * disabled buttons get no mouse events in some webviews (WebKitGTK among them).
  */
-export function ScanActions() {
+export function ScanActions({ onRescan, rescanDisabledReason }: ScanActionsProps) {
   const rescanReasonId = useId();
   const reviewPlanReasonId = useId();
+  const rescanEnabled = Boolean(onRescan) && !rescanDisabledReason;
+  const rescanReason = rescanDisabledReason || RESCAN_REASON;
+  const rescanButton = (
+    <button
+      type="button"
+      className="button button--secondary"
+      disabled={!rescanEnabled}
+      aria-describedby={rescanEnabled ? undefined : rescanReasonId}
+      onClick={onRescan}
+    >
+      <RescanIcon size={15} />
+      Rescan
+    </button>
+  );
 
   return (
     <>
-      <span className="action-tooltip" title={RESCAN_REASON}>
-        <button
-          type="button"
-          className="button button--secondary"
-          disabled
-          aria-describedby={rescanReasonId}
-        >
-          <RescanIcon size={15} />
-          Rescan
-        </button>
-      </span>
-      <span id={rescanReasonId} className="visually-hidden">
-        {RESCAN_REASON}
-      </span>
+      {rescanEnabled ? (
+        rescanButton
+      ) : (
+        <>
+          <span className="action-tooltip" title={rescanReason}>
+            {rescanButton}
+          </span>
+          <span id={rescanReasonId} className="visually-hidden">
+            {rescanReason}
+          </span>
+        </>
+      )}
       <span className="action-tooltip" title={REVIEW_PLAN_REASON}>
         <button
           type="button"

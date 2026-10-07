@@ -1,9 +1,13 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { formatBytes } from './lib/format';
+import type { ScanReport } from './lib/scan';
 import type { Volume } from './lib/volumes';
+import { resetScan } from './state/scan';
+import { resetSelection } from './state/selection';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 
@@ -30,6 +34,100 @@ function volume(uuid: string, target: string, containsHome: boolean): Volume {
   };
 }
 
+const scannedVolume: Volume = {
+  ...volume('scan-volume', '/data', true),
+  fsType: 'btrfs',
+};
+
+const scanReport: ScanReport = {
+  volume: scannedVolume,
+  categories: [
+    {
+      id: 'build-output',
+      category: 'build-artifacts',
+      label: 'Build output',
+      items: [
+        {
+          path: '/data/build',
+          category: 'build-artifacts',
+          safety: 'regenerates',
+          clean: { kind: 'remove-tree', path: '/data/build' },
+          sizeBytes: 40_000_000,
+          staleness: { kind: 'unknown' },
+          orphaned: false,
+          project: null,
+          detector: 'build-output',
+          label: 'Build output',
+          recurrenceTip: null,
+          note: null,
+          preselected: false,
+          sizeComplete: true,
+          command: 'rm -- /data/build',
+        },
+      ],
+      readings: [],
+      totalBytes: 40_000_000,
+      error: null,
+    },
+    {
+      id: 'games',
+      category: 'large-files',
+      label: 'Games',
+      items: [
+        {
+          path: '/data/game',
+          category: 'large-files',
+          safety: 'your-call',
+          clean: { kind: 'remove-tree', path: '/data/game' },
+          sizeBytes: 60_000_000,
+          staleness: { kind: 'unknown' },
+          orphaned: false,
+          project: null,
+          detector: 'games',
+          label: 'Games',
+          recurrenceTip: null,
+          note: null,
+          preselected: false,
+          sizeComplete: true,
+          command: 'rm -- /data/game',
+        },
+      ],
+      readings: [],
+      totalBytes: 60_000_000,
+      error: null,
+    },
+  ],
+  denied: [],
+  unclaimedBytes: 0,
+  durationMs: 1000,
+  snapperConfigured: true,
+};
+
+function mockCompletedScan() {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'list_volumes') return [scannedVolume];
+    if (cmd === 'start_scan') return { outcome: 'completed', report: scanReport };
+    return defaultInvoke?.(cmd, args);
+  });
+}
+
+async function completeScan() {
+  render(<App />);
+  const rail = screen.getByRole('navigation', { name: 'Primary' });
+  await within(rail).findByRole('button', { name: /^Volume \/data · btrfs\b/ });
+  fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+  await screen.findByRole('button', { name: 'Open Build output' });
+  expect(invoke).toHaveBeenCalledWith('start_scan', {
+    volumeId: scannedVolume.uuid,
+    onProgress: expect.any(Channel),
+  });
+  return rail;
+}
+
+function selectedToReclaim() {
+  return screen.getByText('Selected to reclaim', { selector: '.stat__label' }).closest('.stat');
+}
+
 function railPicker() {
   const rail = screen.getByRole('navigation', { name: 'Primary' });
   return within(rail).getByRole('button', { name: /^Volume\b/ });
@@ -46,9 +144,14 @@ function volumesDetected() {
 
 describe('App', () => {
   afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
     if (defaultInvoke) {
       vi.mocked(invoke).mockImplementation(defaultInvoke);
     }
+    vi.mocked(invoke).mockClear();
   });
 
   it('renders the rail with Overview selected', async () => {
@@ -214,6 +317,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Overview' })).not.toHaveAttribute('aria-current');
 
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await screen.findByText(/0\.0\.0-test/);
     expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
     expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
   });
@@ -222,7 +326,7 @@ describe('App', () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Build artifacts' }));
@@ -237,6 +341,56 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'System & apps' }));
 
     expect(screen.getByRole('heading', { name: 'System & apps' })).toBeInTheDocument();
+    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+  });
+
+  it('keeps the completed report and selection after leaving Overview and returning', async () => {
+    mockCompletedScan();
+    const rail = await completeScan();
+    expect(selectedToReclaim()).toHaveTextContent(formatBytes(0));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    expect(selectedToReclaim()).toHaveTextContent(formatBytes(40_000_000));
+    fireEvent.click(within(rail).getByRole('button', { name: 'System & apps' }));
+    expect(screen.getByRole('heading', { name: 'System & apps' })).toBeInTheDocument();
+    fireEvent.click(within(rail).getByRole('button', { name: 'Overview' }));
+    await screen.findByText(/0\.0\.0-test/);
+
+    expect(screen.getByRole('button', { name: 'Open Build output' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Choose items in Games' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Exclude Build output' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(selectedToReclaim()).toHaveTextContent(formatBytes(40_000_000));
+  });
+
+  it.each([
+    ['Open Build output', 'Build artifacts'],
+    ['Choose items in Games', 'Large files & games'],
+  ])('opens the matching rail screen from %s', async (button, label) => {
+    mockCompletedScan();
+    const rail = await completeScan();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    expect(within(rail).getByRole('button', { name: label })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.getByRole('heading', { name: label })).toBeInTheDocument();
+    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+  });
+
+  it('opens Snapshots from the btrfs snapshot note', async () => {
+    mockCompletedScan();
+    const rail = await completeScan();
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect snapshots' }));
+
+    expect(within(rail).getByRole('button', { name: 'Snapshots' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
   });
 });

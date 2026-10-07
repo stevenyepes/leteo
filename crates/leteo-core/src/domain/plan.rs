@@ -1187,6 +1187,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 

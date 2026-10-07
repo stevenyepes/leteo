@@ -58,7 +58,7 @@ bcachefs machine, to become core fixtures.
 
 **For the run engine.** A Step has no working-directory or environment field, so
 neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md),
-[D86](DECISIONS.md)).
+[D106](DECISIONS.md)).
 
 **Question.** How does the Run make sure a tool command removes the tree its Step
 shows, when uv, cargo and bun read where that tree is from outside the argv?
@@ -90,7 +90,7 @@ any project, so no project `.npmrc`, `bunfig.toml`, `.cargo/config.toml` or
 `packageManager` field applies.
 
 **A hard prerequisite of the Run engine.** `bun pm cache rm` names no tree
-([D86](DECISIONS.md)), so the scrubbed environment and the fixed working
+([D106](DECISIONS.md)), so the scrubbed environment and the fixed working
 directory are the only things keeping it on the `~/.bun/install/cache` the Step
 shows (AGENTS §2). The Run ticket must not run a tool Step until it enforces
 both, and it must refuse the bun Step, not run it, whenever it cannot. If that
@@ -125,7 +125,7 @@ Scan, and how the Reconciliation reports a tree that was not shown.
 `yarn cache dir` probes.** Until
 `src-tauri` runs them and fills `HostContext::tool_paths` (`PNPM_STORE`,
 `YARN_CACHE`), the pnpm and yarn detectors claim only their default paths
-([D85](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
+([D105](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
 and so never shown or removed. The probes need the same bounded runner as the
 Scan's other probes, and a decision on what a failed or slow probe means for the
 Scan.

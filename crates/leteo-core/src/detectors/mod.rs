@@ -14,7 +14,9 @@
 //!    the directory: [`Claim::item`] resolves staleness, the clean method and
 //!    orphan status through the detector.
 //! 4. After the walk, [`cache_remainder::remainder`] turns whatever in
-//!    `~/.cache` no detector claimed into Items of its own.
+//!    `~/.cache` no detector claimed into Items of its own, and
+//!    [`cargo_target::scope_recurrence_tip`] keeps the shared-target-dir tip
+//!    only on Rust build output that several checkouts of one repo build.
 //!
 //! The engine decides descent and sizing through [`walk`]: [`walk::visit`]
 //! says whether a directory is claimed and sized whole or descended into, and
@@ -33,6 +35,10 @@
 pub mod bun;
 pub mod cache_remainder;
 pub mod cachedir_tag;
+pub mod cargo_git;
+pub mod cargo_registry;
+pub mod cargo_shared_target;
+pub mod cargo_target;
 pub mod chromium;
 pub mod firefox;
 #[cfg(test)]
@@ -41,6 +47,7 @@ pub mod jetbrains;
 pub mod node_modules;
 pub mod npm;
 pub mod pnpm;
+pub mod rustup;
 pub mod scan;
 pub mod thumbnails;
 pub mod trash;
@@ -52,8 +59,8 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use crate::domain::{
-    is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, ProjectContext,
-    ProjectGroup, RecurrenceTip, Safety, Staleness,
+    is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, Owner,
+    ProjectContext, ProjectGroup, RecurrenceTip, Safety, Staleness,
 };
 
 /// The file a [`Signature::CacheDirTag`] looks for.
@@ -62,6 +69,20 @@ const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
 /// The line a valid `CACHEDIR.TAG` starts with, per the Cache Directory
 /// Tagging Specification.
 const CACHEDIR_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// The text a `CACHEDIR.TAG` written by cargo holds, which a
+/// [`Signature::ConfiguredTargetDir`] requires.
+pub(super) const CARGO_TAG_TEXT: &str = "created by cargo";
+
+/// The rustc-info cache cargo keeps in a target dir. cargo rewrites it only
+/// when that cache is stale — a new rustc, other flags or environment — not on
+/// every build.
+pub(super) const RUSTC_INFO: &str = ".rustc_info.json";
+
+/// The directories cargo writes inside each profile dir of a target dir
+/// (`debug/`, `release/`, …) on every `build`, `check`, `test` or `clippy`,
+/// and when rust-analyzer checks the project.
+pub(super) const CARGO_PROFILE_SUBDIRS: &[&str] = &["deps", ".fingerprint", "incremental"];
 
 /// How a [`Detector`] recognises the directory it claims.
 #[derive(Debug)]
@@ -92,6 +113,21 @@ pub enum Signature {
     /// just a file anyone can drop or commit, so it never turns one of those
     /// into a cache; the walk descends into it instead (D35).
     CacheDirTag,
+    /// A directory named `dir_name`, holding a valid `CACHEDIR.TAG` regular
+    /// file whose text contains `tag_text`, and not a protected root (D35).
+    /// What sits beside it never matters: a `target/` beside `Cargo.toml` but
+    /// without cargo's tag is not claimed, as `cargo clean --target-dir`
+    /// itself refuses it (D92).
+    NamedTag {
+        /// The directory's own name.
+        dir_name: &'static str,
+        /// The text its `CACHEDIR.TAG` must contain.
+        tag_text: &'static str,
+    },
+    /// A directory listed in [`HostContext::cargo_target_dirs`] that holds a
+    /// valid `CACHEDIR.TAG` containing `created by cargo` and is not a
+    /// protected root.
+    ConfiguredTargetDir,
     /// One well-known path, absolute or starting with `~/`.
     KnownPath {
         /// The path; a leading `~` expands to the home directory.
@@ -127,15 +163,20 @@ pub enum Signature {
 impl Signature {
     /// How specific the signature is; when several detectors match one
     /// directory, the highest wins. [`KnownPath`](Signature::KnownPath),
-    /// [`PathPattern`](Signature::PathPattern) and
-    /// [`ToolPath`](Signature::ToolPath) 3,
-    /// [`MarkerBeside`](Signature::MarkerBeside) and
-    /// [`DirNamed`](Signature::DirNamed) 2,
+    /// [`PathPattern`](Signature::PathPattern),
+    /// [`ToolPath`](Signature::ToolPath) and
+    /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) 3,
+    /// [`MarkerBeside`](Signature::MarkerBeside),
+    /// [`DirNamed`](Signature::DirNamed) and
+    /// [`NamedTag`](Signature::NamedTag) 2,
     /// [`CacheDirTag`](Signature::CacheDirTag) 1, [`Probe`](Signature::Probe) 0.
     pub fn specificity(&self) -> u8 {
         match self {
-            Self::KnownPath { .. } | Self::PathPattern { .. } | Self::ToolPath { .. } => 3,
-            Self::MarkerBeside { .. } | Self::DirNamed { .. } => 2,
+            Self::KnownPath { .. }
+            | Self::PathPattern { .. }
+            | Self::ToolPath { .. }
+            | Self::ConfiguredTargetDir => 3,
+            Self::MarkerBeside { .. } | Self::DirNamed { .. } | Self::NamedTag { .. } => 2,
             Self::CacheDirTag => 1,
             Self::Probe { .. } => 0,
         }
@@ -147,7 +188,9 @@ impl Signature {
 pub use crate::domain::ProbeReading;
 
 /// Where a [`Detector`] finds out when its Item was last used. Each signal
-/// looks in the directory first, then in its parent.
+/// looks in the directory first, then in its parent, except
+/// [`NewestMtime`](StalenessSignal::NewestMtime), which reads the directory
+/// only.
 #[derive(Debug)]
 pub enum StalenessSignal {
     /// The modification time of a named evidence file.
@@ -169,6 +212,21 @@ pub enum StalenessSignal {
         in_dir: &'static [&'static str],
         /// Looked up in the parent, in order.
         in_parent: &'static [&'static str],
+    },
+    /// The newest modification time among the named files, every child
+    /// directory when `child_dirs`, and the named directories inside any child
+    /// directory — read from the claimed directory only, never its parent.
+    NewestMtime {
+        /// The files whose mtimes are compared, checked in this order.
+        files: &'static [&'static str],
+        /// Whether every child directory's mtime is compared too, after the
+        /// files, in name order.
+        child_dirs: bool,
+        /// The names of directories inside a child directory whose mtimes
+        /// are compared last, in `"<child>/<name>"` order, from
+        /// [`DirEvidence::nested_dir_mtimes`]. The Item reports that key as
+        /// its file.
+        nested_dirs: &'static [&'static str],
     },
     /// The evidence cannot tell.
     Unknown,
@@ -212,12 +270,14 @@ impl Detector {
                 c.dir.name() == Some(dir_name) && c.parent.is_some_and(|p| p.has_file(marker))
             }
             Signature::DirNamed { dir_name, accept } => c.dir.name() == Some(dir_name) && accept(c),
-            Signature::CacheDirTag => {
-                c.dir.has_file(CACHEDIR_TAG)
-                    && c.dir
-                        .content(CACHEDIR_TAG)
-                        .is_some_and(|tag| tag.starts_with(CACHEDIR_TAG_SIGNATURE))
-                    && !is_protected_root(c)
+            Signature::CacheDirTag => valid_tag(c).is_some(),
+            Signature::NamedTag { dir_name, tag_text } => {
+                c.dir.name() == Some(dir_name)
+                    && valid_tag(c).is_some_and(|tag| tag.contains(tag_text))
+            }
+            Signature::ConfiguredTargetDir => {
+                c.host.cargo_target_dirs.contains(&c.dir.path)
+                    && valid_tag(c).is_some_and(|tag| tag.contains(CARGO_TAG_TEXT))
             }
             Signature::KnownPath { path } => c.dir.path == expand_home(path, c.home),
             Signature::PathPattern { patterns } => patterns
@@ -232,7 +292,9 @@ impl Detector {
 
     /// When the candidate was last used, read through this detector's
     /// [`StalenessSignal`]: from the directory, else from its parent, else
-    /// [`Staleness::Unknown`].
+    /// [`Staleness::Unknown`]. [`StalenessSignal::NewestMtime`] reads the
+    /// directory alone: the newest of its candidates, the first one listed
+    /// winning a tie.
     pub fn staleness_of(&self, c: &Candidate<'_>) -> Staleness {
         let dir_then_parent = || std::iter::once(c.dir).chain(c.parent);
         let found = match self.staleness {
@@ -258,6 +320,11 @@ impl Detector {
                         at,
                     })
             }
+            StalenessSignal::NewestMtime {
+                files,
+                child_dirs,
+                nested_dirs,
+            } => newest_mtime(c.dir, files, child_dirs, nested_dirs),
             StalenessSignal::Unknown => None,
         };
         found.unwrap_or(Staleness::Unknown)
@@ -292,11 +359,13 @@ impl Claim<'_> {
     /// The Item for this claim, measured at `size_bytes`. Staleness, the clean
     /// method and orphan status come from the detector's functions; the
     /// Category, safety, id, label, tip and note are copied from it; the
-    /// project group comes from the candidate's [`ProjectContext`].
+    /// project group comes from the candidate's [`ProjectContext`]. A Build
+    /// artifacts Item also gets its [`Owner`] from the candidate's project.
     pub fn item(&self, size_bytes: u64) -> Item {
         let d = self.detector;
+        let path = &self.candidate.dir.path;
         Item {
-            path: self.candidate.dir.path.clone(),
+            path: path.clone(),
             category: d.category,
             safety: d.safety,
             clean: (d.clean)(&self.candidate),
@@ -308,6 +377,9 @@ impl Claim<'_> {
             label: d.label,
             recurrence_tip: d.recurrence_tip.clone(),
             note: d.note,
+            owner: (d.category == Category::BuildArtifacts)
+                .then(|| Owner::of(self.candidate.project, path))
+                .flatten(),
         }
     }
 }
@@ -326,6 +398,11 @@ pub static REGISTRY: &[Detector] = &[
     pnpm::DETECTOR,
     yarn::DETECTOR,
     bun::DETECTOR,
+    cargo_registry::DETECTOR,
+    cargo_git::DETECTOR,
+    rustup::DETECTOR,
+    cargo_shared_target::DETECTOR,
+    cargo_target::DETECTOR,
     cachedir_tag::DETECTOR,
 ];
 
@@ -384,6 +461,26 @@ pub fn files_of_interest_with(registry: &'static [Detector]) -> BTreeSet<&'stati
     union_over(registry, |d| d.files_of_interest)
 }
 
+/// Every directory name some detector in [`REGISTRY`] compares inside a
+/// child directory ([`StalenessSignal::NewestMtime`]'s `nested_dirs`). The
+/// walker records the mtime of each such grandchild directory in
+/// [`DirEvidence::nested_dir_mtimes`].
+///
+/// Builds a new set on each call, so the walker computes it once per Scan,
+/// not once per directory.
+pub fn nested_dirs_of_interest() -> BTreeSet<&'static str> {
+    union_over(REGISTRY, nested_dirs)
+}
+
+/// The `nested_dirs` of a [`StalenessSignal::NewestMtime`] detector; none for
+/// any other signal.
+fn nested_dirs(d: &Detector) -> &'static [&'static str] {
+    match d.staleness {
+        StalenessSignal::NewestMtime { nested_dirs, .. } => nested_dirs,
+        _ => &[],
+    }
+}
+
 /// Every file name whose contents some detector in [`REGISTRY`] wants read.
 /// See [`files_to_read_with`].
 pub fn files_to_read() -> BTreeSet<&'static str> {
@@ -405,8 +502,21 @@ pub fn files_to_read_with(registry: &'static [Detector]) -> BTreeSet<&'static st
     union_over(registry, |d| d.files_to_read)
 }
 
-/// Whether the candidate is a directory a [`Signature::CacheDirTag`] must
-/// never claim, whatever its tag says (D35). It refuses:
+/// The text of the candidate's `CACHEDIR.TAG`, if it is a regular file that
+/// starts with the signature line and the candidate is not a protected root
+/// ([`is_protected_root`]). Every tag-driven [`Signature`] reads its tag
+/// through here, so none can skip D35.
+fn valid_tag<'a>(c: &Candidate<'a>) -> Option<&'a str> {
+    if !c.dir.has_file(CACHEDIR_TAG) || is_protected_root(c) {
+        return None;
+    }
+    c.dir
+        .content(CACHEDIR_TAG)
+        .filter(|tag| tag.starts_with(CACHEDIR_TAG_SIGNATURE))
+}
+
+/// Whether the candidate is a directory a tag-driven [`Signature`] must never
+/// claim through its tag, whatever the tag says (D35). It refuses:
 ///
 /// - the scan root, which has no parent;
 /// - a Volume root, on another device than its parent;
@@ -468,7 +578,7 @@ pub(crate) fn store_root(path: &Path) -> &Path {
 }
 
 /// The tool's own clean command, `argv` followed by the tree `pin`, when the
-/// host has the program `argv` starts with (D39, D86); otherwise the claimed
+/// host has the program `argv` starts with (D39, D106); otherwise the claimed
 /// directory is removed as one tree.
 fn tool_or_remove_tree(c: &Candidate<'_>, argv: &[&str], pin: &Path) -> CleanMethod {
     match argv.first() {
@@ -487,6 +597,67 @@ fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
     CleanMethod::RemoveTree {
         path: c.dir.path.clone(),
     }
+}
+
+/// Removes only those of `subdirs` the claimed directory holds as real
+/// directories (never a symlink), in one `rm` over their sorted paths. With
+/// none present, removes the claimed directory as one tree.
+fn remove_present(c: &Candidate<'_>, subdirs: &[&str]) -> CleanMethod {
+    let mut present: Vec<PathBuf> = subdirs
+        .iter()
+        .filter(|name| c.dir.has_dir(name))
+        .map(|name| c.dir.path.join(name))
+        .collect();
+    if present.is_empty() {
+        return remove_tree(c);
+    }
+    present.sort();
+    present.dedup();
+    let argv = ["rm", "-rf", "--one-file-system", "--"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(present.iter().map(|p| p.to_string_lossy().into_owned()))
+        .collect();
+    CleanMethod::ToolCommand { argv }
+}
+
+/// The newest recorded mtime in `dir` among `files`, in order, then, when
+/// `child_dirs`, every child directory in name order, then every directory
+/// inside a child directory whose name is in `nested_dirs`, in
+/// `"<child>/<name>"` order. A later candidate wins only when strictly newer,
+/// so a tie goes to the first.
+fn newest_mtime(
+    dir: &DirEvidence,
+    files: &[&str],
+    child_dirs: bool,
+    nested_dirs: &[&str],
+) -> Option<Staleness> {
+    let file_times = files
+        .iter()
+        .filter_map(|&name| dir.mtime(name).map(|at| (name, at)));
+    let dir_times = dir
+        .dir_mtimes
+        .iter()
+        .filter(|_| child_dirs)
+        .map(|(name, &at)| (name.as_str(), at));
+    let nested_times = dir
+        .nested_dir_mtimes
+        .iter()
+        .filter(|(key, _)| {
+            key.split_once('/')
+                .is_some_and(|(_, name)| nested_dirs.contains(&name))
+        })
+        .map(|(key, &at)| (key.as_str(), at));
+    let mut newest: Option<(&str, i64)> = None;
+    for (name, at) in file_times.chain(dir_times).chain(nested_times) {
+        if newest.is_none_or(|(_, best)| at > best) {
+            newest = Some((name, at));
+        }
+    }
+    newest.map(|(file, at)| Staleness::EvidenceMtime {
+        file: file.to_string(),
+        at,
+    })
 }
 
 /// For a detector whose owner the evidence cannot check yet.
@@ -521,7 +692,7 @@ fn union_over(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Entry, EntryKind, MAX_READ_BYTES, PNPM_STORE, YARN_CACHE};
+    use crate::domain::{Entry, EntryKind, OwnerKind, MAX_READ_BYTES, PNPM_STORE, YARN_CACHE};
     use std::collections::BTreeMap;
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -633,6 +804,7 @@ mod tests {
     static HOST: HostContext = HostContext {
         commands: BTreeSet::new(),
         tool_paths: BTreeMap::new(),
+        cargo_target_dirs: BTreeSet::new(),
     };
 
     fn candidate<'a>(
@@ -711,7 +883,9 @@ mod tests {
     #[test]
     fn specificity_ranks_known_path_over_marker_over_cachedir_tag() {
         assert_eq!(KNOWN.signature.specificity(), 3);
+        assert_eq!(CONFIGURED.signature.specificity(), 3);
         assert_eq!(MARKER.signature.specificity(), 2);
+        assert_eq!(NAMED_TAG.signature.specificity(), 2);
         assert_eq!(CACHE.signature.specificity(), 1);
         assert_eq!(PROBE.signature.specificity(), 0);
 
@@ -721,6 +895,25 @@ mod tests {
         assert_eq!(winner(ALL_THREE, c), Some("known"));
         assert_eq!(winner(MARKER_AND_CACHE, c), Some("marker"));
         assert_eq!(winner(CACHE_ONLY, c), Some("cache"));
+    }
+
+    #[test]
+    fn specificity_ranks_a_configured_target_dir_over_named_tag_over_cachedir_tag() {
+        static TARGETS: &[Detector] = &[CACHE, NAMED_TAG, CONFIGURED];
+        static TAG_AND_CACHE: &[Detector] = &[CACHE, NAMED_TAG];
+        let (dir, parent, project) = (
+            cargo_tagged(SHARED),
+            bare_parent(SHARED),
+            ProjectContext::default(),
+        );
+        let host = listing(&[SHARED]);
+        let c = Candidate {
+            host: &host,
+            ..candidate(&dir, Some(&parent), &project)
+        };
+        assert!(CACHE.matches(&c) && NAMED_TAG.matches(&c) && CONFIGURED.matches(&c));
+        assert_eq!(winner(TARGETS, c), Some("configured"));
+        assert_eq!(winner(TAG_AND_CACHE, c), Some("named-tag"));
     }
 
     #[test]
@@ -815,6 +1008,181 @@ mod tests {
             ..tagged_target()
         };
         assert!(!CACHE.matches(&candidate(&symlinked, Some(&parent), &project)));
+    }
+
+    const NAMED_TAG: Detector = detector(
+        "named-tag",
+        Signature::NamedTag {
+            dir_name: "target",
+            tag_text: CARGO_TAG_TEXT,
+        },
+    );
+    const CONFIGURED: Detector = detector("configured", Signature::ConfiguredTargetDir);
+
+    /// The tag cargo writes into every target dir.
+    const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n";
+
+    /// A shared target dir, named `target` so `NamedTag` may match it too.
+    const SHARED: &str = "/home/ana/.cache/cargo/target";
+
+    /// The directory at `path`, holding cargo's `CACHEDIR.TAG`.
+    fn cargo_tagged(path: &str) -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from(path),
+            entries: vec![file(CACHEDIR_TAG)],
+            contents: BTreeMap::from([(CACHEDIR_TAG.into(), CARGO_TAG.into())]),
+            ..DirEvidence::default()
+        }
+    }
+
+    /// The parent of `path`, holding no marker.
+    fn bare_parent(path: &str) -> DirEvidence {
+        let path = Path::new(path).parent().map(Path::to_path_buf);
+        DirEvidence {
+            path: path.unwrap_or_default(),
+            entries: vec![file("README.md")],
+            ..DirEvidence::default()
+        }
+    }
+
+    /// A host whose configured cargo target dirs are `paths`.
+    fn listing(paths: &[&str]) -> HostContext {
+        HostContext {
+            cargo_target_dirs: paths.iter().map(PathBuf::from).collect(),
+            ..HostContext::default()
+        }
+    }
+
+    #[test]
+    fn named_tag_never_matches_on_a_manifest_beside_it_alone() {
+        let project = ProjectContext::default();
+        let (dir, parent) = (at("/home/ana/proj/target"), cargo_project());
+        assert!(!NAMED_TAG.matches(&candidate(&dir, Some(&parent), &project)));
+    }
+
+    #[test]
+    fn named_tag_matches_on_the_tag_with_or_without_a_manifest_beside_it() {
+        let project = ProjectContext::default();
+        let path = "/home/ana/proj/target";
+        let dir = cargo_tagged(path);
+        for parent in [bare_parent(path), cargo_project()] {
+            assert!(NAMED_TAG.matches(&candidate(&dir, Some(&parent), &project)));
+        }
+    }
+
+    #[test]
+    fn named_tag_rejects_the_wrong_name_and_a_tag_without_its_text() {
+        let project = ProjectContext::default();
+        let path = "/home/ana/proj/build";
+        let (dir, parent) = (cargo_tagged(path), cargo_project());
+        assert!(!NAMED_TAG.matches(&candidate(&dir, Some(&parent), &project)));
+
+        let path = "/home/ana/proj/target";
+        let parent = bare_parent(path);
+        let foreign = DirEvidence {
+            contents: BTreeMap::from([(
+                CACHEDIR_TAG.into(),
+                format!("{CACHEDIR_TAG_SIGNATURE}\n# created by bazel\n"),
+            )]),
+            ..cargo_tagged(path)
+        };
+        assert!(!NAMED_TAG.matches(&candidate(&foreign, Some(&parent), &project)));
+        assert!(CACHE.matches(&candidate(&foreign, Some(&parent), &project)));
+    }
+
+    #[test]
+    fn named_tag_rejects_a_tag_with_an_invalid_signature_line() {
+        let project = ProjectContext::default();
+        let path = "/home/ana/proj/target";
+        let parent = bare_parent(path);
+        let unsigned = DirEvidence {
+            contents: BTreeMap::from([(
+                CACHEDIR_TAG.into(),
+                "# This file is a cache directory tag created by cargo.\n".into(),
+            )]),
+            ..cargo_tagged(path)
+        };
+        assert!(!NAMED_TAG.matches(&candidate(&unsigned, Some(&parent), &project)));
+        let symlinked = DirEvidence {
+            entries: vec![Entry {
+                name: CACHEDIR_TAG.into(),
+                kind: EntryKind::Symlink,
+            }],
+            ..cargo_tagged(path)
+        };
+        assert!(!NAMED_TAG.matches(&candidate(&symlinked, Some(&parent), &project)));
+    }
+
+    #[test]
+    fn named_tag_never_claims_a_protected_root_even_beside_a_manifest() {
+        let path = "/home/ana/proj/target";
+        for parent in [bare_parent(path), cargo_project()] {
+            let parent = &parent;
+            let plain = ProjectContext::default();
+            let tagged = cargo_tagged(path);
+            assert!(NAMED_TAG.matches(&candidate(&tagged, Some(parent), &plain)));
+
+            let with_git = DirEvidence {
+                entries: vec![
+                    file(CACHEDIR_TAG),
+                    Entry {
+                        name: ".git".into(),
+                        kind: EntryKind::Dir,
+                    },
+                ],
+                ..cargo_tagged(path)
+            };
+            assert!(!NAMED_TAG.matches(&candidate(&with_git, Some(parent), &plain)));
+            let with_git_file = DirEvidence {
+                entries: vec![file(CACHEDIR_TAG), file(".git")],
+                ..cargo_tagged(path)
+            };
+            assert!(!NAMED_TAG.matches(&candidate(&with_git_file, Some(parent), &plain)));
+
+            let repo = ProjectContext {
+                repo_root: Some(PathBuf::from(path)),
+                ..ProjectContext::default()
+            };
+            assert!(!NAMED_TAG.matches(&candidate(&tagged, Some(parent), &repo)));
+
+            let volume_root = DirEvidence {
+                dev: 7,
+                ..cargo_tagged(path)
+            };
+            assert!(!NAMED_TAG.matches(&candidate(&volume_root, Some(parent), &plain)));
+        }
+
+        let plain = ProjectContext::default();
+        assert!(!NAMED_TAG.matches(&candidate(&cargo_tagged(path), None, &plain)));
+    }
+
+    #[test]
+    fn a_configured_target_dir_matches_only_a_listed_path_holding_the_cargo_tag() {
+        let project = ProjectContext::default();
+        let host = listing(&[SHARED, HOME]);
+        let on = |dir: &DirEvidence, parent: &DirEvidence| {
+            CONFIGURED.matches(&Candidate {
+                host: &host,
+                ..candidate(dir, Some(parent), &project)
+            })
+        };
+        let parent = bare_parent(SHARED);
+        assert!(on(&cargo_tagged(SHARED), &parent));
+
+        let unlisted = "/home/ana/.cache/other/target";
+        assert!(!on(&cargo_tagged(unlisted), &bare_parent(unlisted)));
+
+        assert!(!on(&at(SHARED), &parent));
+        let foreign = DirEvidence {
+            contents: BTreeMap::from([(
+                CACHEDIR_TAG.into(),
+                format!("{CACHEDIR_TAG_SIGNATURE}\n# created by bazel\n"),
+            )]),
+            ..cargo_tagged(SHARED)
+        };
+        assert!(!on(&foreign, &parent));
+
+        assert!(!on(&cargo_tagged(HOME), &bare_parent(HOME)));
     }
 
     #[test]
@@ -1219,6 +1587,220 @@ mod tests {
         );
     }
 
+    const NEWEST: Detector = Detector {
+        staleness: StalenessSignal::NewestMtime {
+            files: &[".rustc_info.json", "CACHEDIR.TAG"],
+            child_dirs: true,
+            nested_dirs: &["deps", "incremental"],
+        },
+        ..detector("newest", Signature::CacheDirTag)
+    };
+
+    fn with_times(files: &[(&str, i64)], dirs: &[(&str, i64)]) -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from("/home/ana/proj/target"),
+            mtimes: files.iter().map(|&(n, at)| (n.into(), at)).collect(),
+            dir_mtimes: dirs.iter().map(|&(n, at)| (n.into(), at)).collect(),
+            ..DirEvidence::default()
+        }
+    }
+
+    fn evidence(file: &str, at: i64) -> Staleness {
+        Staleness::EvidenceMtime {
+            file: file.into(),
+            at,
+        }
+    }
+
+    #[test]
+    fn newest_mtime_picks_the_newest_file_or_child_dir() {
+        let project = ProjectContext::default();
+        let newest = |dir: &DirEvidence| NEWEST.staleness_of(&candidate(dir, None, &project));
+
+        let dir_wins = with_times(
+            &[(".rustc_info.json", 100), ("CACHEDIR.TAG", 150)],
+            &[("debug", 300), ("release", 200)],
+        );
+        assert_eq!(newest(&dir_wins), evidence("debug", 300));
+
+        let file_wins = with_times(
+            &[(".rustc_info.json", 100), ("CACHEDIR.TAG", 400)],
+            &[("debug", 300)],
+        );
+        assert_eq!(newest(&file_wins), evidence("CACHEDIR.TAG", 400));
+
+        let files_only = Detector {
+            staleness: StalenessSignal::NewestMtime {
+                files: &[".rustc_info.json"],
+                child_dirs: false,
+                nested_dirs: &[],
+            },
+            ..detector("files-only", Signature::CacheDirTag)
+        };
+        assert_eq!(
+            files_only.staleness_of(&candidate(&dir_wins, None, &project)),
+            evidence(".rustc_info.json", 100)
+        );
+    }
+
+    #[test]
+    fn newest_mtime_compares_the_listed_dirs_inside_each_child_dir_last() {
+        let project = ProjectContext::default();
+        let newest = |dir: &DirEvidence| NEWEST.staleness_of(&candidate(dir, None, &project));
+        let nested = |dir: DirEvidence, nested: &[(&str, i64)]| DirEvidence {
+            nested_dir_mtimes: nested.iter().map(|&(k, at)| (k.into(), at)).collect(),
+            ..dir
+        };
+        let base = || {
+            with_times(
+                &[(".rustc_info.json", 100)],
+                &[("debug", 200), ("doc", 150)],
+            )
+        };
+
+        let deps_wins = nested(base(), &[("debug/deps", 300), ("release/deps", 250)]);
+        assert_eq!(newest(&deps_wins), evidence("debug/deps", 300));
+
+        let unlisted = nested(base(), &[("debug/.fingerprint", 900), ("debug/build", 900)]);
+        assert_eq!(newest(&unlisted), evidence("debug", 200));
+
+        let older = nested(base(), &[("debug/deps", 180)]);
+        assert_eq!(newest(&older), evidence("debug", 200));
+
+        let tie = nested(base(), &[("debug/incremental", 200), ("debug/deps", 200)]);
+        assert_eq!(newest(&tie), evidence("debug", 200));
+
+        let nested_tie = nested(
+            with_times(&[], &[]),
+            &[("release/deps", 200), ("debug/incremental", 200)],
+        );
+        assert_eq!(newest(&nested_tie), evidence("debug/incremental", 200));
+    }
+
+    #[test]
+    fn nested_dirs_of_interest_are_cargo_s_profile_subdirs() {
+        assert_eq!(
+            nested_dirs_of_interest(),
+            BTreeSet::from(["deps", ".fingerprint", "incremental"])
+        );
+    }
+
+    #[test]
+    fn newest_mtime_never_reads_the_parent() {
+        let project = ProjectContext::default();
+        let dir = with_times(&[(".rustc_info.json", 100)], &[]);
+        let parent = DirEvidence {
+            path: PathBuf::from("/home/ana/proj"),
+            ..with_times(&[(".rustc_info.json", 900)], &[("target", 900)])
+        };
+        assert_eq!(
+            NEWEST.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            evidence(".rustc_info.json", 100)
+        );
+        let bare = DirEvidence::default();
+        assert_eq!(
+            NEWEST.staleness_of(&candidate(&bare, Some(&parent), &project)),
+            Staleness::Unknown
+        );
+    }
+
+    #[test]
+    fn newest_mtime_with_nothing_recorded_is_unknown() {
+        let project = ProjectContext::default();
+        let unrelated = with_times(&[("Cargo.lock", 500)], &[]);
+        assert_eq!(
+            NEWEST.staleness_of(&candidate(&unrelated, None, &project)),
+            Staleness::Unknown
+        );
+    }
+
+    #[test]
+    fn newest_mtime_breaks_a_tie_by_order() {
+        let project = ProjectContext::default();
+        let newest = |dir: &DirEvidence| NEWEST.staleness_of(&candidate(dir, None, &project));
+
+        let files_tie = with_times(&[("CACHEDIR.TAG", 200), (".rustc_info.json", 200)], &[]);
+        assert_eq!(newest(&files_tie), evidence(".rustc_info.json", 200));
+
+        let file_and_dir_tie = with_times(&[("CACHEDIR.TAG", 200)], &[("debug", 200)]);
+        assert_eq!(newest(&file_and_dir_tie), evidence("CACHEDIR.TAG", 200));
+
+        let dirs_tie = with_times(&[], &[("release", 200), ("debug", 200)]);
+        assert_eq!(newest(&dirs_tie), evidence("debug", 200));
+    }
+
+    fn holding(entries: &[(&str, EntryKind)]) -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from("/home/ana/.cargo/registry"),
+            entries: entries
+                .iter()
+                .map(|&(name, kind)| Entry {
+                    name: name.into(),
+                    kind,
+                })
+                .collect(),
+            ..DirEvidence::default()
+        }
+    }
+
+    fn rm(paths: &[&str]) -> CleanMethod {
+        CleanMethod::ToolCommand {
+            argv: ["rm", "-rf", "--one-file-system", "--"]
+                .iter()
+                .chain(paths)
+                .map(|a| a.to_string())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn remove_present_removes_the_present_subdirs_sorted() {
+        let project = ProjectContext::default();
+        let dir = holding(&[
+            ("src", EntryKind::Dir),
+            ("index", EntryKind::Dir),
+            ("cache", EntryKind::Dir),
+            ("other", EntryKind::Dir),
+        ]);
+        assert_eq!(
+            remove_present(&candidate(&dir, None, &project), &["src", "cache", "index"]),
+            rm(&[
+                "/home/ana/.cargo/registry/cache",
+                "/home/ana/.cargo/registry/index",
+                "/home/ana/.cargo/registry/src",
+            ])
+        );
+    }
+
+    #[test]
+    fn remove_present_skips_absent_and_symlinked_subdirs() {
+        let project = ProjectContext::default();
+        let dir = holding(&[
+            ("cache", EntryKind::Symlink),
+            ("index", EntryKind::File),
+            ("src", EntryKind::Dir),
+        ]);
+        assert_eq!(
+            remove_present(
+                &candidate(&dir, None, &project),
+                &["cache", "index", "src", "absent"]
+            ),
+            rm(&["/home/ana/.cargo/registry/src"])
+        );
+    }
+
+    #[test]
+    fn remove_present_with_none_present_removes_the_tree() {
+        let project = ProjectContext::default();
+        let dir = holding(&[("cache", EntryKind::Symlink), ("other", EntryKind::Dir)]);
+        assert_eq!(
+            remove_present(&candidate(&dir, None, &project), &["cache", "index", "src"]),
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/.cargo/registry")
+            }
+        );
+    }
+
     #[test]
     fn a_claim_becomes_an_item_through_its_detector() {
         static ORPHAN: Detector = Detector {
@@ -1271,6 +1853,7 @@ mod tests {
         assert_eq!(item.recurrence_tip, ORPHAN.recurrence_tip);
         assert_eq!(item.note, Some("Close it first."));
         assert_eq!(item.project, None);
+        assert_eq!(item.owner, None);
     }
 
     #[test]
@@ -1290,6 +1873,37 @@ mod tests {
             Some(ProjectGroup::Worktree {
                 repo_root: PathBuf::from("/home/ana/proj-wt"),
                 worktree_of: PathBuf::from("/home/ana/proj"),
+            })
+        );
+    }
+
+    #[test]
+    fn only_a_build_artifacts_item_gets_an_owner() {
+        let (dir, parent) = (tagged_target(), cargo_project());
+        let project = ProjectContext {
+            repo_root: Some(PathBuf::from("/home/ana/proj")),
+            ..ProjectContext::default()
+        };
+        let item_of = |detector: &'static Detector| {
+            Claim {
+                detector,
+                candidate: candidate(&dir, Some(&parent), &project),
+            }
+            .item(1)
+        };
+
+        let tagged = item_of(&cachedir_tag::DETECTOR);
+        assert_ne!(tagged.category, Category::BuildArtifacts);
+        assert_eq!(tagged.owner, None);
+
+        static BUILD: Detector = detector("build", Signature::CacheDirTag);
+        let built = item_of(&BUILD);
+        assert_eq!(
+            built.owner,
+            Some(Owner {
+                kind: OwnerKind::Repo,
+                group: Some(PathBuf::from("/home/ana/proj")),
+                worktree: None,
             })
         );
     }
@@ -1315,6 +1929,36 @@ mod tests {
         assert_eq!(
             union_over(LISTS, |d| d.files_to_read),
             BTreeSet::from([CACHEDIR_TAG, ".python-version"])
+        );
+    }
+
+    #[test]
+    fn nested_dirs_are_a_union_over_newest_mtime_detectors() {
+        static SIGNALS: &[Detector] = &[
+            Detector {
+                staleness: StalenessSignal::NewestMtime {
+                    files: &[],
+                    child_dirs: true,
+                    nested_dirs: &["deps", "incremental"],
+                },
+                ..detector("a", Signature::CacheDirTag)
+            },
+            Detector {
+                staleness: StalenessSignal::NewestMtime {
+                    files: &[],
+                    child_dirs: false,
+                    nested_dirs: &["deps", ".fingerprint"],
+                },
+                ..detector("b", Signature::CacheDirTag)
+            },
+            Detector {
+                staleness: StalenessSignal::EvidenceMtime { file: "deps" },
+                ..detector("c", Signature::CacheDirTag)
+            },
+        ];
+        assert_eq!(
+            union_over(SIGNALS, nested_dirs),
+            BTreeSet::from(["deps", "incremental", ".fingerprint"])
         );
     }
 }

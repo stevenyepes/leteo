@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { Header, ScanActions } from './Header';
 
 describe('Header', () => {
@@ -26,28 +26,57 @@ describe('Header', () => {
 });
 
 describe('ScanActions', () => {
-  const actions = [
-    ['Rescan', 'No Volume detected yet, so there is nothing to scan.'],
-    ['Review plan', 'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.'],
-  ] as const;
+  it('calls onRescan when Rescan is enabled, without a tooltip or description', () => {
+    const onRescan = vi.fn();
+    render(<ScanActions onRescan={onRescan} />);
+    const button = screen.getByRole('button', { name: 'Rescan' });
 
-  it.each(actions)('renders %s disabled, with its reason', (name, reason) => {
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('type', 'button');
+    expect(button).not.toHaveAttribute('aria-describedby');
+    expect(button.closest('.action-tooltip')).toBeNull();
+    fireEvent.click(button);
+    expect(onRescan).toHaveBeenCalledOnce();
+  });
+
+  it('disables Rescan with the given reason even when onRescan is set', () => {
+    const onRescan = vi.fn();
+    const reason = 'A Scan is already running.';
+    render(<ScanActions onRescan={onRescan} rescanDisabledReason={reason} />);
+    const button = screen.getByRole('button', { name: 'Rescan' });
+    const reasonId = button.getAttribute('aria-describedby');
+
+    expect(button).toBeDisabled();
+    expect(reasonId).toBeTruthy();
+    expect(document.getElementById(reasonId ?? '')).toHaveTextContent(reason);
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(button).not.toHaveAttribute('title');
+    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    fireEvent.click(button);
+    expect(onRescan).not.toHaveBeenCalled();
+  });
+
+  it('uses the existing Rescan reason when no props are passed', () => {
+    const reason = 'No Volume detected yet, so there is nothing to scan.';
     render(<Header title="Overview" actions={<ScanActions />} />);
-    const button = screen.getByRole('button', { name });
+    const button = screen.getByRole('button', { name: 'Rescan' });
+
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+  });
+
+  it('keeps Review plan disabled with its existing reason', () => {
+    render(<ScanActions onRescan={vi.fn()} />);
+    const button = screen.getByRole('button', { name: 'Review plan' });
+    const reason = 'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
+
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveAccessibleDescription(reason);
+    expect(button).not.toHaveAttribute('title');
+    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
   });
-
-  it.each(actions)(
-    'hosts the %s tooltip on a wrapper, not on the disabled button',
-    (name, reason) => {
-      render(<ScanActions />);
-      const button = screen.getByRole('button', { name });
-      expect(button).not.toHaveAttribute('title');
-      expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
-    },
-  );
 
   it('gives Review plan no size badge', () => {
     render(<ScanActions />);

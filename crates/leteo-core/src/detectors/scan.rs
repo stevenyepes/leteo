@@ -36,9 +36,12 @@ pub struct KnownRoots {
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
 /// [`MarkerBeside`](Signature::MarkerBeside),
-/// [`DirNamed`](Signature::DirNamed) and
-/// [`CacheDirTag`](Signature::CacheDirTag) can claim a directory anywhere, and
-/// a [`Probe`](Signature::Probe) claims none, so they give no roots.
+/// [`DirNamed`](Signature::DirNamed),
+/// [`CacheDirTag`](Signature::CacheDirTag) and
+/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
+/// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
+/// the [`HostContext`] knows, and a
+/// [`Probe`](Signature::Probe) claims none, so they give no roots.
 pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots {
     let mut roots = KnownRoots::default();
     match &d.signature {
@@ -61,6 +64,8 @@ pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots 
         Signature::MarkerBeside { .. }
         | Signature::DirNamed { .. }
         | Signature::CacheDirTag
+        | Signature::NamedTag { .. }
+        | Signature::ConfiguredTargetDir
         | Signature::Probe { .. } => {}
     }
     roots
@@ -96,6 +101,7 @@ pub fn category_result(
         .into_iter()
         .map(|(item, size_complete)| ScanItem {
             preselected: preselected(&item, now, settings),
+            command: item.clean.display(),
             item,
             size_complete,
         })
@@ -192,6 +198,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         categories,
         denied,
         duration_ms,
+        snapper_configured: false,
     }
 }
 
@@ -227,7 +234,8 @@ mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, StalenessSignal, REGISTRY};
     use crate::domain::{
-        CleanMethod, DeniedReason, HostContext, Safety, Staleness, VolumeMount, PNPM_STORE,
+        CleanMethod, DeniedReason, HostContext, PrivilegedOp, Safety, Staleness, VolumeMount,
+        PNPM_STORE,
     };
 
     const NOW: i64 = 1_800_000_000;
@@ -287,6 +295,7 @@ mod tests {
             label: "Test",
             recurrence_tip: None,
             note: None,
+            owner: None,
         }
     }
 
@@ -551,6 +560,53 @@ mod tests {
     }
 
     #[test]
+    fn each_item_carries_its_clean_command_as_displayed() {
+        let with = |path: &str, size_bytes: u64, clean: CleanMethod| {
+            let mut item = item(path, size_bytes, Safety::Regenerates, Staleness::Unknown);
+            item.clean = clean;
+            (item, true)
+        };
+        let methods = [
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/u/my project/target"),
+            },
+            CleanMethod::ToolCommand {
+                argv: vec![
+                    "cargo".into(),
+                    "clean".into(),
+                    "--target-dir".into(),
+                    "/a b".into(),
+                ],
+            },
+            CleanMethod::Privileged {
+                op: PrivilegedOp::JournalVacuum {
+                    max_size_bytes: 200_000_000,
+                },
+            },
+        ];
+        let r = result(
+            "known",
+            found(vec![
+                with("/c", 3, methods[0].clone()),
+                with("/b", 2, methods[1].clone()),
+                with("/a", 1, methods[2].clone()),
+            ]),
+        );
+        for (scan_item, method) in r.items.iter().zip(&methods) {
+            assert_eq!(scan_item.item.clean, *method);
+            assert_eq!(scan_item.command, method.display());
+        }
+        assert_eq!(r.items.len(), 3);
+        assert!(r.items[0].command.contains("'/home/u/my project/target'"));
+    }
+
+    #[test]
+    fn report_leaves_snapper_configured_false() {
+        let settings = Settings::default();
+        assert!(!report(input(&settings)).snapper_configured);
+    }
+
+    #[test]
     fn denied_is_sorted_by_path() {
         let settings = Settings::default();
         let mut input = input(&settings);
@@ -649,7 +705,22 @@ mod tests {
                 accept: |_| true,
             },
         );
-        for d in [&marker, &named, &TEST_REGISTRY[1], &TEST_REGISTRY[2]] {
+        let tagged = detector(
+            "t",
+            Signature::NamedTag {
+                dir_name: "target",
+                tag_text: "created by cargo",
+            },
+        );
+        let configured = detector("c", Signature::ConfiguredTargetDir);
+        for d in [
+            &marker,
+            &named,
+            &tagged,
+            &configured,
+            &TEST_REGISTRY[1],
+            &TEST_REGISTRY[2],
+        ] {
             assert_eq!(
                 known_roots(d, Path::new("/home/ana"), &HostContext::default()),
                 KnownRoots::default(),

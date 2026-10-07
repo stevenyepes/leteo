@@ -92,7 +92,7 @@ pub fn note_file(evidence: &mut DirEvidence, name: &str, meta: &Metadata, wanted
 /// A `.git` directory makes the directory a repository root. A `.git` file
 /// makes it a linked checkout: its `gitdir:` path, resolved against the
 /// directory, names the main repository ([`git::main_repo`]) and is
-/// [`prunable`](ProjectContext::prunable) when it does not exist. The last
+/// [`gitdir_missing`](ProjectContext::gitdir_missing) when it does not exist. The last
 /// commit time comes from the tail of the gitdir's `logs/HEAD`. A `.git`
 /// symlink is not followed and counts as no `.git`.
 pub fn child_context(
@@ -127,7 +127,7 @@ fn linked_checkout(dir: &Path) -> ProjectContext {
     };
     ProjectContext {
         worktree_of: git::main_repo(&gitdir),
-        prunable: is_missing(&gitdir),
+        gitdir_missing: is_missing(&gitdir),
         last_commit_at: last_commit_at(&gitdir),
         ..ProjectContext::default()
     }
@@ -278,7 +278,7 @@ mod tests {
         let context = context_of(&repo).expect("a .git directory starts a context");
         assert_eq!(context.repo_root, Some(repo));
         assert_eq!(context.worktree_of, None);
-        assert!(!context.prunable);
+        assert!(!context.gitdir_missing);
         assert_eq!(context.last_commit_at, Some(1_700_000_000));
     }
 
@@ -302,7 +302,7 @@ mod tests {
         let context = context_of(&checkout).expect("a .git file starts a context");
         assert_eq!(context.repo_root, Some(checkout));
         assert_eq!(context.worktree_of, Some(root.join("main")));
-        assert!(context.prunable);
+        assert!(context.gitdir_missing);
         assert_eq!(context.last_commit_at, None);
     }
 
@@ -324,7 +324,7 @@ mod tests {
 
         let context = context_of(&checkout).expect("a .git file starts a context");
         assert_eq!(context.worktree_of, Some(root.join("main")));
-        assert!(!context.prunable);
+        assert!(!context.gitdir_missing);
         assert_eq!(context.last_commit_at, Some(1_712_345_678));
     }
 
@@ -342,7 +342,7 @@ mod tests {
         );
 
         let context = context_of(&checkout).expect("a .git file starts a context");
-        assert!(!context.prunable);
+        assert!(!context.gitdir_missing);
         assert_eq!(context.last_commit_at, Some(1_700_000_001));
     }
 

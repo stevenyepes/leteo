@@ -1,13 +1,196 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
+import { formatBytes } from '../lib/format';
+import type { NavId } from '../nav';
+import {
+  deriveOverview,
+  type OverviewCard,
+  type OverviewData,
+  type OverviewStat,
+} from '../state/overview';
+import { beginScan, stopScan, useScan } from '../state/scan';
+import { setCategorySelected, useSelection } from '../state/selection';
 import { Header, ScanActions } from './Header';
+import { CheckIcon, WarningIcon } from './icons';
+import type { VolumeOption } from './VolumePicker';
 
-/*
- * The empty Overview. Nothing has been scanned yet, so every panel shows its
- * empty state; the app version is the only value read from the backend.
- */
-export function Overview() {
+interface OverviewProps {
+  volume?: VolumeOption;
+  onNavigate: (id: NavId) => void;
+}
+
+const NO_VOLUME_REASON = 'No Volume detected yet, so there is nothing to scan.';
+const SCANNING_REASON = 'A Scan is already running.';
+
+function Stat({ stat, tone }: { stat: OverviewStat; tone?: string }) {
+  return (
+    <div className={`stat${tone ? ` stat--${tone}` : ''}`}>
+      <div className="stat__label label">{stat.label}</div>
+      <div className="stat__value mono">{stat.value}</div>
+      <div className="stat__hint">{stat.hint}</div>
+    </div>
+  );
+}
+
+function CapacityPanel({ data }: { data: OverviewData }) {
+  const keptRef = useRef<HTMLSpanElement>(null);
+  const reclaimRef = useRef<HTMLSpanElement>(null);
+  const freeRef = useRef<HTMLSpanElement>(null);
+  const { capacity, stats } = data;
+
+  useLayoutEffect(() => {
+    keptRef.current?.style.setProperty('--share', String(capacity.keptShare));
+    reclaimRef.current?.style.setProperty('--share', String(capacity.reclaimShare));
+    freeRef.current?.style.setProperty('--share', String(capacity.freeShare));
+  }, [capacity.keptShare, capacity.reclaimShare, capacity.freeShare]);
+
+  return (
+    <section className="capacity glass-panel" aria-label="Capacity">
+      <div className="capacity__stats">
+        <Stat stat={stats.freeNow} />
+        <Stat stat={stats.selectedToReclaim} tone="selected" />
+        <Stat stat={stats.freeAfterPlan} tone="after" />
+        <Stat stat={stats.needsYourCall} tone="decision" />
+      </div>
+      <div className="capacity__meter">
+        <div
+          className="capacity__bar"
+          role="img"
+          aria-label={`Kept ${formatBytes(capacity.keptBytes)}, reclaim ${formatBytes(capacity.reclaimBytes)}, free ${formatBytes(capacity.freeBytes)}`}
+        >
+          <span ref={keptRef} className="capacity__segment capacity__segment--kept" />
+          <span ref={reclaimRef} className="capacity__segment capacity__segment--reclaim" />
+          <span ref={freeRef} className="capacity__segment capacity__segment--free" />
+        </div>
+        <div className="capacity__legend" aria-hidden="true">
+          <span className="capacity__legend-item capacity__legend-item--kept">Kept</span>
+          <span className="capacity__legend-item capacity__legend-item--reclaim">
+            Selected to reclaim
+          </span>
+          <span className="capacity__legend-item capacity__legend-item--free">Free</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function SnapshotNote({ onNavigate }: { onNavigate: OverviewProps['onNavigate'] }) {
+  return (
+    <div className="snapshot-note" role="note">
+      <WarningIcon className="snapshot-note__icon" />
+      <div className="snapshot-note__content">
+        <div className="snapshot-note__title">Snapper snapshots can pin deleted data on btrfs</div>
+        <div className="snapshot-note__body">
+          Files you remove stay on disk until the snapshots that contain them are pruned, so less
+          space may be freed than deleted.
+        </div>
+      </div>
+      <button
+        type="button"
+        className="snapshot-note__action"
+        onClick={() => onNavigate('snapshots')}
+      >
+        Inspect snapshots
+      </button>
+    </div>
+  );
+}
+
+function CategoryCards({
+  cards,
+  selection,
+  onNavigate,
+}: {
+  cards: OverviewCard[];
+  selection: ReadonlySet<string>;
+  onNavigate: OverviewProps['onNavigate'];
+}) {
+  return (
+    <section className="category-section" aria-labelledby="category-heading">
+      <div className="category-section__heading">
+        <h2 id="category-heading">What can go</h2>
+        <p>Safe items regenerate on their own. Amber items are yours to decide.</p>
+      </div>
+      <ul className="category-grid">
+        {cards.map((card) => {
+          const selected = card.result.items.some((item) => selection.has(item.path));
+          const toggle = () => setCategorySelected(card.result, card.pressed !== 'true');
+          return (
+            <li
+              key={card.id}
+              className={`category-card${card.tone === 'decision' ? ' category-card--decision' : ''}${selected ? ' category-card--selected' : ''}`}
+            >
+              <div className="category-card__header">
+                {card.tone === 'safe' ? (
+                  <button
+                    type="button"
+                    className="category-card__toggle"
+                    aria-label={`${card.pressed === 'true' ? 'Exclude' : card.pressed === 'mixed' ? 'Include all of' : 'Include'} ${card.label}`}
+                    aria-pressed={card.pressed}
+                    onKeyDown={(event) => {
+                      if (event.key === ' ') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        toggle();
+                      }
+                    }}
+                    onClick={toggle}
+                  >
+                    {card.pressed !== 'false' ? <CheckIcon /> : null}
+                  </button>
+                ) : null}
+                <div className="category-card__content">
+                  {card.tone === 'safe' ? (
+                    <button
+                      type="button"
+                      className="category-card__open"
+                      aria-label={`Open ${card.label}`}
+                      onClick={() => onNavigate(card.category)}
+                    >
+                      {card.label}
+                    </button>
+                  ) : (
+                    <>
+                      <div className="category-card__title">{card.label}</div>
+                      <button
+                        type="button"
+                        className="category-card__open"
+                        aria-label={`Choose items in ${card.label}`}
+                        onClick={() => onNavigate(card.category)}
+                      >
+                        Choose items
+                      </button>
+                    </>
+                  )}
+                  <div className="category-card__detail">{card.detail}</div>
+                </div>
+                <span className="category-card__size mono">{card.size}</span>
+              </div>
+              <div className="category-card__footer">
+                <span className={`badge badge--${card.tone}`}>
+                  {card.tone === 'safe' ? 'Safe · regenerates' : 'Your call'}
+                </span>
+                {card.sudo ? <span className="badge badge--sudo">sudo</span> : null}
+                <span className="mono category-card__command" title={card.command}>
+                  {card.command}
+                </span>
+                {card.moreCommands ? (
+                  <span className="category-card__more">and {card.moreCommands} more</span>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function Overview({ volume, onNavigate }: OverviewProps) {
   const [version, setVersion] = useState<string>();
+  const { run, report } = useScan();
+  const selection = useSelection();
+  const scanReasonId = useId();
 
   useEffect(() => {
     let active = true;
@@ -24,36 +207,129 @@ export function Overview() {
     };
   }, []);
 
+  const disabledReason = !volume
+    ? NO_VOLUME_REASON
+    : run.phase === 'scanning'
+      ? SCANNING_REASON
+      : undefined;
+  const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
+  const error = volume && run.phase === 'error' && run.volumeId === volume.id;
+  const result = volume && report && report.volume.uuid === volume.id;
+  const data = result ? deriveOverview(report, selection) : null;
+
   return (
     <div className="overview">
-      <Header title="Overview" version={version} actions={<ScanActions />} />
+      <Header
+        title="Overview"
+        version={version}
+        actions={
+          <ScanActions
+            onRescan={volume ? () => beginScan(volume.id) : undefined}
+            rescanDisabledReason={disabledReason}
+          />
+        }
+      />
       <div className="overview__body">
-        <section
-          className="overview__panel overview__panel--wide glass-panel"
-          aria-labelledby="overview-volumes"
-        >
-          <h2 id="overview-volumes" className="label">
-            Volumes
-          </h2>
-          <div className="empty-state">
-            <p className="empty-state__title">No scan yet</p>
-            <p className="empty-state__hint">
-              Scan your volumes to see where the space goes and what can be freed.
-            </p>
-            <button type="button" className="button button--primary" disabled>
-              Scan
+        {scanning ? (
+          <section className="overview__panel glass-panel scan-progress">
+            <div role="status">
+              <h2>Scanning {volume.mountPoint}</h2>
+            </div>
+            <dl>
+              <dt>Files</dt>
+              <dd className="mono">{run.progress?.files.toLocaleString('en-US') ?? '—'}</dd>
+              <dt>Bytes</dt>
+              <dd className="mono">{run.progress ? formatBytes(run.progress.bytes) : '—'}</dd>
+              <dt>Current path</dt>
+              <dd className="mono scan-progress__path" title={run.progress?.currentPath}>
+                {run.progress?.currentPath ?? '—'}
+              </dd>
+            </dl>
+            <button type="button" className="button button--secondary" onClick={stopScan}>
+              Cancel
             </button>
-          </div>
-        </section>
-        <section className="overview__panel glass-panel" aria-labelledby="overview-summary">
-          <h2 id="overview-summary" className="label">
-            Summary
-          </h2>
-          <div className="empty-state">
-            <p className="empty-state__title">No scan yet</p>
-            <p className="empty-state__hint">Reclaimable space appears here after a scan.</p>
-          </div>
-        </section>
+            <p>Nothing found so far is kept.</p>
+          </section>
+        ) : error ? (
+          <section className="overview__panel glass-panel" role="alert">
+            <h2>Couldn't scan {volume.mountPoint}</h2>
+            <p className="mono">{run.message}</p>
+            <button
+              type="button"
+              className="button button--primary"
+              onClick={() => beginScan(volume.id)}
+            >
+              Try again
+            </button>
+          </section>
+        ) : data && volume && report ? (
+          <>
+            <CapacityPanel data={data} />
+            {report?.volume.fsType === 'btrfs' && report?.snapperConfigured === true ? (
+              <SnapshotNote onNavigate={onNavigate} />
+            ) : null}
+            {data.cards.length ? (
+              <CategoryCards cards={data.cards} selection={selection} onNavigate={onNavigate} />
+            ) : (
+              <section className="overview__panel glass-panel">
+                <div className="empty-state">
+                  <h2 className="empty-state__title">Nothing to reclaim here</h2>
+                  <p className="empty-state__hint">
+                    No reclaimable space was found on{' '}
+                    <span className="mono">{volume.mountPoint}</span>.
+                  </p>
+                </div>
+              </section>
+            )}
+            {data.errors.length ? (
+              <ul className="category-errors">
+                {data.errors.map(({ id, label, error }) => (
+                  <li key={id}>
+                    {label}: {error}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {report.denied.length ? (
+              <section aria-label={data.deniedHeading}>
+                <h2>{data.deniedHeading}</h2>
+                <p>Their size is not counted.</p>
+                <ul className="denied-list">
+                  {report.denied.map((denied) => (
+                    <li key={denied.path}>
+                      <span className="mono">{denied.path}</span> —{' '}
+                      {denied.reason === 'permission-denied' ? 'permission denied' : 'unreadable'}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        ) : (
+          <section className="overview__panel glass-panel">
+            <div className="empty-state">
+              <h2 className="empty-state__title">No Scan yet</h2>
+              <p className="empty-state__hint">
+                Leteo reads one Volume and changes nothing until you approve a Plan.
+              </p>
+              <button
+                type="button"
+                className="button button--primary"
+                disabled={Boolean(disabledReason)}
+                aria-describedby={disabledReason ? scanReasonId : undefined}
+                onClick={volume ? () => beginScan(volume.id) : undefined}
+              >
+                Scan{volume ? ` ${volume.mountPoint}` : ''}
+              </button>
+              {disabledReason ? (
+                <span id={scanReasonId} className="visually-hidden">
+                  {disabledReason}
+                </span>
+              ) : null}
+              <p className="empty-state__hint">Stays on this Volume and never follows symlinks.</p>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

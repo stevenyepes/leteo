@@ -1838,11 +1838,356 @@ Rejected: **keeping the walk's count and recomputing**, which misreports the
 after-Run number. **Marking `unclaimedBytes` stale after a rescan and hiding it**,
 which hides a number that is still right for the space the rescan did not touch.
 
-## 2026-10-07 — D83: `node_modules` is claimed by `DirNamed`, only where a project lives (S1, S2)
+## 2026-10-07 — D83: an orphan `target/` needs the name `target` and cargo's tag (amends D35)
 
-D83 to D87 record the decisions of the Node.js detectors: `node-modules`, `npm`,
-`pnpm`, `yarn` and `bun`. Their code comments cite them as S1 to S7: D83 is S1 and
-S2, D84 is S3, D85 is S4, D86 is S5 and S6, and D87 is S7.
+cargo writes the same `CACHEDIR.TAG` into `~/.cargo/registry` as into every
+`target/`, byte for byte, and anyone can commit a tag. An orphan target is
+emerald and starts ticked (D16), so the tag alone must never make one. The
+`cargo-target` detector's `Signature::MarkerOrTag` claims a directory only when
+it is named `target` and either its parent holds a `Cargo.toml` regular file or
+it holds a valid `CACHEDIR.TAG` whose text contains `created by cargo`. The tag
+branch refuses a protected root exactly as `CacheDirTag` does: D35's refusal now
+covers this signature too, so a `target` holding `.git` is never claimed. The
+Item is orphaned when no `Cargo.toml` sits beside it and it is not a configured
+shared target dir (D84).
+
+A tagged directory with any other name is left to the generic `cachedir-tag`
+detector, which never pre-selects it. That departs from the mockup's orphan row
+`~/.cache/stratos-bar-arch-target`, which is now a System & apps cache, not an
+Orphan target (OPEN_QUESTIONS).
+
+Rejected:
+
+- **The tag alone.** A cloned repository with cargo's tag text in `docs/` would
+  get `docs/` ticked for `rm -rf`, and the registry would be an orphan target.
+- **Accepting other names when cargo-shaped content is present**
+  (`.rustc_info.json`, a `debug/` or `release/` child). It is weaker evidence
+  for an Item that starts ticked; it stays an open question.
+
+## 2026-10-07 — D84: the configured shared target dir is its own detector, cleaned by `RemoveTree` (amends D29)
+
+A target dir set by `build.target-dir` or `CARGO_TARGET_DIR` has no `Cargo.toml`
+beside it, but it is live, so it is never an orphan. It gets its own detector,
+`cargo-shared-target`, with `Signature::ConfiguredTargetDir`: a directory listed
+in `HostContext::cargo_target_dirs` (D89) that holds cargo's tag and is not a
+protected root. Its clean method is `RemoveTree`, since `cargo clean` needs a
+manifest and this dir has none, and the path shown is the exact path removed.
+
+D29's ranking gains the two new signatures: `ConfiguredTargetDir` is 3, beside
+`KnownPath` and `PathPattern`, and `MarkerOrTag` is 2, beside `MarkerBeside`. A
+configured dir named `target` matches both and goes to `cargo-shared-target`.
+So every non-orphan `cargo-target` Item has a `Cargo.toml` beside it, and its
+command is exactly `cargo clean --manifest-path <parent>/Cargo.toml
+--target-dir <path>`.
+
+Rejected:
+
+- **`cargo clean --target-dir <dir>` with no manifest**, which fails outside a
+  package.
+- **One detector for both**, which breaks the rule that every non-orphan
+  `cargo-target` command pins its manifest and target dir.
+- **Leaving the shared dir to `cachedir-tag`**, which never pre-selects it but
+  files the user's live build cache under System & apps.
+
+## 2026-10-07 — D85: `~/.cargo/registry` and `~/.cargo/git` are cleaned by `rm` of their cache subdirs
+
+On the pinned 1.97.0 toolchain `cargo clean gc` exists, but it fails with "the
+`cargo clean gc` command is unstable, and only available on the nightly
+channel", and every `--max-*` flag is unstable. So `cargo-registry` removes the
+present ones of `cache`, `index` and `src`, and `cargo-git` the present ones of
+`checkouts` and `db`, in one `rm -rf --one-file-system --` over their sorted
+paths. With none present, the directory goes as one tree. The directory itself,
+its `CACHEDIR.TAG` and the `.package-cache` lock stay. Both carry the note
+"Close running cargo builds first."
+
+Each directory is claimed whole by a `KnownPath` detector (3), so the generic
+`cachedir-tag` (1) no longer takes `~/.cargo/registry` by its tag.
+
+Rejected:
+
+- **`cargo clean gc`**, nightly-only on the toolchain Leteo pins.
+- **A `PathPattern` on `~/.cargo/registry/*`**, which never fires: the tagged
+  parent is claimed first and the walk does not descend into it.
+- **`RemoveTree` of the whole directory**, which also drops the tag and the lock
+  a running cargo holds.
+
+## 2026-10-07 — D86: owners are computed in `Claim::item`, for Build artifacts only
+
+An Item's `owner` is set generically in `Claim::item` from the
+`ProjectContext`, and only for `Category::BuildArtifacts`. The `Detector`
+struct gains no field. The kind follows **BuildLeftover > AgentCheckout >
+Worktree > Repo**: a path below `<pkgbuild_dir>/src/` is a Build leftover, a
+path under an agent root (D22) an Agent checkout, a linked worktree (or one
+whose gitdir is missing) a Worktree, and a path in a repository a Repo. The
+group key is the PKGBUILD dir for a Build leftover, else `worktree_of`, else
+`repo_root`.
+
+An agent checkout that is a linked worktree groups under its main repository.
+One that is an independent clone groups on its own, since only the remote URL
+could tie it to the repo. "Orphan" is not an owner kind: it stays
+`Item::orphaned`.
+
+Rejected:
+
+- **A per-detector owner field**, which every Build detector would repeat.
+- **Owners on every Category**, when only Build artifacts group by checkout.
+- **An `Orphan` owner kind**, which would duplicate `orphaned` and could
+  disagree with it.
+
+## 2026-10-07 — D87: the stale-worktree rule, and its threshold from Settings (amends D23)
+
+`stale_worktree(item, now, settings)` is pure. A worktree is stale when its
+gitdir is missing, or when its last activity, the later of its last reflog
+commit and the Item's own staleness time, is known and strictly older than
+`Settings::stale_after_days`. That defaults to 14, D23's 14 days, which are now
+a setting rather than a constant. With no evidence of activity at all, it is
+not stale, as `Unknown` is never stale under D16. An Item outside a linked
+worktree is never stale here.
+
+The rule only labels the Item. Pre-selection is unchanged: D16 still ticks an
+emerald Item only when it is orphaned or its own staleness is old, so a stale
+worktree's `target/` does not start ticked for being in a stale worktree.
+
+Rejected:
+
+- **D23's 14 days as a constant**, a second threshold beside the one the user
+  already sets.
+- **Treating no evidence as stale**, which would label a worktree Leteo knows
+  nothing about.
+- **Ticking a stale worktree's Items**, which changes D16 and needs the user's
+  decision (OPEN_QUESTIONS).
+
+## 2026-10-07 — D88: directory mtimes enter the evidence, read by `NewestMtime`
+
+cargo touches `target/.rustc_info.json` and the profile dirs (`debug`,
+`release`, custom profiles, `<triple>/`) on each build, but `DirEvidence` held
+file mtimes only. It gains `dir_mtimes`, every child directory's mtime. A new
+`StalenessSignal::NewestMtime { files, child_dirs }` reads the newest of the
+named files and, when asked, every child directory, from the claimed directory
+only, never its parent. A tie goes to the first candidate.
+
+Rejected:
+
+- **A list of well-known profile names**, which misses custom profiles and
+  target triples.
+- **Falling back to the parent**, as the other signals do, which would read a
+  project's own mtimes as its build output's.
+
+## 2026-10-07 — D89: the shared-target-dir set is scan-wide host data; core only parses
+
+The configured target dirs are `HostContext::cargo_target_dirs`, a set, never
+per-directory evidence. Core provides only the pure parser
+`adapters::cargo_config::target_dir`, a TOML subset that reads `build.target-dir`
+and returns `None` for anything it does not support (D5). Later, the engine
+fills the set from `~/.cargo/config.toml` (or legacy `~/.cargo/config`), read in
+full rather than through the 4 KiB per-dir read, and from the `CARGO_TARGET_DIR`
+and `CARGO_BUILD_TARGET_DIR` environment variables. A set is needed because the
+recurrence tip (D90) suggests `CARGO_TARGET_DIR`, which no config file shows.
+
+Rejected:
+
+- **`config.toml` in `files_to_read`**, which reads every `config.toml` on the
+  Volume and lands `~/.cargo`'s content where no `target/` candidate can see it.
+- **One optional path from the config alone**, which flags the dir a user made
+  by following Leteo's own tip as an orphan, and pre-selects it.
+- **A TOML crate**, a dependency Gate the purity gate also rejects.
+
+## 2026-10-07 — D90: the recurrence tip is scoped by a post-pass
+
+`cargo-target` carries the copy-only tip (D21). After the walk,
+`scope_recurrence_tip`, a pure pass like D38's, keeps it only on `cargo-target`
+Items whose group holds at least two `cargo-target` Items, one of them a
+Worktree or an Agent checkout. Every other `cargo-target` Item loses it,
+including one with no owner or no group. The tip's snippet points at
+`~/.cache/cargo-target`, a directory not named `target`, so D83 can never flag
+it as an orphan.
+
+Rejected:
+
+- **The tip on every target Item**, which tells a lone repo it builds its
+  dependencies twice.
+- **Deciding per directory during the walk**, where a claim cannot see its
+  sibling checkouts.
+
+## 2026-10-07 — D91: a rustup toolchain named with a leading `-` is removed by `RemoveTree`
+
+`rustup-toolchain` claims each `~/.rustup/toolchains/*` (D37) as its own amber
+Item and cleans it with `rustup toolchain uninstall <name>`, so rustup updates
+its own records. A name starting with `-` would be read as an option, and a
+name that is not UTF-8 cannot be passed on, so either is removed as one tree.
+
+Rejected:
+
+- **`--` before the name**, which rustup's parser was not shown to accept.
+- **Not claiming such a toolchain**, which hides its space from the user.
+
+## 2026-10-07 — D92: a `target/` is claimed only when it holds cargo's tag (amends D83)
+
+When `--target-dir` is passed, cargo 1.97 checks that directory's `CACHEDIR.TAG`
+and refuses to clean without one: "cannot clean `<path>`: missing or invalid
+`CACHEDIR.TAG` file". D83 also claimed a tag-less `target/` through the
+`Cargo.toml` beside it, so its Item showed a `cargo clean --manifest-path …
+--target-dir …` that would fail, was pre-selected when stale (D16), and its Run
+would free nothing.
+
+`cargo-target` now does what cargo does. `Signature::MarkerOrTag` is replaced by
+`Signature::NamedTag`: a directory named `target` holding a valid `CACHEDIR.TAG`
+whose text contains `created by cargo`, whether or not a `Cargo.toml` sits
+beside it. A tag-less `target/` is not claimed, and the walk descends into it.
+The `Cargo.toml` beside a claimed `target/` still decides its clean method and
+whether it is an orphan. The specificity stays 2. Since the tag is now always
+read through `valid_tag`, D35's protected-root refusal covers every match: a
+`target/` holding `.git`, or that is the project's repo root, is never claimed,
+even beside a `Cargo.toml`.
+
+Rejected:
+
+- **Claiming it and removing it with `rm -rf`.** It would pre-select a
+  directory that cargo itself will not call its own.
+- **Claiming it as `YourCall`.** Safety belongs to a detector, not to an Item,
+  and the registry has no per-Item safety to give one `target/` amber.
+
+## 2026-10-07 — D93: `cargo clean` pins `build.build-dir` to the shown path (amends D83, D84)
+
+On the pinned 1.97.0 toolchain `build.build-dir` is stable, and `cargo clean`
+removes the build dir as well as the target dir. `--target-dir` does not
+override it. With `[build] build-dir = "<dir>"` in a project's, an ancestor's or
+`~/.cargo/config.toml`, or with `CARGO_BUILD_BUILD_DIR` set, D84's `cargo clean
+--manifest-path <parent>/Cargo.toml --target-dir <path>` also removed `<dir>`:
+a directory never shown, possibly a build cache shared by every project, and
+not counted in the Item's size. That broke the rule that nothing is deleted
+without first being shown.
+
+The command is now `cargo clean --manifest-path <parent>/Cargo.toml
+--target-dir <path> --config build.build-dir="<path>"`. A `--config` on the
+command line overrides every config file and `CARGO_BUILD_BUILD_DIR`, so the
+build dir is the shown path, and cargo deletes only what was shown. The value is
+a TOML basic string with `\` and `"` escaped; a claimed path has no control
+characters. The argv has no shell, so nothing else is quoted. The Item's size is
+unchanged.
+
+Rejected:
+
+- **`rm -rf --one-file-system --` for every `target/`.** It removes only the
+  shown path, but loses cargo's own check that the directory holds its tag.
+
+## 2026-10-07 — D94: `NewestMtime` also reads `deps/`, `.fingerprint/` and `incremental/` (amends D88)
+
+D88 read a cargo target dir's staleness from `.rustc_info.json` and the profile
+dirs' own mtimes, and said each build touches them. Neither holds.
+`.rustc_info.json` is rustc's info cache: cargo rewrites it only when that cache
+is stale, after a new rustc or a change of flags or environment. A profile dir's
+own mtime changes only when a direct entry is added, removed or renamed, such as
+an uplifted binary. `cargo check`, `cargo test`, clippy and rust-analyzer write
+only into `<profile>/deps`, `<profile>/.fingerprint` and
+`<profile>/incremental`. A library worked on every day without `cargo build`
+could therefore look more than 14 days stale and be pre-selected for a full
+rebuild (D16), the outcome D16 rejects.
+
+`DirEvidence` gains `nested_dir_mtimes`, keyed `"<child>/<name>"`: for every
+child directory on the Scan's device, the `lstat` mtime of each directory inside
+it whose name is in `nested_dirs_of_interest()`, a union over `REGISTRY` like
+`files_of_interest()`. Only directories count, never a symlink, and only on the
+Scan's device. `StalenessSignal::NewestMtime` gains `nested_dirs`. It compares
+the files, then the child dirs when `child_dirs` is set, then every nested entry
+whose inner name is listed, in key order. The first wins a tie, and a nested
+winner is reported as its key, such as `debug/deps`. `cargo-target` and
+`cargo-shared-target` list `deps`, `.fingerprint` and `incremental`, and share
+one `RUSTC_INFO` constant. A non-profile child such as `doc/` still counts as a
+child dir.
+
+Rejected:
+
+- **Profile dirs alone**, D88 as it was, which miss `check`, `test`, clippy and
+  rust-analyzer.
+- **The newest mtime over the whole tree**, which would cost a full `stat` walk
+  of every `target/` for a staleness signal, where three named `lstat`s per
+  child directory are enough.
+
+## 2026-10-07 — D95: the tip names `$HOME`, and `~/.cargo/config` wins over `config.toml` (amends D89, D90)
+
+D90's snippet was `export CARGO_TARGET_DIR=~/.cache/cargo-target`. fish expands
+`~` only at the start of a token, so there it stores a literal `~`, and cargo
+builds into `./~/.cache/cargo-target` inside every project. The obvious cleanup
+of that directory is `rm -rf ~`, which a cleaner must not invite. The snippet is
+now `export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`, which bash, zsh and
+fish all expand. It still points at a directory not named `target`, so D83 still
+cannot flag it as an orphan.
+
+D89 said the engine reads `~/.cargo/config.toml`, or the legacy
+`~/.cargo/config` when it is absent. cargo does the opposite: when both exist
+it reads the file without the extension. The engine reads `~/.cargo/config`
+when it exists, else `~/.cargo/config.toml`. Nothing reads either file yet, so
+only the docs change.
+
+Rejected:
+
+- **`${HOME}` or an unquoted `$HOME`**, which work too, but the quoted form
+  also survives a home path holding spaces.
+
+## 2026-10-07 — D96: a mixed-safety Category card takes the emerald tone
+
+A CategoryResult can contain both regenerating and user-decision Items. Its
+Overview card uses the safe tone when at least one Item regenerates, and its
+toggle selects or clears only those emerald Items. The card detail counts its
+amber Items as needing the user's call. An all-amber card has no toggle and
+opens its Category through **Choose items**. This keeps amber Items opt-in even
+when they share a Category with safe output.
+
+## 2026-10-07 — D97: selection is keyed by Item path and reseeded after a Scan
+
+The frontend selection store holds Item paths. On every completed Scan report,
+it replaces the selection with precisely the paths of Items that are both
+preselected and regenerating. A Rescan therefore loses manual ticks once its
+new report lands; navigation between rail entries preserves them until then.
+Paths match the concrete Items in the report and need no new frontend ID.
+
+## 2026-10-07 — D98: Capacity divides by used plus available bytes
+
+The Capacity bar divides kept, selected reclaim and free bytes by the Scan
+Volume's `usedBytes + availBytes`. Filesystem reserved space may make this sum
+different from `sizeBytes`; the three bar segments still fill the bar together.
+Selected bytes remain the raw sum shown in the stat, but bar reclaim is clamped
+to `usedBytes`, so kept never becomes negative and **Free after plan** cannot
+claim more reclaim than the Volume reports as used. A zero denominator gives
+zero shares.
+
+## 2026-10-07 — D99: the snapper presence probe is global and read-only
+
+`src-tauri/src/adapters/snapper.rs` checks `/etc/snapper/configs` after a
+completed Scan. It accepts a real directory with any readable entry as
+configured; it does not parse configs, follow a directory symlink or run
+`snapper`. Errors and empty directories return false. This is a machine-wide
+presence signal, not proof that snapper has a config for the scanned Volume.
+Overview combines it with `fsType === 'btrfs'` to show a cautious warning.
+
+## 2026-10-07 — D100: Capacity widths use a CSSOM custom property
+
+The Capacity bar's CSS reads `--share` for each segment width. Overview sets
+that property through `style.setProperty()` in `useLayoutEffect` when shares
+change. This gives the segments live widths without a JSX `style=` prop or an
+injected stylesheet, and is compatible with production `style-src 'self'`.
+
+## 2026-10-07 — D101: core supplies each Scan Item's display command
+
+`ScanItem.command` is made by `CleanMethod::display()` in `leteo-core` when
+the Scan builds an Item. The UI renders that string verbatim. It does not
+reconstruct or re-quote a deletion line from the structured method, so the
+command the user sees keeps core's quoting and escaping rules.
+
+## 2026-10-07 — D102: a card previews its largest Item's command
+
+Items arrive largest first. An Overview card shows the first Item's command
+line, then `and N more` when N other distinct command lines occur in the same
+Category. The count is of distinct commands, not of remaining Items, so the
+preview stays short while making clear that the card can represent more than
+one action. The Category screen is where the individual Items belong.
+
+## 2026-10-07 — D103: `node_modules` is claimed by `DirNamed`, only where a project lives (S1, S2)
+
+D103 to D107 record the decisions of the Node.js detectors: `node-modules`, `npm`,
+`pnpm`, `yarn` and `bun`. Their code comments cite them as S1 to S7: D103 is S1 and
+S2, D104 is S3, D105 is S4, D106 is S5 and S6, and D107 is S7.
 
 One `node-modules` detector claims each project's `node_modules` as one Item, a
 `BuildArtifacts` Item that `Regenerates`, removed as one tree. The walk does not
@@ -1881,7 +2226,7 @@ Rejected: **`MarkerBeside` with `package.json`**, which never reports an orphan.
 extension or an app bundle for deletion. **A second detector for orphans**, a
 second rule over the same directory name, with a tie to break.
 
-## 2026-10-07 — D84: `FirstMtime` reads a list of files in the directory, then a list beside it (S3)
+## 2026-10-07 — D104: `FirstMtime` reads a list of files in the directory, then a list beside it (S3)
 
 A new `StalenessSignal::FirstMtime { in_dir, in_parent }` gives the mtime of the
 first file in `in_dir` that the directory has one for, else of the first file in
@@ -1899,7 +2244,7 @@ the file in the directory and the files beside it have different names.
 **Changing `EvidenceMtime` to take a list**, which would touch every detector
 that uses it for a rule only one detector needs.
 
-## 2026-10-07 — D85: a tool's own path is host data, matched by `ToolPath`; the core still runs nothing (S4)
+## 2026-10-07 — D105: a tool's own path is host data, matched by `ToolPath`; the core still runs nothing (S4)
 
 pnpm and yarn can say where their store or cache is (`pnpm store path`,
 `yarn cache dir`), and a config can move it from the default. The core cannot
@@ -1921,7 +2266,7 @@ What a tool reports is its versioned store, such as `store/v10` or
 `yarn/v6`, while its clean flag names the directory that holds it. `store_root`
 gives the parent when the last component is `v` followed by one or more ASCII
 digits, else the path itself. The Item's path stays the directory it measures;
-only the argv uses the root (D86).
+only the argv uses the root (D106).
 
 **No probe is written yet.** Nothing in `src-tauri` runs `pnpm store path` or
 `yarn cache dir`, so `tool_paths` is empty in production and both detectors
@@ -1933,7 +2278,7 @@ directory to claim (D75). **Two `KnownPath`s**, one for the default and one for
 a common override, which claim a tree the tool may not be using. **Reading the
 tools' config files in the core**, which is I/O.
 
-## 2026-10-07 — D86: npm, pnpm and yarn clean the tree shown; bun cannot be pinned (S5, S6; amends D64, D67)
+## 2026-10-07 — D106: npm, pnpm and yarn clean the tree shown; bun cannot be pinned (S5, S6; amends D64, D67)
 
 Each Node.js cache is a `PackageCaches` Item that `Regenerates`. When the host
 has the tool (D39), the Item is cleaned by the tool's own command, with the tree
@@ -1985,7 +2330,7 @@ whatever the user's config says. **Adding the pin when it is missing**, for
 D61's reason. **Always `RemoveTree` for bun**, which is pinned but not bun's own
 command; it stays the fallback when bun is absent.
 
-## 2026-10-07 — D87: an Item carries the checkout it sits in, as `project` (S7)
+## 2026-10-07 — D107: an Item carries the checkout it sits in, as `project` (S7)
 
 The design groups Items by owner, with badges for Repo, Worktree, Agent checkout
 and Orphan. The `ProjectContext` that knows the checkout is gone once a `Claim`
@@ -2011,9 +2356,9 @@ agent checkout from a main repository. **Putting the whole `ProjectContext` on
 the Item**, which would send the worktree's prunable flag and commit times over
 IPC for no reader.
 
-## 2026-10-07 — D88: the node_modules guard refuses one nested in another node_modules, and a repo spanning a home dot-directory does not override it (amends D83)
+## 2026-10-07 — D108: the node_modules guard refuses one nested in another node_modules, and a repo spanning a home dot-directory does not override it (amends D103)
 
-D83's `in_a_project` refused a `node_modules` only when its parent was named
+D103's `in_a_project` refused a `node_modules` only when its parent was named
 `lib`, then claimed it whenever it had a `repo_root`. The walk enters a refused
 `node_modules`, and every directory below a `.git` gets that repository's
 `repo_root`. nvm is installed as a git clone into `~/.nvm`, so
@@ -2049,9 +2394,9 @@ repository says the directory is under version control, not that the
 `node_modules` is a project's: nvm, dotfiles at home and `~/.config` repositories
 are all common, and each turned installed software into a ticked emerald Item.
 
-## 2026-10-07 — D89: the node_modules guard refuses Electron apps and plugin-manager clones, and claims a monorepo's `lib` package (amends D83, D87, D88)
+## 2026-10-07 — D109: the node_modules guard refuses Electron apps and plugin-manager clones, and claims a monorepo's `lib` package (amends D103, D107, D108)
 
-D88 still let three shapes through, or kept one out:
+D108 still let three shapes through, or kept one out:
 
 - **An Electron app's code.** `~/Downloads/VSCode-linux-x64/resources/app/node_modules`,
   an `~/Applications/<App>/resources/app` or an extracted AppImage's
@@ -2065,20 +2410,20 @@ D88 still let three shapes through, or kept one out:
   `~/.local/share/nvim/lazy/<plugin>`, vim-plug's `plugged/<plugin>`, Vundle's
   and pathogen's `bundle/<plugin>`, and a native package's
   `pack/<name>/{start,opt}/<plugin>` are repositories rooted strictly below their
-  dot-directory, so D88 claimed their `node_modules`, pre-selected once stale.
+  dot-directory, so D108 claimed their `node_modules`, pre-selected once stale.
   The dependencies come back only through the plugin's build hook
   (`:Lazy build`, `mkdp#util#install()`), not through an install the user would
   think to run. Such a repository no longer counts under a dot-directory. A
   user's own `~/.config/nvim` repository still does.
-- **A monorepo package named `lib`.** D83 refused every `node_modules` whose
+- **A monorepo package named `lib`.** D103 refused every `node_modules` whose
   parent is named `lib`, so `~/code/mono/packages/lib/node_modules` was never
-  claimed. Now that D88's ancestor rule drops a global package's own
+  claimed. Now that D108's ancestor rule drops a global package's own
   dependencies, the `lib` rule only has to keep out a global prefix such as
   `/usr/lib` or `~/.nvm/versions/node/*/lib`. A `lib/node_modules` is claimed
   when a `package.json` regular file sits in `lib` and it is in a repository or
   under an agent checkout. A global prefix has no `package.json`.
 
-`ProjectGroup::of` (D87) groups a worktree as a `repo` when its `worktreeOf`
+`ProjectGroup::of` (D107) groups a worktree as a `repo` when its `worktreeOf`
 is not valid UTF-8 or holds a control or bidi formatting character. That path
 comes from the worktree's `.git` file, not from the walk, so `classify` never
 checked it: a non-UTF-8 one made the whole Scan's IPC payload fail to
