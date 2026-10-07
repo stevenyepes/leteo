@@ -89,6 +89,7 @@ mod tests {
 
     static HOST: HostContext = HostContext {
         commands: std::collections::BTreeSet::new(),
+        tool_paths: std::collections::BTreeMap::new(),
     };
 
     fn candidate<'a>(

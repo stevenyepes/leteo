@@ -472,4 +472,22 @@ mod tests {
         assert_eq!(kind_of(&evidence, "CACHEDIR.TAG"), Some(EntryKind::Other));
         assert_eq!(evidence.content("CACHEDIR.TAG"), None);
     }
+
+    #[test]
+    fn a_worktree_of_a_non_utf8_main_is_grouped_as_a_repo() {
+        use leteo_core::domain::ProjectGroup;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let project = ProjectContext {
+            repo_root: Some(PathBuf::from("/p/wt")),
+            worktree_of: Some(PathBuf::from(OsStr::from_bytes(b"/p/m\xffain"))),
+            ..ProjectContext::default()
+        };
+        assert_eq!(
+            ProjectGroup::of(&project),
+            Some(ProjectGroup::Repo {
+                repo_root: PathBuf::from("/p/wt")
+            })
+        );
+    }
 }

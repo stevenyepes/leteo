@@ -128,6 +128,7 @@ fn item(
         size_bytes,
         staleness: Staleness::Unknown,
         orphaned: false,
+        project: None,
         detector: ID,
         label,
         recurrence_tip: None,

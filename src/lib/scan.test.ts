@@ -23,6 +23,7 @@ const category: CategoryResult = {
       sizeBytes: 2048,
       staleness: { kind: 'evidence-mtime', file: 'CACHEDIR.TAG', at: 1_000 },
       orphaned: false,
+      project: null,
       detector: 'cargo-target',
       label: 'Cargo target',
       recurrenceTip: null,

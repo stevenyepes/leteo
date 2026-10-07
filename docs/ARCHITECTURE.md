@@ -118,7 +118,8 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item, RecurrenceTip
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
+│           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D87)
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
@@ -135,6 +136,11 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D83, D88, D89)
+│           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D86)
+│           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D85, D86)
+│           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D85, D86)
+│           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D86)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
@@ -302,7 +308,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 **Module layout.**
 
 - `domain/` holds the value types the detectors produce and read: `Category`,
-  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
+  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, `ProjectGroup`, the evidence types
   (`DirEvidence`, `ProjectContext`, `HostContext`), `Settings` and the
   `preselected()` rule. `domain/scan.rs` holds what a Scan reports
   (`ScanOutcome`, `ScanReport`, `CategoryResult`, …) and `ProgressThrottle`.
@@ -348,12 +354,18 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
    evidence, the project, the home directory and the `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
-   Scan: the commands found on `PATH`. The core never reads `PATH` itself (D39).
+   Scan: the commands found on `PATH`, and `tool_paths`, the paths tools reported
+   for themselves, such as `pnpm store path` under `PNPM_STORE`. The core never
+   reads `PATH` or runs a tool itself (D39, D85). No probe fills `tool_paths` yet,
+   so a `ToolPath` detector matches its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath` and `PathPattern` (3) > `MarkerBeside` (2) > `CacheDirTag` (1) >
-   `Probe` (0). A tie goes to the detector listed first in `REGISTRY` (D29). A
-   `PathPattern` is a list of paths in which a `*` component stands for exactly one
-   name (D37). A `Probe` never matches a
+   `KnownPath`, `PathPattern` and `ToolPath` (3) > `MarkerBeside` and `DirNamed`
+   (2) > `CacheDirTag` (1) > `Probe` (0). A tie goes to the detector listed first in
+   `REGISTRY` (D29). A `PathPattern` is a list of paths in which a `*` component
+   stands for exactly one name (D37). A `ToolPath` matches the path the host
+   resolved under its key, when usable, else its default, never both (D85). A
+   `DirNamed` matches a directory by name when its `accept` function holds, whatever
+   sits beside it, so its detector can report an orphan (D83). A `Probe` never matches a
    directory, and a path that is not valid UTF-8 is never claimed. A `CacheDirTag`
    signature never claims the scan root, a Volume root, the home directory or an
    ancestor of it, or a repository root; the walk descends into them instead (D35).
@@ -362,7 +374,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
    orphan status come from the detector's functions; Category, Safety, id, label,
    recurrence tip and note (a caution such as "Close Firefox first.") are copied
-   from it.
+   from it. `project` is the checkout it sits in, from the candidate's
+   `ProjectContext` (`ProjectGroup::of`, D87).
 5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
    (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
    never pre-selected.

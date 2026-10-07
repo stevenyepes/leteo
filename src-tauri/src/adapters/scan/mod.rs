@@ -428,7 +428,10 @@ fn host_context(path: Option<&OsStr>) -> HostContext {
         .filter(|entry| is_executable(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    HostContext { commands }
+    HostContext {
+        commands,
+        ..HostContext::default()
+    }
 }
 
 /// Whether `path` is, or links to, a regular file someone may execute.
@@ -454,7 +457,7 @@ fn threads() -> NonZeroUsize {
 #[derive(Debug)]
 enum Found {
     /// A detector claimed it: the `n`th Item, sized once the walk is done.
-    Item(usize, Item),
+    Item(usize, Box<Item>),
     /// An unclaimed directory directly inside `~/.cache`: the `m`th entry.
     CacheEntry(usize, PathBuf),
     /// It could not be listed and no detector claimed it.
@@ -545,7 +548,7 @@ fn scan_with_clock(
         }
         match listed.report {
             Some(Found::Item(n, item)) => {
-                items.insert(n, item);
+                items.insert(n, *item);
             }
             Some(Found::CacheEntry(m, path)) => {
                 entries.insert(m, path);
@@ -620,7 +623,7 @@ fn scan_with_clock(
 #[derive(Debug)]
 enum Accepted {
     /// The named detector wins it: one Item, sized once the walk is done.
-    Item(Item),
+    Item(Box<Item>),
     /// No detector claims it and it sits directly inside `~/.cache`.
     CacheEntry(PathBuf),
 }
@@ -777,8 +780,11 @@ fn rescan_with_clock(
     let mut incomplete_entries = Vec::new();
     for (n, (_, found)) in kept.into_iter().enumerate() {
         match found {
-            Accepted::Item(mut item) => {
-                item.size_bytes = size_of(n);
+            Accepted::Item(item) => {
+                let item = Item {
+                    size_bytes: size_of(n),
+                    ..*item
+                };
                 findings.items.push((item, complete(n)));
             }
             Accepted::CacheEntry(path) => {
@@ -853,7 +859,7 @@ fn rescan_roots(
     if let Some(found) = last.categories.iter().find(|c| c.id == id) {
         paths.extend(found.items.iter().map(|i| i.item.path.clone()));
     }
-    let known = core_scan::known_roots(detector, input.home);
+    let known = core_scan::known_roots(detector, input.home, input.host);
     paths.extend(known.exact);
     for pattern in &known.patterns {
         paths.extend(expand_pattern(pattern));
@@ -942,7 +948,9 @@ fn accept(
         host: input.host,
     };
     match visit_with(input.registry, candidate) {
-        CoreVisit::Claimed(claim) if claim.detector.id == id => Some(Accepted::Item(claim.item(0))),
+        CoreVisit::Claimed(claim) if claim.detector.id == id => {
+            Some(Accepted::Item(Box::new(claim.item(0))))
+        }
         // An unreadable entry is denied by the Scan, not grouped.
         CoreVisit::Descend
             if id == cache_remainder::ID
@@ -1111,7 +1119,7 @@ fn visit_dir(
         // Item depends on the size.
         return Visit {
             decision: Decision::Size(n),
-            report: Some(Found::Item(n, claim.item(0))),
+            report: Some(Found::Item(n, Box::new(claim.item(0)))),
         };
     }
     let (owner, report) = if let Some(error) = dir.error {

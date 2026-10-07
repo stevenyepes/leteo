@@ -47,6 +47,7 @@ mod tests {
             size_bytes: 1024,
             staleness,
             orphaned,
+            project: None,
             detector: "test",
             label: "Test",
             recurrence_tip: None,

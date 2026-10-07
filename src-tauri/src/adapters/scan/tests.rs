@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     cache_remainder, cachedir_tag, thumbnails, Candidate, Detector, Signature, StalenessSignal,
@@ -39,6 +39,35 @@ fn fixture() -> PathBuf {
 fn write(path: &Path, contents: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
+}
+
+/// Deterministic, incompressible bytes (SplitMix64), so a fixture's sizes
+/// survive filesystems that compress.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bytes.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+/// Waits until each file's blocks cover its length. ZFS reports one block for
+/// fresh data until its transaction group commits, a few seconds later.
+fn settle(paths: &[PathBuf]) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline
+        && paths
+            .iter()
+            .any(|p| disk(p) < fs::symlink_metadata(p).unwrap().len())
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn disk(path: &Path) -> u64 {
@@ -182,12 +211,17 @@ fn test_detector(id: &'static str, signature: Signature) -> Detector {
 fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
     let root = fixture();
     let outside = fixture();
-    write(&outside.join("big"), &vec![b'o'; 4 * 1024 * 1024 + 4096]);
+    write(&outside.join("big"), &noise(4 * 1024 * 1024 + 4096, 1));
     symlink(&outside, root.join("link")).unwrap();
-    write(&root.join("dir/a"), &vec![b'a'; 64 * 1024]);
+    write(&root.join("dir/a"), &noise(64 * 1024, 2));
     fs::hard_link(root.join("dir/a"), root.join("dir/b")).unwrap();
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
-    write(&root.join("proj/cache/blob"), &vec![b'c'; 32 * 1024]);
+    write(&root.join("proj/cache/blob"), &noise(32 * 1024, 3));
+    settle(&[
+        outside.join("big"),
+        root.join("dir/a"),
+        root.join("proj/cache/blob"),
+    ]);
 
     let report = Run::new(&root).report(REGISTRY);
 
