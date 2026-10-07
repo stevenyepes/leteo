@@ -50,6 +50,7 @@ use self::evidence::{child_context, entry_kind, Wanted};
 use self::probe::ProbeError;
 use self::walker::{walk, Decision, Dir, Listed, Owner, Unit, Visit, WalkOptions};
 use super::process::ToolError;
+use super::snapper;
 use super::volumes::{self, VolumeDetectError};
 
 /// How long each probe may run in production.
@@ -292,7 +293,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// are its mounts kept by [`walk_mounts`]; `home` is `$HOME` resolved by
 /// [`volumes::home_path`]; the host's commands are those on `PATH`. The
 /// whole [`REGISTRY`] runs with default [`Settings`], on at most
-/// [`MAX_THREADS`] workers.
+/// [`MAX_THREADS`] workers. A completed report's `snapper_configured` is
+/// [`snapper::configured`] on [`snapper::CONFIGS_DIR`], set before it is
+/// stored, so a rescan keeps it.
 ///
 /// # Errors
 ///
@@ -324,8 +327,9 @@ pub fn run_scan(
         threads: threads(),
         probe_timeout: PROBE_TIMEOUT,
     };
-    let outcome = scan(&input, run.cancel_flag(), progress)?;
-    if let ScanOutcome::Completed { report } = &outcome {
+    let mut outcome = scan(&input, run.cancel_flag(), progress)?;
+    if let ScanOutcome::Completed { report } = &mut outcome {
+        report.snapper_configured = snapper::configured(Path::new(snapper::CONFIGS_DIR));
         session.store(LastScan::new(&input, report.clone()));
     }
     Ok(outcome)

@@ -2124,3 +2124,61 @@ Rejected:
 
 - **`${HOME}` or an unquoted `$HOME`**, which work too, but the quoted form
   also survives a home path holding spaces.
+
+## 2026-10-07 — D96: a mixed-safety Category card takes the emerald tone
+
+A CategoryResult can contain both regenerating and user-decision Items. Its
+Overview card uses the safe tone when at least one Item regenerates, and its
+toggle selects or clears only those emerald Items. The card detail counts its
+amber Items as needing the user's call. An all-amber card has no toggle and
+opens its Category through **Choose items**. This keeps amber Items opt-in even
+when they share a Category with safe output.
+
+## 2026-10-07 — D97: selection is keyed by Item path and reseeded after a Scan
+
+The frontend selection store holds Item paths. On every completed Scan report,
+it replaces the selection with precisely the paths of Items that are both
+preselected and regenerating. A Rescan therefore loses manual ticks once its
+new report lands; navigation between rail entries preserves them until then.
+Paths match the concrete Items in the report and need no new frontend ID.
+
+## 2026-10-07 — D98: Capacity divides by used plus available bytes
+
+The Capacity bar divides kept, selected reclaim and free bytes by the Scan
+Volume's `usedBytes + availBytes`. Filesystem reserved space may make this sum
+different from `sizeBytes`; the three bar segments still fill the bar together.
+Selected bytes remain the raw sum shown in the stat, but bar reclaim is clamped
+to `usedBytes`, so kept never becomes negative and **Free after plan** cannot
+claim more reclaim than the Volume reports as used. A zero denominator gives
+zero shares.
+
+## 2026-10-07 — D99: the snapper presence probe is global and read-only
+
+`src-tauri/src/adapters/snapper.rs` checks `/etc/snapper/configs` after a
+completed Scan. It accepts a real directory with any readable entry as
+configured; it does not parse configs, follow a directory symlink or run
+`snapper`. Errors and empty directories return false. This is a machine-wide
+presence signal, not proof that snapper has a config for the scanned Volume.
+Overview combines it with `fsType === 'btrfs'` to show a cautious warning.
+
+## 2026-10-07 — D100: Capacity widths use a CSSOM custom property
+
+The Capacity bar's CSS reads `--share` for each segment width. Overview sets
+that property through `style.setProperty()` in `useLayoutEffect` when shares
+change. This gives the segments live widths without a JSX `style=` prop or an
+injected stylesheet, and is compatible with production `style-src 'self'`.
+
+## 2026-10-07 — D101: core supplies each Scan Item's display command
+
+`ScanItem.command` is made by `CleanMethod::display()` in `leteo-core` when
+the Scan builds an Item. The UI renders that string verbatim. It does not
+reconstruct or re-quote a deletion line from the structured method, so the
+command the user sees keeps core's quoting and escaping rules.
+
+## 2026-10-07 — D102: a card previews its largest Item's command
+
+Items arrive largest first. An Overview card shows the first Item's command
+line, then `and N more` when N other distinct command lines occur in the same
+Category. The count is of distinct commands, not of remaining Items, so the
+preview stays short while making clear that the card can represent more than
+one action. The Category screen is where the individual Items belong.
