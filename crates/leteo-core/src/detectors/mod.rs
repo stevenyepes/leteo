@@ -30,6 +30,12 @@
 //! 3. Add one fixture test showing it claims the directory it should, and
 //!    nothing else.
 //!
+//! A [`Signature::Probe`] detector also gives a `read` fn. The engine runs its
+//! command and hands `read` what happened, as a [`ProbeRun`], with the Items
+//! the walk claimed for it; `read` returns its final findings. So what a
+//! tool's output or failure means — Items, readings, an error, a denial — is
+//! decided here, never in the engine, and is tested from captured output.
+//!
 //! `detectors/` may import from `domain/`; `domain/` never imports from here.
 
 pub mod cache_remainder;
@@ -39,6 +45,7 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod docker;
 pub mod firefox;
 #[cfg(test)]
 mod fixture;
@@ -125,34 +132,74 @@ pub enum Signature {
         patterns: &'static [&'static str],
     },
     /// Space only a tool can report, read from its output rather than from a
-    /// directory. Never matches a directory.
+    /// directory. Matches only the directory it [`claims`](Signature::Probe::claims),
+    /// if any.
     Probe {
-        /// The command whose output is read.
+        /// The command whose output is read; the program is an absolute path.
         argv: &'static [&'static str],
-        /// Turns that output into readings.
-        parse: fn(&str) -> Vec<ProbeReading>,
+        /// A directory the tool keeps its data in, absolute or starting with
+        /// `~/`, which this detector also claims, so the walk attributes it here
+        /// rather than listing it as denied (D74). `None` claims nothing.
+        ///
+        /// A claim also ties the probe to the Volume holding the path: the
+        /// command runs only on a Scan or rescan whose walk claimed it, so its
+        /// findings never land on another Volume's report
+        /// ([`scan::probe_runs`], D105). With `None` it runs on every Scan.
+        claims: Option<&'static str>,
+        /// Turns what the command did, and the Items the walk claimed for this
+        /// detector with whether each size is complete, into its findings.
+        read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> scan::Findings,
     },
 }
 
 impl Signature {
     /// How specific the signature is; when several detectors match one
-    /// directory, the highest wins. [`KnownPath`](Signature::KnownPath) and
-    /// [`PathPattern`](Signature::PathPattern) and
-    /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) 3,
-    /// [`MarkerBeside`](Signature::MarkerBeside) and
-    /// [`NamedTag`](Signature::NamedTag) 2,
-    /// [`CacheDirTag`](Signature::CacheDirTag) 1, [`Probe`](Signature::Probe) 0.
+    /// directory, the highest wins. [`KnownPath`](Signature::KnownPath),
+    /// [`PathPattern`](Signature::PathPattern),
+    /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) and
+    /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside)
+    /// and [`NamedTag`](Signature::NamedTag) 2,
+    /// [`CacheDirTag`](Signature::CacheDirTag) 1. A Probe that claims nothing
+    /// never matches, so its rank only matters for a claimed path.
     pub fn specificity(&self) -> u8 {
         match self {
-            Self::KnownPath { .. } | Self::PathPattern { .. } | Self::ConfiguredTargetDir => 3,
+            Self::KnownPath { .. }
+            | Self::PathPattern { .. }
+            | Self::ConfiguredTargetDir
+            | Self::Probe { .. } => 3,
             Self::MarkerBeside { .. } | Self::NamedTag { .. } => 2,
             Self::CacheDirTag => 1,
-            Self::Probe { .. } => 0,
         }
     }
 }
 
-/// One measurement parsed from a [`Signature::Probe`]'s output; it lives in
+/// What happened when the engine ran a [`Signature::Probe`]'s command. A
+/// cancel never reaches here: the engine stops the Scan instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeRun<'a> {
+    /// It exited 0 and printed `stdout`.
+    Printed {
+        /// What it wrote to stdout.
+        stdout: &'a str,
+    },
+    /// Its program does not exist: the tool is not installed.
+    NotInstalled,
+    /// It ran and exited non-zero.
+    Exited {
+        /// What it wrote to stderr, trimmed.
+        stderr: &'a str,
+        /// The failure as the engine words it, for `CategoryResult.error`.
+        message: &'a str,
+    },
+    /// Anything else stopped it: a timeout, output that is not UTF-8, a spawn
+    /// error other than not-found, an empty argv or a relative program.
+    Failed {
+        /// The failure as the engine words it.
+        message: &'a str,
+    },
+}
+
+/// One measurement read from a [`Signature::Probe`]'s output; it lives in
 /// `domain` and is re-exported here.
 pub use crate::domain::ProbeReading;
 
@@ -243,7 +290,9 @@ impl Detector {
             Signature::PathPattern { patterns } => patterns
                 .iter()
                 .any(|p| matches_pattern(&c.dir.path, &expand_home(p, c.home))),
-            Signature::Probe { .. } => false,
+            Signature::Probe { claims, .. } => {
+                claims.is_some_and(|p| c.dir.path == expand_home(p, c.home))
+            }
         }
     }
 
@@ -335,6 +384,7 @@ pub static REGISTRY: &[Detector] = &[
     vscode::DETECTOR,
     firefox::DETECTOR,
     chromium::DETECTOR,
+    docker::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -600,8 +650,8 @@ mod tests {
         true
     }
 
-    fn no_readings(_: &str) -> Vec<ProbeReading> {
-        Vec::new()
+    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>) -> scan::Findings {
+        scan::Findings::default()
     }
 
     fn parse_secs(s: &str) -> Option<i64> {
@@ -643,7 +693,16 @@ mod tests {
         "probe",
         Signature::Probe {
             argv: &["/usr/bin/true"],
-            parse: no_readings,
+            claims: None,
+            read: no_findings,
+        },
+    );
+    const CLAIMING_PROBE: Detector = detector(
+        "claiming-probe",
+        Signature::Probe {
+            argv: &["/usr/bin/true"],
+            claims: Some("/var/lib/x"),
+            read: no_findings,
         },
     );
 
@@ -777,7 +836,6 @@ mod tests {
         assert_eq!(MARKER.signature.specificity(), 2);
         assert_eq!(NAMED_TAG.signature.specificity(), 2);
         assert_eq!(CACHE.signature.specificity(), 1);
-        assert_eq!(PROBE.signature.specificity(), 0);
 
         let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
         let c = candidate(&dir, Some(&parent), &project);
@@ -820,6 +878,50 @@ mod tests {
         let c = candidate(&dir, Some(&parent), &project);
         assert!(!PROBE.matches(&c));
         assert_eq!(winner(PROBE_ONLY, c), None);
+    }
+
+    #[test]
+    fn a_claiming_probe_matches_exactly_its_claimed_dir() {
+        let project = ProjectContext::default();
+        let at = |path: &str| DirEvidence {
+            path: PathBuf::from(path),
+            ..DirEvidence::default()
+        };
+        let (claimed, parent, child) = (at("/var/lib/x"), at("/var/lib"), at("/var/lib/x/y"));
+        assert!(CLAIMING_PROBE.matches(&candidate(&claimed, Some(&parent), &project)));
+        assert!(!CLAIMING_PROBE.matches(&candidate(&parent, None, &project)));
+        assert!(!CLAIMING_PROBE.matches(&candidate(&child, Some(&claimed), &project)));
+        assert!(!PROBE.matches(&candidate(&claimed, Some(&parent), &project)));
+    }
+
+    #[test]
+    fn a_claiming_probe_expands_home() {
+        let d = detector(
+            "home-probe",
+            Signature::Probe {
+                argv: &["/usr/bin/true"],
+                claims: Some("~/.local/share/x"),
+                read: no_findings,
+            },
+        );
+        let (dir, project) = (
+            DirEvidence {
+                path: PathBuf::from("/home/ana/.local/share/x"),
+                ..DirEvidence::default()
+            },
+            ProjectContext::default(),
+        );
+        assert!(d.matches(&candidate(&dir, None, &project)));
+    }
+
+    #[test]
+    fn a_probe_ranks_with_known_paths() {
+        assert_eq!(PROBE.signature.specificity(), 3);
+        assert_eq!(CLAIMING_PROBE.signature.specificity(), 3);
+        assert_eq!(
+            CLAIMING_PROBE.signature.specificity(),
+            KNOWN.signature.specificity()
+        );
     }
 
     #[test]

@@ -62,6 +62,7 @@ function category(
     readings: [],
     totalBytes: items.reduce((total, item) => total + item.sizeBytes, 0),
     error: null,
+    denied: null,
     ...changes,
   };
 }

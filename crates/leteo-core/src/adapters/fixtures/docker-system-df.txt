@@ -1,0 +1,4 @@
+Images	12	3	4.567GB	2.345GB (51%)
+Containers	5	1	350.5MB	999B (0%)
+Local Volumes	4	2	1.2GB	800MB (66%)
+Build Cache	87	0	12.29kB	12.29kB

@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
-    cache_remainder, cachedir_tag, thumbnails, Candidate, Detector, Signature, StalenessSignal,
-    REGISTRY,
+    cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target,
+    chromium, firefox, jetbrains, rustup, thumbnails, trash, vscode, Candidate, Detector, ProbeRun,
+    Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, ProbeReading, Safety,
@@ -22,6 +23,36 @@ use leteo_core::domain::{
 use super::*;
 
 const CACHEDIR_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
+
+/// [`REGISTRY`] without its Probe detectors, in the same order. The engine
+/// runs every Probe in the registry it is given, so a test handed the real
+/// one would spawn a real tool, such as `/usr/bin/docker`. Kept in step by
+/// `walk_registry_is_the_registry_without_its_probes`.
+static WALK_REGISTRY: &[Detector] = &[
+    thumbnails::DETECTOR,
+    trash::DETECTOR,
+    jetbrains::DETECTOR,
+    vscode::DETECTOR,
+    firefox::DETECTOR,
+    chromium::DETECTOR,
+    cargo_registry::DETECTOR,
+    cargo_git::DETECTOR,
+    rustup::DETECTOR,
+    cargo_shared_target::DETECTOR,
+    cargo_target::DETECTOR,
+    cachedir_tag::DETECTOR,
+];
+
+#[test]
+fn walk_registry_is_the_registry_without_its_probes() {
+    let walk: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
+    let expected: Vec<&str> = REGISTRY
+        .iter()
+        .filter(|d| !matches!(d.signature, Signature::Probe { .. }))
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(walk, expected);
+}
 
 /// A new, empty directory under the temp dir.
 fn fixture() -> PathBuf {
@@ -189,7 +220,7 @@ fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&root.join("proj/cache/blob"), &vec![b'c'; 32 * 1024]);
 
-    let report = Run::new(&root).report(REGISTRY);
+    let report = Run::new(&root).report(WALK_REGISTRY);
 
     let expected = du(&root);
     assert!(disk(&root.join("dir/a")) > 0);
@@ -210,7 +241,7 @@ fn a_cachedir_tag_directory_is_one_item() {
     write(&tagged.join("inner/CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&tagged.join("inner/blob"), &vec![b'i'; 16 * 1024]);
 
-    let report = Run::new(&root).report(REGISTRY);
+    let report = Run::new(&root).report(WALK_REGISTRY);
 
     let all = items(&report);
     let at_tag: Vec<_> = all.iter().filter(|i| i.item.path == tagged).collect();
@@ -232,7 +263,7 @@ fn an_unreadable_directory_is_denied_and_the_scan_completes() {
     let locked = root.join("locked");
     locked_dir(&locked);
 
-    let report = Run::new(&root).report(REGISTRY);
+    let report = Run::new(&root).report(WALK_REGISTRY);
 
     let denied: Vec<_> = report
         .denied
@@ -295,7 +326,7 @@ fn an_unreadable_directory_inside_an_item_is_not_denied() {
 fn a_scan_of_an_empty_directory_completes() {
     let root = fixture();
 
-    let report = Run::new(&root).report(REGISTRY);
+    let report = Run::new(&root).report(WALK_REGISTRY);
 
     assert!(items(&report).is_empty());
     assert!(report.denied.is_empty());
@@ -318,13 +349,13 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     );
 
     let started = Instant::now();
-    let report = run.report(REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap();
 
     assert!(report.duration_ms <= elapsed);
     assert_eq!(report.volume, volume(&root));
     let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
-    let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
+    let mut expected: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
     expected.push(cache_remainder::ID);
     assert_eq!(ids, expected);
 
@@ -353,7 +384,11 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
 fn a_root_that_does_not_exist_is_unreadable() {
     let root = fixture().join("missing");
     let run = Run::new(&root);
-    let outcome = scan(&run.input(REGISTRY), &AtomicBool::new(false), &mut |_| {});
+    let outcome = scan(
+        &run.input(WALK_REGISTRY),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
     match outcome {
         Err(ScanError::RootUnreadable { path, .. }) => assert_eq!(path, root),
         other => panic!("not RootUnreadable: {other:?}"),
@@ -365,7 +400,11 @@ fn a_cancelled_scan_has_no_report() {
     let root = fixture();
     write(&root.join("file"), b"x");
     let run = Run::new(&root);
-    let outcome = scan(&run.input(REGISTRY), &AtomicBool::new(true), &mut |_| {});
+    let outcome = scan(
+        &run.input(WALK_REGISTRY),
+        &AtomicBool::new(true),
+        &mut |_| {},
+    );
     assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
 }
 
@@ -390,7 +429,7 @@ fn scan_reports_progress_with_files_bytes_and_current_path() {
     let mut seen = Vec::new();
 
     let outcome = scan_with_clock(
-        &run.input(REGISTRY),
+        &run.input(WALK_REGISTRY),
         &AtomicBool::new(false),
         &mut clock,
         &mut |p| seen.push((now.get(), p)),
@@ -419,7 +458,7 @@ fn cancelling_during_a_scan_yields_cancelled() {
     let cancel = AtomicBool::new(false);
     let mut calls = 0;
 
-    let outcome = scan(&run.input(REGISTRY), &cancel, &mut |_| {
+    let outcome = scan(&run.input(WALK_REGISTRY), &cancel, &mut |_| {
         calls += 1;
         cancel.store(true, Ordering::Relaxed);
     });
@@ -443,15 +482,34 @@ fn scan_errors_read_as_the_spec_says() {
     );
 }
 
-/// A one-detector registry whose probe runs `argv` and reads it with `parse`.
+/// A one-detector registry whose probe runs `argv` and reads it with `read`.
 fn probe_registry(
     argv: &'static [&'static str],
-    parse: fn(&str) -> Vec<ProbeReading>,
+    read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> Findings,
+) -> &'static [Detector] {
+    probe_registry_claiming(argv, None, read)
+}
+
+/// A one-detector registry whose probe prints one `images 4096` reading and
+/// claims `path`.
+fn claiming_probe_registry(path: &Path) -> &'static [Detector] {
+    let path: &'static str = Box::leak(path.display().to_string().into_boxed_str());
+    probe_registry_claiming(
+        &["/usr/bin/echo", "images 4096"],
+        Some(path),
+        label_and_bytes,
+    )
+}
+
+fn probe_registry_claiming(
+    argv: &'static [&'static str],
+    claims: Option<&'static str>,
+    read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> Findings,
 ) -> &'static [Detector] {
     Box::leak(Box::new([Detector {
         id: "test-probe",
         label: "Test probe",
-        signature: Signature::Probe { argv, parse },
+        signature: Signature::Probe { argv, claims, read },
         category: Category::SystemApps,
         safety: Safety::YourCall,
         staleness: StalenessSignal::Unknown,
@@ -464,18 +522,32 @@ fn probe_registry(
     }]))
 }
 
-/// One reading per line of `<label> <bytes>`.
-fn label_and_bytes(stdout: &str) -> Vec<ProbeReading> {
-    stdout
-        .lines()
-        .filter_map(|line| {
-            let (label, bytes) = line.split_once(' ')?;
-            Some(ProbeReading {
-                label: label.into(),
-                size_bytes: bytes.trim().parse().ok()?,
-            })
-        })
-        .collect()
+/// One reading per printed line of `<label> <bytes>`; any other outcome
+/// becomes the error. The walked Items are kept as they are.
+fn label_and_bytes(run: ProbeRun<'_>, items: Vec<(Item, bool)>) -> Findings {
+    let mut findings = Findings {
+        items,
+        ..Findings::default()
+    };
+    match run {
+        ProbeRun::Printed { stdout } => {
+            findings.readings = stdout
+                .lines()
+                .filter_map(|line| {
+                    let (label, bytes) = line.split_once(' ')?;
+                    Some(ProbeReading {
+                        label: label.into(),
+                        size_bytes: bytes.trim().parse().ok()?,
+                    })
+                })
+                .collect();
+        }
+        ProbeRun::NotInstalled => findings.error = Some("not installed".into()),
+        ProbeRun::Exited { message, .. } | ProbeRun::Failed { message } => {
+            findings.error = Some(message.into());
+        }
+    }
+    findings
 }
 
 fn probe_result(report: &ScanReport) -> &CategoryResult {
@@ -546,6 +618,91 @@ fn a_probe_that_misses_its_timeout_becomes_the_category_error() {
     };
     let error = probe_result(&report).error.as_deref().unwrap();
     assert!(error.contains("did not finish"), "{error}");
+}
+
+/// Records which `ProbeRun` `read` was handed as the error, so a test can
+/// assert how the engine routed the outcome.
+fn which_run(run: ProbeRun<'_>, items: Vec<(Item, bool)>) -> Findings {
+    let routed = match run {
+        ProbeRun::Printed { stdout } => format!("printed:{stdout}"),
+        ProbeRun::NotInstalled => "not-installed".into(),
+        ProbeRun::Exited { stderr, .. } => format!("exited:{stderr}"),
+        ProbeRun::Failed { message } => format!("failed:{message}"),
+    };
+    Findings {
+        items,
+        error: Some(routed),
+        ..Findings::default()
+    }
+}
+
+fn routed_run(argv: &'static [&'static str]) -> Option<String> {
+    let report = Run::new(&fixture()).report(probe_registry(argv, which_run));
+    probe_result(&report).error.clone()
+}
+
+#[test]
+fn a_probe_that_exits_non_zero_reaches_read_as_exited_with_its_stderr() {
+    assert_eq!(
+        routed_run(&["/bin/sh", "-c", "printf 'probe-stderr' >&2; exit 1"]).as_deref(),
+        Some("exited:probe-stderr")
+    );
+}
+
+#[test]
+fn a_probe_whose_program_does_not_exist_reaches_read_as_not_installed() {
+    assert_eq!(
+        routed_run(&["/nonexistent/leteo-probe"]).as_deref(),
+        Some("not-installed")
+    );
+}
+
+#[test]
+fn a_probe_that_prints_reaches_read_as_printed_with_its_stdout() {
+    assert_eq!(
+        routed_run(&["/bin/sh", "-c", "printf 'x 5'"]).as_deref(),
+        Some("printed:x 5")
+    );
+}
+
+#[test]
+fn a_claiming_probe_runs_when_the_walk_claimed_its_path() {
+    let root = fixture();
+    let claimed = root.join("var/lib/tool");
+    write(&claimed.join("blob"), &[b'b'; 8192]);
+
+    let report = Run::new(&root).report(claiming_probe_registry(&claimed));
+
+    let result = probe_result(&report);
+    assert_eq!(result.error, None);
+    assert_eq!(
+        result.readings,
+        [ProbeReading {
+            label: "images".into(),
+            size_bytes: 4096,
+        }]
+    );
+    let paths: Vec<_> = result.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![&claimed]);
+    assert_eq!(result.items[0].item.size_bytes, du(&claimed));
+    assert!(result.items[0].size_complete);
+    assert_eq!(result.total_bytes, du(&claimed) + 4096);
+}
+
+#[test]
+fn a_claiming_probe_does_not_run_when_its_path_is_off_the_walk() {
+    let root = fixture();
+    let elsewhere = fixture().join("var/lib/tool");
+    write(&elsewhere.join("blob"), &[b'b'; 8192]);
+
+    let report = Run::new(&root).report(claiming_probe_registry(&elsewhere));
+
+    let result = probe_result(&report);
+    assert_eq!(result.error, None);
+    assert_eq!(result.denied, None);
+    assert!(result.readings.is_empty(), "{:?}", result.readings);
+    assert!(result.items.is_empty(), "{:?}", result.items);
+    assert_eq!(result.total_bytes, 0);
 }
 
 #[test]
@@ -621,7 +778,7 @@ fn the_stored_scan_takes_a_rescanned_category() {
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&root.join("proj/cache/blob"), &[0; 8192]);
     let run = Run::new(&root);
-    let report = run.report(REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     let session = ScanSession::default();
 
     let tagged = report
@@ -635,7 +792,7 @@ fn the_stored_scan_takes_a_rescanned_category() {
     ));
     assert!(session.last_scan().is_none());
 
-    session.store(LastScan::new(&run.input(REGISTRY), report.clone()));
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report.clone()));
     let last = session.last_scan().unwrap();
     assert_eq!(last.report, report);
     assert_eq!(last.roots, vec![root.clone()]);
@@ -777,12 +934,12 @@ fn rescan_keeps_roots_under_a_skipped_walk_root_and_drops_a_nested_mount() {
     let hidden = nested.join("proj/cache");
     write(&hidden.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
-    let report = run.report(REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     assert_eq!(result(&report, "cachedir-tag").items.len(), 2);
 
     // As `scan_target` builds it: every mount target, `/` and the walk root
     // included, plus a mount nested inside the walk root.
-    let mut input = run.input(REGISTRY);
+    let mut input = run.input(WALK_REGISTRY);
     input.skip = BTreeSet::from([PathBuf::from("/"), root.clone(), nested.clone()]);
     let category = rescanned(rescan(
         &input,
@@ -845,8 +1002,8 @@ fn rescan_drops_an_item_the_detector_no_longer_wins() {
     let tagged = root.join("proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
-    let input = run.input(REGISTRY);
-    let report = run.report(REGISTRY);
+    let input = run.input(WALK_REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     assert_eq!(result(&report, "cachedir-tag").items.len(), 1);
 
     write(&tagged.join("CACHEDIR.TAG"), b"not a tag\n");
@@ -869,8 +1026,8 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
     let cache = run.home.join(".cache");
     write(&cache.join("pip/wheel"), &[b'p'; 8192]);
     write(&cache.join("thumbnails/normal/x.png"), &[b't'; 4096]);
-    let input = run.input(REGISTRY);
-    let report = run.report(REGISTRY);
+    let input = run.input(WALK_REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     assert!(!result(&report, "thumbnails").items.is_empty());
 
     write(&cache.join("go-build/obj"), &[b'g'; 8192]);
@@ -900,8 +1057,8 @@ fn rescan_under_cache_is_not_blocked_by_the_grouped_remainder() {
     write(&small.join("cache"), b"small");
     let thumbs = cache.join("thumbnails");
     write(&thumbs.join("normal/x.png"), &[b't'; 4096]);
-    let input = run.input(REGISTRY);
-    let report = run.report(REGISTRY);
+    let input = run.input(WALK_REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     let group = &result(&report, cache_remainder::ID).items;
     assert_eq!(group.len(), 1, "{group:?}");
     assert_eq!(group[0].item.path, cache);
@@ -959,12 +1116,37 @@ fn rescan_reruns_the_probe_of_a_probe_detector() {
 }
 
 #[test]
+fn rescan_does_not_run_a_claiming_probe_whose_path_is_off_the_walk() {
+    let root = fixture();
+    let elsewhere = fixture().join("var/lib/tool");
+    write(&elsewhere.join("blob"), &[b'b'; 8192]);
+    let run = Run::new(&root);
+    let registry = claiming_probe_registry(&elsewhere);
+    let input = run.input(registry);
+    let report = run.report(registry);
+
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "test-probe",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.error, None);
+    assert_eq!(category.denied, None);
+    assert!(category.readings.is_empty(), "{:?}", category.readings);
+    assert!(category.items.is_empty(), "{:?}", category.items);
+    assert_eq!(category.total_bytes, 0);
+}
+
+#[test]
 fn a_cancelled_rescan_has_no_result() {
     let root = fixture();
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
-    let input = run.input(REGISTRY);
-    let report = run.report(REGISTRY);
+    let input = run.input(WALK_REGISTRY);
+    let report = run.report(WALK_REGISTRY);
 
     let outcome = rescan(
         &input,
@@ -1052,7 +1234,10 @@ fn an_app_scan_or_rescan_is_refused_while_another_runs() {
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let session = ScanSession::default();
-    session.store(LastScan::new(&run.input(REGISTRY), run.report(REGISTRY)));
+    session.store(LastScan::new(
+        &run.input(WALK_REGISTRY),
+        run.report(WALK_REGISTRY),
+    ));
 
     let mut refused = Vec::new();
     let outcome = run_rescan(
@@ -1086,9 +1271,9 @@ fn an_app_rescan_cancelled_before_its_walk_starts_is_cancelled() {
     let root = fixture();
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
-    let report = run.report(REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     let session = ScanSession::default();
-    session.store(LastScan::new(&run.input(REGISTRY), report.clone()));
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report.clone()));
     let guard = session.begin().unwrap();
 
     assert!(session.cancel());
@@ -1120,9 +1305,9 @@ fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
     let tagged = root.join("proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
-    let report = run.report(REGISTRY);
+    let report = run.report(WALK_REGISTRY);
     let session = ScanSession::default();
-    session.store(LastScan::new(&run.input(REGISTRY), report));
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report));
     write(&tagged.join("blob"), &[b'c'; 64 * 1024]);
 
     let mut seen = Vec::new();

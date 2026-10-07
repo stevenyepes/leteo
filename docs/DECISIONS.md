@@ -2182,3 +2182,330 @@ line, then `and N more` when N other distinct command lines occur in the same
 Category. The count is of distinct commands, not of remaining Items, so the
 preview stays short while making clear that the card can represent more than
 one action. The Category screen is where the individual Items belong.
+
+## 2026-10-07 — D103: Docker is one Probe detector whose probe output becomes Items (amends D75)
+
+The first Probe detector, `docker`, reads `docker system df` into up to five
+Containers Items (build cache, dangling images, unused images, stopped
+containers, volumes), each with its own `docker … prune` command, and claims
+`/var/lib/docker`. The parser is a pure adapter (`adapters/docker.rs`); the
+Items, their safety and the failure classification are decided in
+`detectors/docker.rs`. The engine only runs the probe and routes its outcome.
+
+**The probe contract: `read(ProbeRun, walked) -> Findings`.** Amends D75.
+`Signature::Probe`'s `parse: fn(&str) -> Vec<ProbeReading>` is replaced by
+`read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> Findings`. The engine hands core
+what happened (`Printed` with stdout, `Exited` with stderr and the engine's
+message, `NotInstalled` for a program that does not exist, or `Failed`) plus
+the Items the walk claimed for this detector, and sets the detector's findings
+to what `read` returns, nothing else. A probe's output may now become Items
+with clean methods of their own; readings stay, for totals-only probes, and
+D75's rules for them still hold. A probe whose program is missing finds
+nothing rather than setting an error, so a machine without Docker shows an
+empty Category. A cancel still cancels the Scan.
+
+Rejected: **keeping `parse` on stdout alone**, which cannot see the stderr that
+tells a root-only socket from a daemon that is down, so the permission-denied
+path could never fire in production. **Classifying the failure in the engine**,
+which puts a Docker rule in `src-tauri` and breaks the hexagon.
+
+**One detector holds the claim, not two.** `Signature::Probe` gains
+`claims: Option<&'static str>`, so `docker` both probes and claims
+`/var/lib/docker` by known path. A claiming Probe has specificity 3, as
+`KnownPath` does; one that claims nothing still never matches. `known_roots`
+gives the claim as an exact root, so a rescan finds it. The result is one
+Containers `CategoryResult`, and the data root cannot be counted twice. Its
+clean method is always the root prune, never `remove_tree`: removing
+`/var/lib/docker` under a running daemon would corrupt it.
+
+Rejected: **two registry entries**, a `docker` Probe and a `docker-data`
+KnownPath sharing `Category::Containers`, which gives two Categories for one
+tool and leaves the walk Item and the probe Items counting the same bytes in
+different results.
+
+**The walk Item is dropped on success.** When `system df` parses, its Items
+replace the walk's Item at `/var/lib/docker`: they already account for what is
+in it, and the walk Item, usually unreadable and so incomplete (D74), would
+count the same bytes again.
+
+Rejected: **keeping the walk Item beside the probe Items**, which double-counts
+the daemon's data in `totalBytes` and offers a root prune next to the user-level
+ones.
+
+**Dangling images are sized 0.** `system df` has one Images row, and its
+Reclaimable covers every unused image, dangling ones included. No dangling-only
+figure exists in that output. Dangling images is listed, with its command, at
+0 bytes and `sizeComplete: false`, with a note that its space is counted in
+Unused images. It is listed only when the Images row is reclaimable.
+
+Rejected: **giving both Items the Images figure**, which counts it twice.
+**A second probe, `docker images -f dangling=true`**, which sums each image's
+shared layers and overstates the size, and adds a second command per Scan.
+
+**Unused images are amber (`YourCall`).** They are pulled again when next
+needed, so they are gone offline, and `image prune -a` removes every image no
+container uses, not only cache. Build cache and dangling images are emerald
+(`Regenerates`); stopped containers and volumes are amber, because they hold
+data. No Docker Item is ever pre-selected: their staleness is `Unknown` and
+they are never orphaned.
+
+Rejected: **emerald for every image, as the canvas draws it**, which would let
+a later staleness rule pre-select a prune that needs the network to undo.
+
+**A group-accessible socket stays user-level; a root-only socket is the Gate.**
+When `docker` runs as the user, the socket is open to the `docker` group, and
+membership in that group is already root-equivalent. Running the prunes as root
+would add nothing, so they are user-level `ToolCommand`s. When the socket is
+root-only, the probe's stderr says so (both the Docker ≤27 and the 28+ wording
+are matched), and the Category gets one gated Item at `/var/lib/docker`:
+`Privileged { DockerPrune { all: true } }`, the `docker-prune{all}` op D12
+allows, `YourCall`, sized as the walk measured the data root. It is marked by
+a typed `CategoryResult.denied: Some(PermissionDenied)`, separate from `error`,
+which stays `None`: the Scan and the Category both complete. Only those socket
+wordings map to the denial. A daemon that is down, a context error or a remote
+`DOCKER_HOST` stays an `error` and never offers a root prune.
+
+Rejected: **running every prune through polkit**, which adds a password prompt
+for what the user can already do. **Overloading `error` with a permission
+string**, which makes a state the user can act on look like a failed Scan, and
+gives the UI nothing typed to read. **A wide classifier on any "permission
+denied"**, which would offer a root prune of the wrong daemon.
+
+**Sizes use decimal units.** Docker prints sizes through go-units `HumanSize`:
+`B`, `kB`, `MB`, `GB`, `TB` and `PB`, each ×1000, matched case-sensitively, with
+an optional ` (NN%)` on Reclaimable. The mantissa is parsed in integers and
+truncated, and any overflow or malformed value is a parse error, which becomes
+the Category's `error`.
+
+Rejected: **binary units (×1024)**, which overstate every size by up to 12.6%.
+**Parsing through `f64`**, which rounds a value such as `1.234GB` off by bytes.
+
+**A Probe detector's Items are not subtracted from `unclaimedBytes`.** Extends
+D79's rule for readings to every Item of a Probe detector: they measure space
+the walk may never have counted, such as Docker's btrfs subvolumes, which are on
+another device (D77). A walk detector's Items are still subtracted. The rule is
+per detector, not per Item, so the gated Item, whose size the walk did measure,
+is not subtracted either: what the walk read under `/var/lib/docker`, usually
+little because the directory is root-only, stays in `unclaimedBytes`. That
+over-report is accepted over a rule that asks each Item where its size came
+from.
+
+Rejected: **subtracting them**, which would lower `unclaimedBytes` by space that
+was never in it, saturating it at 0 on a host with a large daemon.
+
+**`volume prune` and `builder prune` can free less than shown.** Since Engine 23
+`docker volume prune -f` removes only anonymous volumes, while Reclaimable counts
+every unused one; `docker builder prune -f` without `--all` keeps some
+reclaimable cache. The Volumes Item's note says so, and the Reconciliation will
+show the gap between what was shown and what was freed. The commands stay as the
+ticket wrote them.
+
+Rejected: **adding `-a` to `volume prune` or `--all` to `builder prune`**, which
+widens a deletion the user agreed to in a narrower form. **Shrinking the shown
+size by a guess**, which no command output supports.
+
+**The user-level prunes are not yet in `USER_PROGRAMS`.** The five
+`docker … prune` rows are a deletion code path, which AGENTS.md §6 gates, so
+they are deliberately not added. Until the user approves them, the five Items
+are listed with their exact commands, and `Plan::from_selection` refuses them
+with `UnlistedProgram`. The gated Item needs no row: `DockerPrune` is already
+in D12's op set.
+
+Rejected: **adding the rows with the detector**, which writes a deletion path
+without the approval the Gate requires.
+
+## 2026-10-07 — D104: a Docker data root the probe could not account for is kept as a reading
+
+`docker` claims `/var/lib/docker` (D103), and a claimed directory is never listed
+as denied (D74). On success the probe's Items replace the walk's Item there, and
+a root-only socket turns it into the gated prune. In every other case — output
+that does not parse, any other non-zero exit (daemon down, a config-file
+permission error), any other failure, and `docker` not installed — `read` used
+to drop the walk's Item, so the data root was neither an Item nor a denied path.
+A tree left behind after `pacman -R docker`, often tens of GB, vanished from the
+report.
+
+In those four cases `read` now returns the walk's Item at the data root as one
+`ProbeReading`, sized as the walk measured it and labelled
+`Docker data root, /var/lib/docker`, with ` (could not be read in full)`
+appended when its size is incomplete. A root-only leftover is measured at 0
+bytes, so the label is then the only sign that it exists. The reading counts in
+the Category's `totalBytes`. `items` stays empty, `denied` stays `None`, and
+`error` is unchanged: `None` when `docker` is not installed, the probe's message
+otherwise. With no walked Item there is no reading. Success and the socket
+denial are unchanged.
+
+A reading has no clean method, so nothing is plannable. `DockerPrune` is not
+offered: with no daemon there is nothing to prune, and removing a leftover tree
+as root would be a new deletion path, which AGENTS.md §6 gates.
+
+The reading's bytes are not subtracted from `unclaimedBytes` (D79), so what the
+walk counted under the data root is reported twice, the same accepted double
+count as the gated Item in D103.
+
+Rejected: **returning the path to the engine's `denied` list**, which breaks
+D74's rule that a claimed directory is never denied, and needs a `Findings`
+field to carry the uid and mode only the engine knows. **The Category's
+`denied`**, which is documented as the probe's reason for not looking, and
+whose `error` must stay `None`; a daemon that is down is an error, not a denial.
+**Keeping the walked Item**, which carries the root prune as its clean method
+and would offer it for a daemon that is not there.
+
+## 2026-10-07 — D105: a Probe that claims a path runs only on the Volume holding it (amends D75, D103)
+
+D75 ran every Probe on every Scan and rescan. With `docker` claiming
+`/var/lib/docker` (D103), a Scan of `/home` on its own filesystem listed five
+Containers Items at `/var/lib/docker` and added their bytes to its
+`totalBytes`, though those bytes are on `/`. Nothing tied the probe's findings
+to the Volume being scanned.
+
+A Probe whose `claims` is `Some` now runs only when the walk claimed that path
+for it. The walk already binds the claim to the Volume: it is `-xdev`, it skips
+the machine's other mount targets, and a rescan keeps a root only if it is under
+a walked root on its device. So "the walk produced an Item for this detector"
+means "its path is on this Volume". Otherwise the probe is not spawned, and the
+Category is empty: no Items, no readings, no `error`, no `denied`. The rule is
+`leteo_core::detectors::scan::probe_runs`; the engine only calls it. A Probe
+that claims nothing still runs on every Scan, as D75 says.
+
+Docker's Items, its gated prune and D104's leftover reading now appear only on
+the Volume holding `/var/lib/docker`, so Reconciliation per Volume can
+attribute their bytes. A custom `data-root` or rootless Docker now shows no
+Docker Items at all, rather than Items at the wrong path; supporting them stays
+out of scope (spec OQ5). Docker's `read` is unchanged and still handles an empty
+`walked` as before, as a unit-level contract.
+
+Rejected: **filtering in Docker's `read`**, which still spawns the probe on
+every Volume and keeps a 10 s timeout risk there. **A prefix check of the claim
+against the Scan's roots in the engine**, which is business logic in
+`src-tauri`, and ignores the skip set and btrfs subvolumes, where a path under
+a root can still be on another filesystem.
+
+## 2026-10-07 — D106: the five user-level Docker prunes are allowlist rows (amends D103)
+
+D103 held the five `docker … prune` commands out of `USER_PROGRAMS`, so
+`Plan::from_selection` refused every user-level Docker Item with
+`UnlistedProgram`. On the common setup, a user in the `docker` group, the
+Containers Category was display-only. Adding them is a deletion code path,
+which AGENTS.md §6 gates. On 2026-10-07 the user approved it as their answer to
+spec OQ1, in the rework direction that addressed the critic's findings.
+
+`USER_PROGRAMS` now has exactly five `docker` rows, one per Item:
+`builder prune -f`, `image prune -f`, `image prune -a -f`, `container prune -f`
+and `volume prune -f`. D103's line that the five Items are refused with
+`UnlistedProgram` no longer holds; the gated `DockerPrune` is unchanged.
+
+**Each row is `Tail::Empty`.** The argv must be exactly the row, in that order,
+with nothing after it. A prune's reach is set by its flags: `-a` on `volume
+prune` adds named volumes, `--all` on `builder prune` adds all cache, and
+`--filter` changes what any prune selects. With an empty tail none of them can
+be appended, and `system prune`, which spans every kind, matches no row. A
+reordered argv (`volume prune -a -f`), a missing `-f` or a program at any path
+other than `docker` or `/usr/bin/docker` is `UnlistedProgram`. The prunes name
+no tree, so the remove-path rule has nothing to check, as for
+`gio trash --empty`.
+
+**The prunes run bare `docker`; the probe runs `/usr/bin/docker`.** The
+detector's argvs keep the ticket's commands, so the Run resolves `docker`
+through `PATH` while the Scan's probe pinned `/usr/bin/docker`. A different
+`docker` earlier in `PATH` could run the prune. This is the critic's Minor 7,
+accepted with `gio trash --empty` as the precedent: the allowlist takes the
+bare name or `/usr/bin/<name>` and nothing else, and the Run pinning its
+environment is OPEN_QUESTIONS §7's concern, not a per-row one.
+
+Rejected: **one `docker` row with a `Tail::Flags` tail**, which lets an allowed
+flag such as `-a` or `--all` widen a prune past what the user was shown.
+**Switching the detector's argvs to `/usr/bin/docker`**, which departs from the
+commands the ticket wrote and the canvas shows.
+
+## 2026-10-07 — D107: the Docker probe and prunes pin `/usr/bin/docker --host unix:///var/run/docker.sock` (amends D103, D106)
+
+D106 made the five user-level prunes plannable, but they ran bare `docker`, and
+the probe ran `/usr/bin/docker` with no endpoint. Both inherit the user's
+environment, so `DOCKER_HOST`, `DOCKER_CONTEXT` and `currentContext` in
+`~/.docker/config.json` choose the daemon. With a remote context active, the
+probe measured that daemon, `read` listed its numbers as Items at the local
+`/var/lib/docker`, and a Run of `docker volume prune -f` would have pruned the
+remote daemon. The user saw the exact command, but not its target, and
+Reconciliation would have found nothing freed locally.
+
+The probe and every prune now name both the binary and the daemon in the argv.
+The probe is:
+
+    /usr/bin/docker --host unix:///var/run/docker.sock system df --format {{.Type}}\t{{.TotalCount}}\t{{.Active}}\t{{.Size}}\t{{.Reclaimable}}
+
+with real tabs and no shell. The five prunes, and the only five `docker` rows
+`USER_PROGRAMS` lists, are exactly:
+
+- `/usr/bin/docker --host unix:///var/run/docker.sock builder prune -f`
+- `/usr/bin/docker --host unix:///var/run/docker.sock image prune -f`
+- `/usr/bin/docker --host unix:///var/run/docker.sock image prune -a -f`
+- `/usr/bin/docker --host unix:///var/run/docker.sock container prune -f`
+- `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`
+
+Each row is still `Tail::Empty`, and the program matcher still takes `docker`
+or `/usr/bin/docker`. D106's unpinned rows are gone. Any other spelling is
+`UnlistedProgram`: the endpoint as `-H` or as one word `--host=…`, another
+endpoint (`tcp://…`, `ssh://…`), `--context`, `--host` after the subcommand, a
+second `--host`, and a pinned prune with `-a`, `--all` or `--filter` added.
+These rows change a code path that deletes files, which AGENTS.md §6 gates. The
+user approved exactly these five rows and the probe argv at the gate review of
+this rework's ticket list, which also makes D106's approval explicit.
+
+That socket is the rootful daemon, whose data root is `/var/lib/docker`, the
+path the Items are listed at and the one D105 checks against the Volume. The
+docker CLI resolves its endpoint with `--host` first: a `--host` selects the
+default context, ahead of `DOCKER_HOST`, `DOCKER_CONTEXT` and `currentContext`.
+So the user-level path no longer follows a remote or non-default endpoint, in
+the Scan or in a Run. If the environment makes the pinned command fail instead,
+the probe's failure is the Category's error (D104), never a prune of another
+daemon. The privileged `DockerPrune` was already safe: `leteo-helper` clears
+its environment, so it always reaches the root socket. The socket-permission
+stderr names the same socket with `--host`, so `classify_failure` is unchanged.
+
+Rootless Docker (`$XDG_RUNTIME_DIR/docker.sock`, `~/.local/share/docker`)
+stays out of scope, as in spec OQ5. Pinning the rootful socket means a
+rootless daemon selected by `DOCKER_HOST` or a context is no longer measured
+and labelled as `/var/lib/docker`; its data is never shown.
+
+Still unchecked, like spec OQ6: how the real CLI behaves with `--host` while
+`DOCKER_CONTEXT` is set, and while `DOCKER_TLS_VERIFY` (or `DOCKER_CERT_PATH`)
+is set for a unix socket. Both need a manual check on a machine with Docker.
+The Run's environment as a whole stays with OPEN_QUESTIONS §7.
+
+This reverses D106's rejection of **switching the detector's argvs to
+`/usr/bin/docker`**: the Run must resolve the same binary the Scan probed, and a
+bare `docker` resolved through `PATH` could run a different one. It also closes
+D106's note that the prunes run bare `docker` while the probe runs
+`/usr/bin/docker`. The rendered rows now depart from the canvas, which writes
+bare `docker … prune`.
+
+Rejected: **having the host context detect a non-default endpoint and `read`
+emit no plannable Items**, which still leaves the Run's environment free to
+differ from the Scan's, and hides the target from the shown command. **Clearing
+the environment in `process::run`**, which is OPEN_QUESTIONS §7's decision for
+every tool command, not Docker's alone. **`-H` instead of `--host`**, which is
+the same flag but harder to read in a shown command.
+
+## 2026-10-07 — D108: a symlinked Docker data root is not followed; a root-only leftover keeps its own blocks (amends D104, D105)
+
+**A symlinked `/var/lib/docker` shows nothing.** Moving Docker to another disk
+by making `/var/lib/docker` a symlink to it is common. The walk never follows a
+symlink (AGENTS.md §2), so it never claims the link, and on the target's Volume
+the target is an ordinary directory that `docker` does not claim. With no walked
+Item, D105 keeps the probe from running on any Volume, so the Containers Category
+is empty everywhere: no Items, no readings, no `error`, no `denied`. This is the
+same outcome as a custom `data-root` in D105, and is accepted for the same
+reason: supporting either stays out of scope (spec OQ5, OPEN_QUESTIONS §8). The
+target, typically root-only `0710`, can still show as a denied path on its own
+Volume. `a_symlinked_data_root_is_not_claimed_so_the_probe_does_not_run` in
+`detectors/docker.rs` pins it.
+
+**D104's "measured at 0 bytes" is imprecise.** A root-only leftover is measured
+at the directory's own blocks only, because the walk cannot enter it: 4096
+bytes on ext4, 0 only where a directory reports no blocks, such as btrfs. The
+lower-bound label is unchanged and still the only sign that the size is
+incomplete. The `leftover` doc comment says the same.
+
+Rejected: **following the `/var/lib/docker` link alone**, which breaks the
+§2 invariant that a Scan never follows symlinks, and could leave the Volume.

@@ -35,6 +35,7 @@ const category: CategoryResult = {
   readings: [],
   totalBytes: 2048,
   error: null,
+  denied: null,
 };
 
 const completed: ScanOutcome = {

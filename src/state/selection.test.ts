@@ -38,6 +38,7 @@ function result(id: string, items: ScanItem[]): CategoryResult {
     readings: [],
     totalBytes: items.reduce((sum, i) => sum + i.sizeBytes, 0),
     error: null,
+    denied: null,
   };
 }
 

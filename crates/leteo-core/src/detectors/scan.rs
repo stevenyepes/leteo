@@ -11,9 +11,10 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use super::{cache_remainder, expand_home, Detector, ProbeReading, Signature};
+use super::{cache_remainder, detector_in, expand_home, Detector, ProbeReading, Signature};
 use crate::domain::{
-    preselected, Category, CategoryResult, DeniedPath, Item, ScanItem, ScanReport, Settings, Volume,
+    preselected, Category, CategoryResult, DeniedPath, DeniedReason, Item, ScanItem, ScanReport,
+    Settings, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -35,10 +36,12 @@ pub struct KnownRoots {
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
 /// [`MarkerBeside`](Signature::MarkerBeside),
 /// [`CacheDirTag`](Signature::CacheDirTag) and
-/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
+/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere, and
 /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
-/// the [`HostContext`](crate::domain::HostContext) knows, and a
-/// [`Probe`](Signature::Probe) claims none, so they give no roots.
+/// the [`HostContext`](crate::domain::HostContext) knows, so they give no
+/// roots. A [`Probe`](Signature::Probe) gives the path it
+/// [`claims`](Signature::Probe::claims) to `exact`, and nothing if it claims
+/// none.
 pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
     let mut roots = KnownRoots::default();
     match &d.signature {
@@ -55,13 +58,37 @@ pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
                 }
             }
         }
+        Signature::Probe { claims, .. } => roots.exact.extend(claims.map(|p| expand_home(p, home))),
         Signature::MarkerBeside { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
-        | Signature::ConfiguredTargetDir
-        | Signature::Probe { .. } => {}
+        | Signature::ConfiguredTargetDir => {}
     }
     roots
+}
+
+/// Whether the engine runs `d`'s probe, given the Items the walk claimed for
+/// it (D105).
+///
+/// A [`Probe`](Signature::Probe) that claims nothing runs on every Scan and
+/// rescan. One that [`claims`](Signature::Probe::claims) a path runs only when
+/// `walked` is non-empty: the walk never leaves its Volume, so an Item there
+/// means the claimed path is on the Volume being scanned. Any other signature
+/// has no probe to run.
+///
+/// This keys on the walk having claimed any Item for `d`, which equals "it
+/// claimed the `claims` path" only because a Probe claims through `claims` and
+/// nothing else. A Probe that ever claims by another rule must revisit this.
+pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
+    match d.signature {
+        Signature::Probe { claims, .. } => claims.is_none() || !walked.is_empty(),
+        Signature::KnownPath { .. }
+        | Signature::PathPattern { .. }
+        | Signature::MarkerBeside { .. }
+        | Signature::CacheDirTag
+        | Signature::NamedTag { .. }
+        | Signature::ConfiguredTargetDir => false,
+    }
 }
 
 /// What the engine found for one detector, before it is assembled.
@@ -74,6 +101,10 @@ pub struct Findings {
     pub readings: Vec<ProbeReading>,
     /// Why its probe failed, if it did.
     pub error: Option<String>,
+    /// Why its probe could not look, when the reason is one the user can act
+    /// on, such as a root-only socket. Not an error: the Scan and the Category
+    /// still complete.
+    pub denied: Option<DeniedReason>,
 }
 
 /// One Category's result from what the engine found for it.
@@ -118,6 +149,7 @@ pub fn category_result(
         readings: found.readings,
         total_bytes,
         error: found.error,
+        denied: found.denied,
     }
 }
 
@@ -150,9 +182,11 @@ pub struct ReportInput<'a> {
 /// It lists one [`CategoryResult`] per registry detector, in registry order,
 /// even one that found nothing, so every Category the Scan looked for is
 /// shown. The `cache-remainder` result comes last. `denied` is sorted by path.
-/// `unclaimedBytes` follows S9: the bytes counted minus every Item's size,
-/// `cache-remainder` Items included, saturating at zero. Probe readings are
-/// not subtracted: a probe measures space the walk may not have counted (S5).
+/// `unclaimedBytes` follows S9: the bytes counted minus the size of every
+/// Item a walk detector claimed, `cache-remainder` Items included, saturating
+/// at zero. Probe readings are not subtracted: a probe measures space the walk
+/// may not have counted (S5). That rule of D79 extends to every Item of a
+/// [`Probe`](Signature::Probe) detector, for the same reason.
 pub fn report(input: ReportInput<'_>) -> ScanReport {
     let ReportInput {
         volume,
@@ -187,7 +221,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
     denied.sort_by(|a, b| a.path.cmp(&b.path));
     ScanReport {
         volume,
-        unclaimed_bytes: unclaimed(counted_bytes, &categories),
+        unclaimed_bytes: unclaimed(counted_bytes, registry, &categories),
         categories,
         denied,
         duration_ms,
@@ -212,10 +246,20 @@ pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool
 }
 
 /// `counted_bytes` minus the size of every Item in `categories`, saturating
-/// at zero (S9).
-fn unclaimed(counted_bytes: u64, categories: &[CategoryResult]) -> u64 {
+/// at zero (S9), except the Items of a `registry` detector whose signature is
+/// a [`Probe`](Signature::Probe): like its readings (D79), they are space the
+/// walk may not have counted.
+fn unclaimed(
+    counted_bytes: u64,
+    registry: &'static [Detector],
+    categories: &[CategoryResult],
+) -> u64 {
     let claimed = categories
         .iter()
+        .filter(|c| {
+            !detector_in(registry, c.id)
+                .is_some_and(|d| matches!(d.signature, Signature::Probe { .. }))
+        })
         .flat_map(|c| &c.items)
         .map(|i| i.item.size_bytes)
         .fold(0, u64::saturating_add);
@@ -225,14 +269,14 @@ fn unclaimed(counted_bytes: u64, categories: &[CategoryResult]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detectors::{never_orphaned, remove_tree, StalenessSignal, REGISTRY};
-    use crate::domain::{CleanMethod, DeniedReason, PrivilegedOp, Safety, Staleness, VolumeMount};
+    use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
+    use crate::domain::{CleanMethod, PrivilegedOp, Safety, Staleness, VolumeMount};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
 
-    fn no_readings(_: &str) -> Vec<ProbeReading> {
-        Vec::new()
+    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>) -> Findings {
+        Findings::default()
     }
 
     const fn detector(id: &'static str, signature: Signature) -> Detector {
@@ -264,7 +308,8 @@ mod tests {
             "probe",
             Signature::Probe {
                 argv: &["true"],
-                parse: no_readings,
+                claims: None,
+                read: no_findings,
             },
         ),
     ];
@@ -413,6 +458,7 @@ mod tests {
             items: vec![sized("/a", 10)],
             readings: vec![reading(100), reading(1000)],
             error: None,
+            denied: None,
         };
         assert_eq!(result("probe", probe).total_bytes, 1110);
     }
@@ -423,6 +469,7 @@ mod tests {
             items: vec![sized("/a", u64::MAX)],
             readings: vec![reading(1)],
             error: None,
+            denied: None,
         };
         assert_eq!(result("probe", probe).total_bytes, u64::MAX);
     }
@@ -440,7 +487,29 @@ mod tests {
     }
 
     #[test]
-    fn unclaimed_bytes_subtracts_every_item_including_the_remainder_but_not_readings() {
+    fn denied_is_copied() {
+        let probe = Findings {
+            denied: Some(DeniedReason::PermissionDenied),
+            ..Findings::default()
+        };
+        let r = result("probe", probe);
+        assert_eq!(r.denied, Some(DeniedReason::PermissionDenied));
+        assert_eq!(r.error, None);
+        assert_eq!(result("probe", Findings::default()).denied, None);
+    }
+
+    #[test]
+    fn unclaimed_bytes_does_not_subtract_a_probe_detectors_items() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 2000;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        input.found.insert("probe", found(vec![sized("/p", 1000)]));
+        assert_eq!(report(input).unclaimed_bytes, 1900);
+    }
+
+    #[test]
+    fn unclaimed_bytes_subtracts_walk_and_remainder_items_but_not_readings() {
         let settings = Settings::default();
         let mut input = input(&settings);
         input.counted_bytes = 1000;
@@ -648,6 +717,56 @@ mod tests {
                 PathBuf::from("/var/cache/*"),
             ]
         );
+    }
+
+    #[test]
+    fn known_roots_of_a_claiming_probe_is_its_expanded_claim() {
+        let d = detector(
+            "p",
+            Signature::Probe {
+                argv: &["true"],
+                claims: Some("/var/lib/x"),
+                read: no_findings,
+            },
+        );
+        let roots = known_roots(&d, Path::new("/home/ana"));
+        assert_eq!(roots.exact, [PathBuf::from("/var/lib/x")]);
+        assert!(roots.patterns.is_empty());
+
+        let d = detector(
+            "h",
+            Signature::Probe {
+                argv: &["true"],
+                claims: Some("~/.local/share/x"),
+                read: no_findings,
+            },
+        );
+        let roots = known_roots(&d, Path::new("/home/ana"));
+        assert_eq!(roots.exact, [PathBuf::from("/home/ana/.local/share/x")]);
+    }
+
+    #[test]
+    fn probe_runs_unless_it_claims_a_path_the_walk_did_not_reach() {
+        let claiming = detector(
+            "c",
+            Signature::Probe {
+                argv: &["true"],
+                claims: Some("/var/lib/x"),
+                read: no_findings,
+            },
+        );
+        let walked = vec![sized("/var/lib/x", 4096)];
+        let cases = [
+            (&TEST_REGISTRY[2], Vec::new(), true),
+            (&TEST_REGISTRY[2], walked.clone(), true),
+            (&claiming, walked.clone(), true),
+            (&claiming, Vec::new(), false),
+            (&TEST_REGISTRY[0], walked, false),
+            (&TEST_REGISTRY[1], Vec::new(), false),
+        ];
+        for (d, walked, want) in cases {
+            assert_eq!(probe_runs(d, &walked), want, "{} with {walked:?}", d.id);
+        }
     }
 
     #[test]
