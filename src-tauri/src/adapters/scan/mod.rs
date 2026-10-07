@@ -895,7 +895,7 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
 /// finds a directory at `path` on that device and `path` is not at or below
 /// a skipped path strictly inside that root. A skipped path at or above the
 /// root (`/`, the root itself, another Volume's mount above it) never
-/// rejects: as in the walk, a root is never skipped itself (D59).
+/// rejects: as in the walk, a root is never skipped itself (D77).
 fn walk_root_of<'r>(
     path: &Path,
     walk_roots: &[(&'r Path, u64)],

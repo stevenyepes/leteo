@@ -109,7 +109,7 @@ pub fn mark_home(volumes: &mut [Volume], home: &Path) {
 const SNAPSHOT_CONTAINERS: &[&str] = &[".snapshots", "@snapshots", "@.snapshots"];
 
 /// The mounts of `volume` a Scan walks, so that no byte is counted twice
-/// (D41, D59, D63). A mount is dropped when another mount on the same
+/// (D41, D77, D81). A mount is dropped when another mount on the same
 /// subvolume has an fsroot that is a strict ancestor of its own, compared
 /// component by component — a bind of `/@home/ana/share` sits under `/@home`.
 /// On btrfs a different subvolume is never covered by an ancestor fsroot: the

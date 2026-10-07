@@ -46,7 +46,7 @@ parses it into `domain::Volume`s. The Scan commands call the engine in
 directory's evidence to the pure `leteo_core::detectors::walk::visit_with`, then
 the findings to the pure `leteo_core::detectors::scan::report` (see
 [The Scan engine](#the-scan-engine)). Both adapters call pure functions, not
-traits, so `ports/` is still a documented, empty module (D60). Add a port only
+traits, so `ports/` is still a documented, empty module (D78). Add a port only
 when a domain rule needs one.
 
 `leteo-helper` is not part of the app process. It is a separate binary that runs
@@ -87,7 +87,7 @@ calls it yet: the Run ticket wires the app side.
 │   ├── leteo-bench/           scanner benchmark (OQ1), never an app dependency
 │   │   ├── Cargo.toml
 │   │   ├── src/
-│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb (the Scan's walker is a copy, D53)
+│   │   │   ├── lib.rs         walk, walk_std, WalkOptions, Totals, peak_rss_kb (the Scan's walker is a copy, D71)
 │   │   │   └── main.rs        the bench binary: std walker vs du
 │   │   └── tests/
 │   │       └── walkers.rs
@@ -122,7 +122,10 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
-│           │   └── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D59, D63)
+│           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
+│           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
+│           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
+│           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -158,13 +161,14 @@ calls it yet: the Run ticket wires the app side.
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs             Builder: registers commands, manages the ScanSession, runs the app
+│       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   └── scan/          the Scan engine
 │       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
-│       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D53)
+│       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
 │       │       ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
 │       │       ├── probe.rs   runs a Probe detector's argv and parses it
 │       │       └── tests.rs   real-filesystem tests on temp-dir fixtures
@@ -233,7 +237,7 @@ targets it.
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots` and `git`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine among them. |
-| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D53). |
+| `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
@@ -275,7 +279,7 @@ calls back into it. Its bounded runner is `src-tauri/src/adapters/process.rs`:
 absolute path, fixed argv, no shell, stdin closed, each pipe drained on its own
 thread, a deadline and an optional cancel flag that kill the tool. The Scan's
 probes run through it too. The Scan engine, `src-tauri/src/adapters/scan/`, is
-the second I/O adapter, and needs no port for the same reason (D60).
+the second I/O adapter, and needs no port for the same reason (D78).
 
 `crates/leteo-helper` is that later crate. Its I/O adapters are the probes in
 `src/system.rs`: `RealSystem` runs `pacman -Qdtq`, `findmnt -no FSROOT /` and
@@ -329,7 +333,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    new detector tells the walker what to collect just by declaring it. The engine
    computes them once per Scan (`Wanted`), not once per directory. A file is read
    only if its lstat says it is a regular file, checked again once it is open.
-   The walker reads only the first `MAX_READ_BYTES` (64 KiB, D55) of each file to
+   The walker reads only the first `MAX_READ_BYTES` (64 KiB, D73) of each file to
    read and decodes them lossily (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is
    defined by its first 43 bytes, and `read_to_string` would miss a valid tag with
    a non-UTF-8 tail and could read an unbounded file.
@@ -400,32 +404,32 @@ No other file changes: the walker learns the new `files_of_interest` and
 
 The engine is the I/O adapter `src-tauri/src/adapters/scan/`. It walks, sizes and
 probes; every rule it applies is a pure `leteo-core` function, and no core rule
-calls back into it, so there is no Scan port (D60). It is read-only: nothing in
+calls back into it, so there is no Scan port (D78). It is read-only: nothing in
 it removes, truncates or writes a file, and nothing in it runs as root.
 
 **Roots.** `run_scan` resolves the Volume by UUID through `volumes::detect()` and
 walks the mounts `domain::walk_mounts` keeps: a mount whose fsroot lies under
 the fsroot of another mount on the same subvolume is dropped, and of equal
 fsroots only the first is kept. A btrfs snapshot container (fsroot ending in
-`.snapshots`, `@snapshots` or `@.snapshots`) is never walked (D41, D59, D63). Each root is `lstat`ed, and its `st_dev` bounds everything below it.
+`.snapshots`, `@snapshots` or `@.snapshots`) is never walked (D41, D77, D81). Each root is `lstat`ed, and its `st_dev` bounds everything below it.
 Every mount target of every detected Volume goes into the skip set: a child
 directory whose path is one of them is not entered, even on the same device,
 which catches a bind mount of the same filesystem. A root is never skipped
 itself, only reached from another root.
 
 **The walk** (`walker.rs`) is the benchmark's std walker, copied rather than
-imported (D53): a LIFO queue, scoped worker threads (at most 8, never more than
+imported (D71): a LIFO queue, scoped worker threads (at most 8, never more than
 the available cores) and one coordinator. Each directory is listed once and
 every child `lstat`ed once; nothing is followed. An entry on another `st_dev` is
 dropped before it is counted, queued or listed. Every entry counts
 `st_blocks × 512`, directories included, and a directory's own bytes go to its
 own owner, not its parent's. A non-directory with more than one link counts once
-per `(dev, ino)` in the whole Scan, for the owner it is first seen under (D58).
+per `(dev, ino)` in the whole Scan, for the owner it is first seen under (D76).
 The owner is `Unclaimed`, the `n`th claimed Item, or the `m`th unclaimed
 directory directly inside `~/.cache`. A directory owned by an Item is only sized,
 never classified.
 
-**Unreadable directories** (D56). A directory that cannot be listed is still
+**Unreadable directories** (D74). A directory that cannot be listed is still
 offered to the registry with no entries. Claimed, it is an Item whose
 `sizeComplete` is `false` and is not listed as denied. Unclaimed, it is a
 `DeniedPath` (`permission-denied`, or `unreadable` for any other error), with its
@@ -437,11 +441,11 @@ inside a claimed Item is never listed; it only clears that Item's
 `Signature::Probe` detector runs its argv through `adapters::process` with an
 absolute program, no shell and a 10 s deadline. Its readings go to its
 `CategoryResult.readings`, never to Items; a failure becomes that Category's
-`error`, and the Scan still completes (D57). `REGISTRY` has no Probe detector
+`error`, and the Scan still completes (D75). `REGISTRY` has no Probe detector
 yet. Last, `leteo_core::detectors::scan::report` assembles the `ScanReport`:
 one `CategoryResult` per registry detector, keyed by its detector id and listed
-even when empty, then `cache-remainder` (D54). Pre-selection, sorting, totals,
-`denied` order and `unclaimedBytes` (D61) are decided there.
+even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
+`denied` order and `unclaimedBytes` (D79) are decided there.
 
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
 the coordinator after a directory is listed, at most once per 100 ms
@@ -456,7 +460,7 @@ when the run ends, by error or panic too. `cancel_scan` signals only the run
 that holds it. A completed Scan's report and inputs are kept, in memory, for
 rescans.
 
-**Rescan** (D62). `rescan_category` needs a completed Scan in this app session.
+**Rescan** (D80). `rescan_category` needs a completed Scan in this app session.
 It re-runs one Category without a full walk, starting from that Category's last
 Item paths and its detector's `known_roots` (a `*` expanded one level), or every
 directory directly inside `~/.cache` for `cache-remainder`. A root is kept only
@@ -465,13 +469,159 @@ outside every other Category's Items. Each is offered to the whole registry and
 kept only if the named detector still wins it (for `cache-remainder`, only if no
 detector claims it), then sized the way a claimed Item is. The result replaces that
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
-measured it (D64).
+measured it (D82).
 
 **What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
 real engine on fixtures under the temp directory. Behaviour on a real Volume
 (btrfs `/.snapshots` not entered, `walk_mounts` on the real machine, cancel
 latency on a large tree) and the walk's peak memory against D25's 300 MB ceiling
 are checked by hand, not by `npm run checks`.
+
+## Plans
+
+A Plan turns the Items the user ticked into ordered Steps. It is built in the core
+and is pure: nothing in `domain/plan.rs` runs, deletes or checks the disk.
+
+**The input is a `ScanResult`.** `domain/scan_result.rs` holds what one Scan found:
+the Items in Scan order, the home directory and every mount point of every detected
+Volume. An `ItemId` is an Item's position in that one `ScanResult`. Ids are not
+stable across Scans (D58).
+
+**The flow: `Plan::from_selection(scan, selected)`.**
+
+1. The Scan's context is checked before the selection is read: an unusable home
+   or mount list is `InvalidScanContext`, whatever is selected. The selection is a
+   set: order and repeats do not matter. An empty one is `EmptySelection`, and an
+   id the Scan does not hold is `UnknownItem`.
+2. Every selected Item is checked, in id order, and the first failure refuses the
+   whole selection. The checks are below.
+3. Items are grouped into Steps. Items merge when they share the key
+   `(Category, CleanMethod::commands())`: same rail, same exact argvs. A
+   `RemoveTree`, and a `ToolCommand` whose program is `rm`, `find` or `cargo`,
+   never merges: each removes one tree, so it gets a Step of its own (D54). A Step
+   that merges several Items must remove each of them: every covered Item's path
+   lies under one of the trees its command removes, or the selection is
+   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D68). Then no
+   two user-level Steps may run the same command (`DuplicateCommand`) or remove
+   equal or nested trees (`OverlappingRemoval`), since either would count the same
+   bytes twice (D69).
+4. Steps are ordered: user-level Steps first, then gated ones. Inside each group
+   they sort by Category (rail order), then expected bytes, largest first, then
+   `display`, then their first Item id. That key is a total order, so the same
+   selection always yields the same Plan. Steps are numbered from 1 in that order
+   (D55).
+5. The ordered Steps are fingerprinted (D57).
+
+A Step's argv comes from `CleanMethod::commands()` and its `display` from
+`CleanMethod::display()`, never rewritten after (D27). `StepKind` is
+`UserCommand { argv }` or `Privileged { op }`; there is no kind that holds a shell
+string, and `needs_root` is true exactly for `Privileged`, which makes the Step a
+Gate (D53).
+
+**Refusals.** `PlanError` names the Item and why:
+
+- `InvalidScanContext`, checked before anything else and naming no Item: home is
+  empty or relative, is `/` or holds `..`, the mount list is empty, or a mount
+  point is relative. Each would silently switch off the `Home`, `HomeAncestor` or
+  `MountRoot` refusal below, so the builder fails closed (D60).
+- `NonUtf8ItemPath`: the path cannot be shown exactly.
+- `InvalidOp`: a privileged op fails `PrivilegedOp::validate`.
+- `EmptyArgv`, and `ShellString` for an argv that runs a shell (`sh`, `bash`, …), a
+  command wrapper (`env`, `xargs`, `sudo`, `pkexec`, `watch`, `script`,
+  `systemd-run`, `nsenter`, `unshare`, `flatpak-spawn`, `bwrap`, `setpriv`, `chrt`,
+  `taskset`, …), an interpreter (`python`, `python3`, `perl`, `node`, `ruby`, `php`,
+  `lua`, `awk`, `gawk`, `mawk`, `nawk`, `tclsh`), a `find` with `-exec`,
+  `-execdir`, `-ok` or `-okdir`, a program name holding whitespace or shell
+  characters, or an argument holding shell syntax (`$(`, `` ` ``, `${`, `&&`, `||`,
+  `;`, `|`, `>`, `<`). A real path with such a name makes the selection unplannable
+  (D56). This denylist runs on every argv, privileged ones included. For user-level
+  argvs the closed `find` row already refuses the exec actions; the denylist keeps
+  them as defence in depth (D66).
+- `UnlistedProgram`, for user-level Items only: after the denylist, every argv must
+  match a row of the closed allowlist `USER_PROGRAMS` in `domain/plan.rs`, which pins
+  the whole argv shape, not a prefix (D64): exactly `rm -rf --one-file-system --`
+  followed by one or more operands (D65), exactly `find <start>… -xdev -mindepth 1
+  -delete` with one or more starting points, none starting with `-` or being `(`,
+  `)`, `!` or `,` (D66), exactly
+  `gio trash --empty`, `cargo clean` with `--manifest-path` and `--target-dir` only
+  (each once, either order, `--manifest-path` required), and `uv cache clean` with
+  exactly one `--cache-dir` (D67). The program is the bare name or `/usr/bin/<name>`; any
+  other path fails. `/bin/<name>` is refused on purpose even though `/bin` links to
+  `/usr/bin` on Arch, so a detector emits the bare name or `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
+  Privileged argvs are closed by the `PrivilegedOp` enum and `validate` instead
+  (D59).
+- `UnsafeRemovePath`, for user-level Items only: every operand of `rm` (every
+  argument after its fixed `-rf --one-file-system --`), every starting point of `find`
+  (every argument before its fixed `-xdev -mindepth 1 -delete`), every `--target-dir` of
+  `cargo clean` and every `--cache-dir` of `uv` must be absolute, hold no `..`, be
+  valid UTF-8, and not be `/`, home, an ancestor of home (`HomeAncestor`), a mount
+  point (`MountRoot`) or an ancestor of one (`HoldsMountPoint`). Both flags are read as `--flag <v>` or `--flag=<v>`. A `rm` or `find` that
+  names no path would act on the working directory (D56); its allowlist row already
+  refuses it (D65, D66). A `cargo clean` with no `--target-dir`, or a trailing flag with
+  no value, is refused here (`MissingOperand`). A flag whose value is another flag takes
+  it as the value, so the argv usually fails its allowlist row (`UnlistedProgram`). A `uv` with no `--cache-dir` is off its
+  allowlist row: uv would take the cache from config files and the environment (D67).
+  cargo's build-dir has the same gap and no flag to close it, so the Run has to pin
+  the working directory, environment and config files (OPEN_QUESTIONS §7).
+  A `cargo` `--manifest-path` is not removed, so it only has to be absolute and hold
+  no `..` (D61). A removed path that passes those checks must also be canonical — no
+  trailing `/`, no `//`, no `.` component (`NotCanonical`) — because the checks
+  compare a normalised `Path` but the raw string runs. The check is lexical, so a
+  symlinked ancestor slips past it: if `/home` links to `/var/home`, `/var/home/ana`
+  passes every check and is home. Resolving symlinks is the Run's preflight, and it
+  is required, not optional (D62).
+- `CrossesFilesystems`, for user-level Items only and after every path passes: a
+  `find` without `-xdev` or `-mount`. No listed argv reaches it — the `rm` row pins
+  `--one-file-system` (D65) and the `find` row pins `-xdev` (D66) — so the `find`
+  check stays as defence in depth, should a row ever loosen.
+  With `HoldsMountPoint` it carries the §2 rule that removals, like Scans, never
+  cross filesystems: the operand may not hold a known mount, and the flag stops a
+  mount made after the Scan (D63).
+- `DuplicateCommand`, after grouping (step 3): two user-level Steps run the same
+  commands — two Items that never merge, or equal argvs in different Categories,
+  such as `gio trash --empty` on two rails. It names both lead Item ids, lower
+  first (D54, D69).
+- `OverlappingRemoval { outer, inner }`, after grouping (step 3) and after
+  `ItemOutsideStep`: a tree one user-level Step removes equals or holds, component
+  by component, a tree another removes — `RemoveTree ~/.cache` beside
+  `uv cache clean --cache-dir ~/.cache/uv`, or a `/p/target` fallback beside the
+  `cargo clean --target-dir /p/target` for the same project. Pairs are checked in
+  lead-id order, first failure wins; for equal trees the lower id is `outer`. A
+  command that names no tree, such as `gio trash --empty`, never overlaps, and gated
+  Steps are not checked (D69).
+- `ItemOutsideStep`, from grouping (step 3): a Step covering more than one Item
+  whose command removes trees — the operands of `rm`, the starting points of `find`,
+  the `--target-dir` of `cargo clean`, the `--cache-dir` of `uv` — claims an Item
+  whose path lies under none of them. It names the Item and the Step's `display`.
+  A Step covering one Item is not checked: the `~/.cache` remainder's Item is
+  `~/.cache` itself while its `rm` names the children (D68).
+
+**Fingerprint.** `domain/fingerprint.rs` hashes the ordered Steps with FNV-1a 64
+over a versioned, length-prefixed encoding: for each Step its kind, its argvs, root,
+Category, `display`, Item paths, expected bytes and dependencies. Titles and Item ids
+are left out. It shows and serialises as 16 lower-case hex characters. It detects
+drift; it is not a tamper seal (D57).
+
+**Dry run.** `Plan::dry_run()` renders one line per Step, `"{id}. {display}"`, with
+`[gate] ` before the display of a gated Step. It renders only and checks nothing.
+
+**The run engine never accepts a Plan from the webview.** `Plan` has no
+`Deserialize`. The webview shows the Plan and sends back the selection and the
+fingerprint the user reviewed. The run engine (not written yet) rebuilds the Plan
+with `from_selection` from the `ScanResult` the reviewed Plan was built from, and
+runs it only if `Plan::check_fingerprint(reviewed)` is `Ok`; otherwise it stops with
+`FingerprintMismatch`. A fresh Scan would not do: the fingerprint hashes expected
+bytes, so any drift would refuse every Run. Drift in bytes since that Scan is
+checked by preflight, not by the fingerprint.
+
+Preflight **must** resolve every removed operand — each `rm` operand, `find`
+starting point, `cargo clean` `--target-dir` and `uv` `--cache-dir`, following
+symlinks in the operand and in its ancestors — and re-run the remove-path refusals
+(`Root`, `Home`, `HomeAncestor`, `MountRoot`, `HoldsMountPoint`) on the resolved
+path, against a resolved home too. Any hit refuses the whole Run before a Step
+starts. The Plan's checks are lexical (D62), so without this a symlinked ancestor
+of home lets `rm -rf --one-file-system` delete home. The `pkexec` helper argv and
+the Run itself belong to later work.
 
 ## The IPC rule
 

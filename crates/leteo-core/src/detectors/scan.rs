@@ -190,7 +190,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
 /// after a rescan of that Category, and returns whether one was found. When
 /// none is, the report is left unchanged.
 ///
-/// `unclaimedBytes` is left as the Scan's walk measured it (D64). A rescan
+/// `unclaimedBytes` is left as the Scan's walk measured it (D82). A rescan
 /// walks only the Category's roots, so it never re-measures unclaimed space:
 /// an Item that grew did not take bytes from it, and an Item a Run removed
 /// does not give its bytes back to it, since they are no longer on disk.
