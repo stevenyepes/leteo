@@ -5,6 +5,7 @@ import { type VolumeOption, VolumePicker, type VolumePickerStatus } from './Volu
 
 interface RailProps {
   active: NavId;
+  modalOpen?: boolean;
   onSelect: (id: NavId) => void;
   volumes?: readonly VolumeOption[];
   selectedVolumeId?: string;
@@ -23,6 +24,7 @@ interface RailProps {
  */
 export function Rail({
   active,
+  modalOpen = false,
   onSelect,
   volumes = [],
   selectedVolumeId,
@@ -74,7 +76,12 @@ export function Rail({
   }
 
   return (
-    <nav className="rail" aria-label="Primary">
+    <nav
+      className="rail"
+      aria-label="Primary"
+      inert={modalOpen}
+      aria-hidden={modalOpen || undefined}
+    >
       <div className="rail__brand">
         <span className="rail__brand-tile" aria-hidden="true">
           <BrandMark className="rail__brand-mark" />

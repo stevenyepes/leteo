@@ -289,8 +289,9 @@ The landing screen shows the selected Volume's latest completed Scan. The header
 shows "Overview" in Outfit at `--text-2xl`, with the backend app version beneath
 it in mono; if there is no backend the version stays blank. **Rescan** starts a
 Scan of the selected Volume and is disabled, with an accessible reason, while a
-Scan is running or no Volume is selected. **Review plan** stays disabled with its
-reason; no Plan review is built yet.
+Scan is running or no Volume is selected. **Review plan** opens the review sheet
+when this Volume's report is shown, the selection is non-empty and no Scan is
+running. Otherwise it is disabled with an accessible reason. It has no size badge.
 
 A completed Scan shows a **Capacity** glass panel. Its four stats are **Free
 now**, **Selected to reclaim**, **Free after plan** and **Needs your call**. Their
@@ -446,11 +447,11 @@ Drawn in [review-plan.dc.html](design/review-plan.dc.html). **Review plan** in t
 Overview header opens the final review sheet: a modal dialog (`role="dialog"`,
 `aria-modal`) that slides in from the right over a dimmed Overview. It lists every
 Step in Run order, numbered, with its exact command or path in mono and its
-expected size. Gated Steps sit on the amber Gate fill and show what root will run:
-`pkexec /usr/lib/leteo/leteo-helper`, the helper op, and the commands the helper
-builds from it (D10, D12). Above the list, an amber pill counts the gated Steps
-("2 gated · need admin rights") beside a slate count of the Steps that run as the
-user.
+expected size. Gated Steps sit on the amber Gate fill and show the backend's
+`display` verbatim plus the typed helper op. The sheet does not construct a
+`pkexec` line or commands from the op (D10, D12; Departure 22). Above the list,
+an amber pill counts the gated Steps beside a slate count of the Steps that run
+as the user. The heading shows the Plan's total expected size.
 
 The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that order.
 
@@ -459,6 +460,10 @@ The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that ord
 - **Escape closes the sheet**, the same as Cancel or the close button, and focus
   returns to Review plan. Clicking the backdrop does nothing.
 - Nothing runs before Start run; the sheet says so in a cyan hint.
+- The selected Item paths are copied when the sheet opens. Plan building, dry
+  run and Start run use those same paths; the latter two also use the displayed
+  Plan's fingerprint. Start run hands the Run to the store, which keeps events,
+  the report and errors after navigation (D140, D141).
 
 ### Dry run
 
@@ -467,24 +472,34 @@ its dry-run result: the same Steps, each with a preflight result, and a cyan ban
 saying nothing was run or deleted and polkit was not asked. A row of counts
 summarises the results.
 
-| Result | Colour | Means |
-|---|---|---|
-| ok | Emerald, check | The Step can start as planned |
-| missing | Slate, dash | The path no longer exists; nothing to delete |
-| in use | Amber, pause | A running process has its cwd inside the path; named with its PID |
-| protected | Slate, shield | The path is inside a protected path in Settings |
-| permission denied | Ruby, lock | Root-owned files under `$HOME`; the command for the user to run themselves is shown, with **Copy** (D12) |
+| Backend result | Label | Tone and glyph | Detail |
+|---|---|---|---|
+| `ok` | ok | Emerald, check | None |
+| `missing` | missing | Slate, dash | Path |
+| `in-use` | in use | Amber, pause | PID and `comm` |
+| `protected` | protected | Slate, shield | Path, plus resolved path when different |
+| `unreadable` | unreadable | Ruby, lock | Backend error verbatim |
+| `symlink`, `device-changed`, `device-unknown` | changed since the Scan | Ruby, changed | Path |
+| `resolves-elsewhere` | changed since the Scan | Ruby, changed | Path and resolved path |
+| `gate-not-available-yet` | not available yet | Slate, lock | None |
 
 Focus moves to **Back to review**; Start run is still not default-focused, and
-Escape still closes the sheet. A Run started from here holds in-use Steps and
-leaves out protected, missing and permission-denied ones.
+Escape still closes the sheet. The artboard depicts protected and
+permission-denied Steps being left out. The current backend refuses the whole
+Run when a protected Step is found (D132; Departure 23). The sheet warns of
+that refusal but leaves Start run enabled. An `unreadable` result does not
+produce a run-it-yourself command or Copy control (Departure 21).
 
 ### Run
 
 The Run screen is not in the rail. It is reached from the review sheet's
 **Start run**; on the canvas's Run artboard the highlighted rail entry is History.
-It shows the exact command or path of each Step before it runs, streams live
-output (cyan), flags polkit-gated Steps (amber) and errors (ruby), marks queued
+The current app routes there to a minimal Run view. It shows live Step output,
+Stop, failed and stopped outcomes, backend errors, and the final Reconciliation.
+The Run store retains this result across navigation, and a View Run control
+reopens it from other screens (D141). The fuller artboard remains future work. The
+drawn Run screen shows the exact command or path of each Step before it runs,
+streams live output (cyan), flags polkit-gated Steps (amber) and errors (ruby), marks queued
 Steps inert, and reports what was deleted separately from the space actually freed.
 
 [run-states.dc.html](design/run-states.dc.html) builds on the canvas's
@@ -620,7 +635,9 @@ Where the app knowingly differs from the canvas:
    [Rail](#rail)).
 4. **Rail entries carry no size or status trailer.** The canvas draws sizes and an
    amber dot on Snapshots; the current rail does not surface Scan totals there.
-5. **Review plan stays disabled and has no size badge.** Rescan is active when a
+5. **Review plan has no size badge.** It is enabled when this Volume's Scan
+   report is shown, at least one Item is selected and no Scan is running;
+   otherwise it has an accessible disabled reason. Rescan is active when a
    Volume is selected and no Scan is running. The Overview header shows the app
    version in its meta line instead of the canvas's `last scan …` line (the
    canvas draws no version).
@@ -679,6 +696,24 @@ Where the app knowingly differs from the canvas:
     **Rescan** once it is stale. Dimming would read as disabled, and the sizes
     are still the last ones measured. The age sits in the body, not in the header's
     meta line, which keeps the version (see 5).
+20. **Dry-run results follow the backend's result kinds.** `unreadable` is shown
+    as "unreadable" in ruby with the backend error verbatim, rather than the
+    artboard's generic "permission denied". `symlink`, `resolves-elsewhere`,
+    `device-changed` and `device-unknown` are "changed since the Scan" in ruby,
+    with the affected path (and resolved path when supplied).
+    `gate-not-available-yet` is "not available yet" in slate (D134, D139).
+21. **No "run it yourself" command or Copy control appears in the dry run.** The
+    artboard draws them for a permission-denied result, but the backend does not
+    produce that command. The sheet does not invent one (D139).
+22. **Review-sheet gated rows show the backend's `display` and helper op.** They
+    carry the amber "gated · admin" badge, but omit the artboard's hard-coded
+    `pkexec` line and commands derived from the op. This follows Departure 14:
+    root execution is a typed helper op, and gated Steps do not run yet (D134).
+23. **A protected dry-run result warns of a whole-Run refusal.** The sheet shows
+    a ruby note that the backend will refuse the Run, while Start run stays
+    enabled. The backend performs the refusal (D132), rather than silently
+    leaving out the protected Step as the artboard depicts. The resulting error
+    is held by the Run store (D141).
 
 ## Fonts
 

@@ -181,3 +181,63 @@ export function LockIcon(props: IconProps): JSX.Element {
     </Svg>
   );
 }
+
+/** Closes the review sheet. */
+export function CloseIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </Svg>
+  );
+}
+
+/** Review and dry-run hints. */
+export function InfoIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </Svg>
+  );
+}
+
+/** Missing Step: a dash. */
+export function DashIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M6 12h12" />
+    </Svg>
+  );
+}
+
+/** In-use Step: a pause mark. */
+export function PauseIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M10 8v8" />
+      <path d="M14 8v8" />
+    </Svg>
+  );
+}
+
+/** Protected Step: a shield. */
+export function ShieldIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" />
+    </Svg>
+  );
+}
+
+/** Changed since the Scan: an alert in a circle. Original on the artboard grid. */
+export function ChangedIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
+    </Svg>
+  );
+}

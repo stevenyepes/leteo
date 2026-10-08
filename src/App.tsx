@@ -1,19 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ComingSoon } from './components/ComingSoon';
 import { Overview } from './components/Overview';
 import { Rail } from './components/Rail';
+import { RunView } from './components/RunView';
 import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
+import { useRun } from './state/run';
 import { loadCached } from './state/scan';
 
 function App() {
   const [active, setActive] = useState<NavId>('overview');
+  const [showRun, setShowRun] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const run = useRun();
   const [volumes, setVolumes] = useState<readonly VolumeOption[]>([]);
   const [selectedVolumeId, setSelectedVolumeId] = useState<string>();
   const [volumeStatus, setVolumeStatus] = useState<VolumePickerStatus>('loading');
   const [volumeError, setVolumeError] = useState<string>();
   const label = NAV_ITEMS.find((item) => item.id === active)?.label ?? active;
+  const navigate = (id: NavId) => {
+    setShowRun(false);
+    setActive(id);
+  };
 
   // Bumped by every detection attempt and on unmount; only the latest attempt may land.
   const attempt = useRef(0);
@@ -55,11 +64,35 @@ function App() {
     if (selectedVolumeId !== undefined) loadCached(selectedVolumeId);
   }, [selectedVolumeId]);
 
+  // Native inert keeps the background out of tab order and the accessibility tree.
+  // The focus listener also covers programmatic focus (and environments without inert).
+  useLayoutEffect(() => {
+    if (!reviewOpen) return;
+    let lastInside: HTMLElement | null = null;
+    const keepFocusInside = (event: FocusEvent) => {
+      const dialog = document.querySelector<HTMLDialogElement>('.review-sheet');
+      if (!dialog) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && dialog.contains(target)) {
+        lastInside = target;
+        return;
+      }
+      const fallback = dialog.querySelector<HTMLElement>(
+        '.review-sheet__footer button:not([disabled])',
+      );
+      const destination = lastInside && dialog.contains(lastInside) ? lastInside : fallback;
+      destination?.focus();
+    };
+    document.addEventListener('focusin', keepFocusInside);
+    return () => document.removeEventListener('focusin', keepFocusInside);
+  }, [reviewOpen]);
+
   return (
     <div className="app-shell">
       <Rail
         active={active}
-        onSelect={setActive}
+        modalOpen={reviewOpen}
+        onSelect={navigate}
         volumes={volumes}
         selectedVolumeId={selectedVolumeId}
         onSelectVolume={setSelectedVolumeId}
@@ -68,10 +101,28 @@ function App() {
         onRetryVolumes={detect}
       />
       <main className="app-content">
-        {active === 'overview' ? (
+        {!showRun && run.phase !== 'idle' ? (
+          <div className="run-return" inert={reviewOpen} aria-hidden={reviewOpen || undefined}>
+            <span>
+              {run.phase === 'running' ? 'A Run is in progress.' : 'A Run result is available.'}
+            </span>
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => setShowRun(true)}
+            >
+              View Run
+            </button>
+          </div>
+        ) : null}
+        {showRun ? (
+          <RunView />
+        ) : active === 'overview' ? (
           <Overview
             volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={setActive}
+            onNavigate={navigate}
+            onStartRun={() => setShowRun(true)}
+            onReviewOpenChange={setReviewOpen}
           />
         ) : (
           <ComingSoon label={label} />

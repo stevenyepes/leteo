@@ -1,0 +1,327 @@
+import { invoke } from '@tauri-apps/api/core';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatBytes } from '../lib/format';
+import type { Plan, StepPreflight } from '../lib/run';
+import { ReviewSheet } from './ReviewSheet';
+
+const paths = ['/data/a', '/data/b', '/var/cache/pacman/pkg'];
+const plan: Plan = {
+  fingerprint: 'a1b2c3d4e5f60718',
+  steps: [
+    {
+      id: 1,
+      title: 'First',
+      category: 'build-artifacts',
+      itemIds: [1],
+      itemPaths: [paths[0]],
+      display: 'rm -- /data/a',
+      kind: { kind: 'user-command', argv: ['rm', '--', '/data/a'] },
+      needsRoot: false,
+      expectedBytes: 1_000_000_000,
+      dependsOn: [],
+    },
+    {
+      id: 2,
+      title: 'Second',
+      category: 'build-artifacts',
+      itemIds: [2],
+      itemPaths: [paths[1]],
+      display: 'rm -- /data/b',
+      kind: { kind: 'user-command', argv: ['rm', '--', '/data/b'] },
+      needsRoot: false,
+      expectedBytes: 2_000_000_000,
+      dependsOn: [],
+    },
+    {
+      id: 3,
+      title: 'Package cache',
+      category: 'package-caches',
+      itemIds: [3],
+      itemPaths: [paths[2]],
+      display: 'paccache -rk2 -ruk1',
+      kind: { kind: 'privileged', op: { op: 'paccache-trim', keep: 2, keepUninstalled: 1 } },
+      needsRoot: true,
+      expectedBytes: 3_000_000_000,
+      dependsOn: [],
+    },
+  ],
+};
+const defaultInvoke = vi.mocked(invoke).getMockImplementation();
+const onClose = vi.fn();
+const onStartRun = vi.fn();
+function setup() {
+  return render(
+    <ReviewSheet paths={paths} mountPoint="/data" onClose={onClose} onStartRun={onStartRun} />,
+  );
+}
+function mockBuild(
+  answer: Plan | Error | Promise<Plan>,
+  preflightAnswer?: StepPreflight[] | Error | Promise<StepPreflight[]>,
+) {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'build_plan') {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    if (cmd === 'preflight' && preflightAnswer !== undefined) {
+      if (preflightAnswer instanceof Error) throw preflightAnswer;
+      return preflightAnswer;
+    }
+    return defaultInvoke?.(cmd, args);
+  });
+}
+function expectNoRun() {
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_run')).toHaveLength(0);
+}
+
+describe('ReviewSheet', () => {
+  afterEach(() => {
+    vi.mocked(invoke).mockImplementation(defaultInvoke ?? vi.fn());
+    vi.mocked(invoke).mockClear();
+    onClose.mockClear();
+    onStartRun.mockClear();
+  });
+
+  it('shows loading with actions disabled, then every Step in order with the total and Gate count', async () => {
+    let resolve!: (value: Plan) => void;
+    mockBuild(
+      new Promise<Plan>((r) => {
+        resolve = r;
+      }),
+    );
+    setup();
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveAccessibleName(/review plan/i);
+    expect(screen.getByRole('status')).toHaveTextContent('Building the Plan…');
+    expect(screen.getByRole('button', { name: 'Dry run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await act(async () => resolve(plan));
+    expect(invoke).toHaveBeenCalledWith('build_plan', { selection: paths });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Dry run' })).toBeEnabled();
+    const rows = within(screen.getByRole('list', { name: 'Steps, in Run order' })).getAllByRole(
+      'listitem',
+    );
+    expect(rows).toHaveLength(3);
+    plan.steps.forEach((step, index) => {
+      expect(rows[index]).toHaveTextContent(step.display);
+      expect(rows[index]).toHaveTextContent(formatBytes(step.expectedBytes));
+    });
+    expect(dialog).toHaveTextContent(formatBytes(6_000_000_000));
+    expect(screen.getByRole('status')).toHaveTextContent('1 gated');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Start run' }));
+    for (const button of within(dialog).getAllByRole('button'))
+      expect(button).toHaveAccessibleName();
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveAccessibleName('Close');
+    expectNoRun();
+  });
+
+  it('explains unavailable Gates before a dry run, including a privileged Step', async () => {
+    mockBuild(plan);
+    setup();
+    const dialog = screen.getByRole('dialog');
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps, in Run order' }),
+    ).getAllByRole('listitem');
+    expect(rows[2]).toHaveTextContent('paccache -rk2 -ruk1');
+    expect(rows[2]).toHaveTextContent('gated · admin');
+
+    const gateCount = screen.getByRole('status', {
+      name: /1 gated Step.*current engine leaves gated Steps not-run.*does not request polkit approval yet/i,
+    });
+    expect(gateCount).toHaveTextContent('1 gated');
+    const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
+    expect(hint).toHaveTextContent(
+      'The current engine leaves gated Steps not-run and does not request polkit approval yet.',
+    );
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'preflight')).toHaveLength(0);
+    expectNoRun();
+  });
+
+  it('preflights the snapshot and shows each Step result without starting a Run', async () => {
+    const fiveSteps: Plan = {
+      ...plan,
+      steps: [
+        ...plan.steps,
+        { ...plan.steps[0], id: 4, title: 'Fourth', display: 'rm -- /data/d' },
+        { ...plan.steps[1], id: 5, title: 'Fifth', display: 'rm -- /data/e' },
+      ],
+    };
+    const results: StepPreflight[] = [
+      { step: 5, result: { kind: 'unreadable', path: '/data/e', error: 'Permission denied' } },
+      { step: 3, result: { kind: 'in-use', pid: 48211, comm: 'cargo', cwd: '/data' } },
+      { step: 1, result: { kind: 'ok' } },
+      {
+        step: 4,
+        result: {
+          kind: 'protected',
+          path: '/data/d',
+          resolved: '/data/d',
+          protected: { kind: 'floor', floor: '/data' },
+        },
+      },
+      { step: 2, result: { kind: 'missing', path: '/data/b' } },
+    ];
+    mockBuild(fiveSteps, results);
+    setup();
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    await screen.findByRole('list', { name: 'Steps with preflight results' });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'preflight')).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith('preflight', {
+      selection: paths,
+      reviewedFingerprint: 'a1b2c3d4e5f60718',
+    });
+    const rows = within(
+      screen.getByRole('list', { name: 'Steps with preflight results' }),
+    ).getAllByRole('listitem');
+    ['ok', 'missing', 'in use', 'protected', 'unreadable'].forEach((label, index) => {
+      expect(rows[index]).toHaveTextContent(fiveSteps.steps[index].display);
+      expect(rows[index]).toHaveTextContent(label);
+    });
+    expect(rows[2]).toHaveTextContent('PID 48211 · cargo');
+    expect(rows[1].querySelector('code.review-sheet__result-detail.mono')).toHaveTextContent(
+      '/data/b',
+    );
+    expect(rows[2].querySelector('code.review-sheet__result-detail.mono')).toHaveTextContent(
+      'PID 48211 · cargo',
+    );
+    expect(rows[3].querySelector('code.review-sheet__result-detail.mono')).toHaveTextContent(
+      '/data/d',
+    );
+    expect(rows[4].querySelector('code.review-sheet__result-detail.mono')).toHaveTextContent(
+      'Permission denied',
+    );
+    for (const label of ['ok', 'missing', 'in use', 'protected', 'unreadable']) {
+      expect(screen.getByText(`1 ${label}`)).toHaveClass('mono');
+    }
+    expect(screen.getByRole('status', { name: /nothing was run or deleted/i })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The backend will refuse the Run');
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled();
+    expectNoRun();
+    expect(screen.getByRole('button', { name: 'Back to review' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to review' }));
+    expect(screen.getByRole('list', { name: 'Steps, in Run order' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled();
+    expectNoRun();
+  });
+
+  it('ignores a late preflight result after the sheet closes', async () => {
+    let resolve!: (value: StepPreflight[]) => void;
+    mockBuild(
+      plan,
+      new Promise<StepPreflight[]>((r) => {
+        resolve = r;
+      }),
+    );
+    const { unmount } = setup();
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    unmount();
+    await expect(
+      act(async () => resolve([{ step: 1, result: { kind: 'ok' } }])),
+    ).resolves.not.toThrow();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(onStartRun).not.toHaveBeenCalled();
+    expectNoRun();
+  });
+
+  it('disables actions while preflighting and keeps Steps visible after rejection', async () => {
+    let reject!: (reason: Error) => void;
+    mockBuild(
+      plan,
+      new Promise<StepPreflight[]>((_, r) => {
+        reject = r;
+      }),
+    );
+    setup();
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    expect(screen.getByRole('button', { name: 'Dry run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    await act(async () => reject(new Error('FingerprintChanged')));
+    expect(screen.getByRole('alert')).toHaveTextContent('FingerprintChanged');
+    expect(screen.getByRole('alert').querySelector('.mono')).toHaveTextContent(
+      'FingerprintChanged',
+    );
+    expect(screen.getByRole('list', { name: 'Steps, in Run order' })).toBeInTheDocument();
+    expectNoRun();
+  });
+
+  it('passes the reviewed fingerprint only when Start run is clicked', async () => {
+    mockBuild(plan);
+    setup();
+    const start = screen.getByRole('button', { name: 'Start run' });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(onStartRun).toHaveBeenCalledWith(paths, 'a1b2c3d4e5f60718');
+    expectNoRun();
+  });
+
+  it('closes on Escape, Cancel, and Close without starting a Run', async () => {
+    mockBuild(plan);
+    setup();
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    const dialog = screen.getByRole('dialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(3);
+    fireEvent.click(document.querySelector('.review-sheet__backdrop') as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expectNoRun();
+  });
+
+  it('wraps Tab in both directions inside the dialog', async () => {
+    mockBuild(plan);
+    setup();
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    const dialog = screen.getByRole('dialog');
+    const first = screen.getByRole('button', { name: 'Close' });
+    const last = screen.getByRole('button', { name: 'Start run' });
+    last.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(first).toHaveFocus();
+    first.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(last).toHaveFocus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it('shows an error and leaves Cancel working', async () => {
+    mockBuild(new Error('NoScan'));
+    setup();
+    expect(await screen.findByRole('alert')).toHaveTextContent('NoScan');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expectNoRun();
+  });
+
+  it('shows Nothing to run for an empty Plan', async () => {
+    mockBuild({ steps: [], fingerprint: plan.fingerprint });
+    setup();
+    expect(await screen.findByText('Nothing to run')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+
+  it('ignores a build_plan answer after unmount', async () => {
+    let resolve!: (value: Plan) => void;
+    mockBuild(
+      new Promise<Plan>((r) => {
+        resolve = r;
+      }),
+    );
+    const { unmount } = setup();
+    unmount();
+    await expect(act(async () => resolve(plan))).resolves.not.toThrow();
+    expectNoRun();
+  });
+});

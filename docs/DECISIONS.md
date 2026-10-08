@@ -3380,3 +3380,62 @@ Rejected: **`df --output=source,avail`**, comparing the source device `df`
 reports with the Volume's. The Volume captured at Scan time carries no source
 device to compare with, and the Items' recorded `st_dev` already names the
 filesystem the Scan measured.
+
+## 2026-10-08 — D139: dry-run labels follow the backend's preflight results
+
+The review sheet maps every `PreflightResult` to a label, tone, glyph and any
+detail in `src/state/review.ts`. `ok` is emerald with a check; `missing` is slate
+with a dash and its path; `in-use` is amber with a pause, PID and `comm`;
+`protected` is slate with a shield and its path (plus the resolved path when it
+differs). `unreadable` is ruby with a lock, labelled "unreadable", and shows the
+backend error verbatim. `symlink`, `resolves-elsewhere`, `device-changed` and
+`device-unknown` are ruby "changed since the Scan" results with the affected
+path; `resolves-elsewhere` also shows the resolved path.
+`gate-not-available-yet` is slate "not available yet" with a lock (D134).
+
+These names describe what preflight actually knows. The UI does not infer
+"permission denied" from an `unreadable` error, or invent the artboard's "run it
+yourself" command and Copy control when the backend supplies no such command.
+
+## 2026-10-08 — D140: the review sheet keeps one selection snapshot
+
+Opening Review plan copies the selected Item paths once. The sheet sends that
+same snapshot to `build_plan`, `preflight` and `start_run`; the latter two also
+receive the displayed Plan's fingerprint unchanged. Selection may be reseeded
+while the sheet is open, so reading the live store again would make the request
+disagree with the Plan the user reviewed. The backend still checks the
+fingerprint and refuses a mismatch (D129).
+
+Review plan is available only when the current Volume's report is shown, the
+selection is non-empty and no Scan is running. That keeps the snapshot tied to
+the Scan visible when the user opens the sheet.
+
+## 2026-10-08 — D141: Start run hands execution to the Run store
+
+The review sheet passes its snapshot paths and the displayed Plan's fingerprint
+to `beginRun` in `src/state/run.ts` through Overview. `beginRun` is the sole
+`startRun` caller. It retains streamed events, the final report or the refusal
+message after the sheet closes, so a quick refusal or event is not lost during
+the screen change. The Run-screen ticket subscribes with `useRun()`; the current
+App routes to a Run placeholder.
+
+A protected dry-run result shows a ruby note that the backend will refuse the
+Run, but leaves Start run enabled. The backend remains the authority for the
+whole-Run protected-path refusal (D132), and the store holds its error.
+
+## 2026-10-08 — D142: gated review rows show backend display and the typed op
+
+Each gated Step in the review sheet shows its backend `display` verbatim and
+`op` followed by the serialized helper op, along with an amber Gate badge. The
+sheet does not assemble a `pkexec` line or derive commands from the op. The
+artboard contains those lines, but the current Run does not launch the helper
+(D134). Showing only the backend-provided Step display and op keeps the review
+aligned with what this release can actually attempt and what the backend will
+check again.
+
+## 2026-10-08 — D143: App routes Start run to RunView
+
+Supersedes D141's statement that App routes to a Run placeholder. After Start
+run, `src/App.tsx` renders `src/components/RunView.tsx`. RunView reads the Run
+store through `useRun()` and owns the visible Run status, live output, Step
+results and Reconciliation. App owns navigation to that view.

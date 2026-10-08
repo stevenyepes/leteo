@@ -35,6 +35,8 @@
   --accent-violet-glow: rgba(139, 92, 246, 0.25);
   --accent-cyan: #06b6d4;
   --accent-cyan-glow: rgba(6, 182, 212, 0.25);
+  --accent-cyan-tint: rgba(6, 182, 212, 0.1); /* measured: sheet hint fill */
+  --accent-cyan-edge: rgba(6, 182, 212, 0.3); /* measured: sheet hint edge */
   --accent-emerald: #10b981;
   --accent-emerald-glow: rgba(16, 185, 129, 0.2);
   --accent-emerald-halo: rgba(16, 185, 129, 0.6); /* measured: Volume dot glow */
@@ -42,8 +44,12 @@
   --accent-emerald-tint: rgba(16, 185, 129, 0.1);
   --accent-emerald-wash: rgba(16, 185, 129, 0.18);
   --accent-emerald-legend: rgba(16, 185, 129, 0.45);
+  --accent-emerald-edge: rgba(16, 185, 129, 0.3); /* measured: dry-run result edge */
   --accent-ruby: #ef4444;
   --accent-ruby-glow: rgba(239, 68, 68, 0.2);
+  --accent-ruby-tint: rgba(239, 68, 68, 0.1); /* measured: dry-run result fill */
+  --accent-ruby-wash: rgba(239, 68, 68, 0.12); /* measured: dry-run icon fill */
+  --accent-sheet-backdrop: rgba(0, 0, 0, 0.6); /* measured: review sheet backdrop */
 
   /*
    * Violet shades (measured): selected rail text, brand mark, Review plan fill,
@@ -80,7 +86,11 @@
   --tone-primary: var(--accent-violet); /* also selection */
   --tone-primary-glow: var(--accent-violet-glow); /* selected backgrounds */
   --tone-hint: var(--accent-cyan);
+  --tone-hint-fill: var(--accent-cyan-tint);
+  --tone-hint-edge: var(--accent-cyan-edge);
   --tone-error: var(--accent-ruby);
+  --tone-error-fill: var(--accent-ruby-tint);
+  --tone-error-icon-fill: var(--accent-ruby-wash);
   --tone-inert: var(--text-muted); /* the canvas draws "queued" in gray-500 */
   --tone-label: var(--slate-400); /* small uppercase labels */
   --tone-selected: var(--accent-violet-tint); /* selected rail entry background */
@@ -95,6 +105,7 @@
   --tone-kept: var(--accent-gray-700);
   --tone-safe-bright: var(--accent-emerald-400);
   --tone-safe-fill: var(--accent-emerald-tint);
+  --tone-safe-edge: var(--accent-emerald-edge);
   --tone-free-fill: var(--accent-emerald-wash);
   --tone-free-legend: var(--accent-emerald-legend);
   --tone-decision-fill: var(--accent-amber-glow);
@@ -108,6 +119,7 @@
   --tone-surface: var(--bg-panel);
   --tone-surface-edge: var(--border-glass);
   --tone-surface-hover: var(--bg-panel-hover);
+  --tone-sheet-backdrop: var(--accent-sheet-backdrop);
   --tone-text: var(--text-primary);
   --tone-subtle: var(--text-secondary);
   --tone-muted: var(--text-muted);
