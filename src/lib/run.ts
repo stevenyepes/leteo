@@ -113,16 +113,36 @@ export interface StepResult {
   deletedBytes: number;
 }
 
-/** What one Run did; the Reconciliation compares the space deleted with the space freed. */
-export interface RunReport {
-  /** One per Plan Step, in Plan order. */
-  steps: StepResult[];
-  /** The sum of the Steps' `deletedBytes`. */
+/** The space one Run deleted against the space the Volume actually gained, read with df. */
+export interface Reconciliation {
+  /** The sum of the done Steps' `deletedBytes`. */
   deletedBytes: number;
   /** The Volume's available space before the first Step; null if it could not be read. */
   availBeforeBytes: number | null;
   /** The Volume's available space after the last Step; null if it could not be read. */
   availAfterBytes: number | null;
+  /**
+   * `availAfterBytes − availBeforeBytes`; negative when something else wrote to the Volume
+   * during the Run. Null when either reading is null.
+   */
+  gainedBytes: number | null;
+  /**
+   * `max(0, deletedBytes − gainedBytes)`. Exceeds `deletedBytes` when `gainedBytes` is negative
+   * (deleted 100, gained −10 → 110). Null when `gainedBytes` is null.
+   */
+  notYetReturnedBytes: number | null;
+  /** When the after reading was taken, in Unix seconds. */
+  measuredAt: number;
+  /** True on btrfs, which returns freed space only at its next commit; the numbers may change. */
+  mayStillBeSettling: boolean;
+}
+
+/** What one Run did, and its Reconciliation. */
+export interface RunReport {
+  /** One per Plan Step, in Plan order. */
+  steps: StepResult[];
+  /** Space deleted against space freed, measured around the Run. */
+  reconciliation: Reconciliation;
 }
 
 /** Which pipe a Step's output line came from. */

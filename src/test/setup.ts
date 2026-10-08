@@ -62,7 +62,18 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'preflight':
         return [];
       case 'start_run':
-        return { steps: [], deletedBytes: 0, availBeforeBytes: null, availAfterBytes: null };
+        return {
+          steps: [],
+          reconciliation: {
+            deletedBytes: 0,
+            availBeforeBytes: null,
+            availAfterBytes: null,
+            gainedBytes: null,
+            notYetReturnedBytes: null,
+            measuredAt: 0,
+            mayStillBeSettling: false,
+          },
+        };
       case 'stop_run':
         return false;
       case 'load_cached_scan':

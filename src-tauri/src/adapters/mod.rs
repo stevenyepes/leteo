@@ -5,6 +5,8 @@
 //! here (D5). An adapter in this module runs a tool with a fixed argv and
 //! passes its text on unparsed.
 //!
+//! - [`df`]: runs `df` on each touched mount point to read the bytes
+//!   available there.
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
 //! - [`run`]: rebuilds the Plan of the selected Items from the stored Scan,
 //!   preflights its Steps and runs them.
@@ -14,6 +16,7 @@
 //! - [`snapper`]: lists snapper's configs directory to tell whether it is set up.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
+pub mod df;
 pub mod process;
 pub mod run;
 pub mod scan;

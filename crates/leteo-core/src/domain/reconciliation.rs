@@ -1,0 +1,349 @@
+use std::path::Path;
+
+use super::Volume;
+
+/// The Reconciliation of one Run: the space it deleted against the space the
+/// Volume actually gained, measured with df around the Run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reconciliation {
+    /// The scanned size of the Items in done Steps, saturating.
+    pub deleted_bytes: u64,
+    /// The Volume's available bytes before the first Step, if read.
+    pub avail_before_bytes: Option<u64>,
+    /// The Volume's available bytes after the last Step, if read.
+    pub avail_after_bytes: Option<u64>,
+    /// `avail_after − avail_before`, clamped to the `i64` range; negative when
+    /// something else wrote to the Volume during the Run. Computed from the
+    /// two reported readings; `None` when either is `None`.
+    pub gained_bytes: Option<i64>,
+    /// `max(0, deleted − gained)`, from the unclamped gained and clamped to the
+    /// `u64` range. Exceeds `deleted_bytes` when gained is negative (deleted
+    /// 100, gained −10 → 110). `None` when gained is `None`.
+    pub not_yet_returned_bytes: Option<u64>,
+    /// When the after reading was taken, in Unix seconds.
+    pub measured_at: i64,
+    /// True on btrfs, which returns freed space only at its next transaction
+    /// commit (`commit=`); the numbers may still change.
+    pub may_still_be_settling: bool,
+}
+
+/// Reconciles `deleted_bytes` against the availability readings taken before
+/// and after a Run, one per touched mount point in the same order (D137).
+/// A Volume is one filesystem, so every mount point reports the same space and
+/// the readings are never summed: the before reading is the first `Some` in
+/// `before`, the after reading the first `Some` in `after`, whatever their
+/// index, and gained and not-yet come from exactly those two. They are `None`
+/// only when either side has no reading.
+pub fn reconcile(
+    deleted_bytes: u64,
+    before: &[Option<u64>],
+    after: &[Option<u64>],
+    measured_at: i64,
+    may_still_be_settling: bool,
+) -> Reconciliation {
+    let avail_before_bytes = before.iter().find_map(|reading| *reading);
+    let avail_after_bytes = after.iter().find_map(|reading| *reading);
+    let (gained_bytes, not_yet_returned_bytes) = match avail_before_bytes.zip(avail_after_bytes) {
+        Some((before, after)) => {
+            let gained = i128::from(after) - i128::from(before);
+            let not_yet = (i128::from(deleted_bytes) - gained).max(0);
+            let gained_clamped =
+                i64::try_from(gained).unwrap_or(if gained < 0 { i64::MIN } else { i64::MAX });
+            let not_yet_clamped = u64::try_from(not_yet).unwrap_or(u64::MAX);
+            (Some(gained_clamped), Some(not_yet_clamped))
+        }
+        None => (None, None),
+    };
+    Reconciliation {
+        deleted_bytes,
+        avail_before_bytes,
+        avail_after_bytes,
+        gained_bytes,
+        not_yet_returned_bytes,
+        measured_at,
+        may_still_be_settling,
+    }
+}
+
+/// The mount targets of `volume` that own at least one of `paths`, in
+/// `volume.mounts` order and without duplicates. A path is owned by the mount
+/// whose target is its deepest ancestor-or-equal, compared component by
+/// component; on a tie the later mount wins, as in [`super::mark_home`].
+/// Paths that no mount of `volume` owns are ignored.
+pub fn touched_mounts<'a>(
+    volume: &Volume,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Vec<String> {
+    let mut owned = vec![false; volume.mounts.len()];
+    for path in paths {
+        let mut best: Option<(usize, usize)> = None;
+        for (index, mount) in volume.mounts.iter().enumerate() {
+            let target = Path::new(&mount.target);
+            if !path.starts_with(target) {
+                continue;
+            }
+            let depth = target.components().count();
+            if best.is_none_or(|(_, best_depth)| depth >= best_depth) {
+                best = Some((index, depth));
+            }
+        }
+        if let Some((index, _)) = best {
+            owned[index] = true;
+        }
+    }
+    volume
+        .mounts
+        .iter()
+        .zip(owned)
+        .filter(|&(_, owned)| owned)
+        .map(|(mount, _)| mount.target.clone())
+        .collect()
+}
+
+/// Whether a Run's Reconciliation on `volume` may still be settling: btrfs
+/// returns freed space only at its next transaction commit (D137). The Run
+/// flags this; it does not wait.
+pub fn may_still_be_settling(volume: &Volume) -> bool {
+    volume.fs_type == "btrfs"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::VolumeMount;
+
+    fn volume(fs_type: &str, targets: &[&str]) -> Volume {
+        Volume {
+            uuid: "u".into(),
+            fs_type: fs_type.into(),
+            encrypted: false,
+            size_bytes: 0,
+            used_bytes: 0,
+            avail_bytes: 0,
+            mounts: targets
+                .iter()
+                .map(|t| VolumeMount {
+                    target: (*t).into(),
+                    fsroot: "/".into(),
+                    subvolume: None,
+                    options: vec!["rw".into()],
+                })
+                .collect(),
+            contains_home: false,
+        }
+    }
+
+    fn touched(volume: &Volume, paths: &[&str]) -> Vec<String> {
+        touched_mounts(volume, paths.iter().map(Path::new))
+    }
+
+    #[test]
+    fn gained_less_than_deleted_leaves_the_rest_not_yet_returned() {
+        let r = reconcile(100, &[Some(1000)], &[Some(1060)], 0, false);
+        assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.gained_bytes, Some(60));
+        assert_eq!(r.not_yet_returned_bytes, Some(40));
+    }
+
+    #[test]
+    fn gained_more_than_deleted_leaves_nothing_not_yet_returned() {
+        let r = reconcile(100, &[Some(1000)], &[Some(1250)], 0, false);
+        assert_eq!(r.gained_bytes, Some(250));
+        assert_eq!(r.not_yet_returned_bytes, Some(0));
+    }
+
+    #[test]
+    fn negative_gained_makes_not_yet_returned_exceed_deleted() {
+        let r = reconcile(100, &[Some(1000)], &[Some(990)], 0, false);
+        assert_eq!(r.gained_bytes, Some(-10));
+        assert_eq!(r.not_yet_returned_bytes, Some(110));
+    }
+
+    #[test]
+    fn a_missing_after_reading_reports_the_before_reading_and_no_gained() {
+        let r = reconcile(100, &[Some(1000), Some(2000)], &[None, None], 0, false);
+        assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.avail_after_bytes, None);
+        assert_eq!(r.gained_bytes, None);
+        assert_eq!(r.not_yet_returned_bytes, None);
+    }
+
+    #[test]
+    fn a_missing_before_reading_reports_the_after_reading_and_no_gained() {
+        let r = reconcile(100, &[None], &[Some(1060)], 0, false);
+        assert_eq!(r.avail_before_bytes, None);
+        assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.gained_bytes, None);
+        assert_eq!(r.not_yet_returned_bytes, None);
+    }
+
+    #[test]
+    fn no_readings_at_all_report_nothing() {
+        let r = reconcile(100, &[], &[], 0, false);
+        assert_eq!(r.avail_before_bytes, None);
+        assert_eq!(r.avail_after_bytes, None);
+        assert_eq!(r.gained_bytes, None);
+        assert_eq!(r.not_yet_returned_bytes, None);
+    }
+
+    #[test]
+    fn readings_of_two_mounts_are_never_summed() {
+        let r = reconcile(
+            100,
+            &[Some(1000), Some(1000)],
+            &[Some(1060), Some(1060)],
+            0,
+            false,
+        );
+        assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.gained_bytes, Some(60));
+        assert_eq!(r.not_yet_returned_bytes, Some(40));
+    }
+
+    #[test]
+    fn readings_at_different_indices_still_give_gained() {
+        let r = reconcile(100, &[Some(1000), None], &[None, Some(1060)], 0, false);
+        assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.gained_bytes, Some(60));
+        assert_eq!(r.not_yet_returned_bytes, Some(40));
+    }
+
+    #[test]
+    fn gained_comes_from_the_first_reading_of_each_side() {
+        let r = reconcile(
+            100,
+            &[None, Some(1000)],
+            &[Some(1090), Some(1060)],
+            0,
+            false,
+        );
+        assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.avail_after_bytes, Some(1090));
+        assert_eq!(r.gained_bytes, Some(90));
+        assert_eq!(r.not_yet_returned_bytes, Some(10));
+    }
+
+    #[test]
+    fn a_gain_beyond_i64_clamps_to_i64_max_without_panicking() {
+        let r = reconcile(100, &[Some(0)], &[Some(u64::MAX)], 0, false);
+        assert_eq!(r.gained_bytes, Some(i64::MAX));
+        assert_eq!(r.not_yet_returned_bytes, Some(0));
+    }
+
+    #[test]
+    fn a_loss_beyond_i64_clamps_to_i64_min_and_not_yet_to_u64_max() {
+        let r = reconcile(u64::MAX, &[Some(u64::MAX)], &[Some(0)], 0, false);
+        assert_eq!(r.gained_bytes, Some(i64::MIN));
+        assert_eq!(r.not_yet_returned_bytes, Some(u64::MAX));
+    }
+
+    #[test]
+    fn deleted_measured_at_and_the_settling_flag_are_copied_through() {
+        let r = reconcile(7, &[None], &[None], 1_760_000_000, true);
+        assert_eq!(r.deleted_bytes, 7);
+        assert_eq!(r.measured_at, 1_760_000_000);
+        assert!(r.may_still_be_settling);
+        let r = reconcile(7, &[Some(1)], &[Some(2)], -1, false);
+        assert_eq!(r.measured_at, -1);
+        assert!(!r.may_still_be_settling);
+    }
+
+    #[test]
+    fn the_deepest_mount_owns_a_path() {
+        let v = volume("ext4", &["/", "/home"]);
+        assert_eq!(touched(&v, &["/home/ana/.cache"]), ["/home"]);
+    }
+
+    #[test]
+    fn a_mount_owns_a_path_equal_to_its_target() {
+        let v = volume("ext4", &["/", "/home"]);
+        assert_eq!(touched(&v, &["/home"]), ["/home"]);
+    }
+
+    #[test]
+    fn a_path_under_home2_is_not_owned_by_a_home_mount() {
+        let v = volume("ext4", &["/home"]);
+        assert!(touched(&v, &["/home2/ana"]).is_empty());
+        let v = volume("ext4", &["/", "/home"]);
+        assert_eq!(touched(&v, &["/home2/ana"]), ["/"]);
+    }
+
+    #[test]
+    fn two_paths_under_one_mount_give_one_target() {
+        let v = volume("ext4", &["/", "/home"]);
+        assert_eq!(touched(&v, &["/home/ana/a", "/home/ana/b"]), ["/home"]);
+    }
+
+    #[test]
+    fn an_untouched_mount_is_not_returned() {
+        let v = volume("ext4", &["/", "/home", "/var"]);
+        assert_eq!(touched(&v, &["/var/cache/pacman/pkg"]), ["/var"]);
+    }
+
+    #[test]
+    fn touched_targets_follow_the_volume_mount_order() {
+        let v = volume("ext4", &["/var", "/", "/home"]);
+        assert_eq!(
+            touched(&v, &["/home/ana/a", "/usr/share/x", "/var/log/y"]),
+            ["/var", "/", "/home"]
+        );
+    }
+
+    #[test]
+    fn a_path_under_no_mount_is_ignored() {
+        let v = volume("ext4", &["/home"]);
+        assert_eq!(touched(&v, &["/opt/x", "/home/ana"]), ["/home"]);
+        assert!(touched(&v, &["relative/home"]).is_empty());
+    }
+
+    #[test]
+    fn two_mounts_on_one_target_give_that_target_once() {
+        let mut v = volume("ext4", &["/home", "/home"]);
+        v.mounts[1].fsroot = "/other".into();
+        assert_eq!(touched(&v, &["/home/ana"]), ["/home"]);
+    }
+
+    #[test]
+    fn btrfs_may_still_be_settling() {
+        assert!(may_still_be_settling(&volume("btrfs", &["/"])));
+    }
+
+    #[test]
+    fn ext4_is_not_settling() {
+        assert!(!may_still_be_settling(&volume("ext4", &["/"])));
+    }
+
+    #[test]
+    fn serialises_to_camel_case_json() {
+        let r = reconcile(100, &[Some(1000)], &[Some(990)], 1_760_000_000, true);
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({
+                "deletedBytes": 100,
+                "availBeforeBytes": 1000,
+                "availAfterBytes": 990,
+                "gainedBytes": -10,
+                "notYetReturnedBytes": 110,
+                "measuredAt": 1_760_000_000,
+                "mayStillBeSettling": true,
+            })
+        );
+        let r = reconcile(0, &[None], &[None], 0, false);
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({
+                "deletedBytes": 0,
+                "availBeforeBytes": null,
+                "availAfterBytes": null,
+                "gainedBytes": null,
+                "notYetReturnedBytes": null,
+                "measuredAt": 0,
+                "mayStillBeSettling": false,
+            })
+        );
+    }
+}

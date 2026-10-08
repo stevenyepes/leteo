@@ -3297,3 +3297,86 @@ over that Step's Items once the process has gone, reviewed again like any
 Plan. A Run that pauses and waits for Retry or Skip would need a command pair
 for both and a Run that can wait on the user; that belongs to the Run screen's
 work, if it is wanted.
+
+## 2026-10-08 — D137: the Reconciliation is one df reading pair on the touched mounts
+
+`RunReport.reconciliation` (D20) holds `deletedBytes`, `gainedBytes`,
+`notYetReturnedBytes`, the two readings, `measuredAt` and
+`mayStillBeSettling`. `leteo-core`'s `reconcile` does the arithmetic; the shell
+runs `df -B1 --output=avail -- <mount point>` and reads the clock.
+
+**One filesystem, one reading pair.** A Volume is one filesystem, and `df`'s
+avail covers the whole of it, so every touched mount point is read but gained
+comes from one before/after pair, never a sum. The pair is the first index, in
+touched-mount order, where both readings exist. If none has both, the report
+shows the first before reading and the first after reading that exist, and
+gained and not-yet-returned are `null`.
+
+**The formulas are literal.** Deleted is the saturating sum of the done Steps'
+deleted bytes (D135). Gained is after minus before, computed in `i128` and
+clamped to `i64`. Not-yet-returned is deleted minus the unclamped gained,
+computed in `i128` and clamped to `0..=u64::MAX`. When gained is negative,
+because something else wrote during the Run, not-yet-returned exceeds deleted:
+deleted 100 and gained −10 give 110. That is kept as specified; whether the UI
+clamps gained at 0 for it is open for the Reconciliation screen's work.
+
+**Touched means the Plan's runnable Steps.** The mount points are the
+`item_paths` and `removed_operands` of every Step that is not gated (D134),
+each owned by the Volume mount with the deepest target that is it or an
+ancestor of it, compared component by component, never by string prefix; on a
+tie the later mount wins. They are de-duplicated, in `Volume.mounts` order, and
+paths no mount owns are ignored. They come from the Plan, not the outcomes, so
+the two readings line up index by index.
+
+**When it is measured.** The before reading is taken after the whole-Run
+protected-path check, just before the first Step. The after reading is taken
+just after the last, a Stop included. `measuredAt`, in Unix seconds, is read
+once just after it. A refused Run takes no reading. A reading that fails, times
+out or does not parse to exactly one value is `null` and never fails the Run.
+
+**btrfs is flagged, not waited for.** `mayStillBeSettling` is true when the
+Volume captured at Scan time is btrfs. The Run does not sleep, re-read or poll;
+waiting for btrfs to settle is the btrfs-settle work.
+
+Rejected: **the `statvfs` crate**, a new dependency and an AGENTS.md §6 Gate.
+**`volumes::detect()` per reading**, which runs `findmnt` and `lsblk` to read
+one number. **Summing the per-mount readings**, which counts one filesystem's
+space once per mount. **Waiting for btrfs to settle here**, which holds up
+every Run's report for a btrfs-only effect.
+
+## 2026-10-08 — D138: the Reconciliation pairs the first readings, always has a target, and reads only the Volume
+
+Amends D137 in three places. D137 is otherwise unchanged.
+
+**The first reading on each side.** Supersedes D137's pairing rule, "the first
+index where both readings exist". The before reading is the first touched mount
+point's reading that exists, the after reading likewise, whatever their index,
+and gained and not-yet-returned come from exactly those two. Before
+`[1000, null]` and after `[null, 1060]` give gained 60; under D137 they gave
+`null`, while still reporting both readings. D137's own premise, one filesystem
+whose every mount point reports the same space, makes readings at different
+indices comparable. And the webview sees both readings: a gained of `null`
+beside two non-null readings would contradict any UI that subtracts them
+itself. Now `gainedBytes` is `availAfterBytes − availBeforeBytes` whenever all
+three are non-null, and `null` only when one side has no reading at all. The
+arithmetic and the clamping are unchanged.
+
+**The Volume's first mount when nothing else is touched.** When no Step that is
+not gated touches a mount of the Volume, the Volume's first mount, in
+`Volume.mounts` order, is read instead. Every mount of a Volume reports the
+same space, so it measures the same filesystem. Today a Plan made only of Gates
+frees nothing (D134), but once Gates run it would otherwise take no reading at
+all, and its deleted bytes would stand beside a `null` gained.
+
+**A reading is taken only on the scanned Volume.** Before each reading, every
+target's device, its `st_dev` as `symlink_metadata` reads it then, is compared
+with the devices the Scan recorded for its Items (D130). A target whose device
+is not among them, or that cannot be stat'ed, is not passed to `df` and its
+reading is `null`; the others keep their index. A target unmounted between the
+Scan and the reading would otherwise have `df` measure the filesystem beneath
+it, and report that filesystem's space as freed or not.
+
+Rejected: **`df --output=source,avail`**, comparing the source device `df`
+reports with the Volume's. The Volume captured at Scan time carries no source
+device to compare with, and the Items' recorded `st_dev` already names the
+filesystem the Scan measured.
