@@ -1652,6 +1652,7 @@ name = "leteo"
 version = "0.1.0"
 dependencies = [
  "leteo-core",
+ "serde_json",
  "tauri",
  "tauri-build",
 ]

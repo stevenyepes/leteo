@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
 import type { NavId } from '../nav';
+import { useNow } from '../state/now';
 import {
   deriveOverview,
   type OverviewCard,
@@ -92,6 +93,39 @@ function SnapshotNote({ onNavigate }: { onNavigate: OverviewProps['onNavigate'] 
       >
         Inspect snapshots
       </button>
+    </div>
+  );
+}
+
+// Shown over the cached data, which stays as it was: a Rescan replaces it.
+function StaleBanner({
+  volume,
+  disabledReason,
+}: {
+  volume: VolumeOption;
+  disabledReason?: string;
+}) {
+  const reasonId = useId();
+  return (
+    <div className="stale-banner" role="status">
+      <p className="stale-banner__text">
+        This is the last Scan of <span className="mono">{volume.mountPoint}</span>, so sizes may be
+        out of date.
+      </p>
+      <button
+        type="button"
+        className="button button--primary stale-banner__action"
+        disabled={Boolean(disabledReason)}
+        aria-describedby={disabledReason ? reasonId : undefined}
+        onClick={() => beginScan(volume.id)}
+      >
+        Rescan
+      </button>
+      {disabledReason ? (
+        <span id={reasonId} className="visually-hidden">
+          {disabledReason}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -188,8 +222,10 @@ function CategoryCards({
 
 export function Overview({ volume, onNavigate }: OverviewProps) {
   const [version, setVersion] = useState<string>();
-  const { run, report } = useScan();
+  const { run, report, staleAfterSecs } = useScan();
   const selection = useSelection();
+  // Ticks while the Overview sits idle, so the age and the stale banner keep up.
+  const now = useNow();
   const scanReasonId = useId();
 
   useEffect(() => {
@@ -216,6 +252,7 @@ export function Overview({ volume, onNavigate }: OverviewProps) {
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
   const data = result ? deriveOverview(report, selection) : null;
+  const age = report ? scanAgeSecs(report.scannedAt, now) : null;
 
   return (
     <div className="overview">
@@ -262,8 +299,12 @@ export function Overview({ volume, onNavigate }: OverviewProps) {
               Try again
             </button>
           </section>
-        ) : data && volume && report ? (
+        ) : data && volume && report && age !== null ? (
           <>
+            <p className="scan-age mono">Scanned {formatScanAge(age)}</p>
+            {age > staleAfterSecs ? (
+              <StaleBanner volume={volume} disabledReason={disabledReason} />
+            ) : null}
             <CapacityPanel data={data} />
             {report?.volume.fsType === 'btrfs' && report?.snapperConfigured === true ? (
               <SnapshotNote onNavigate={onNavigate} />

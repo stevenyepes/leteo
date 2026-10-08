@@ -59,6 +59,7 @@ function report(categories: CategoryResult[]): ScanReport {
     denied: [],
     unclaimedBytes: 0,
     durationMs: 1,
+    scannedAt: 1_700_000_000,
     snapperConfigured: false,
     pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };

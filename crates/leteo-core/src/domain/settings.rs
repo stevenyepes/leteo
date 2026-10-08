@@ -8,6 +8,9 @@ pub struct Settings {
     pub stale_after_days: u32,
     /// Patterns for directories holding agent checkouts, matched by [`matches_root`].
     pub agent_checkout_roots: Vec<String>,
+    /// Hours after which a cached Scan is shown as stale. Unrelated to
+    /// [`stale_after_days`](Settings::stale_after_days), which governs Items.
+    pub scan_stale_after_hours: u32,
 }
 
 impl Default for Settings {
@@ -15,11 +18,17 @@ impl Default for Settings {
         Self {
             stale_after_days: 14,
             agent_checkout_roots: vec!["~/Projects/Agentic/projects/*/repos/*".to_string()],
+            scan_stale_after_hours: 24,
         }
     }
 }
 
 impl Settings {
+    /// [`scan_stale_after_hours`](Settings::scan_stale_after_hours) in seconds.
+    pub fn scan_stale_after_secs(&self) -> u64 {
+        u64::from(self.scan_stale_after_hours) * 3600
+    }
+
     /// Whether `path` is, or lies below, any of the
     /// [`agent_checkout_roots`](Settings::agent_checkout_roots).
     pub fn is_agent_checkout(&self, path: &Path, home: &Path) -> bool {
@@ -68,10 +77,21 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_14_days_and_the_agent_checkout_root() {
+    fn defaults_are_14_days_24_hours_and_the_agent_checkout_root() {
         let s = Settings::default();
         assert_eq!(s.stale_after_days, 14);
         assert_eq!(s.agent_checkout_roots, vec![ROOT.to_string()]);
+        assert_eq!(s.scan_stale_after_hours, 24);
+    }
+
+    #[test]
+    fn scan_stale_after_secs_converts_hours_to_seconds() {
+        assert_eq!(Settings::default().scan_stale_after_secs(), 86_400);
+        let one_hour = Settings {
+            scan_stale_after_hours: 1,
+            ..Settings::default()
+        };
+        assert_eq!(one_hour.scan_stale_after_secs(), 3_600);
     }
 
     #[test]
@@ -79,7 +99,9 @@ mod tests {
         let json = serde_json::to_string(&Settings::default()).unwrap();
         assert_eq!(
             json,
-            format!(r#"{{"staleAfterDays":14,"agentCheckoutRoots":["{ROOT}"]}}"#)
+            format!(
+                r#"{{"staleAfterDays":14,"agentCheckoutRoots":["{ROOT}"],"scanStaleAfterHours":24}}"#
+            )
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, Settings::default());

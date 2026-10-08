@@ -57,6 +57,9 @@ vi.mock('@tauri-apps/api/core', () => ({
         return false;
       case 'rescan_category':
         return { outcome: 'cancelled' };
+      case 'load_cached_scan':
+        // No cached Scan by default.
+        return null;
       default:
         throw new Error(`unmocked Tauri command: ${cmd}`);
     }

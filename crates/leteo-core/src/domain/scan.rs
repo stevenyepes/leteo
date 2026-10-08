@@ -5,6 +5,11 @@
 
 use super::{Category, Item, PinIndex, Volume};
 
+/// The version of the on-disk scan cache: the serialised [`ScanReport`] and
+/// the envelope that wraps it. Bump it whenever the serialised shape of either
+/// changes. A cache file with any other version is discarded, never migrated.
+pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 1;
+
 /// How a Scan of one Volume ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(
@@ -54,6 +59,9 @@ pub struct ScanReport {
     pub unclaimed_bytes: u64,
     /// How long the Scan took, in milliseconds.
     pub duration_ms: u64,
+    /// When the Scan started, in Unix seconds: the `now` the Scan was given,
+    /// taken before the walk.
+    pub scanned_at: i64,
     /// Whether snapper has at least one config on this machine. Core always
     /// sets `false`; the app's snapper adapter fills it in after the walk.
     pub snapper_configured: bool,
@@ -278,6 +286,7 @@ mod tests {
             }],
             unclaimed_bytes: 3,
             duration_ms: 42,
+            scanned_at: 1_800_000_000,
             snapper_configured: true,
             pins: pins(),
         }
@@ -293,6 +302,7 @@ mod tests {
         let report = &json["report"];
         assert_eq!(report["unclaimedBytes"], 3);
         assert_eq!(report["durationMs"], 42);
+        assert_eq!(report["scannedAt"], 1_800_000_000);
         assert_eq!(report["snapperConfigured"], true);
         assert_eq!(
             report["pins"],

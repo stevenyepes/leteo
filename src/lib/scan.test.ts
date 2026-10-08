@@ -1,12 +1,16 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type CachedScan,
   type CategoryResult,
   cancelScan,
+  isCachedScan,
+  loadCachedScan,
   type RescanOutcome,
   rescanCategory,
   type ScanOutcome,
   type ScanProgress,
+  type ScanReport,
   startScan,
 } from './scan';
 
@@ -39,31 +43,31 @@ const category: CategoryResult = {
   denied: null,
 };
 
-const completed: ScanOutcome = {
-  outcome: 'completed',
-  report: {
-    volume: {
-      uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
-      fsType: 'ext4',
-      encrypted: false,
-      sizeBytes: 500_000_000_000,
-      usedBytes: 200_000_000_000,
-      availBytes: 275_000_000_000,
-      mounts: [{ target: '/data', fsroot: '/', subvolume: null, options: ['rw'] }],
-      containsHome: false,
-    },
-    categories: [category],
-    denied: [{ path: '/root', reason: 'permission-denied', uid: 0, mode: 0o700 }],
-    unclaimedBytes: 3,
-    durationMs: 42,
-    snapperConfigured: false,
-    pins: {
-      pinned: { node: { '20.11.1': ['/data/web', '/data/api'] }, rust: { stable: ['/data/cli'] } },
-      unknown: { python: ['/data/ml'] },
-      unknownAnyTool: ['/data/odd'],
-    },
+const report: ScanReport = {
+  volume: {
+    uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
+    fsType: 'ext4',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/data', fsroot: '/', subvolume: null, options: ['rw'] }],
+    containsHome: false,
+  },
+  categories: [category],
+  denied: [{ path: '/root', reason: 'permission-denied', uid: 0, mode: 0o700 }],
+  unclaimedBytes: 3,
+  durationMs: 42,
+  scannedAt: 1_700_000_000,
+  snapperConfigured: false,
+  pins: {
+    pinned: { node: { '20.11.1': ['/data/web', '/data/api'] }, rust: { stable: ['/data/cli'] } },
+    unknown: { python: ['/data/ml'] },
+    unknownAnyTool: ['/data/odd'],
   },
 };
+
+const completed: ScanOutcome = { outcome: 'completed', report };
 
 const progress: ScanProgress = { files: 12, bytes: 4096, currentPath: '/home/u' };
 
@@ -155,5 +159,136 @@ describe('rescanCategory', () => {
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('no Scan to rescan');
     await expect(rescanCategory('cargo-target', () => {})).rejects.toBe('no Scan to rescan');
+  });
+});
+
+describe('loadCachedScan', () => {
+  const cached: CachedScan = {
+    report,
+    staleAfterSecs: 86_400,
+  };
+
+  it('calls load_cached_scan with the Volume id', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await loadCachedScan('0f3c2a1e');
+    expect(invoke).toHaveBeenLastCalledWith('load_cached_scan', { volumeId: '0f3c2a1e' });
+  });
+
+  it('returns null unchanged when there is no cached Scan', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(loadCachedScan('0f3c2a1e')).resolves.toBeNull();
+  });
+
+  it('returns the cached Scan unchanged', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(cached);
+    await expect(loadCachedScan('0f3c2a1e')).resolves.toEqual(cached);
+  });
+
+  describe('a cached Scan of an unexpected shape', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ['an empty report', { report: {} }],
+      ['a report with an empty volume', { report: { volume: {} } }],
+      ['a threshold that is not a number', { report, staleAfterSecs: 'x' }],
+      [
+        'categories that are not an array',
+        { report: { ...report, categories: {} }, staleAfterSecs: 1 },
+      ],
+    ])('resolves to null and logs once for %s', async (_, payload) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(invoke).mockResolvedValueOnce(payload);
+      await expect(loadCachedScan('0f3c2a1e')).resolves.toBeNull();
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        '[leteo] discarding a cached Scan of an unexpected shape',
+      );
+    });
+  });
+});
+
+describe('isCachedScan', () => {
+  const cached: CachedScan = { report, staleAfterSecs: 86_400 };
+  const item = category.items[0];
+
+  it('accepts a well-formed cached Scan', () => {
+    expect(isCachedScan(cached)).toBe(true);
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', [cached]],
+    ['an infinite threshold', { ...cached, staleAfterSecs: Number.POSITIVE_INFINITY }],
+    ['a report that is not an object', { ...cached, report: 'report' }],
+    [
+      'a volume uuid that is not a string',
+      { ...cached, report: { ...report, volume: { ...report.volume, uuid: 1 } } },
+    ],
+    [
+      'a volume without sizes',
+      { ...cached, report: { ...report, volume: { uuid: 'u', fsType: 'ext4' } } },
+    ],
+    ['a missing scannedAt', { ...cached, report: { ...report, scannedAt: undefined } }],
+    ['a NaN scannedAt', { ...cached, report: { ...report, scannedAt: Number.NaN } }],
+    [
+      'a missing snapperConfigured',
+      { ...cached, report: { ...report, snapperConfigured: undefined } },
+    ],
+    ['a denied list that is not an array', { ...cached, report: { ...report, denied: null } }],
+    [
+      'a denied path without a path',
+      { ...cached, report: { ...report, denied: [{ reason: 'unreadable' }] } },
+    ],
+    ['a Category that is null', { ...cached, report: { ...report, categories: [null] } }],
+    [
+      'a Category without an id',
+      { ...cached, report: { ...report, categories: [{ ...category, id: undefined }] } },
+    ],
+    [
+      'a Category without items',
+      { ...cached, report: { ...report, categories: [{ ...category, items: undefined }] } },
+    ],
+    [
+      'a Category with an undefined error',
+      { ...cached, report: { ...report, categories: [{ ...category, error: undefined }] } },
+    ],
+    [
+      'a Category without totalBytes',
+      { ...cached, report: { ...report, categories: [{ ...category, totalBytes: '2 kB' }] } },
+    ],
+    [
+      'an Item that is null',
+      { ...cached, report: { ...report, categories: [{ ...category, items: [null] }] } },
+    ],
+    [
+      'an Item without a command',
+      {
+        ...cached,
+        report: {
+          ...report,
+          categories: [{ ...category, items: [{ ...item, command: undefined }] }],
+        },
+      },
+    ],
+    [
+      'an Item without a clean method',
+      {
+        ...cached,
+        report: { ...report, categories: [{ ...category, items: [{ ...item, clean: null }] }] },
+      },
+    ],
+    [
+      'an Item without preselected',
+      {
+        ...cached,
+        report: {
+          ...report,
+          categories: [{ ...category, items: [{ ...item, preselected: 'yes' }] }],
+        },
+      },
+    ],
+  ])('rejects %s', (_, value) => {
+    expect(isCachedScan(value)).toBe(false);
   });
 });

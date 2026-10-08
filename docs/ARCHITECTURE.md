@@ -178,7 +178,7 @@ calls it yet: the Run ticket wires the app side.
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
-│   ├── Cargo.toml
+│   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
 │   ├── build.rs
 │   ├── tauri.conf.json        window `main`, CSP, bundle targets
 │   ├── capabilities/
@@ -193,6 +193,7 @@ calls it yet: the Run ticket wires the app side.
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
+│       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   └── scan/          the Scan engine
 │       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
 │       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -202,7 +203,7 @@ calls it yet: the Run ticket wires the app side.
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
-│           ├── scan.rs        start_scan, cancel_scan, rescan_category
+│           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -267,7 +268,7 @@ targets it.
 | Crate | Path | Owns |
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git` and `docker`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine among them. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache uses (D127). |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
@@ -593,6 +594,16 @@ when the run ends, by error or panic too. `cancel_scan` signals only the run
 that holds it. A completed Scan's report and inputs are kept, in memory, for
 rescans.
 
+**The Scan cache** (D127). `start_scan` also hands a completed outcome to
+`adapters/scan_cache.rs`, which writes it to `<app_cache_dir>/scans/<uuid>.json`
+through a synced temp file and a rename. A cancelled Scan writes nothing, and a
+failed write is logged, never returned. `load_cached_scan` reads that file back,
+on a blocking thread, for one Volume: its report as stored, plus `staleAfterSecs` from
+`Settings::default()`. A file that is missing, unreadable or of another
+`SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The engine
+itself (`run_scan`) knows nothing of the cache. A cached load fills no
+`ScanSession`, so `rescan_category` needs a full Scan in this app session first.
+
 **Rescan** (D80). `rescan_category` needs a completed Scan in this app session.
 It re-runs one Category without a full walk, starting from that Category's last
 Item paths and its detector's `known_roots` (a `*` expanded one level), or every
@@ -768,17 +779,21 @@ the Run itself belong to later work.
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
 module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, and `src/lib/scan.ts`, exporting
-`startScan()`, `cancelScan()` and `rescanCategory()`), and the UI imports that.
+`startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`), and the UI
+imports that.
 A command that streams, as the Scan's progress does, takes a `Channel` that the
 wrapper creates and whose `onmessage` it points at the caller's callback; the UI
 never sees the `Channel`.
 
-The existing Scan IPC result has two additive fields. `ScanItem.command` is
+The existing Scan IPC result has three additive fields. `ScanItem.command` is
 `CleanMethod::display()` built in `leteo-core`, so the frontend displays that
 shell-quoted line verbatim rather than quoting it again. `ScanReport.snapperConfigured`
 is a machine-wide boolean filled by `src-tauri/src/adapters/snapper.rs` after a
 completed Scan; core leaves it false. The Overview uses it with the Scan
 Volume's btrfs type to decide whether to show the snapshot note.
+`ScanReport.scannedAt` is when the Scan started, in Unix seconds, set by core
+from the `now` it is given before the walk. The Overview shows the report's age from it and
+decides whether it is stale (D127).
 
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as
