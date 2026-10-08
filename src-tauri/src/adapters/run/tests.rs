@@ -880,10 +880,9 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         &selection,
         fingerprint,
         &[],
-        Readers {
-            avail: &mut |_| None,
-            mountinfo: &mut || Ok(table.clone()),
-        },
+        &mut |_| unreachable!("a refused Run reads no available bytes"),
+        &mut || unreachable!("a refused Run reads no clock"),
+        &mut || Ok(table.clone()),
         &mut |event| events.push(event),
     );
 
@@ -1026,10 +1025,9 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         &paths,
         fingerprint,
         &[],
-        Readers {
-            avail: &mut |_| None,
-            mountinfo: &mut counted,
-        },
+        &mut |_| Vec::new(),
+        &mut || NOW,
+        &mut counted,
         &mut |_| {},
     )
     .unwrap();
@@ -2062,13 +2060,16 @@ fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
     // The refused Run freed both slots.
     assert!(runs.begin(&session).is_ok());
 }
+/// The fixed time [`start_selection`]'s clock reads, in Unix seconds.
+const NOW: i64 = 1_791_470_430;
 
 /// Runs the reviewed Plan for `selection` in `session`, reading the
-/// Volume's available bytes through `read_avail`.
+/// available bytes on the touched mount targets through `read_avail` and the
+/// time as [`NOW`].
 fn start_selection(
     session: &ScanSession,
     selection: &[PathBuf],
-    read_avail: &mut dyn FnMut(&str) -> Option<u64>,
+    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
 ) -> (RunReport, Vec<RunEvent>) {
     let fingerprint = reviewed(session, selection);
     let mut events = Vec::new();
@@ -2078,10 +2079,9 @@ fn start_selection(
         selection,
         fingerprint,
         &[],
-        Readers {
-            avail: read_avail,
-            mountinfo: &mut read_mountinfo,
-        },
+        read_avail,
+        &mut || NOW,
+        &mut read_mountinfo,
         &mut |event| events.push(event),
     )
     .unwrap();
@@ -2099,28 +2099,34 @@ fn start_runs_the_reviewed_plan_and_reports_what_it_deleted() {
         &root,
         vec![category("test", vec![item(&a, 10), item(&b, 20)])],
     ));
-    // Each reading: the UUID asked for and whether the Items were still there.
+    // Each reading: the targets asked for and whether the Items were still
+    // there.
     let mut readings = Vec::new();
     let mut avail = [1000, 1030].into_iter();
 
     // The Plan's own argv, `rm` by its bare name, found on the pinned PATH.
-    let (report, events) = start_selection(&session, &[a.clone(), b.clone()], &mut |uuid| {
-        readings.push((uuid.to_owned(), a.exists(), b.exists()));
-        avail.next()
+    let (report, events) = start_selection(&session, &[a.clone(), b.clone()], &mut |targets| {
+        readings.push((targets.to_vec(), a.exists(), b.exists()));
+        vec![avail.next()]
     });
 
     assert_eq!(
         outcomes(&report.steps),
         [StepOutcome::Done, StepOutcome::Done]
     );
-    assert_eq!(report.deleted_bytes, 30);
-    assert_eq!(report.avail_before_bytes, Some(1000));
-    assert_eq!(report.avail_after_bytes, Some(1030));
-    let uuid = volume(&[]).uuid;
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.deleted_bytes, 30);
+    assert_eq!(reconciliation.avail_before_bytes, Some(1000));
+    assert_eq!(reconciliation.avail_after_bytes, Some(1030));
+    assert_eq!(reconciliation.gained_bytes, Some(30));
+    assert_eq!(reconciliation.not_yet_returned_bytes, Some(0));
+    assert_eq!(reconciliation.measured_at, NOW);
+    assert!(!reconciliation.may_still_be_settling);
+    let targets = vec![root.display().to_string()];
     assert_eq!(
         readings,
-        [(uuid.clone(), true, true), (uuid, false, false)],
-        "read before the first Step and after the last"
+        [(targets.clone(), true, true), (targets, false, false)],
+        "read the Volume's one mount before the first Step and after the last"
     );
     assert!(!a.exists());
     assert!(!b.exists());
@@ -2142,7 +2148,7 @@ fn a_failed_avail_reading_is_none_and_the_run_still_completes() {
 
     let (report, _) = start_selection(&session, &[a.clone(), b.clone()], &mut |_| {
         calls += 1;
-        None
+        vec![None]
     });
 
     assert_eq!(calls, 2);
@@ -2150,9 +2156,12 @@ fn a_failed_avail_reading_is_none_and_the_run_still_completes() {
         outcomes(&report.steps),
         [StepOutcome::Done, StepOutcome::Done]
     );
-    assert_eq!(report.deleted_bytes, 30);
-    assert_eq!(report.avail_before_bytes, None);
-    assert_eq!(report.avail_after_bytes, None);
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.deleted_bytes, 30);
+    assert_eq!(reconciliation.avail_before_bytes, None);
+    assert_eq!(reconciliation.avail_after_bytes, None);
+    assert_eq!(reconciliation.gained_bytes, None);
+    assert_eq!(reconciliation.not_yet_returned_bytes, None);
     assert!(!a.exists());
     assert!(!b.exists());
 }
@@ -2167,12 +2176,16 @@ fn only_the_after_reading_failing_keeps_the_before_one() {
     let mut avail = [Some(500), None].into_iter();
 
     let (report, _) = start_selection(&session, std::slice::from_ref(&a), &mut |_| {
-        avail.next().flatten()
+        vec![avail.next().flatten()]
     });
 
     assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
-    assert_eq!(report.avail_before_bytes, Some(500));
-    assert_eq!(report.avail_after_bytes, None);
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.deleted_bytes, 10);
+    assert_eq!(reconciliation.avail_before_bytes, Some(500));
+    assert_eq!(reconciliation.avail_after_bytes, None);
+    assert_eq!(reconciliation.gained_bytes, None);
+    assert_eq!(reconciliation.not_yet_returned_bytes, None);
 }
 
 #[test]
@@ -2204,10 +2217,9 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         &selection,
         fingerprint,
         &[],
-        Readers {
-            avail: &mut |_| None,
-            mountinfo: &mut read_mountinfo,
-        },
+        &mut |_| Vec::new(),
+        &mut || NOW,
+        &mut read_mountinfo,
         &mut |_| {},
     )
     .unwrap();
@@ -2225,23 +2237,201 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
     );
     let deleted: Vec<u64> = report.steps.iter().map(|r| r.deleted_bytes).collect();
     assert_eq!(deleted, [u64::MAX - 5, 0, 10]);
-    assert_eq!(report.deleted_bytes, u64::MAX);
+    assert_eq!(report.reconciliation.deleted_bytes, u64::MAX);
     assert!(!big.exists());
     assert!(!small.exists());
 }
 
 #[test]
-fn avail_in_reads_the_volume_with_the_scanned_uuid() {
-    let mut other = volume(&[]);
-    other.uuid = "other".into();
-    other.avail_bytes = 7;
-    let mut scanned = volume(&[]);
-    scanned.avail_bytes = 42;
-    let volumes = [other, scanned.clone()];
+fn only_the_mounts_a_step_touches_are_read() {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let session = ScanSession::default();
+    let mut last = last_scan(&root, vec![category("test", vec![item(&a, 10)])]);
+    // A second mount of the same Volume, outside the fixture, that no Step
+    // touches.
+    let untouched = volume(&[Path::new("/leteo-untouched-mount")]).mounts;
+    last.volume.mounts.extend(untouched.iter().cloned());
+    last.report.volume.mounts.extend(untouched);
+    session.store(last);
+    let mut readings = Vec::new();
 
-    assert_eq!(avail_in(&volumes, &scanned.uuid), Some(42));
-    assert_eq!(avail_in(&volumes, "missing"), None);
-    assert_eq!(avail_in(&[], &scanned.uuid), None);
+    let (report, _) = start_selection(&session, std::slice::from_ref(&a), &mut |targets| {
+        readings.push(targets.to_vec());
+        vec![Some(100)]
+    });
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    let targets = vec![root.display().to_string()];
+    assert_eq!(readings, [targets.clone(), targets]);
+}
+
+#[test]
+fn a_plan_of_only_gates_reads_the_volumes_first_mount() {
+    let root = fixture();
+    let dumps = root.join("coredump");
+    fs::create_dir_all(&dumps).unwrap();
+    let gated = Item {
+        clean: CleanMethod::Privileged {
+            op: PrivilegedOp::CoredumpClean,
+        },
+        ..item(&dumps, 20)
+    };
+    let session = ScanSession::default();
+    session.store(last_scan(&root, vec![category("test", vec![gated])]));
+    let mut readings = Vec::new();
+    let mut avail = [1000, 1000].into_iter();
+
+    let (report, _) = start_selection(&session, std::slice::from_ref(&dumps), &mut |targets| {
+        readings.push(targets.to_vec());
+        vec![avail.next()]
+    });
+
+    assert_eq!(
+        outcomes(&report.steps),
+        [StepOutcome::NotRun {
+            reason: NotRunReason::GateNotAvailableYet,
+        }]
+    );
+    let targets = vec![root.display().to_string()];
+    assert_eq!(readings, [targets.clone(), targets]);
+    assert!(dumps.is_dir());
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.avail_before_bytes, Some(1000));
+    assert_eq!(reconciliation.avail_after_bytes, Some(1000));
+}
+
+#[test]
+fn a_mount_target_on_a_device_the_scan_never_recorded_is_not_read() {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    // No path has this device: the fixture's is the only one the Volume's
+    // one mount could have.
+    let elsewhere = fs::symlink_metadata(&root).unwrap().dev().wrapping_add(1);
+    let mut last = last_scan(&root, vec![category("test", vec![item(&a, 10)])]);
+    for dev in last.item_devs.values_mut() {
+        *dev = elsewhere;
+    }
+    let session = ScanSession::default();
+    session.store(last);
+    let mut readings: Vec<Vec<String>> = Vec::new();
+
+    let (report, _) = start_selection(&session, std::slice::from_ref(&a), &mut |targets| {
+        readings.push(targets.to_vec());
+        vec![Some(1000); targets.len()]
+    });
+
+    assert!(
+        readings.iter().all(Vec::is_empty),
+        "df never measures another filesystem: {readings:?}"
+    );
+    assert!(matches!(
+        outcomes(&report.steps)[..],
+        [StepOutcome::Skipped {
+            preflight: PreflightResult::DeviceChanged { .. },
+        }]
+    ));
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.avail_before_bytes, None);
+    assert_eq!(reconciliation.avail_after_bytes, None);
+    assert_eq!(reconciliation.gained_bytes, None);
+    assert!(a.is_dir());
+}
+
+#[test]
+fn only_targets_on_a_recorded_device_are_read_and_each_keeps_its_index() {
+    let root = fixture();
+    let dev = fs::symlink_metadata(&root).unwrap().dev();
+    let gone = root.join("unmounted");
+    let targets = [&gone, &root, &gone, &root].map(|t| t.display().to_string());
+    let mut asked: Vec<Vec<String>> = Vec::new();
+
+    let readings = read_on_volume(&targets, &BTreeSet::from([dev]), &mut |targets| {
+        asked.push(targets.to_vec());
+        vec![Some(1000), None]
+    });
+
+    assert_eq!(asked, [vec![root.display().to_string(); 2]]);
+    assert_eq!(readings, [None, Some(1000), None, None]);
+}
+
+#[test]
+fn a_reader_that_answers_short_leaves_the_rest_none() {
+    let root = fixture();
+    let dev = fs::symlink_metadata(&root).unwrap().dev();
+    let targets = [&root, &root].map(|t| t.display().to_string());
+
+    let readings = read_on_volume(&targets, &BTreeSet::from([dev]), &mut |_| vec![Some(7)]);
+
+    assert_eq!(readings, [Some(7), None]);
+}
+
+#[test]
+fn with_no_target_on_a_recorded_device_the_reader_is_never_called() {
+    let root = fixture();
+    let dev = fs::symlink_metadata(&root).unwrap().dev();
+    let targets = [root.display().to_string()];
+
+    let readings = read_on_volume(
+        &targets,
+        &BTreeSet::from([dev.wrapping_add(1)]),
+        &mut |_| panic!("read a target the Scan never recorded"),
+    );
+
+    assert_eq!(readings, [None]);
+}
+
+/// Runs one Item on a scanned Volume of `fs_type` mounted with a 120 s
+/// commit interval, and returns the report and how often avail was read.
+fn run_on(fs_type: &str) -> (RunReport, u32) {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let session = ScanSession::default();
+    let mut last = last_scan(&root, vec![category("test", vec![item(&a, 30)])]);
+    for volume in [&mut last.volume, &mut last.report.volume] {
+        volume.fs_type = fs_type.into();
+        for mount in &mut volume.mounts {
+            mount.options.push("commit=120".into());
+        }
+    }
+    session.store(last);
+    let mut avail = [1000, 1030].into_iter();
+    let mut calls = 0;
+
+    let (report, _) = start_selection(&session, std::slice::from_ref(&a), &mut |_| {
+        calls += 1;
+        vec![avail.next()]
+    });
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    assert!(!a.exists());
+    (report, calls)
+}
+
+#[test]
+fn a_run_on_btrfs_is_flagged_as_may_still_be_settling_without_waiting() {
+    let started = Instant::now();
+
+    let (report, calls) = run_on("btrfs");
+
+    assert!(report.reconciliation.may_still_be_settling);
+    assert_eq!(calls, 2, "read once before and once after, never re-read");
+    assert_eq!(report.reconciliation.gained_bytes, Some(30));
+    assert!(
+        started.elapsed() < Duration::from_secs(120),
+        "the Run flags the commit interval rather than waiting it out"
+    );
+}
+
+#[test]
+fn a_run_on_ext4_is_not_flagged_as_may_still_be_settling() {
+    let (report, calls) = run_on("ext4");
+
+    assert!(!report.reconciliation.may_still_be_settling);
+    assert_eq!(calls, 2);
 }
 
 #[test]
@@ -2606,4 +2796,71 @@ fn a_stop_between_steps_marks_every_remaining_step_not_run_and_none_stopped() {
         1,
         "{events:?}"
     );
+}
+
+#[test]
+fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
+    let root = fixture();
+    let [big, small] = ["big/target", "small/target"].map(|name| root.join("home").join(name));
+    tree(&big);
+    tree(&small);
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category("test", vec![item(&big, 20), item(&small, 10)])],
+    ));
+    let selection = [big.clone(), small.clone()];
+    let fingerprint = reviewed(&session, &selection);
+    let runs = RunSession::default();
+    // Each reading: the targets asked for and whether the Items were still
+    // there.
+    let mut readings = Vec::new();
+    let mut avail = [1000, 1010].into_iter();
+
+    let report = start_reading(
+        runs.begin(&session).unwrap(),
+        &session,
+        &selection,
+        fingerprint,
+        &[],
+        &mut |targets| {
+            readings.push((targets.to_vec(), big.exists(), small.exists()));
+            vec![avail.next()]
+        },
+        &mut || NOW,
+        &mut read_mountinfo,
+        &mut |event| {
+            if matches!(event, RunEvent::StepFinished { .. }) {
+                runs.stop();
+            }
+        },
+    )
+    .unwrap();
+
+    // Plan order is by size, largest first.
+    assert_eq!(
+        outcomes(&report.steps),
+        [
+            StepOutcome::Done,
+            StepOutcome::NotRun {
+                reason: NotRunReason::Stopped,
+            },
+        ]
+    );
+    let targets = vec![root.display().to_string()];
+    assert_eq!(
+        readings,
+        [(targets.clone(), true, true), (targets, false, true)],
+        "read once before the first Step and once after the Stop"
+    );
+    let reconciliation = &report.reconciliation;
+    assert_eq!(reconciliation.deleted_bytes, 20);
+    assert_eq!(reconciliation.avail_before_bytes, Some(1000));
+    assert_eq!(reconciliation.avail_after_bytes, Some(1010));
+    assert_eq!(reconciliation.gained_bytes, Some(10));
+    assert_eq!(reconciliation.not_yet_returned_bytes, Some(10));
+    assert_eq!(reconciliation.measured_at, NOW);
+    assert!(!runs.stop(), "the Run freed its slot once it returned");
+    assert!(!big.exists());
+    assert!(small.join("keep").exists());
 }

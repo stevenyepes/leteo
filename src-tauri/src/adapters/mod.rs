@@ -6,6 +6,8 @@
 //! passes its text on unparsed.
 //!
 //! - [`atomic_file`]: replaces a file through a synced temp file and a rename.
+//! - [`df`]: runs `df` on each touched mount point to read the bytes
+//!   available there.
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
 //! - [`run`]: rebuilds the Plan of the selected Items from the stored Scan,
 //!   preflights its Steps and runs them.
@@ -18,6 +20,7 @@
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod atomic_file;
+pub mod df;
 pub mod process;
 pub mod run;
 pub mod scan;

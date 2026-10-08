@@ -235,3 +235,56 @@ and a user-level Step can delete only what the user could delete anyway.
 must answer this before any Step runs as root: there, a path followed through a
 swapped ancestor can delete what the user could not. Whether a Step shown as an
 exact argv may become an in-process deletion is part of that answer.
+
+## 11. Reading the Reconciliation on screen
+
+**For the Reconciliation screen's work.** The Run report carries the
+Reconciliation ([D137](DECISIONS.md), [D138](DECISIONS.md)); no screen shows it
+yet. Its numbers are literal, and three of their edge cases would put the wrong
+cause in front of the user if shown as they are. The UI copy (AGENTS.md §2,
+[D20](DECISIONS.md)) puts any gap between deleted and gained down to btrfs
+snapshots or space still settling.
+
+**Question 1: on a nearly full ext4 Volume, avail under-reports what was freed,
+and the gap is reported as "not yet returned".** `df --output=avail` is
+`f_bavail`, which ext4 computes as `f_bfree` minus the reserved blocks, clamped
+at 0. When root processes have eaten into the reserve, the before reading is 0,
+and deleting X bytes raises avail by less than X, or not at all. The difference
+lands in `notYetReturnedBytes`, and the copy would blame btrfs or settling on a
+filesystem that has neither. A full disk is exactly when a disk cleaner is run.
+
+**Options.**
+
+- Measure gained from used, `f_blocks − f_bfree`, which is not clamped:
+  `df -B1 --output=avail,used`, with the parser taking two columns, and gained as
+  used before minus used after. This departs from the brief's
+  `gained = avail_after − avail_before`.
+- Keep avail, and have the UI explain a before reading of 0: the Volume was
+  inside its reserved blocks, so the space freed may not show as available.
+
+**Question 2: the btrfs flag is set on Runs that freed nothing** (spec OQ2). A
+btrfs Run whose `deletedBytes` is 0, because every Step failed or the Run was
+stopped before its first Step, is still flagged `mayStillBeSettling`. The data
+is harmless; copy saying space may still be on its way would not be.
+
+**Options.**
+
+- The UI shows the settling note only when `deletedBytes` is above 0.
+- `may_still_be_settling` also takes the deleted bytes and is false at 0.
+
+**Question 3: a negative gained inflates not-yet-returned** (spec OQ1). When
+something else writes during the Run, gained is negative, and not-yet-returned,
+deleted minus the unclamped gained, exceeds deleted: deleted 100 and gained −10
+give 110. D137 keeps that as specified.
+
+**Options.**
+
+- The UI clamps gained at 0 and computes not-yet-returned from the clamped value,
+  so it never exceeds deleted.
+- The UI shows the negative gained and says other writes outweighed what was
+  freed, rather than calling the excess not yet returned.
+
+**What would decide it.** The Reconciliation screen's ticket, before it shows any
+of these numbers: which wording it can defend for each case, and whether
+Question 1's used-based gained is worth departing from the brief. Whatever is
+chosen goes into DECISIONS.md, and this section is removed.

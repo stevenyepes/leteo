@@ -21,6 +21,8 @@
 //!   sizes, and the classifier for a failed `docker` command's stderr.
 //! - [`pins`]: the parsers for toolchain pin files (`.tool-versions`, …)
 //!   into the pins a project holds.
+//! - [`df`]: the parser for `df -B1 --output=avail` output into the bytes
+//!   available on each filesystem named.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -28,6 +30,7 @@
 //! its text to the parsers in this module.
 
 pub mod cargo_config;
+pub mod df;
 pub mod docker;
 pub mod findmnt;
 pub mod git;

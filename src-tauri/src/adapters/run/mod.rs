@@ -14,21 +14,24 @@ mod preflight;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use leteo_core::domain::{
-    Fingerprint, ParseFingerprintError, Plan, PlanError, PreflightResult, Protected, RunEvent,
-    RunReport, ScanResult, SelectionError, Step, StepId, StepKind, StepPreflight, Volume,
+    may_still_be_settling, reconcile, touched_mounts, Fingerprint, ParseFingerprintError, Plan,
+    PlanError, PreflightResult, Protected, RunEvent, RunReport, ScanResult, SelectionError, Step,
+    StepId, StepKind, StepPreflight, Volume,
 };
 
 use self::exec::{execute, StopHandle};
 use self::preflight::{homes, in_use, preflight_paths, read_mountinfo, MountPoints, ProcCwds};
-use super::scan::{lock, LastScan, RunGuard as ScanGuard, ScanSession};
-use super::volumes;
+use super::df;
+use super::scan::{lock, unix_now, LastScan, RunGuard as ScanGuard, ScanSession};
 
 /// Why a Plan could not be built or a Run could not start.
 #[derive(Debug)]
@@ -263,9 +266,12 @@ fn preflight_selection_reading(
 /// Each Step is preflighted in full again just before it starts; see
 /// [`exec::execute`] for how each one ends.
 ///
-/// The scanned Volume's available bytes are read just before the first Step
-/// and just after the last, through [`volumes::detect`]; a reading that
-/// fails is `None` in the report and never fails the Run.
+/// The available bytes on each mount point of the scanned Volume that a
+/// runnable Step touches are read just before the first Step and just after
+/// the last, through [`df::avail`], and the clock once after that; the
+/// report's Reconciliation compares them with the space deleted. A mount
+/// point no longer on the scanned Volume is not read. A reading that fails
+/// or is not taken is `None` in the report and never fails the Run.
 ///
 /// # Errors
 ///
@@ -287,40 +293,42 @@ pub fn start(
         selection,
         reviewed,
         protected_paths,
-        Readers {
-            avail: &mut read_avail,
-            mountinfo: &mut read_mountinfo,
-        },
+        &mut df::avail,
+        &mut unix_now,
+        &mut read_mountinfo,
         on_event,
     )
 }
 
-/// What a Run reads the system through, so tests choose what it reads.
-struct Readers<'a> {
-    /// The available bytes of the Volume whose UUID it is given, or `None`
-    /// when it cannot read them.
-    avail: &'a mut dyn FnMut(&str) -> Option<u64>,
-    /// The live mount table, read once for the whole-Run check and once for
-    /// each Step's own preflight.
-    mountinfo: &'a mut dyn FnMut() -> io::Result<String>,
-}
-
-/// [`start`], reading the available bytes and the live mount table through
-/// `read`.
+/// [`start`], reading the available bytes on the mount targets it is given
+/// through `read_avail`, one reading per target in order, `None` for each it
+/// cannot read; the time the Reconciliation was measured at through `now`, in
+/// Unix seconds; and the live mount table through `read_mountinfo`, once for
+/// the whole-Run check and once for each Step's own preflight.
+///
+/// The targets are the scanned Volume's mounts that own a covered Item path
+/// or a removed operand of a Step that is not a Gate, or, when no such Step
+/// touches a mount (a Plan made only of Gates), the Volume's first mount. They
+/// are taken from the Plan once, so the before and after readings line up
+/// target by target. Each reading passes only the targets still on the
+/// scanned Volume to `read_avail`; see [`read_on_volume`]. A refused Run reads
+/// neither the available bytes nor the clock.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each reader is its own seam, so tests inject them one by one"
+)]
 fn start_reading(
     run: RunGuard,
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
-    read: Readers<'_>,
+    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
+    now: &mut dyn FnMut() -> i64,
+    read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
-    let Readers {
-        avail: read_avail,
-        mountinfo: read_mountinfo,
-    } = read;
-    let (plan, ctx, uuid) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
+    let (plan, ctx, volume) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
     let homes = homes(&ctx.home);
     let mounts = MountPoints::read(&ctx, read_mountinfo);
@@ -343,59 +351,101 @@ fn start_reading(
     {
         return Err(refused);
     }
-    let avail_before_bytes = read_avail(&uuid);
+    // Gates never run, so only the other Steps can free space. With none of
+    // them, the Volume's first mount stands in: every mount of a Volume
+    // reports the same avail, so it measures the same filesystem.
+    let mut targets = touched_mounts(
+        &volume,
+        steps
+            .iter()
+            .filter(|step| !step.gated)
+            .flat_map(|step| step.item_paths.iter().chain(&step.removed_operands))
+            .map(PathBuf::as_path),
+    );
+    if targets.is_empty() {
+        targets.extend(volume.mounts.first().map(|mount| mount.target.clone()));
+    }
+    let devs: BTreeSet<u64> = ctx.item_devs.values().copied().collect();
+    let avail_before = read_on_volume(&targets, &devs, read_avail);
     let results = execute(&steps, &ctx, run.stop_handle(), read_mountinfo, on_event);
-    let avail_after_bytes = read_avail(&uuid);
+    let avail_after = read_on_volume(&targets, &devs, read_avail);
+    let measured_at = now();
     drop(run);
     let deleted_bytes = results
         .iter()
         .fold(0u64, |sum, r| sum.saturating_add(r.deleted_bytes));
     Ok(RunReport {
         steps: results,
-        deleted_bytes,
-        avail_before_bytes,
-        avail_after_bytes,
+        reconciliation: reconcile(
+            deleted_bytes,
+            &avail_before,
+            &avail_after,
+            measured_at,
+            may_still_be_settling(&volume),
+        ),
     })
 }
 
-/// The available bytes of the Volume whose UUID is `uuid`, as detected now,
-/// or `None` when detection fails or finds no such Volume.
-fn read_avail(uuid: &str) -> Option<u64> {
-    avail_in(&volumes::detect().ok()?, uuid)
-}
-
-/// The available bytes of the Volume among `volumes` whose UUID is `uuid`.
-fn avail_in(volumes: &[Volume], uuid: &str) -> Option<u64> {
-    volumes
+/// The available bytes on each of `targets`, in order, read through
+/// `read_avail`.
+///
+/// A target is read only when its device, as [`fs::symlink_metadata`] reads
+/// it now, is one of `devs`, the devices the Scan recorded for its Items. A
+/// target unmounted since the Scan would otherwise have `df` measure the
+/// filesystem beneath it. A target that fails the check, or cannot be
+/// stat'ed, is `None` and never reaches `read_avail`; the others keep their
+/// index. With none left, `read_avail` is not called.
+fn read_on_volume(
+    targets: &[String],
+    devs: &BTreeSet<u64>,
+    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
+) -> Vec<Option<u64>> {
+    let on_volume: Vec<bool> = targets
         .iter()
-        .find(|v| v.uuid == uuid)
-        .map(|v| v.avail_bytes)
+        .map(|target| fs::symlink_metadata(target).is_ok_and(|meta| devs.contains(&meta.dev())))
+        .collect();
+    let checked: Vec<String> = targets
+        .iter()
+        .zip(&on_volume)
+        .filter(|(_, on)| **on)
+        .map(|(target, _)| target.clone())
+        .collect();
+    let mut read = if checked.is_empty() {
+        Vec::new()
+    } else {
+        read_avail(&checked)
+    }
+    .into_iter();
+    on_volume
+        .into_iter()
+        .map(|on| if on { read.next().flatten() } else { None })
+        .collect()
 }
 
 /// The Plan for `selection` in the last Scan stored in `scans`, once its
 /// fingerprint is shown to be `reviewed`, with the context its Steps'
-/// preflights run in, holding `protected_paths`, and the scanned Volume's
-/// UUID.
+/// preflights run in, holding `protected_paths`, and the scanned Volume.
 fn reviewed_plan(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
-) -> Result<(Plan, PreflightContext, String), RunError> {
-    // One snapshot, so the recorded devices are those of the Scan planned.
-    let (scan, ctx, uuid) = scans
+) -> Result<(Plan, PreflightContext, Volume), RunError> {
+    // One snapshot, so the recorded devices and the Volume are those of the
+    // Scan planned.
+    let (scan, ctx, volume) = scans
         .read_last(|last| {
             let scan = last.scan_result();
             let ctx = PreflightContext {
                 protected_paths: protected_paths.to_vec(),
                 ..PreflightContext::of(last, &scan)
             };
-            (scan, ctx, last.volume.uuid.clone())
+            (scan, ctx, last.volume.clone())
         })
         .ok_or(RunError::NoScan)?;
     let (_, plan) = plan_of(scan, selection)?;
     plan.check_fingerprint(reviewed).map_err(RunError::Plan)?;
-    Ok((plan, ctx, uuid))
+    Ok((plan, ctx, volume))
 }
 
 /// The preflight of every Step of `plan`, in Plan order: its

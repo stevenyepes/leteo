@@ -79,9 +79,15 @@ const report: RunReport = {
       deletedBytes: 0,
     },
   ],
-  deletedBytes: 3072,
-  availBeforeBytes: 1_000_000,
-  availAfterBytes: null,
+  reconciliation: {
+    deletedBytes: 3072,
+    availBeforeBytes: 1_000_000,
+    availAfterBytes: 999_000,
+    gainedBytes: -1000,
+    notYetReturnedBytes: 4072,
+    measuredAt: 1_790_000_000,
+    mayStillBeSettling: true,
+  },
 };
 
 const event: RunEvent = { kind: 'line', step: 1, stream: 'stderr', line: 'Removed 2 files' };
@@ -221,9 +227,15 @@ describe('the mocked Run commands', () => {
     await expect(preflight([], '0000000000000000')).resolves.toEqual([]);
     await expect(startRun([], '0000000000000000', () => {})).resolves.toEqual({
       steps: [],
-      deletedBytes: 0,
-      availBeforeBytes: null,
-      availAfterBytes: null,
+      reconciliation: {
+        deletedBytes: 0,
+        availBeforeBytes: null,
+        availAfterBytes: null,
+        gainedBytes: null,
+        notYetReturnedBytes: null,
+        measuredAt: 0,
+        mayStillBeSettling: false,
+      },
     });
     await expect(stopRun()).resolves.toBe(false);
   });

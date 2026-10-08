@@ -138,7 +138,8 @@ the app side.
 │           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
-│           │   └── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
+│           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
+│           │   └── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -176,6 +177,7 @@ the app side.
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
 │               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
 │               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D118); indexes_pins_at() (D123)
@@ -185,7 +187,7 @@ the app side.
 │               │   ├── python_version.rs  .python-version (python)
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, df-avail*.txt
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
@@ -202,6 +204,7 @@ the app side.
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
+│       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
@@ -290,7 +293,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git` and `docker`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127) and the settings store use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -943,12 +946,29 @@ panic too.
 **The report.** `RunReport` holds one `StepResult` per Step, in Plan order: its
 outcome and its deleted bytes. A Step's deleted bytes are its `expected_bytes`, the
 scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
-included (D135). The report's `deletedBytes` is their sum. It also holds the scanned
-Volume's available bytes read by `volumes::detect()` (matched by UUID) just before
-the first Step and just after the last, `null` when a reading fails. These are the
-inputs of the Reconciliation (D20): the space actually freed can be smaller than the
-space deleted, because btrfs snapshots can pin deleted data. Turning the two
-readings into the Reconciliation the user sees is later work.
+included (D135). It also holds the Run's Reconciliation (D20, D137, D138). Before
+the first Step and again after the last, Stop included, the Run reads the available
+bytes with `df -B1 --output=avail` (`src-tauri/src/adapters/df.rs`) on each mount
+point of the scanned Volume that the Plan's non-gated Steps touch: the deepest mount
+owning each of their Items and removed operands, compared component by component.
+When they touch none, as in a Plan made only of Gates, the Volume's first mount is
+read instead (D138). A Volume is one filesystem, so every mount point reports the
+same space: the readings are never summed, and the Reconciliation reports the first
+before reading and the first after reading that exist, whatever their mount point
+(D138). It carries `deletedBytes`, the sum of the Steps' deleted bytes; `gainedBytes`, after
+minus before of those two readings, negative when something else wrote meanwhile;
+`notYetReturnedBytes`, deleted minus gained and never below 0; the two readings
+themselves; and `measuredAt`, in Unix seconds, read once just after the last
+reading. A reading that fails is `null` and never fails the Run, and so is one
+whose mount point's `st_dev` is no longer one the Scan recorded for an Item, so an
+unmounted mount point never measures the filesystem beneath it (D138). Gained and
+not-yet-returned are `null` only when one side has no reading at all. A refused Run
+takes no reading.
+The space actually freed can be smaller than the space deleted, because btrfs
+snapshots can pin deleted data and btrfs frees space after a commit. A Run on btrfs
+is flagged `mayStillBeSettling`; it does not wait for the space to settle. The
+arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
+`df` and the clock and passes their results in.
 
 **What the tests cannot show.** `src-tauri/src/adapters/run/tests.rs` runs real
 programs (`/usr/bin/sleep`, `/usr/bin/false`, `/usr/bin/rm`, `/usr/bin/pwd`,

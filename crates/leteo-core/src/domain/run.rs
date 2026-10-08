@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{protecting_entry, unsafe_remove_path, StepId, UnsafePath};
+use super::{protecting_entry, unsafe_remove_path, Reconciliation, StepId, UnsafePath};
 
 /// The directories under home a Run never removes, holds or reaches into,
 /// relative to home: the user's keys and keyrings.
@@ -223,21 +223,15 @@ pub struct StepResult {
     pub deleted_bytes: u64,
 }
 
-/// What one Run did: each Step's outcome, the space deleted, and the
-/// Volume's available space around it, which the Reconciliation compares.
+/// What one Run did: each Step's outcome and its [`Reconciliation`], the
+/// space deleted against the space the Volume actually gained.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunReport {
     /// One result per Plan Step, in Plan order.
     pub steps: Vec<StepResult>,
-    /// The sum of the Steps' deleted bytes, saturating.
-    pub deleted_bytes: u64,
-    /// The Volume's available bytes before the first Step, if they could be
-    /// read.
-    pub avail_before_bytes: Option<u64>,
-    /// The Volume's available bytes after the last Step, if they could be
-    /// read.
-    pub avail_after_bytes: Option<u64>,
+    /// Space deleted against space freed, measured around the Run.
+    pub reconciliation: Reconciliation,
 }
 
 /// What a Run reports while it runs.
@@ -607,6 +601,41 @@ mod tests {
             serde_json::json!({
                 "outcome": "not-run",
                 "reason": { "kind": "depends-on", "step": 1 },
+            })
+        );
+    }
+
+    #[test]
+    fn a_run_report_nests_its_reconciliation_with_camel_case_fields() {
+        let report = RunReport {
+            steps: vec![StepResult {
+                step: StepId(1),
+                outcome: StepOutcome::Done,
+                deleted_bytes: 30,
+            }],
+            reconciliation: Reconciliation {
+                deleted_bytes: 30,
+                avail_before_bytes: Some(1000),
+                avail_after_bytes: Some(1030),
+                gained_bytes: Some(30),
+                not_yet_returned_bytes: Some(0),
+                measured_at: 1_791_470_430,
+                may_still_be_settling: true,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "steps": [{ "step": 1, "outcome": { "outcome": "done" }, "deletedBytes": 30 }],
+                "reconciliation": {
+                    "deletedBytes": 30,
+                    "availBeforeBytes": 1000,
+                    "availAfterBytes": 1030,
+                    "gainedBytes": 30,
+                    "notYetReturnedBytes": 0,
+                    "measuredAt": 1_791_470_430,
+                    "mayStillBeSettling": true,
+                },
             })
         );
     }
