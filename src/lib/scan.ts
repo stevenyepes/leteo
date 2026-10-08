@@ -96,6 +96,8 @@ export interface CategoryResult {
   totalBytes: number;
   /** Why its probe failed, if it did. */
   error: string | null;
+  /** Why its probe could not look, such as a root-only socket; not an error. */
+  denied: DeniedReason | null;
 }
 
 export type DeniedReason = 'permission-denied' | 'unreadable';

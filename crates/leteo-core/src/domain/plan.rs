@@ -615,7 +615,39 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         },
     ),
     ("bun", &["pm", "cache", "rm"], Tail::Empty),
+    // The docker prunes, each exactly as the docker detector emits it, so no
+    // flag can widen one (D106), and each pinned to the rootful daemon's
+    // socket, so none follows DOCKER_HOST or a context elsewhere (D107).
+    (
+        "docker",
+        &["--host", DOCKER_SOCKET, "builder", "prune", "-f"],
+        Tail::Empty,
+    ),
+    (
+        "docker",
+        &["--host", DOCKER_SOCKET, "image", "prune", "-f"],
+        Tail::Empty,
+    ),
+    (
+        "docker",
+        &["--host", DOCKER_SOCKET, "image", "prune", "-a", "-f"],
+        Tail::Empty,
+    ),
+    (
+        "docker",
+        &["--host", DOCKER_SOCKET, "container", "prune", "-f"],
+        Tail::Empty,
+    ),
+    (
+        "docker",
+        &["--host", DOCKER_SOCKET, "volume", "prune", "-f"],
+        Tail::Empty,
+    ),
 ];
+
+/// The only daemon a docker prune may target: the rootful one, whose data
+/// root is `/var/lib/docker` (D107).
+const DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
 
 /// The `find` actions that run another program. The find row already
 /// refuses them; the shell rule keeps them as defence in depth, since it runs
@@ -718,8 +750,8 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its `--store-dir` and
 /// a `yarn` its `--cache-folder`: without one, the tool takes the tree from
 /// config files and the environment, which the Plan does not pin (D67). The
-/// only other listed argvs, `gio trash --empty` and `bun pm cache rm`, take
-/// no operand and pass.
+/// other listed argvs, `gio trash --empty`, `bun pm cache rm` and the five
+/// `docker --host … prune` (D106, D107), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -769,11 +801,12 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 /// `cargo clean`, the `--cache-dir` of `uv`, the `--cache` of `npm`, the
 /// `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
-/// other program, of which only `gio trash --empty` and `bun pm cache rm`
-/// are listed. `Err` for a `RemoveTree` path that is not UTF-8 (`NonUtf8`),
-/// and for a `rm`, `find`, `cargo`, `uv`, `npm`, `pnpm` or `yarn` that names
-/// no tree or leaves a flag without its value (`MissingOperand`),
-/// and for a `rm` that does not start with [`RM_PREFIX`] (`MissingOperand`).
+/// other program, of which only `gio trash --empty`, `bun pm cache rm` and
+/// the `docker … prune`s are listed. `Err` for a `RemoveTree` path that is
+/// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `npm`, `pnpm`
+/// or `yarn` that names no tree or leaves a flag without its value
+/// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
+/// (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
     let (program, args) = match clean {
         CleanMethod::RemoveTree { path } => {
@@ -2750,6 +2783,123 @@ mod tests {
         for argv in refused {
             assert_eq!(
                 plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    /// The program and endpoint every docker prune the detector emits starts
+    /// with (D107).
+    const DOCKER_PINNED: [&str; 3] = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"];
+
+    /// The subcommands of the five user-level prunes the docker detector
+    /// emits, after [`DOCKER_PINNED`] (D106).
+    const DOCKER_PRUNES: [&[&str]; 5] = [
+        &["builder", "prune", "-f"],
+        &["image", "prune", "-f"],
+        &["image", "prune", "-a", "-f"],
+        &["container", "prune", "-f"],
+        &["volume", "prune", "-f"],
+    ];
+
+    /// `rest` after [`DOCKER_PINNED`].
+    fn pinned<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+        [&DOCKER_PINNED[..], rest].concat()
+    }
+
+    #[test]
+    fn the_five_pinned_docker_prunes_plan_as_user_level_steps() {
+        for program in ["/usr/bin/docker", "docker"] {
+            for args in DOCKER_PRUNES {
+                let mut argv = pinned(args);
+                argv[0] = program;
+                let plan = plan_with(tool(&argv)).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"));
+                let want = StepKind::UserCommand {
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                };
+                let step = plan.steps().iter().find(|s| *s.kind() == want);
+                assert!(step.is_some_and(|s| !s.needs_root()), "{argv:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_docker_prune_with_any_other_argument_or_program_path_is_unlisted() {
+        // Each row is `Tail::Empty` and pins `--host` to the rootful socket:
+        // no flag can widen a prune or point it at another daemon, and only
+        // the five pinned prunes are listed (D106, D107). An argv never holds
+        // `~`, which the shell rule refuses, so a home-local docker is
+        // written expanded.
+        let sock = "unix:///var/run/docker.sock";
+        let mut refused: Vec<Vec<&str>> = Vec::new();
+        // The former unpinned rows, which follow DOCKER_HOST and contexts.
+        for program in ["docker", "/usr/bin/docker"] {
+            for args in DOCKER_PRUNES {
+                refused.push([&[program], args].concat());
+            }
+        }
+        refused.extend([
+            // The endpoint written any other way, or another endpoint.
+            vec!["/usr/bin/docker", "-H", sock, "volume", "prune", "-f"],
+            vec![
+                "/usr/bin/docker",
+                "--host=unix:///var/run/docker.sock",
+                "volume",
+                "prune",
+                "-f",
+            ],
+            vec![
+                "/usr/bin/docker",
+                "--host",
+                "tcp://10.0.0.1:2375",
+                "volume",
+                "prune",
+                "-f",
+            ],
+            vec![
+                "/usr/bin/docker",
+                "--host",
+                "ssh://u@h",
+                "volume",
+                "prune",
+                "-f",
+            ],
+            vec![
+                "/usr/bin/docker",
+                "--context",
+                "default",
+                "volume",
+                "prune",
+                "-f",
+            ],
+            vec!["/usr/bin/docker", "volume", "prune", "-f", "--host", sock],
+            vec!["/usr/bin/docker", "volume", "--host", sock, "prune", "-f"],
+            pinned(&["--host", "ssh://u@h", "image", "prune", "-f"]),
+            // A pinned prune widened, reordered, cut short or spanning kinds.
+            pinned(&["volume", "prune", "-f", "-a"]),
+            pinned(&["volume", "prune", "-a", "-f"]),
+            pinned(&["builder", "prune", "-f", "--all"]),
+            pinned(&["image", "prune", "-f", "--filter", "until=1h"]),
+            pinned(&["system", "prune", "-f"]),
+            pinned(&["image", "prune"]),
+        ]);
+        // The pinned argv under any other program path.
+        for program in [
+            "/home/ana/.local/bin/docker",
+            "/bin/docker",
+            "/usr/local/bin/docker",
+        ] {
+            let mut argv = pinned(&["image", "prune", "-f"]);
+            argv[0] = program;
+            refused.push(argv);
+        }
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(&argv)),
                 Err(PlanError::UnlistedProgram {
                     item: ItemId(1),
                     argv: argv.iter().map(|a| a.to_string()).collect(),

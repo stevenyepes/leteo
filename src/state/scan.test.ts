@@ -48,6 +48,7 @@ function report(durationMs: number): ScanReport {
         readings: [],
         totalBytes: 2048,
         error: null,
+        denied: null,
       },
     ],
     denied: [],

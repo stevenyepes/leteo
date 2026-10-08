@@ -58,7 +58,7 @@ bcachefs machine, to become core fixtures.
 
 **For the run engine.** A Step has no working-directory or environment field, so
 neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md),
-[D106](DECISIONS.md)).
+[D112](DECISIONS.md)).
 
 **Question.** How does the Run make sure a tool command removes the tree its Step
 shows, when uv, cargo and bun read where that tree is from outside the argv?
@@ -90,7 +90,7 @@ any project, so no project `.npmrc`, `bunfig.toml`, `.cargo/config.toml` or
 `packageManager` field applies.
 
 **A hard prerequisite of the Run engine.** `bun pm cache rm` names no tree
-([D106](DECISIONS.md)), so the scrubbed environment and the fixed working
+([D112](DECISIONS.md)), so the scrubbed environment and the fixed working
 directory are the only things keeping it on the `~/.bun/install/cache` the Step
 shows (AGENTS §2). The Run ticket must not run a tool Step until it enforces
 both, and it must refuse the bun Step, not run it, whenever it cannot. If that
@@ -125,7 +125,42 @@ Scan, and how the Reconciliation reports a tree that was not shown.
 `yarn cache dir` probes.** Until
 `src-tauri` runs them and fills `HostContext::tool_paths` (`PNPM_STORE`,
 `YARN_CACHE`), the pnpm and yarn detectors claim only their default paths
-([D105](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
+([D111](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
 and so never shown or removed. The probes need the same bounded runner as the
 Scan's other probes, and a decision on what a failed or slow probe means for the
 Scan.
+
+## 8. Docker data outside /var/lib/docker
+
+**For the Containers screen.** `docker` claims `/var/lib/docker`, and its probe
+runs only on the Volume whose walk claimed that path ([D105](DECISIONS.md)).
+
+**Question.** How should Leteo show Docker data that does not live in a
+directory at `/var/lib/docker`?
+
+- A custom `data-root` in `/etc/docker/daemon.json` puts it elsewhere.
+- A symlinked `/var/lib/docker` points elsewhere, and the walk never follows a
+  symlink ([D108](DECISIONS.md)).
+- Rootless Docker keeps it in `~/.local/share/docker` behind
+  `$XDG_RUNTIME_DIR/docker.sock`, which the pinned rootful socket does not
+  reach ([D107](DECISIONS.md)).
+
+**What is settled.** In all three, the walk claims nothing, D105 keeps the probe
+from running on any Volume, and Docker shows nothing.
+
+**What is open.** A Category D105 kept from probing is indistinguishable from one
+where Docker has nothing to free: no Items, no error, no `denied`, no readings.
+The user cannot tell "not probed on this Volume" from "nothing to free".
+
+**Options.**
+
+- Resolve the `/var/lib/docker` symlink's target in the host context and claim
+  that path, on the Volume that holds it.
+- Read `DockerRootDir` from `docker info` and claim that path, which also covers
+  a custom `data-root`.
+- Add a Category signal for "probe not run on this Volume", so the screen can
+  say "Docker data lives on another Volume" instead of an empty state.
+
+**What would decide it.** Whether the host context may resolve a symlink or run
+`docker info` before the walk, and how often relocated or rootless Docker shows
+up on the machines Leteo targets.

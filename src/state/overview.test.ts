@@ -41,6 +41,7 @@ function result(
     readings: [],
     totalBytes: items.reduce((sum, entry) => sum + entry.sizeBytes, 0),
     error: null,
+    denied: null,
     ...changes,
   };
 }

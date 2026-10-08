@@ -68,6 +68,7 @@ const scanReport: ScanReport = {
       readings: [],
       totalBytes: 40_000_000,
       error: null,
+      denied: null,
     },
     {
       id: 'games',
@@ -95,6 +96,7 @@ const scanReport: ScanReport = {
       readings: [],
       totalBytes: 60_000_000,
       error: null,
+      denied: null,
     },
   ],
   denied: [],
