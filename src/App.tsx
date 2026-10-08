@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ComingSoon } from './components/ComingSoon';
 import { Overview } from './components/Overview';
 import { Rail } from './components/Rail';
+import { Settings } from './components/Settings';
 import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
 import { loadCached } from './state/scan';
 
 function App() {
-  const [active, setActive] = useState<NavId>('overview');
+  // A rail list entry, or the Settings screen reached from the rail footer.
+  const [active, setActive] = useState<NavId | 'settings'>('overview');
   const [volumes, setVolumes] = useState<readonly VolumeOption[]>([]);
   const [selectedVolumeId, setSelectedVolumeId] = useState<string>();
   const [volumeStatus, setVolumeStatus] = useState<VolumePickerStatus>('loading');
@@ -60,6 +62,7 @@ function App() {
       <Rail
         active={active}
         onSelect={setActive}
+        onOpenSettings={() => setActive('settings')}
         volumes={volumes}
         selectedVolumeId={selectedVolumeId}
         onSelectVolume={setSelectedVolumeId}
@@ -73,6 +76,8 @@ function App() {
             volume={volumes.find((v) => v.id === selectedVolumeId)}
             onNavigate={setActive}
           />
+        ) : active === 'settings' ? (
+          <Settings />
         ) : (
           <ComingSoon label={label} />
         )}

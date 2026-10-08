@@ -179,22 +179,29 @@ pub struct PreflightContext {
     pub item_devs: BTreeMap<PathBuf, u64>,
     /// Leteo's own process id, never reported as holding a Step.
     pub own_pid: u32,
+    /// The user's protected paths, as the Settings list them when the
+    /// preflight is asked for, never as the Scan saw them.
+    pub protected_paths: Vec<PathBuf>,
 }
 
 impl PreflightContext {
-    /// The context of `scan`, the [`ScanResult`] of `last`.
+    /// The context of `scan`, the [`ScanResult`] of `last`, with no
+    /// protected paths: the public entry points set those.
     fn of(last: &LastScan, scan: &ScanResult) -> Self {
         Self {
             home: scan.home().to_path_buf(),
             mount_points: scan.mount_points().to_vec(),
             item_devs: last.item_devs.clone(),
             own_pid: std::process::id(),
+            protected_paths: Vec::new(),
         }
     }
 }
 
 /// The preflight of every Step of the Plan that removes the Items at
-/// `selection` in the last Scan stored in `scans`, in Plan order.
+/// `selection` in the last Scan stored in `scans`, in Plan order, with
+/// `protected_paths` the user's protected paths as the Settings list them
+/// now.
 ///
 /// A dry run: it reads the disk, the live mount table and `/proc` and
 /// nothing else. It runs no Step and deletes nothing. The mount table and
@@ -210,8 +217,15 @@ pub fn preflight_selection(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
+    protected_paths: &[PathBuf],
 ) -> Result<Vec<StepPreflight>, RunError> {
-    preflight_selection_reading(scans, selection, reviewed, &mut read_mountinfo)
+    preflight_selection_reading(
+        scans,
+        selection,
+        reviewed,
+        protected_paths,
+        &mut read_mountinfo,
+    )
 }
 
 /// [`preflight_selection`], reading the live mount table through
@@ -220,9 +234,10 @@ fn preflight_selection_reading(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
+    protected_paths: &[PathBuf],
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
 ) -> Result<Vec<StepPreflight>, RunError> {
-    let (plan, ctx, _) = reviewed_plan(scans, selection, reviewed)?;
+    let (plan, ctx, _) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let mounts = MountPoints::read(&ctx, read_mountinfo);
     Ok(preflight_all(
         &plan,
@@ -234,7 +249,8 @@ fn preflight_selection_reading(
 
 /// Runs the Plan that removes the Items at `selection` in the last Scan
 /// stored in `scans`, Step by Step, sending each Step's start and end to
-/// `on_event`.
+/// `on_event`. `protected_paths` are the user's protected paths as the
+/// Settings list them now; every preflight of the Run checks against them.
 ///
 /// `run` holds the [`RunSession`]'s and the [`ScanSession`]'s busy slots,
 /// taken by the caller before the Run is handed to another thread; both
@@ -262,6 +278,7 @@ pub fn start(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
+    protected_paths: &[PathBuf],
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
     start_reading(
@@ -269,26 +286,41 @@ pub fn start(
         scans,
         selection,
         reviewed,
-        &mut read_avail,
-        &mut read_mountinfo,
+        protected_paths,
+        Readers {
+            avail: &mut read_avail,
+            mountinfo: &mut read_mountinfo,
+        },
         on_event,
     )
 }
 
-/// [`start`], reading the available bytes of the Volume whose UUID it is
-/// given through `read_avail`, which returns `None` when it cannot, and the
-/// live mount table through `read_mountinfo`, once for the whole-Run check
-/// and once for each Step's own preflight.
+/// What a Run reads the system through, so tests choose what it reads.
+struct Readers<'a> {
+    /// The available bytes of the Volume whose UUID it is given, or `None`
+    /// when it cannot read them.
+    avail: &'a mut dyn FnMut(&str) -> Option<u64>,
+    /// The live mount table, read once for the whole-Run check and once for
+    /// each Step's own preflight.
+    mountinfo: &'a mut dyn FnMut() -> io::Result<String>,
+}
+
+/// [`start`], reading the available bytes and the live mount table through
+/// `read`.
 fn start_reading(
     run: RunGuard,
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
-    read_avail: &mut dyn FnMut(&str) -> Option<u64>,
-    read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    protected_paths: &[PathBuf],
+    read: Readers<'_>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
-    let (plan, ctx, uuid) = reviewed_plan(scans, selection, reviewed)?;
+    let Readers {
+        avail: read_avail,
+        mountinfo: read_mountinfo,
+    } = read;
+    let (plan, ctx, uuid) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
     let homes = homes(&ctx.home);
     let mounts = MountPoints::read(&ctx, read_mountinfo);
@@ -342,17 +374,22 @@ fn avail_in(volumes: &[Volume], uuid: &str) -> Option<u64> {
 
 /// The Plan for `selection` in the last Scan stored in `scans`, once its
 /// fingerprint is shown to be `reviewed`, with the context its Steps'
-/// preflights run in and the scanned Volume's UUID.
+/// preflights run in, holding `protected_paths`, and the scanned Volume's
+/// UUID.
 fn reviewed_plan(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
+    protected_paths: &[PathBuf],
 ) -> Result<(Plan, PreflightContext, String), RunError> {
     // One snapshot, so the recorded devices are those of the Scan planned.
     let (scan, ctx, uuid) = scans
         .read_last(|last| {
             let scan = last.scan_result();
-            let ctx = PreflightContext::of(last, &scan);
+            let ctx = PreflightContext {
+                protected_paths: protected_paths.to_vec(),
+                ..PreflightContext::of(last, &scan)
+            };
             (scan, ctx, last.volume.uuid.clone())
         })
         .ok_or(RunError::NoScan)?;

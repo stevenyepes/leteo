@@ -1356,6 +1356,7 @@ fn an_app_scan_or_rescan_is_refused_while_another_runs() {
         &session,
         session.begin().unwrap(),
         "cachedir-tag",
+        &run.settings,
         &mut |_| refused.push(matches!(session.begin(), Err(ScanError::Busy))),
     );
 
@@ -1371,7 +1372,13 @@ fn an_app_scan_cancelled_before_its_walk_starts_is_cancelled() {
 
     // The window a command leaves between taking the slot and the walk.
     assert!(session.cancel());
-    let outcome = run_scan(&session, run, "no-such-volume", &mut |_| {});
+    let outcome = run_scan(
+        &session,
+        run,
+        "no-such-volume",
+        &Settings::default(),
+        &mut |_| {},
+    );
 
     assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
     assert!(session.last_scan().is_none());
@@ -1389,7 +1396,7 @@ fn an_app_rescan_cancelled_before_its_walk_starts_is_cancelled() {
     let guard = session.begin().unwrap();
 
     assert!(session.cancel());
-    let outcome = run_rescan(&session, guard, "cachedir-tag", &mut |_| {});
+    let outcome = run_rescan(&session, guard, "cachedir-tag", &run.settings, &mut |_| {});
 
     assert_eq!(outcome.unwrap(), RescanOutcome::Cancelled);
     assert_eq!(session.last_scan().unwrap().report, report);
@@ -1404,6 +1411,7 @@ fn an_app_rescan_before_any_scan_is_refused_and_frees_the_session() {
             &session,
             session.begin().unwrap(),
             "cachedir-tag",
+            &Settings::default(),
             &mut |_| {}
         ),
         Err(ScanError::NoPreviousScan)
@@ -1427,6 +1435,7 @@ fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
         &session,
         session.begin().unwrap(),
         "cachedir-tag",
+        &run.settings,
         &mut |p| {
             seen.push(p);
         },
@@ -1438,6 +1447,72 @@ fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
     let stored = session.last_scan().unwrap().report;
     assert_eq!(result(&stored, "cachedir-tag"), &category);
     assert!(session.begin().is_ok(), "the rescan kept the session busy");
+}
+
+fn always(_: &Candidate<'_>) -> bool {
+    true
+}
+
+#[test]
+fn a_scan_marks_the_items_under_a_protected_path_and_never_preselects_them() {
+    let root = fixture();
+    let work = root.join("home/work");
+    let kept = work.join("app/orphan-cache");
+    let free = root.join("home/other/orphan-cache");
+    write(&kept.join("blob"), &noise(8 * 1024, 3));
+    write(&free.join("blob"), &noise(8 * 1024, 4));
+    // Safe and orphaned: pre-selected unless something forbids it.
+    let registry: &'static [Detector] = Box::leak(Box::new([Detector {
+        safety: Safety::Regenerates,
+        orphaned: always,
+        ..test_detector(
+            "test-orphan",
+            Signature::DirNamed {
+                dir_name: "orphan-cache",
+                accept: always,
+            },
+        )
+    }]));
+    let mut run = Run::new(&root);
+    run.settings.protected_paths = vec![work];
+
+    let report = run.report(registry);
+
+    let found = items(&report);
+    let item = |path: &Path| *found.iter().find(|i| i.item.path == path).unwrap();
+    assert!(item(&kept).protected);
+    assert!(!item(&kept).preselected);
+    assert!(!item(&free).protected);
+    assert!(item(&free).preselected);
+}
+
+#[test]
+fn an_app_rescan_marks_items_with_the_settings_it_is_given() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let session = ScanSession::default();
+    session.store(LastScan::new(
+        &run.input(WALK_REGISTRY),
+        run.report(WALK_REGISTRY),
+    ));
+    let settings = Settings {
+        protected_paths: vec![root.join("proj")],
+        ..Settings::default()
+    };
+
+    let category = rescanned(run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "cachedir-tag",
+        &settings,
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.items[0].item.path, tagged);
+    assert!(category.items[0].protected);
+    assert!(!category.items[0].preselected);
 }
 
 fn pinned(tool: &str, version: &str) -> Pin {
@@ -1545,6 +1620,7 @@ fn a_rescan_keeps_the_stored_scans_pins() {
         &session,
         session.begin().unwrap(),
         "cachedir-tag",
+        &run.settings,
         &mut |_| {},
     ));
 

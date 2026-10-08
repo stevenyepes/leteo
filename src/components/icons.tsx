@@ -132,6 +132,23 @@ export function HistoryIcon(props: IconProps): JSX.Element {
   );
 }
 
+/** Settings: three sliders. Drawn in the in-repo Settings artboard (Departure 13). */
+export function SlidersIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M4 6h9" />
+      <path d="M17 6h3" />
+      <circle cx="15" cy="6" r="2" />
+      <path d="M4 12h3" />
+      <path d="M11 12h9" />
+      <circle cx="9" cy="12" r="2" />
+      <path d="M4 18h11" />
+      <path d="M19 18h1" />
+      <circle cx="17" cy="18" r="2" />
+    </Svg>
+  );
+}
+
 /** Rescan: a rotating arrow. */
 export function RescanIcon(props: IconProps): JSX.Element {
   return (
@@ -178,6 +195,16 @@ export function LockIcon(props: IconProps): JSX.Element {
     <Svg {...props}>
       <rect x="4" y="11" width="16" height="10" rx="2" />
       <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </Svg>
+  );
+}
+
+/** Remove a list entry, or an error: a cross. */
+export function CrossIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
     </Svg>
   );
 }

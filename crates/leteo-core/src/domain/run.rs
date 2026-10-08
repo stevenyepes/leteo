@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{unsafe_remove_path, StepId, UnsafePath};
+use super::{protecting_entry, unsafe_remove_path, StepId, UnsafePath};
 
 /// The directories under home a Run never removes, holds or reaches into,
 /// relative to home: the user's keys and keyrings.
 pub const FLOOR_DIRS: [&str; 3] = [".ssh", ".gnupg", ".local/share/keyrings"];
 
 /// Why a path may not be removed: one of the Plan's refusals, re-run on the
-/// path the Run is about to act on, or a [`FLOOR_DIRS`] entry.
+/// path the Run is about to act on, a [`FLOOR_DIRS`] entry, or a
+/// user-protected path.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(
     tag = "kind",
@@ -26,24 +27,42 @@ pub enum Protected {
         /// The floor directory, joined to home.
         floor: PathBuf,
     },
+    /// The path is, is under, or holds a user-protected path.
+    User {
+        /// The protected entry, as listed in the Settings.
+        protected_path: PathBuf,
+    },
 }
 
 /// Why removing `path` is protected, if it is: [`unsafe_remove_path`]
 /// first, then [`Protected::Floor`] when `path` equals, is under, or holds
-/// one of `home` joined to each [`FLOOR_DIRS`] entry. First match wins.
+/// one of `home` joined to each [`FLOOR_DIRS`] entry, then
+/// [`Protected::User`] when it equals, is under, or holds an entry of
+/// `user`, the user's protected paths (see [`protecting_entry`]). First
+/// match wins.
 ///
 /// Every check is lexical, like [`unsafe_remove_path`]: the Run's preflight
 /// calls this on both the path as shown and the path with symlinks
 /// resolved.
-pub fn protected_reason(path: &Path, home: &Path, mount_points: &[PathBuf]) -> Option<Protected> {
+pub fn protected_reason(
+    path: &Path,
+    home: &Path,
+    mount_points: &[PathBuf],
+    user: &[PathBuf],
+) -> Option<Protected> {
     if let Some(reason) = unsafe_remove_path(path, home, mount_points) {
         return Some(Protected::Unsafe { reason });
     }
-    FLOOR_DIRS
+    if let Some(floor) = FLOOR_DIRS
         .iter()
         .map(|dir| home.join(dir))
         .find(|floor| path.starts_with(floor) || floor.starts_with(path))
-        .map(|floor| Protected::Floor { floor })
+    {
+        return Some(Protected::Floor { floor });
+    }
+    protecting_entry(path, user).map(|entry| Protected::User {
+        protected_path: entry.clone(),
+    })
 }
 
 /// What one Step's preflight found. [`PreflightResult::Ok`] is the only
@@ -312,7 +331,18 @@ mod tests {
     }
 
     fn reason(path: &str) -> Option<Protected> {
-        protected_reason(Path::new(path), &home(), &mounts())
+        protected_reason(Path::new(path), &home(), &mounts(), &[])
+    }
+
+    fn user_reason(path: &str, user: &[&str]) -> Option<Protected> {
+        let user: Vec<PathBuf> = user.iter().map(PathBuf::from).collect();
+        protected_reason(Path::new(path), &home(), &mounts(), &user)
+    }
+
+    fn user(entry: &str) -> Option<Protected> {
+        Some(Protected::User {
+            protected_path: PathBuf::from(entry),
+        })
     }
 
     fn floor(dir: &str) -> Option<Protected> {
@@ -404,6 +434,60 @@ mod tests {
     #[test]
     fn a_cache_dir_is_not_protected() {
         assert_eq!(reason("/home/ana/.cache/foo"), None);
+    }
+
+    #[test]
+    fn a_user_protected_path_itself_is_user_protected() {
+        assert_eq!(
+            user_reason("/home/ana/work", &["/srv/x", "/home/ana/work"]),
+            user("/home/ana/work")
+        );
+    }
+
+    #[test]
+    fn a_path_under_a_user_protected_path_is_user_protected() {
+        assert_eq!(
+            user_reason("/home/ana/work/app/target", &["/home/ana/work"]),
+            user("/home/ana/work")
+        );
+    }
+
+    #[test]
+    fn a_path_holding_a_user_protected_path_is_user_protected() {
+        assert_eq!(
+            user_reason("/home/ana/src", &["/home/ana/src/app/target"]),
+            user("/home/ana/src/app/target")
+        );
+    }
+
+    #[test]
+    fn a_floor_wins_over_a_user_protected_path() {
+        assert_eq!(
+            user_reason("/home/ana/.ssh/id_ed25519", &["/home/ana/.ssh"]),
+            floor(".ssh")
+        );
+    }
+
+    #[test]
+    fn an_unsafe_path_wins_over_a_user_protected_path() {
+        assert_eq!(
+            user_reason("/home/ana", &["/home/ana/work"]),
+            not_safe(UnsafePath::Home)
+        );
+    }
+
+    #[test]
+    fn a_user_protected_path_compares_by_component_not_by_prefix() {
+        let user: Vec<PathBuf> = vec![PathBuf::from("/home/u/work")];
+        assert_eq!(
+            protected_reason(
+                Path::new("/home/u/workbench"),
+                Path::new("/home/u"),
+                &mounts(),
+                &user
+            ),
+            None
+        );
     }
 
     fn failed() -> StepOutcome {
@@ -574,6 +658,17 @@ mod tests {
                 "resolved": "/home/ana",
                 "protected": { "kind": "unsafe", "reason": "home" },
             })
+        );
+    }
+
+    #[test]
+    fn a_user_protected_reason_serializes_its_entry() {
+        let protected = Protected::User {
+            protected_path: PathBuf::from("/home/ana/work"),
+        };
+        assert_eq!(
+            serde_json::to_value(&protected).unwrap(),
+            serde_json::json!({ "kind": "user", "protectedPath": "/home/ana/work" })
         );
     }
 

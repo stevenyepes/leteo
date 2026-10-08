@@ -132,6 +132,22 @@ describe('preflight', () => {
     await expect(preflight(selection, fingerprint)).resolves.toEqual(checks);
   });
 
+  it('returns a user-protected refusal with its entry path', async () => {
+    const userProtected: StepPreflight[] = [
+      {
+        step: 1,
+        result: {
+          kind: 'protected',
+          path: '/home/ana/work/app/target',
+          resolved: '/home/ana/work/app/target',
+          protected: { kind: 'user', protectedPath: '/home/ana/work' },
+        },
+      },
+    ];
+    vi.mocked(invoke).mockResolvedValueOnce(userProtected);
+    await expect(preflight(selection, fingerprint)).resolves.toEqual(userProtected);
+  });
+
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('the Plan changed since it was reviewed');
     await expect(preflight(selection, fingerprint)).rejects.toBe(

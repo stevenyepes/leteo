@@ -16,8 +16,8 @@ use super::{
     Signature,
 };
 use crate::domain::{
-    preselected, Category, CategoryResult, DeniedPath, DeniedReason, HostContext, Item, PinIndex,
-    ScanItem, ScanReport, Settings, Volume,
+    preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
+    Item, PinIndex, ScanItem, ScanReport, Settings, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -120,7 +120,9 @@ pub struct Findings {
 
 /// One Category's result from what the engine found for it.
 ///
-/// Each Item is pre-selected or not by [`preselected`] as of `now`, in Unix
+/// Each Item is marked protected when it is, is under, or holds one of
+/// `settings.protected_paths`; a protected Item is never pre-selected. Any
+/// other is pre-selected or not by [`preselected`] as of `now`, in Unix
 /// seconds. Items are sorted largest first, then by path. The total is the sum
 /// of the Items and the readings, saturating.
 pub fn category_result(
@@ -134,11 +136,15 @@ pub fn category_result(
     let mut items: Vec<ScanItem> = found
         .items
         .into_iter()
-        .map(|(item, size_complete)| ScanItem {
-            preselected: preselected(&item, now, settings),
-            command: item.clean.display(),
-            item,
-            size_complete,
+        .map(|(item, size_complete)| {
+            let protected = protecting_entry(&item.path, &settings.protected_paths).is_some();
+            ScanItem {
+                preselected: !protected && preselected(&item, now, settings),
+                protected,
+                command: item.clean.display(),
+                item,
+                size_complete,
+            }
         })
         .collect();
     items.sort_by(|a, b| {
@@ -600,6 +606,65 @@ mod tests {
         let loose = category_result("k", Category::BuildArtifacts, "T", found(), NOW, &lax);
         assert!(!strict.items[0].preselected);
         assert!(loose.items[0].preselected);
+    }
+
+    #[test]
+    fn a_protected_item_is_marked_and_never_preselected() {
+        let stale = Staleness::Explicit { at: NOW - 30 * DAY };
+        let found = || {
+            found(vec![
+                (
+                    item("/home/u/work/target", 4, Safety::Regenerates, stale.clone()),
+                    true,
+                ),
+                (item("/home/u", 3, Safety::Regenerates, stale.clone()), true),
+                (
+                    item("/home/u/workbench", 2, Safety::Regenerates, stale.clone()),
+                    true,
+                ),
+            ])
+        };
+        let marks = |r: &CategoryResult| -> Vec<(PathBuf, bool, bool)> {
+            r.items
+                .iter()
+                .map(|i| (i.item.path.clone(), i.protected, i.preselected))
+                .collect()
+        };
+
+        // Control: with nothing protected, every Item is preselected.
+        let open = result("known", found());
+        assert_eq!(
+            marks(&open),
+            [
+                (PathBuf::from("/home/u/work/target"), false, true),
+                (PathBuf::from("/home/u"), false, true),
+                (PathBuf::from("/home/u/workbench"), false, true),
+            ]
+        );
+
+        let settings = Settings {
+            protected_paths: vec![PathBuf::from("/home/u/work")],
+            ..Settings::default()
+        };
+        let guarded = category_result(
+            "known",
+            Category::BuildArtifacts,
+            "Test",
+            found(),
+            NOW,
+            &settings,
+        );
+        assert_eq!(
+            marks(&guarded),
+            [
+                // Under the entry.
+                (PathBuf::from("/home/u/work/target"), true, false),
+                // Holds the entry.
+                (PathBuf::from("/home/u"), true, false),
+                // Shares only a string prefix with it.
+                (PathBuf::from("/home/u/workbench"), false, true),
+            ]
+        );
     }
 
     #[test]
