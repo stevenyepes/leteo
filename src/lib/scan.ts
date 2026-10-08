@@ -135,10 +135,22 @@ export interface ScanReport {
    */
   unclaimedBytes: number;
   durationMs: number;
+  /** When the Scan started, in Unix seconds; taken before the walk. */
+  scannedAt: number;
   /** Whether snapper has a config on this machine (not per Volume). */
   snapperConfigured: boolean;
   pins: PinIndex;
 }
+
+/** The last completed Scan of a Volume, as cached on disk. */
+export interface CachedScan {
+  report: ScanReport;
+  /** Seconds after `report.scannedAt` at which the Scan is shown as stale. */
+  staleAfterSecs: number;
+}
+
+/** Mirrors leteo-core's `Settings::default().scan_stale_after_secs()` until Settings has IPC. */
+export const DEFAULT_SCAN_STALE_AFTER_SECS = 24 * 3600;
 
 /** How a Scan ended. A cancelled Scan reports nothing. */
 export type ScanOutcome = { outcome: 'completed'; report: ScanReport } | { outcome: 'cancelled' };
@@ -186,4 +198,82 @@ export async function rescanCategory(
     categoryId,
     onProgress: progressChannel(onProgress),
   });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isScanItem(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    typeof value.command === 'string' &&
+    typeof value.safety === 'string' &&
+    typeof value.preselected === 'boolean' &&
+    typeof value.sizeComplete === 'boolean' &&
+    isFiniteNumber(value.sizeBytes) &&
+    isRecord(value.clean) &&
+    typeof value.clean.kind === 'string'
+  );
+}
+
+function isCategoryResult(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.category === 'string' &&
+    typeof value.label === 'string' &&
+    isFiniteNumber(value.totalBytes) &&
+    (value.error === null || typeof value.error === 'string') &&
+    Array.isArray(value.items) &&
+    value.items.every(isScanItem)
+  );
+}
+
+function isDeniedPath(value: unknown): boolean {
+  return isRecord(value) && typeof value.path === 'string' && typeof value.reason === 'string';
+}
+
+/**
+ * Whether `value` has the shape of a CachedScan in every field the Overview and the
+ * selection read. The cache is read back from disk, so it may predate a change of shape.
+ */
+export function isCachedScan(value: unknown): value is CachedScan {
+  if (!isRecord(value) || !isFiniteNumber(value.staleAfterSecs)) return false;
+  const report = value.report;
+  if (!isRecord(report)) return false;
+  const volume = report.volume;
+  return (
+    isRecord(volume) &&
+    typeof volume.uuid === 'string' &&
+    typeof volume.fsType === 'string' &&
+    isFiniteNumber(volume.sizeBytes) &&
+    isFiniteNumber(volume.usedBytes) &&
+    isFiniteNumber(volume.availBytes) &&
+    isFiniteNumber(report.scannedAt) &&
+    typeof report.snapperConfigured === 'boolean' &&
+    Array.isArray(report.categories) &&
+    report.categories.every(isCategoryResult) &&
+    Array.isArray(report.denied) &&
+    report.denied.every(isDeniedPath)
+  );
+}
+
+/**
+ * The cached last Scan of the Volume whose UUID is `volumeId`; `null` when there is none,
+ * or when the cache holds a Scan of an unexpected shape, which is logged.
+ */
+export async function loadCachedScan(volumeId: string): Promise<CachedScan | null> {
+  const cached = await invoke<unknown>('load_cached_scan', { volumeId });
+  if (cached === null) return null;
+  if (!isCachedScan(cached)) {
+    console.error('[leteo] discarding a cached Scan of an unexpected shape');
+    return null;
+  }
+  return cached;
 }

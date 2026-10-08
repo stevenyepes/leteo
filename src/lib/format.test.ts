@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes } from './format';
+import { formatBytes, formatScanAge, scanAgeSecs } from './format';
 
 describe('formatBytes', () => {
   it('shows bytes as an integer, with no decimal even below 10', () => {
@@ -31,5 +31,44 @@ describe('formatBytes', () => {
   it('carries a value that rounds up to the next precision or unit', () => {
     expect(formatBytes(9_960)).toBe('10 kB');
     expect(formatBytes(999_600)).toBe('1.0 MB');
+  });
+});
+
+describe('formatScanAge', () => {
+  it('says just now under a minute', () => {
+    expect(formatScanAge(0)).toBe('just now');
+    expect(formatScanAge(59)).toBe('just now');
+  });
+
+  it('counts whole minutes under an hour, singular at one', () => {
+    expect(formatScanAge(60)).toBe('1 minute ago');
+    expect(formatScanAge(119)).toBe('1 minute ago');
+    expect(formatScanAge(120)).toBe('2 minutes ago');
+    expect(formatScanAge(3_599)).toBe('59 minutes ago');
+  });
+
+  it('counts whole hours under a day, singular at one', () => {
+    expect(formatScanAge(3_600)).toBe('1 hour ago');
+    expect(formatScanAge(7_200)).toBe('2 hours ago');
+    expect(formatScanAge(86_399)).toBe('23 hours ago');
+  });
+
+  it('counts whole days from a day upward, singular at one', () => {
+    expect(formatScanAge(86_400)).toBe('1 day ago');
+    expect(formatScanAge(172_800)).toBe('2 days ago');
+  });
+
+  it('clamps a negative age, from a clock moved back, to just now', () => {
+    expect(formatScanAge(-30)).toBe('just now');
+  });
+});
+
+describe('scanAgeSecs', () => {
+  it('counts whole seconds from the Scan to now, flooring the milliseconds', () => {
+    expect(scanAgeSecs(1_700_000_000, 1_700_000_090_999)).toBe(90);
+  });
+
+  it('clamps a Scan stamped in the future, from a clock moved back, to zero', () => {
+    expect(scanAgeSecs(1_700_000_100, 1_700_000_000_000)).toBe(0);
   });
 });

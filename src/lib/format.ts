@@ -17,3 +17,28 @@ export function formatBytes(n: number): string {
   const shown = unit > 0 && Number(oneDecimal) < 10 ? oneDecimal : String(Math.round(value));
   return `${shown} ${UNITS[unit]}`;
 }
+
+/**
+ * How long ago a Scan ran, as the age phrase the Overview prefixes with `Scanned `.
+ * Counts are floored and singular at one: `3 hours ago`, `1 day ago`; under a minute
+ * gives `just now`. A negative age (the clock moved back) clamps to `just now`.
+ */
+export function formatScanAge(ageSecs: number): string {
+  const secs = Math.max(0, ageSecs);
+  if (secs < 60) return 'just now';
+  const [count, unit] =
+    secs < 3_600
+      ? [Math.floor(secs / 60), 'minute']
+      : secs < 86_400
+        ? [Math.floor(secs / 3_600), 'hour']
+        : [Math.floor(secs / 86_400), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+}
+
+/**
+ * Whole seconds from a Scan's `scannedAt` (seconds since the epoch) to `nowMs`
+ * (milliseconds, `Date.now()` by default). A Scan stamped in the future clamps to 0.
+ */
+export function scanAgeSecs(scannedAt: number, nowMs: number = Date.now()): number {
+  return Math.max(0, Math.floor(nowMs / 1000) - scannedAt);
+}

@@ -3042,3 +3042,108 @@ not the box, through `ScanReport::clone(report)`, which reads the same through
 Rejected: **an `#[allow(clippy::large_enum_variant)]` on the enum**, which
 silences the gate for every future variant and moves the whole report each time
 an outcome is returned.
+
+## 2026-10-07 — D127: each Volume's last completed Scan is cached on disk
+
+The app opens on the last completed Scan of the selected Volume instead of an
+empty Overview. Each one is kept in `<app_cache_dir>/scans/<uuid>.json` and read
+back at startup and on a Volume switch through `load_cached_scan`
+(`loadCachedScan()` in `src/lib/scan.ts`).
+
+**Serialise only.** Core's Scan types hold `&'static str` labels and ids, so they
+do not derive `Deserialize`, and this entry does not change that. The cache is
+written from `&ScanReport`. It is read back into an envelope whose `report` is a
+`serde_json::Value` and passed to the webview as stored. `ScanReport` gains
+`scanned_at` (Unix seconds, `scannedAt` on the wire), set from the `now` core's
+`report()` is given, so a live report and a cached one carry the same field.
+
+**Format and version.** The file is compact camelCase JSON, like every IPC type:
+`{"schemaVersion":1,"volumeId":"…","report":{…}}`. `SCAN_CACHE_SCHEMA_VERSION` is
+a `pub const` in `leteo-core`'s `domain/scan.rs`. It must be bumped whenever the
+serialised shape of `ScanReport` or the envelope changes. A file with any other
+version is discarded and treated as no cache. It is never migrated: the next
+Scan replaces it.
+
+**Stale threshold.** `Settings` gains `scan_stale_after_hours`, default 24
+(`scanStaleAfterHours`), separate from `stale_after_days`, which drives Item
+pre-selection (D16). There is no Settings IPC yet, so `load_cached_scan` sends
+`Settings::default().scan_stale_after_secs()` as `staleAfterSecs` with the
+report. The threshold is not stored in the file. The staleness rule is applied
+in TypeScript, because it is a display rule:
+`age = max(0, floor(now / 1000) - scannedAt)`, and the Scan is stale when `age`
+is strictly greater than `staleAfterSecs`. Until a cached load supplies a
+threshold, `DEFAULT_SCAN_STALE_AFTER_SECS` in `src/lib/scan.ts` mirrors core's
+default.
+
+**Where the I/O lives.** The disk adapter is `src-tauri/src/adapters/scan_cache.rs`
+(D5). It takes a directory, never an `AppHandle`, so its tests use a scratch
+directory. Commands only resolve `app_cache_dir()`, call it and map. A Volume id
+names a file only if it is 1 to 64 ASCII hex digits and dashes. A write goes to
+a temp file in `scans/`, is synced and is renamed over the old file. A failed
+write removes its temp file, which is the only file the adapter ever removes.
+
+**Failure rules.**
+
+- A load is never an error to the UI. A missing, unreadable, truncated,
+  non-JSON, wrong-version or wrong-Volume file, or an invalid id, is no cache.
+  Every case but a missing file is logged as one line naming the reason and the
+  cache file, never the report.
+- A write failure never fails the Scan. `start_scan` still returns its outcome,
+  and the failure is logged.
+- Only `Completed` writes. A cancelled Scan leaves the previous file, and an
+  error never reaches the adapter.
+- A cached load does not seed the backend `ScanSession`. `rescan_category`
+  after it still answers that there is no previous Scan until a full Scan runs
+  in this app session. Nothing in the UI calls `rescanCategory` yet.
+
+**Dependency.** `serde_json` becomes a regular dependency of `src-tauri`, its one
+new dependency. It was already in `Cargo.lock` through `tauri`, `leteo-helper`
+and `leteo-core`'s dev-dependencies, so no new crate is downloaded. `leteo-core`
+stays on `serde` alone.
+
+Rejected: **`Deserialize` on core's Scan types**, which needs owned strings in
+every `CategoryResult`, `Item` and `RecurrenceTip`. **snake_case on disk**, which
+would make the cache the one place the wire format differs. **Migrating old
+files**, which is code to maintain for data the next Scan rebuilds.
+**Reusing `stale_after_days`**, which measures Items, not Scans. **Applying the
+staleness rule in Rust**, which would freeze it at load time and keep it from the
+display it governs. **Seeding `ScanSession` from the cache**, which would rescan
+Categories against roots and inputs the app did not walk this session.
+
+## 2026-10-08 — D128: what the Scan cache does not do yet (amends D127)
+
+D127 left four limits implicit. This entry records them, so the tickets that
+meet them do not have to rediscover them.
+
+**`scannedAt` is the start of the Scan.** The app takes `now` before the walk
+and core stamps the report with it, so a Scan's age includes its own duration.
+"Scanned N ago" still reads correctly. A later ticket that needs the end time
+adds `durationMs`; it does not restamp `scannedAt`.
+
+**A Volume switch replaces the selection.** The store keeps one report (D127),
+and each cached load that is shown calls `seedSelection`. That replaces the
+selection with the cached report's pre-selected emerald Items. Switching A → B
+→ A therefore loses every manual opt-in made on A. That follows from the
+one-report store. Keeping a selection per Volume needs a store that keeps a
+report per Volume.
+
+**A cached report is display data, not Plan input.** The webview receives the
+report exactly as stored. `seedSelection` trusts its `preselected` and `safety`,
+and its paths, sizes and commands may be weeks old. That is harmless while
+nothing deletes. Before any Plan or Run code relies on a cached report, it must
+re-derive pre-selection from a fresh reading and re-validate every path it will
+show and remove. AGENTS.md §2 requires that nothing is deleted unless its exact
+path or command was shown, and that judgement Items are never pre-selected. A
+file on disk cannot vouch for either, so the guarantee has to come from a fresh
+reading.
+
+**A per-Category rescan does not refresh the cache.** `rescan_category` swaps
+its result into `ScanSession` but does not call `scan_cache::store`. The cache
+keeps the full Scan until the next one. Nothing calls `rescanCategory` yet. The
+first UI that does must also write the cache, or the next launch reverts the
+rescanned Category.
+
+Rejected: **re-seeding only on the first load of each Volume**, which would keep
+a selection whose report the store no longer holds. **Rewriting the cache from
+the webview after a rescan**, which would move a disk write out of the adapter
+(D5).

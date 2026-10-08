@@ -5,6 +5,7 @@ import { Rail } from './components/Rail';
 import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
+import { loadCached } from './state/scan';
 
 function App() {
   const [active, setActive] = useState<NavId>('overview');
@@ -48,6 +49,11 @@ function App() {
       attempt.current += 1;
     };
   }, [detect]);
+
+  // Show the Volume's last Scan from the cache, at startup and on every switch.
+  useEffect(() => {
+    if (selectedVolumeId !== undefined) loadCached(selectedVolumeId);
+  }, [selectedVolumeId]);
 
   return (
     <div className="app-shell">

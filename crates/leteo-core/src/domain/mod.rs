@@ -38,7 +38,7 @@ pub use project_group::ProjectGroup;
 pub use safety::Safety;
 pub use scan::{
     CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,
-    ScanItem, ScanOutcome, ScanProgress, ScanReport,
+    ScanItem, ScanOutcome, ScanProgress, ScanReport, SCAN_CACHE_SCHEMA_VERSION,
 };
 pub use scan_result::{ItemId, ScanResult};
 pub use settings::{matches_root, Settings};

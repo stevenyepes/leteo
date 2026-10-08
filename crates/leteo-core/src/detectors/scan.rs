@@ -239,6 +239,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         categories,
         denied,
         duration_ms,
+        scanned_at: now,
         snapper_configured: false,
         pins,
     }
@@ -682,6 +683,14 @@ mod tests {
     fn report_leaves_snapper_configured_false() {
         let settings = Settings::default();
         assert!(!report(input(&settings)).snapper_configured);
+    }
+
+    #[test]
+    fn report_is_stamped_with_the_now_it_was_given() {
+        let settings = Settings::default();
+        let input = input(&settings);
+        let now = input.now;
+        assert_eq!(report(input).scanned_at, now);
     }
 
     #[test]

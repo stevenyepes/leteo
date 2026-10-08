@@ -102,6 +102,7 @@ const scanReport: ScanReport = {
   denied: [],
   unclaimedBytes: 0,
   durationMs: 1000,
+  scannedAt: 1_700_000_000,
   snapperConfigured: true,
   pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
@@ -202,6 +203,24 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('option', { name: /\/srv/ }));
     expect(railPicker()).toHaveAccessibleName(/^Volume \/srv · ext4\b/);
     await screen.findByText(/0\.0\.0-test/);
+  });
+
+  it('loads the cached Scan of the home Volume at startup', async () => {
+    render(<App />);
+    await volumesDetected();
+    await screen.findByText(/0\.0\.0-test/);
+    expect(invoke).toHaveBeenCalledWith('load_cached_scan', {
+      volumeId: '8c5e2f41-9a7b-4d3c-b1e0-6f2a3d4c5b6a',
+    });
+  });
+
+  it('loads the cached Scan of the Volume chosen in the picker', async () => {
+    render(<App />);
+    fireEvent.click(await volumesDetected());
+    fireEvent.click(screen.getByRole('option', { name: /\/boot/ }));
+    expect(railPicker()).toHaveAccessibleName(/^Volume \/boot · vfat\b/);
+    await screen.findByText(/0\.0\.0-test/);
+    expect(invoke).toHaveBeenCalledWith('load_cached_scan', { volumeId: '1A2B-3C4D' });
   });
 
   it('shows the empty Volume picker when no Volume is detected', async () => {

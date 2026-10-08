@@ -598,6 +598,35 @@ svg {
   color: var(--tone-brand);
 }
 
+/* Scan age: when the shown data was measured, and a cyan hint once it is stale. */
+.scan-age {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.stale-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--tone-hint) 25%, transparent);
+  border-radius: var(--radius-item);
+  background-color: color-mix(in srgb, var(--tone-hint) 6%, transparent);
+}
+
+.stale-banner__text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-md);
+  color: var(--tone-hint);
+}
+
+.stale-banner__action {
+  flex-shrink: 0;
+}
+
 .category-section {
   display: grid;
   gap: var(--space-3-5);
@@ -814,7 +843,8 @@ svg {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .snapshot-note {
+  .snapshot-note,
+  .stale-banner {
     flex-wrap: wrap;
   }
 }

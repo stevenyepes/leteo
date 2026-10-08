@@ -1,5 +1,5 @@
-//! Adapters that touch the outside world: they run processes or read the
-//! environment and hand what they got to `leteo_core`.
+//! Adapters that touch the outside world: they run processes, read the
+//! environment or keep files on disk, and hand what they got to `leteo_core`.
 //!
 //! Pure adapters (parsers, formatters) live in `leteo_core::adapters`, never
 //! here (D5). An adapter in this module runs a tool with a fixed argv and
@@ -7,10 +7,13 @@
 //!
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
 //! - [`scan`]: walks a Volume and gathers the evidence `leteo_core` classifies.
+//! - [`scan_cache`]: keeps the last completed Scan of each Volume on disk,
+//!   written atomically.
 //! - [`snapper`]: lists snapper's configs directory to tell whether it is set up.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod process;
 pub mod scan;
+pub mod scan_cache;
 pub mod snapper;
 pub mod volumes;
