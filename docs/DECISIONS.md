@@ -2762,3 +2762,283 @@ keep no lockfile, and a missing one already makes staleness `Unknown`, so the
 Item is not pre-selected; the label would change for them too.
 **A `recurrence_tip` for plugin clones**, which is per detector, not per Item,
 and would leave the Item ticked.
+
+## 2026-10-07 — D116: pin files are read through a core-owned `PIN_FILES`, not a detector's files of interest (amends D15)
+
+D15 named the formats but not how the Scan collects them. Its milestone, and the
+`files_of_interest` field doc, said the pin index is fed through the files of
+interest. That list records only mtimes (`DirEvidence::mtimes`). A parser needs
+the text, so the pin files must be among the files the Scan reads.
+
+`leteo_core::adapters::pins::PIN_FILES` holds exactly eight names:
+`.tool-versions`, `mise.toml`, `.mise.toml`, `.nvmrc`, `.python-version`,
+`rust-toolchain.toml`, `rust-toolchain` and `.sdkmanrc`. A full Scan unions them
+into `files_to_read` (`Wanted::for_scan`), so they go through the existing
+reader: `lstat`-checked, regular files only, never through a symlink, at most
+`MAX_READ_BYTES`, on the Scan's device. There is no new read path. Core's
+`pins_of(&DirEvidence)` turns one directory's evidence into its pins. The engine
+calls it in `visit_dir` for every directory the walk offers, claimed or not, and
+the coordinator folds the result into the Scan's `PinIndex` under that
+directory's path. A pin file below a claimed Item is never offered, so it is
+never indexed. No detector declares a pin name, and the registry is unchanged.
+The test-only walk in `detectors/fixture.rs` reads the same union, so a core
+test builds the index the engine builds.
+
+Rejected: **adding the names to a detector's `files_of_interest`**, which
+records mtimes, not contents. **Declaring them in `rustup::DETECTOR`'s
+`files_to_read`**, which hangs Node, Python and Java pins on a Rust detector and
+ties the index to whichever registry a run uses. **A second read pass per
+directory**, which is a new filesystem read path beside the bounded one.
+
+## 2026-10-07 — D117: the `PinIndex` JSON shape, and versions stored as written
+
+`ScanReport.pins` serialises as:
+
+    {"pinned": {"<tool>": {"<version>": ["<project>", …]}},
+     "unknown": {"<tool>": ["<project>", …]},
+     "unknownAnyTool": ["<project>", …]}
+
+Every map key is a string. The maps and sets are `BTreeMap` and `BTreeSet`, so
+the order is sorted and the JSON is deterministic. A project is the path of the
+directory holding the pin file, as a string. A path that is not UTF-8, or that
+holds an unsafe display character, is stored in its lossy form with each unsafe
+character replaced by U+FFFD. Its pins still count: the path is only shown, and
+nothing acts on it. The fields are private, so `insert` is the only way in, and
+every tool name in the index is canonical (D119). `src/lib/scan.ts` mirrors the
+shape as `PinIndex`.
+
+Versions are stored **as written**, trimmed and never normalised. `v20.11.0` and
+`20.11.0` are two versions, and `lts/*`, `stable` and `system` stay as they are.
+Matching a version to an installed toolchain is the flag's job (D122).
+
+Rejected: **a map keyed by `(tool, version)`**, which `serde_json` refuses at
+runtime, failing the whole `start_scan` reply. **`PathBuf` project paths**,
+which fail serialisation on one non-UTF-8 directory name. **Dropping a project
+whose path is unsafe to show**, which lets its pins vanish and a pinned toolchain
+look unused. **Normalising versions** (stripping `v`, widening `20`), which
+guesses which installed toolchain a pin names without knowing what is installed.
+
+## 2026-10-07 — D118: an unknown pin suppresses "unpinned", for its tool or for every tool
+
+A pin the Scan could not read whole is an **unknown pin**, never a guessed
+version and never nothing. `Pin::Unknown { tool: Some(t) }` is scoped to its
+tool; `Pin::Unknown { tool: None }` is an any-tool unknown, for a pin whose tool
+could not be told. The parsers never return an error: whatever is outside their
+grammar is an unknown at the narrowest scope they can honestly name.
+
+`pins_of` also gives an unknown, rather than parsing, for a pin-file name that is:
+
+- a symlink or another non-regular entry, which a Scan never follows;
+- a regular file the walker could not read, so it has no contents;
+- contents of `MAX_READ_BYTES` or more, which may have been cut short.
+
+The single-tool formats name their tool (`.nvmrc` → `node`, `.python-version` →
+`python`, `rust-toolchain(.toml)` → `rust`). The multi-tool formats
+(`.tool-versions`, `mise.toml`, `.mise.toml`, `.sdkmanrc`) give an any-tool
+unknown. A directory with a pin file's name gives nothing.
+
+`PinIndex::status(tool, version)` answers in this order: `Pinned` with the
+projects when one pins the pair; otherwise `Unknown` when `unknown[tool]` or
+`unknownAnyTool` is not empty; otherwise `Unpinned`. An unknown never hides a
+known pin. It only stops a tool from reading as unpinned.
+
+The blast radius (spec Q3) is accepted. One any-tool unknown anywhere on the
+Volume, such as a single `.tool-versions` symlinked from a dotfiles repository,
+makes every unpinned (tool, version) `Unknown`, so the flag shows for none. That
+costs a hint. The other way costs a toolchain shown as unused while a project
+pins it. Toolchain Items stay amber and are never pre-selected either way (D15,
+D91). Reconsider only with the user's input.
+
+Rejected: **skipping an unreadable pin file**, which lets a pin the Scan could
+not see make a toolchain look unused. **Following a symlinked pin file**, which
+breaks AGENTS.md §2 and can read off the Volume. **Parsing the first
+`MAX_READ_BYTES` of a longer file**, which can stop mid-line and miss every pin
+after the cut. **Scoping an any-tool unknown to its own project**, which
+changes nothing: the flag is about a toolchain, and that project may pin any.
+
+## 2026-10-07 — D119: tool names are canonicalised; `nodejs` is `node`, `golang` is `go`
+
+asdf names tools by plugin (`nodejs`, `golang`), while mise and the single-tool
+files say `node` and `go`. An index keyed on raw names would hold
+`nodejs 20.11.0` from a `.tool-versions` apart from `node 20.11.0` from an
+`.nvmrc`, and a flag asking about `node` would miss the asdf pin.
+
+`canonical_tool` maps `nodejs` → `node`, `golang` → `go`, and a `core:<x>`
+prefix (mise's core plugins) → `canonical_tool(x)`. Every other name is
+unchanged, with no case folding, so a backend name such as `npm:prettier` stays
+as written. `PinIndex::insert` and `PinIndex::status` both apply it, so a caller
+can query by either name.
+
+Rejected: **storing raw names and leaving aliases to the flag**, which puts the
+alias table in every reader of the index. **Folding case**, which no format here
+asks for and which could merge two distinct plugins.
+
+## 2026-10-07 — D120: a rescan keeps the Scan's pin index
+
+A rescan walks only one Category's roots, and pin files below claimed Items are
+never indexed, so it has nothing to rebuild the index from. It reads no pin file
+(`Wanted::from_registry`, not `for_scan`), and `replace_category` leaves `pins`
+as the full Scan's walk built it, as D82 does for `unclaimedBytes`. Only a new
+full Scan rebuilds it.
+
+The index can therefore lag a pin file edited after the Scan, like everything
+else in a report measured at Scan time.
+
+Rejected: **rebuilding the index from the rescanned roots**, which would empty
+it. **Dropping the index, or marking it stale, after a rescan**, which throws
+away the evidence that suppresses the flag for space the rescan did not touch.
+
+## 2026-10-07 — D121: the pin index covers only the scanned Volume; `~/.tool-versions` is indexed like a project
+
+The index holds only what this Scan could read on its Volume. The walk is
+`-xdev`, skips every other mount target and follows no symlink (AGENTS.md §2).
+It never enters a claimed Item, and a directory it cannot list gives no evidence,
+so its pin files are neither indexed nor unknown. A project on another Volume,
+such as a second disk or `/home` on its own filesystem when `/` is scanned, is
+invisible, and a toolchain on the scanned Volume may look unpinned though that
+project pins it. The flag's tooltip must say so (docs/DESIGN.md, Package caches).
+
+The home-level `~/.tool-versions` is asdf's global default, read by mise too.
+D15 counts a global default as used, not as unpinned. It is indexed like any
+project, under the home directory's path, so the flag can tell it apart by that
+path. The same holds for any other pin file in the home directory.
+
+Rejected: **one index across every Volume**, which breaks "a Scan is bounded by
+its Volume" and would walk other filesystems to answer one. **Leaving
+`~/.tool-versions` out because home is not a project**, which drops the global
+default D15 says counts as used. **A separate `globalDefault` field**, which
+adds shape for one file its path already identifies.
+
+## 2026-10-07 — D122: pin sources the index does not read, and aliases are the flag's to resolve
+
+The index reads exactly the eight names of D116 (spec Q1). These sources are not
+read, so a version pinned only there looks unpinned to it:
+
+- mise's other files: `mise.local.toml`, `.mise.local.toml`, `.config/mise.toml`,
+  `.mise/config.toml` and the global `~/.config/mise/config.toml`;
+- other managers' files: `.node-version`, `.ruby-version`, `.go-version`,
+  `.java-version` and `global.json`;
+- `package.json` `engines` and `volta`.
+
+Before the flag shows "no project pins this", its ticket must decide whether to
+read more of them. The `mise.toml` parser reads the mise variants unchanged. The
+two in a subdirectory, `.config/mise.toml` and `.mise/config.toml`, are outside
+one directory's evidence, which is all `pins_of` sees.
+
+Versions are stored as written (D117), so aliases stay aliases (spec Q2).
+`lts/*`, `lts/iron`, `node`, `latest` and `stable`, and a prefix such as `20` or
+`3.12`, do not name an installed directory. The rule for the flag: an alias or
+prefix pin it cannot resolve against the installed toolchains is an **unknown
+pin for its tool**, never an unpinned one, so no version of that tool is
+flagged. This is D118's rule applied at match time.
+`ref:`, `path:`, `prefix:` and `sub-…:` versions are already unknown pins in the
+index.
+
+Rejected: **reading every source now**, which goes beyond this milestone's six
+formats and needs a JSON parser in core for `package.json`, where `serde_json`
+is a dev-dependency only. **Resolving aliases while indexing**, which needs the
+installed toolchains and, for `lts/*`, Node's release schedule from the network.
+
+## 2026-10-07 — D123: pins are indexed only from directories that can be projects (amends D121)
+
+The index exists to say which projects pin a toolchain (D15). Two kinds of
+directory the walk offers are not projects, so their pin files are no longer
+indexed. This amends D116's "every directory the walk offers, claimed or not"
+and adds to what D121 says the index leaves out.
+
+1. **Third-party code and toolchain installs.** Core's
+   `adapters::pins::indexes_pins_at` drops the pins of a directory when any
+   component of its path is `node_modules`, `site-packages`, `dist-packages` or
+   `.git`, or when it is at or below one of these roots in the home directory:
+   `.local/share/mise/installs`, `.asdf/installs`, `.nvm/versions`,
+   `.pyenv/versions`, `.sdkman/candidates` and `go/pkg/mod`. Both rules match
+   whole path components, so `.nvm/versions-old` is still indexed. No detector
+   claims these trees, so the walk offers every package inside them. The reason:
+   a dependency's `.nvmrc` would keep `node 16` "pinned" and list the dependency
+   as a project in the tooltip. A symlinked, unread or out-of-subset
+   `.tool-versions`, `mise.toml` or `.sdkmanrc` in one would be an any-tool
+   unknown. Under D118 that suppresses every flag on the Volume, because of code
+   the user never wrote.
+2. **A claimed Item's own directory.** A pin file directly inside a
+   `CACHEDIR.TAG` directory or a cargo-target root was indexed under the Item's
+   path, because the pins were read before the claim check. A claimed directory
+   is an Item, not a project, so the claimed branch now reports no pins. Pin
+   files below it were already never offered.
+
+Only the pins are dropped. The walk still descends into these trees and
+measures them, and its claims, cache entries, denied list and sizes are
+unchanged. The engine's `visit_dir` and the test-only walk in
+`detectors/fixture.rs` apply the same rule.
+
+Rejected: **tagging these pins as non-project sources that create no any-tool
+unknowns**, which adds shape to the index for evidence that is not the user's.
+**Keeping them**, which leaves the false "pinned" and the Volume-wide flag
+suppression above. **Stopping the walk at these trees**, which would hide their
+size from every other Category and from the Scan's totals.
+
+## 2026-10-07 — D124: the flag ticket must consult `report.denied` before "no project pins this" (amends D121)
+
+D121 records that a directory the Scan cannot list gives no evidence, so its pin
+files are neither indexed nor unknown. It records that as a fact. This entry
+makes it an obligation. A project directory the user cannot list, through its
+permissions or an ACL on a shared checkout, may hold the only pin for a
+toolchain. The index then answers `Unpinned`, and a flag built on it alone would
+say "no project pins this" from an absence of evidence. That breaks the rule that
+uncertainty never makes something look deletable.
+
+Before the flag shows "no project pins this", its ticket must consult
+`report.denied`, at least the entries under the home directory, and do one of
+two things:
+
+- treat such a denied directory as an any-tool unknown for the flag, so no flag
+  is shown; or
+- name the denied directories in the flag's tooltip, so the user sees what the
+  Scan could not read.
+
+The index itself does not do this. Most `DeniedPath`s are not projects: a `/`
+Scan run as the user is denied `/root` and parts of `/var` and `/etc` as a
+matter of course. Making each one an any-tool unknown would, under D118, kill every flag
+on a `/` Scan. The flag ticket can narrow the set, to home or to directories
+that can be projects (D123), where the index cannot.
+
+Rejected: **making denied directories unknown in the index**, which suppresses
+every flag on any Scan that meets one root-owned directory.
+
+## 2026-10-07 — D125: the flag ticket owns mapping mise backend names to tools (amends D119)
+
+D119 canonicalises `nodejs`, `golang` and `core:<x>` only. mise's other
+backends keep their prefix in the index: `asdf:nodejs`, `aqua:nodejs/node`,
+`ubi:…`, `vfox:…` and any other non-`core:` backend name stay as written. A
+project that pins `"asdf:nodejs" = "18"` is therefore invisible to
+`status("node", "18")`.
+
+The flag ticket owns the mapping from installed toolchain directories to tool
+names, so it owns this mapping too. For the tool it is flagging, it must either:
+
+- query the backend-prefixed names that map to that tool as well as the bare
+  name; or
+- treat any pin whose backend it cannot map as an unknown for that tool.
+
+An unmapped backend pin must never leave a toolchain looking unpinned. This is
+D118's rule applied at match time, as D122 applies it to aliases.
+
+Rejected: **canonicalising backends in core now**, which cannot know which
+backend tool equals which without the installed-tree mapping: `aqua:nodejs/node`
+is Node, but `ubi:` and `vfox:` names are free-form and an `aqua:` package path
+names a repository, not a tool.
+
+## 2026-10-07 — D126: `ScanOutcome::Completed` boxes its report
+
+`ScanOutcome::Completed.report` is a `Box<ScanReport>`. Once `ScanReport` gained
+`pins`, the unboxed variant grew large enough beside the empty `Cancelled` that
+clippy's `large_enum_variant` rejects it, and `npm run checks` runs clippy with
+`-D warnings`. Boxing keeps the enum one pointer wide.
+
+serde serialises a `Box<T>` as `T`, so the `start_scan` JSON is unchanged and
+`src/lib/scan.ts` needs nothing. Call sites that keep a copy clone the report,
+not the box, through `ScanReport::clone(report)`, which reads the same through
+`&Box` and `&mut Box`.
+
+Rejected: **an `#[allow(clippy::large_enum_variant)]` on the enum**, which
+silences the gate for every future variant and moves the whole report each time
+an outcome is returned.

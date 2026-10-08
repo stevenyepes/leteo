@@ -57,6 +57,11 @@ const completed: ScanOutcome = {
     unclaimedBytes: 3,
     durationMs: 42,
     snapperConfigured: false,
+    pins: {
+      pinned: { node: { '20.11.1': ['/data/web', '/data/api'] }, rust: { stable: ['/data/cli'] } },
+      unknown: { python: ['/data/ml'] },
+      unknownAnyTool: ['/data/odd'],
+    },
   },
 };
 

@@ -1,0 +1,22 @@
+# The tools this project uses, read by mise.
+
+[env]
+NODE_ENV = "production"
+node = "0.0.1"  # an environment variable, not a tool
+PATHS = [
+  "bin",  # [tools]
+]
+
+[ tools ] # mise reads pins only from this table
+# Runtimes.
+node = ["20.11.0", "18.19.1"]  # 18 for the legacy build
+python = '3.12.1'
+"npm:prettier" = "3.2.5"
+go = [
+    "1.22.0",  # current
+    "1.21.6",
+]
+
+[settings]
+experimental = true
+idiomatic_version_file_enable_tools = ["python"]

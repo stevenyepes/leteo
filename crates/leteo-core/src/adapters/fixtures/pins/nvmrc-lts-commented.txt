@@ -1,0 +1,3 @@
+# Node for this project, read by nvm and fnm.
+
+lts/iron   # 20.x, until the legacy build moves on

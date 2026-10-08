@@ -112,6 +112,16 @@ export interface DeniedPath {
   mode: number | null;
 }
 
+/** Which projects on the scanned Volume pin each toolchain version (D15). Covers only this Volume. */
+export interface PinIndex {
+  /** tool → version → project paths. */
+  pinned: Record<string, Record<string, string[]>>;
+  /** tool → projects with a pin for it that could not be read. */
+  unknown: Record<string, string[]>;
+  /** Projects with a pin file whose tool could not be told. */
+  unknownAnyTool: string[];
+}
+
 /** What a completed Scan of one Volume found. */
 export interface ScanReport {
   volume: Volume;
@@ -127,6 +137,7 @@ export interface ScanReport {
   durationMs: number;
   /** Whether snapper has a config on this machine (not per Volume). */
   snapperConfigured: boolean;
+  pins: PinIndex;
 }
 
 /** How a Scan ended. A cancelled Scan reports nothing. */

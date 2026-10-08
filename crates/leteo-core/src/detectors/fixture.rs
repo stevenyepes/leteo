@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_with, Visit};
 use super::{nested_dirs, union_over, Candidate, Claim, Detector};
-use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, ProjectContext};
+use crate::adapters::pins::{indexes_pins_at, pins_of, PIN_FILES};
+use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, PinIndex, ProjectContext};
 
 /// The home directory of [`matches_at`] and [`item_at`].
 pub const HOME: &str = "/home/ana";
@@ -217,7 +218,7 @@ impl Tree {
     /// directory, in path order.
     ///
     /// Each directory's evidence holds contents only for the registry's
-    /// `files_to_read`, file mtimes only for its `files_of_interest`, the
+    /// `files_to_read` and the [`PIN_FILES`], file mtimes only for its `files_of_interest`, the
     /// mtime of every child directory that has one, and the mtime of every
     /// directory named in its `nested_dirs` inside a child directory, when
     /// the walk may enter both. Each directory sits in
@@ -246,6 +247,35 @@ impl Tree {
         home: &Path,
         host: &HostContext,
     ) -> Vec<Item> {
+        self.walk(registry, projects, home, host).items
+    }
+
+    /// Walks the tree as [`Tree::scan`] does and returns the pin index of
+    /// every directory it descends into whose pins
+    /// [`indexes_pins_at`] keeps, each keyed by its absolute path (D123). A
+    /// claimed directory's pin files are not indexed, nor are those inside
+    /// it, which is never offered; nor are those the walk never reaches,
+    /// across a device or a symlink.
+    pub fn pins(
+        &self,
+        registry: &'static [Detector],
+        project: &ProjectContext,
+        home: &Path,
+        host: &HostContext,
+    ) -> PinIndex {
+        self.walk(registry, &[("", project.clone())], home, host)
+            .pins
+    }
+
+    fn walk(
+        &self,
+        registry: &'static [Detector],
+        projects: &[(&str, ProjectContext)],
+        home: &Path,
+        host: &HostContext,
+    ) -> Found {
+        let mut to_read = union_over(registry, |d| d.files_to_read);
+        to_read.extend(PIN_FILES);
         let walk = Walk {
             tree: self,
             registry,
@@ -253,13 +283,13 @@ impl Tree {
             no_project: ProjectContext::default(),
             home,
             host,
-            to_read: union_over(registry, |d| d.files_to_read),
+            to_read,
             of_interest: union_over(registry, |d| d.files_of_interest),
             nested_of_interest: union_over(registry, nested_dirs),
         };
-        let mut items = Vec::new();
-        walk.visit(Path::new(""), None, &mut items);
-        items
+        let mut found = Found::default();
+        walk.visit(Path::new(""), None, &mut found);
+        found
     }
 
     /// One [`CacheEntry`] per child directory of `rel` that a walk may
@@ -340,6 +370,15 @@ impl Tree {
     }
 }
 
+/// What one walk over a [`Tree`] found: the Items it claimed, in path
+/// order, and the pins of every directory it descended into that
+/// [`indexes_pins_at`] keeps.
+#[derive(Default)]
+struct Found {
+    items: Vec<Item>,
+    pins: PinIndex,
+}
+
 /// The ProjectContext in `projects` whose relative path is the longest
 /// prefix of `rel`, comparing whole components; `None` when none is.
 fn project_for<'p>(
@@ -367,7 +406,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, items: &mut Vec<Item>) {
+    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, found: &mut Found) {
         let dir = self.evidence(rel);
         let candidate = Candidate {
             dir: &dir,
@@ -377,11 +416,14 @@ impl<'a> Walk<'a> {
             host: self.host,
         };
         match visit_with(self.registry, candidate) {
-            Visit::Claimed(claim) => items.push(claim.item(self.tree.size_of(rel))),
+            Visit::Claimed(claim) => found.items.push(claim.item(self.tree.size_of(rel))),
             Visit::Descend => {
+                if indexes_pins_at(&dir.path, self.home) {
+                    found.pins.insert(&dir.path, pins_of(&dir));
+                }
                 for (child, node) in self.tree.children(rel) {
                     if self.tree.may_enter(rel, node) {
-                        self.visit(child, Some(&dir), items);
+                        self.visit(child, Some(&dir), found);
                     }
                 }
             }
@@ -459,7 +501,7 @@ mod tests {
         Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
-        preselected, stale_worktree, Category, CleanMethod, OwnerKind, ProjectGroup, Safety,
+        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, ProjectGroup, Safety,
         Settings, Staleness, PNPM_STORE, YARN_CACHE,
     };
 
@@ -1411,6 +1453,155 @@ mod tests {
                 assert!(!shown.contains(name), "{name} in {shown}");
             }
         }
+    }
+
+    fn version(tool: &str, version: &str) -> Pin {
+        Pin::Version {
+            tool: tool.to_owned(),
+            version: version.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_pin_index_holds_every_offered_dir_and_nothing_the_walk_skips() {
+        let tree = Tree::new(HOME)
+            .file_with("a/.tool-versions", "nodejs 20.11.0 # lts\npython 3.12.1\n")
+            .file_with("a/.nvmrc", "20.11.0\n")
+            .file_with(
+                "b/mise.toml",
+                "[tools]\nnode = [\"20.11.0\", \"18.19.0\"]\n",
+            )
+            .file_with(
+                "b/rust-toolchain.toml",
+                "[toolchain]\nchannel = \"1.82.0\"\n",
+            )
+            .file_with("c/.python-version", "3.12.1\n")
+            .file_with("c/.sdkmanrc", "java=21.0.2-tem\n")
+            .symlink("d/.tool-versions", "a/.tool-versions")
+            .file_with("e/Cargo.toml", "[package]\n")
+            .file_with("e/target/CACHEDIR.TAG", &cargo_tag())
+            .file_with("e/target/debug/.nvmrc", "22.0.0\n")
+            .dir_on("f", 2)
+            .file_with("f/.nvmrc", "16.20.2\n");
+        let claimed = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&claimed),
+            [("/home/ana/e/target".into(), cargo_target::DETECTOR.id)]
+        );
+
+        let mut want = PinIndex::default();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|rel| Path::new(HOME).join(rel));
+        want.insert(
+            &a,
+            [
+                version("node", "20.11.0"),
+                version("python", "3.12.1"),
+                version("node", "20.11.0"),
+            ],
+        );
+        want.insert(
+            &b,
+            [
+                version("node", "20.11.0"),
+                version("node", "18.19.0"),
+                version("rust", "1.82.0"),
+            ],
+        );
+        want.insert(
+            &c,
+            [version("python", "3.12.1"), version("java", "21.0.2-tem")],
+        );
+        want.insert(&d, [Pin::Unknown { tool: None }]);
+        let pins = tree.pins(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        assert_eq!(pins, want);
+
+        let shared = &pins.pinned()["node"]["20.11.0"];
+        assert_eq!(
+            shared,
+            &BTreeSet::from(["/home/ana/a".to_string(), "/home/ana/b".to_string()])
+        );
+        assert_eq!(
+            pins.unknown_any_tool(),
+            &BTreeSet::from(["/home/ana/d".to_string()])
+        );
+        assert!(
+            !pins.pinned()["node"].contains_key("22.0.0"),
+            "under a claim"
+        );
+        assert!(
+            !pins.pinned()["node"].contains_key("16.20.2"),
+            "on another device"
+        );
+    }
+
+    /// Every directory path the index names, whatever it says of it.
+    fn indexed_paths(pins: &PinIndex) -> BTreeSet<&str> {
+        let pinned = pins.pinned().values().flat_map(|v| v.values()).flatten();
+        let unknown = pins.unknown().values().flatten();
+        pinned
+            .chain(unknown)
+            .chain(pins.unknown_any_tool())
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn the_pin_index_skips_pins_in_third_party_trees_and_claimed_dirs() {
+        let tree = Tree::new(HOME)
+            .file_with("proj/.nvmrc", "20.11.0\n")
+            .file_with("proj/node_modules/dep/.nvmrc", "16\n")
+            .file_with("other/.tool-versions", "nodejs 21.0.0\n")
+            .symlink(
+                "proj/node_modules/dep2/.tool-versions",
+                "other/.tool-versions",
+            )
+            .file_with("proj/.venv/lib/site-packages/pkg/.python-version", "3.8\n")
+            .file_with("proj/.git/modules/sub/.nvmrc", "16\n")
+            .file_with(".nvm/versions/node/v18/.nvmrc", "18\n")
+            .file_with(".nvm/versions-old/.nvmrc", "14\n")
+            .file_with("e/cache/CACHEDIR.TAG", &tag())
+            .file_with("e/cache/.nvmrc", "22.0.0\n");
+        let claimed = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&claimed),
+            [
+                ("/home/ana/e/cache".into(), "cachedir-tag"),
+                (
+                    "/home/ana/proj/node_modules".into(),
+                    node_modules::DETECTOR.id
+                ),
+            ]
+        );
+
+        let pins = tree.pins(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+
+        assert_eq!(
+            indexed_paths(&pins),
+            BTreeSet::from([
+                "/home/ana/.nvm/versions-old",
+                "/home/ana/other",
+                "/home/ana/proj",
+            ])
+        );
+        assert_eq!(
+            pins.pinned()["node"]["20.11.0"],
+            BTreeSet::from(["/home/ana/proj".to_string()])
+        );
+        assert!(pins.unknown_any_tool().is_empty(), "the symlink in dep2");
+        for version in ["16", "18", "22.0.0"] {
+            assert!(!pins.pinned()["node"].contains_key(version), "{version}");
+        }
+        assert!(!pins.pinned().contains_key("python"));
     }
 
     fn node_modules_items(items: &[Item]) -> Vec<&Item> {

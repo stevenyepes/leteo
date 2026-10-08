@@ -103,6 +103,7 @@ const scanReport: ScanReport = {
   unclaimedBytes: 0,
   durationMs: 1000,
   snapperConfigured: true,
+  pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
 
 function mockCompletedScan() {

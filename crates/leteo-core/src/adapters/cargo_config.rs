@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::toml_subset::{checked_depth, code_of, key, skip_value, string};
+
 /// `build.target-dir` from the text of a cargo config file, resolved against
 /// `home` (the directory holding `.cargo`). `None` when absent, empty, or
 /// written in TOML this subset does not read.
@@ -91,115 +93,6 @@ pub fn target_dir(config: &str, home: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The line without its `#` comment, and how many `[` or `{` it leaves
-/// open (negative when it closes more than it opens). Brackets and `#`
-/// inside strings are not counted. `None` for a string left unterminated or
-/// opened with `"""` or `'''`.
-fn code_of(line: &str) -> Option<(&str, i32)> {
-    let bytes = line.as_bytes();
-    let mut delta = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'#' => return Some((&line[..i], delta)),
-            b'[' | b'{' => delta += 1,
-            b']' | b'}' => delta -= 1,
-            quote @ (b'"' | b'\'') => {
-                if bytes[i..].starts_with(&[quote; 3]) {
-                    return None;
-                }
-                i += 1;
-                loop {
-                    match bytes.get(i) {
-                        None => return None,
-                        Some(b'\\') if quote == b'"' => i += 1,
-                        Some(&b) if b == quote => break,
-                        Some(_) => {}
-                    }
-                    i += 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    Some((line, delta))
-}
-
-/// `depth` when it is not negative: a line that closes a bracket it never
-/// opened is not TOML.
-fn checked_depth(depth: i32) -> Option<i32> {
-    (depth >= 0).then_some(depth)
-}
-
-/// A key at the start of `s`, as its dotted parts (bare or quoted), and the
-/// text after it with leading whitespace trimmed.
-fn key(s: &str) -> Option<(Vec<String>, &str)> {
-    let mut parts = Vec::new();
-    let mut s = s.trim_start();
-    loop {
-        if s.starts_with(['"', '\'']) {
-            let (part, rest) = string(s)?;
-            parts.push(part);
-            s = rest;
-        } else {
-            let end = s
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .unwrap_or(s.len());
-            if end == 0 {
-                return None;
-            }
-            parts.push(s[..end].to_string());
-            s = &s[end..];
-        }
-        s = s.trim_start();
-        match s.strip_prefix('.') {
-            Some(rest) => s = rest.trim_start(),
-            None => return Some((parts, s)),
-        }
-    }
-}
-
-/// A single-line basic or literal string at the start of `s`, unescaped, and
-/// the text after its closing quote. `None` for any other value, a
-/// multi-line or unterminated string, or an escape this subset does not read.
-fn string(s: &str) -> Option<(String, &str)> {
-    if s.starts_with("\"\"\"") || s.starts_with("'''") {
-        return None;
-    }
-    if let Some(rest) = s.strip_prefix('\'') {
-        let end = rest.find('\'')?;
-        return Some((rest[..end].to_string(), &rest[end + 1..]));
-    }
-    let rest = s.strip_prefix('"')?;
-    let mut value = String::new();
-    let mut chars = rest.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => return Some((value, &rest[i + 1..])),
-            '\\' => {
-                let escaped = match chars.next()?.1 {
-                    '"' => '"',
-                    '\\' => '\\',
-                    'n' => '\n',
-                    't' => '\t',
-                    'u' => {
-                        let hex: String = chars.by_ref().take(4).map(|(_, c)| c).collect();
-                        if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            return None;
-                        }
-                        char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?
-                    }
-                    _ => return None,
-                };
-                value.push(escaped);
-            }
-            c => value.push(c),
-        }
-    }
-    None
-}
-
 /// `target-dir` from the body of an inline table, after its `{`: `Some(None)`
 /// when the table does not set it, and `None` when the body is not read.
 fn inline_target_dir(mut s: &str) -> Option<Option<String>> {
@@ -228,27 +121,6 @@ fn inline_target_dir(mut s: &str) -> Option<Option<String>> {
             let rest = s.strip_prefix('}')?;
             return rest.trim().is_empty().then_some(found);
         }
-    }
-}
-
-/// The text after the value at the start of `s`: up to the first `,` or `}`
-/// that is not inside a string, an array or a nested inline table.
-fn skip_value(s: &str) -> Option<&str> {
-    let mut depth = 0;
-    let mut rest = s;
-    loop {
-        let c = rest.chars().next()?;
-        match c {
-            '"' | '\'' => {
-                rest = string(rest)?.1;
-                continue;
-            }
-            '[' | '{' => depth += 1,
-            ']' | '}' if depth > 0 => depth -= 1,
-            ',' | '}' if depth == 0 => return Some(rest),
-            _ => {}
-        }
-        rest = &rest[c.len_utf8()..];
     }
 }
 
