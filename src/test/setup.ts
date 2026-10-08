@@ -57,6 +57,14 @@ vi.mock('@tauri-apps/api/core', () => ({
         return false;
       case 'rescan_category':
         return { outcome: 'cancelled' };
+      case 'build_plan':
+        return { steps: [], fingerprint: '0000000000000000' };
+      case 'preflight':
+        return [];
+      case 'start_run':
+        return { steps: [], deletedBytes: 0, availBeforeBytes: null, availAfterBytes: null };
+      case 'stop_run':
+        return false;
       default:
         throw new Error(`unmocked Tauri command: ${cmd}`);
     }

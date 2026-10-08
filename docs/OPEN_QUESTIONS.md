@@ -56,8 +56,9 @@ bcachefs machine, to become core fixtures.
 
 ## 7. Pinning the working directory, environment and config of a tool Step
 
-**For the run engine.** A Step has no working-directory or environment field, so
-neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md)).
+**For the run engine's preflight.** A Step has no working-directory or environment
+field, so neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md)). The
+Run pins them instead ([D113](DECISIONS.md)); config files are what is left.
 
 **Question.** How does the Run make sure a tool command removes the tree its Step
 shows, when uv and cargo read where that tree is from outside the argv?
@@ -72,14 +73,17 @@ shows, when uv and cargo read where that tree is from outside the argv?
   `$CARGO_HOME/config.toml`, and from `CARGO_BUILD_BUILD_DIR`. The argv cannot pin it
   without admitting `--config`, which D64 refused.
 
-**What is settled.** The Run starts every tool command from a fixed working
-directory and with `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE`
-removed from its environment.
+**What is settled.** The Run ([D113](DECISIONS.md)) spawns every Step with `/` as
+its working directory, `PATH=/usr/bin`, and `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR`
+and `UV_CONFIG_FILE` removed from its environment; the rest of the environment,
+`HOME` included, is kept. So no config file above the app's own working directory
+applies, no variable moves the removed tree, and a bare program name resolves under
+`/usr/bin` without the shown argv changing.
 
 **What is open.** The user's and the project's config files still apply:
 `~/.config/uv/uv.toml`, `$CARGO_HOME/config.toml`, and any `.cargo/config.toml` in
-the manifest's directory or above it. Any of them can move the removed tree. The Run
-preflight has to account for them.
+the manifest's directory or above it. Any of them can move the removed tree. The Run's
+preflight does not read them yet; closing the gap means accounting for them there.
 
 **Options.**
 
@@ -126,3 +130,71 @@ The user cannot tell "not probed on this Volume" from "nothing to free".
 **What would decide it.** Whether the host context may resolve a symlink or run
 `docker info` before the walk, and how often relocated or rootless Docker shows
 up on the machines Leteo targets.
+
+## 9. Process working directories in other mount namespaces
+
+**For the Run's in-use check.** A Step is held `in-use` when a process's
+`/proc/<pid>/cwd` lies inside one of its Items or project roots
+([D116](DECISIONS.md)).
+
+**Question.** How should the check read the cwd of a process that runs in
+another mount namespace, such as a Flatpak app or a container?
+
+**What is settled.** The check reads every cwd as a host path. A Step's project
+roots leave out a linked worktree's main repository, and the Scan's home and its
+ancestors, so a terminal in the main repository or a dotfiles repository at home
+does not hold every Step.
+
+**What is open.** In another mount namespace the same path can name a different
+directory. The check can then hold a Step that no process is using, or miss a
+process that is. This is accepted for now: a false hold fails safe, and a Flatpak
+or container process rarely works inside a build tree or cache on the host.
+
+**Options.**
+
+- Compare `/proc/<pid>/ns/mnt` with Leteo's own and skip, or flag, a process in
+  another namespace.
+- Resolve the cwd through `/proc/<pid>/root` and compare device and inode
+  instead of the path.
+- Keep the host-path reading and say in the Step's detail that it can be wrong
+  for sandboxed apps.
+
+**What would decide it.** How often a false hold or a missed process shows up
+on the machines Leteo targets, and whether reading another namespace's root is
+allowed for the user's own processes.
+
+## 10. The window between a Step's preflight and its tool's walk
+
+**For the privileged Steps of M3.** Each Step is preflighted again just before it
+is spawned ([D112](DECISIONS.md)), then runs as an argv whose tool resolves its
+operands by name ([D111](DECISIONS.md)).
+
+**Question.** How should a Step make sure the tree its tool walks is the one its
+preflight checked, when the tool resolves the path again after the preflight?
+
+**What is settled.** Just before each spawn, the preflight re-checks the leaf for
+a symlink, the path's resolution through its ancestors
+(`resolves-elsewhere`), the Item's `st_dev` against the Scan's ([D110](DECISIONS.md)),
+the floor, and the live mount table. Once it runs, `rm --one-file-system` and
+`find -xdev`, which never follows a symlink by default (`-P`), keep any damage on
+the operand's own filesystem and never descend into a symlinked operand's target.
+
+**What is open.** The milliseconds between `preflight_step` and the tool
+resolving its operand. An ancestor swapped for a symlink in that gap is followed,
+and the tool walks the tree it now points at, on that tree's filesystem. This is
+accepted for user-level M2: the user's own processes would have to race the Run,
+and a user-level Step can delete only what the user could delete anyway.
+
+**Options.**
+
+- Delete in process with `openat` / `unlinkat` from a directory fd opened and
+  checked at preflight, so no name is resolved again. The Step is then no longer
+  an argv the user is shown verbatim.
+- A privileged helper that does the same, taking the checked fd or re-checking
+  each component with `O_NOFOLLOW` as it walks.
+- Keep the argv and accept the window, saying so in the Step's detail.
+
+**What would decide it.** The M3 ticket that runs Steps as root through `pkexec`
+must answer this before any Step runs as root: there, a path followed through a
+swapped ancestor can delete what the user could not. Whether a Step shown as an
+exact argv may become an in-process deletion is part of that answer.

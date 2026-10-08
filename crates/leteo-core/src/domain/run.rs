@@ -1,0 +1,595 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::{unsafe_remove_path, StepId, UnsafePath};
+
+/// The directories under home a Run never removes, holds or reaches into,
+/// relative to home: the user's keys and keyrings.
+pub const FLOOR_DIRS: [&str; 3] = [".ssh", ".gnupg", ".local/share/keyrings"];
+
+/// Why a path may not be removed: one of the Plan's refusals, re-run on the
+/// path the Run is about to act on, or a [`FLOOR_DIRS`] entry.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Protected {
+    /// [`unsafe_remove_path`] refuses the path.
+    Unsafe {
+        /// Its refusal.
+        reason: UnsafePath,
+    },
+    /// The path is, is under or holds a floor directory.
+    Floor {
+        /// The floor directory, joined to home.
+        floor: PathBuf,
+    },
+}
+
+/// Why removing `path` is protected, if it is: [`unsafe_remove_path`]
+/// first, then [`Protected::Floor`] when `path` equals, is under, or holds
+/// one of `home` joined to each [`FLOOR_DIRS`] entry. First match wins.
+///
+/// Every check is lexical, like [`unsafe_remove_path`]: the Run's preflight
+/// calls this on both the path as shown and the path with symlinks
+/// resolved.
+pub fn protected_reason(path: &Path, home: &Path, mount_points: &[PathBuf]) -> Option<Protected> {
+    if let Some(reason) = unsafe_remove_path(path, home, mount_points) {
+        return Some(Protected::Unsafe { reason });
+    }
+    FLOOR_DIRS
+        .iter()
+        .map(|dir| home.join(dir))
+        .find(|floor| path.starts_with(floor) || floor.starts_with(path))
+        .map(|floor| Protected::Floor { floor })
+}
+
+/// What one Step's preflight found. [`PreflightResult::Ok`] is the only
+/// result that lets the Step start.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PreflightResult {
+    /// Nothing stops the Step.
+    Ok,
+    /// The path is gone.
+    Missing {
+        /// The path.
+        path: PathBuf,
+    },
+    /// The path is now a symlink; the Run never follows one.
+    Symlink {
+        /// The path.
+        path: PathBuf,
+    },
+    /// The path is on another filesystem than when it was scanned.
+    DeviceChanged {
+        /// The path.
+        path: PathBuf,
+        /// Its device id at Scan time.
+        recorded: u64,
+        /// Its device id now.
+        now: u64,
+    },
+    /// No device id was recorded for the path at Scan time, so it cannot be
+    /// shown to be the same filesystem; the Step does not run.
+    DeviceUnknown {
+        /// The path.
+        path: PathBuf,
+    },
+    /// The path could not be read.
+    Unreadable {
+        /// The path.
+        path: PathBuf,
+        /// What went wrong.
+        error: String,
+    },
+    /// The path, or what it resolves to, is protected.
+    Protected {
+        /// The path as the Step names it.
+        path: PathBuf,
+        /// The path with symlinks resolved.
+        resolved: PathBuf,
+        /// Why it is protected.
+        protected: Protected,
+    },
+    /// An ancestor of the path is now a symlink, so the path resolves
+    /// somewhere the user was not shown; the Run never follows one.
+    ResolvesElsewhere {
+        /// The path as the Step names it.
+        path: PathBuf,
+        /// Where it resolves to now.
+        resolved: PathBuf,
+    },
+    /// A process is working inside the path.
+    InUse {
+        /// The process id.
+        pid: u32,
+        /// The process name.
+        comm: String,
+        /// Its working directory.
+        cwd: PathBuf,
+    },
+    /// The Step is a Gate, and Gates cannot run yet.
+    GateNotAvailableYet,
+}
+
+/// Why a Step did not run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum NotRunReason {
+    /// A Step it depends on, directly or transitively, did not end
+    /// [`StepOutcome::Done`]; see [`blocking_dependency`].
+    DependsOn {
+        /// That Step.
+        step: StepId,
+    },
+    /// The user stopped the Run before the Step started.
+    Stopped,
+    /// The Step is a Gate, and Gates cannot run yet.
+    GateNotAvailableYet,
+}
+
+/// How one Step of a Run ended.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum StepOutcome {
+    /// The Step's command exited 0.
+    Done,
+    /// The Step's command ran and did not exit 0, or could not start.
+    Failed {
+        /// Its exit code, if it exited.
+        exit_code: Option<i32>,
+        /// The signal that ended it, if one did.
+        signal: Option<i32>,
+        /// The last lines it wrote to stderr.
+        stderr_tail: Vec<String>,
+    },
+    /// The preflight just before the Step found a reason not to start it.
+    Skipped {
+        /// What the preflight found.
+        preflight: PreflightResult,
+    },
+    /// A process is working inside the Step's path, so it was held. Not a
+    /// failure: the Step can be tried again.
+    InUse {
+        /// The process id.
+        pid: u32,
+        /// The process name.
+        comm: String,
+        /// Its working directory.
+        cwd: PathBuf,
+    },
+    /// The Step never started.
+    NotRun {
+        /// Why.
+        reason: NotRunReason,
+    },
+    /// The user stopped the Run while the Step was running.
+    Stopped,
+}
+
+/// One Step's preflight result.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepPreflight {
+    /// The Step.
+    pub step: StepId,
+    /// What its preflight found.
+    pub result: PreflightResult,
+}
+
+/// How one Step of a Run ended, and what it deleted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepResult {
+    /// The Step.
+    pub step: StepId,
+    /// How it ended.
+    pub outcome: StepOutcome,
+    /// The scanned size of its Items when [`StepOutcome::Done`], else `0`.
+    pub deleted_bytes: u64,
+}
+
+/// What one Run did: each Step's outcome, the space deleted, and the
+/// Volume's available space around it, which the Reconciliation compares.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunReport {
+    /// One result per Plan Step, in Plan order.
+    pub steps: Vec<StepResult>,
+    /// The sum of the Steps' deleted bytes, saturating.
+    pub deleted_bytes: u64,
+    /// The Volume's available bytes before the first Step, if they could be
+    /// read.
+    pub avail_before_bytes: Option<u64>,
+    /// The Volume's available bytes after the last Step, if they could be
+    /// read.
+    pub avail_after_bytes: Option<u64>,
+}
+
+/// What a Run reports while it runs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RunEvent {
+    /// A Step started.
+    StepStarted {
+        /// The Step.
+        step: StepId,
+    },
+    /// A running Step wrote a line.
+    Line {
+        /// The Step.
+        step: StepId,
+        /// Where it wrote it.
+        stream: OutputStream,
+        /// The line, without its newline.
+        line: String,
+    },
+    /// Lines a Step wrote past the per-Step limit, counted but not sent.
+    LinesOmitted {
+        /// The Step.
+        step: StepId,
+        /// How many lines were not sent.
+        count: u64,
+    },
+    /// A Step ended, or was passed over.
+    StepFinished {
+        /// The Step.
+        step: StepId,
+        /// How it ended.
+        outcome: StepOutcome,
+        /// What it deleted; see [`StepResult::deleted_bytes`].
+        deleted_bytes: u64,
+    },
+}
+
+/// Which output stream of a Step a [`RunEvent::Line`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputStream {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
+}
+
+/// The Step that keeps a Step with these `depends_on` from running, if one
+/// does: the first of them, in order, whose outcome in `outcomes` is not
+/// [`StepOutcome::Done`]. A dependency with no outcome yet blocks too.
+///
+/// When that dependency was itself [`NotRunReason::DependsOn`] another
+/// Step, the chain is followed to the Step that started it, so a Step
+/// after `C → B → A` names `A` when `A` failed.
+pub fn blocking_dependency(
+    depends_on: &[StepId],
+    outcomes: &BTreeMap<StepId, StepOutcome>,
+) -> Option<StepId> {
+    let mut blocker = depends_on
+        .iter()
+        .copied()
+        .find(|dep| outcomes.get(dep) != Some(&StepOutcome::Done))?;
+    // Each hop names another Step, so a chain longer than the map is a
+    // cycle; stop there rather than loop.
+    for _ in 0..outcomes.len() {
+        match outcomes.get(&blocker) {
+            Some(StepOutcome::NotRun {
+                reason: NotRunReason::DependsOn { step },
+            }) => blocker = *step,
+            _ => break,
+        }
+    }
+    Some(blocker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home() -> PathBuf {
+        PathBuf::from("/home/ana")
+    }
+
+    fn mounts() -> Vec<PathBuf> {
+        vec![PathBuf::from("/"), PathBuf::from("/mnt/data/disk")]
+    }
+
+    fn reason(path: &str) -> Option<Protected> {
+        protected_reason(Path::new(path), &home(), &mounts())
+    }
+
+    fn floor(dir: &str) -> Option<Protected> {
+        Some(Protected::Floor {
+            floor: home().join(dir),
+        })
+    }
+
+    fn not_safe(reason: UnsafePath) -> Option<Protected> {
+        Some(Protected::Unsafe { reason })
+    }
+
+    #[test]
+    fn root_is_protected() {
+        assert_eq!(reason("/"), not_safe(UnsafePath::Root));
+    }
+
+    #[test]
+    fn home_is_protected() {
+        assert_eq!(reason("/home/ana"), not_safe(UnsafePath::Home));
+    }
+
+    #[test]
+    fn an_ancestor_of_home_is_protected() {
+        assert_eq!(reason("/home"), not_safe(UnsafePath::HomeAncestor));
+    }
+
+    #[test]
+    fn a_mount_root_is_protected() {
+        assert_eq!(reason("/mnt/data/disk"), not_safe(UnsafePath::MountRoot));
+    }
+
+    #[test]
+    fn a_path_holding_a_mount_point_is_protected() {
+        assert_eq!(reason("/mnt/data"), not_safe(UnsafePath::HoldsMountPoint));
+    }
+
+    #[test]
+    fn dot_ssh_itself_is_a_floor() {
+        assert_eq!(reason("/home/ana/.ssh"), floor(".ssh"));
+    }
+
+    #[test]
+    fn a_key_under_dot_ssh_is_a_floor() {
+        assert_eq!(reason("/home/ana/.ssh/id_ed25519"), floor(".ssh"));
+    }
+
+    #[test]
+    fn dot_gnupg_itself_is_a_floor() {
+        assert_eq!(reason("/home/ana/.gnupg"), floor(".gnupg"));
+    }
+
+    #[test]
+    fn a_path_under_dot_gnupg_is_a_floor() {
+        assert_eq!(reason("/home/ana/.gnupg/x"), floor(".gnupg"));
+    }
+
+    #[test]
+    fn the_keyrings_dir_itself_is_a_floor() {
+        assert_eq!(
+            reason("/home/ana/.local/share/keyrings"),
+            floor(".local/share/keyrings")
+        );
+    }
+
+    #[test]
+    fn a_keyring_under_the_keyrings_dir_is_a_floor() {
+        assert_eq!(
+            reason("/home/ana/.local/share/keyrings/login.keyring"),
+            floor(".local/share/keyrings")
+        );
+    }
+
+    #[test]
+    fn a_path_holding_the_keyrings_dir_is_a_floor() {
+        assert_eq!(reason("/home/ana/.local"), floor(".local/share/keyrings"));
+        assert_eq!(
+            reason("/home/ana/.local/share"),
+            floor(".local/share/keyrings")
+        );
+    }
+
+    #[test]
+    fn a_floor_compares_by_component_not_by_prefix() {
+        assert_eq!(reason("/home/ana/.sshd"), None);
+        assert_eq!(reason("/home/ana/.local/share/keyrings-old"), None);
+    }
+
+    #[test]
+    fn a_cache_dir_is_not_protected() {
+        assert_eq!(reason("/home/ana/.cache/foo"), None);
+    }
+
+    fn failed() -> StepOutcome {
+        StepOutcome::Failed {
+            exit_code: Some(1),
+            signal: None,
+            stderr_tail: vec![],
+        }
+    }
+
+    fn outcomes(entries: Vec<(u32, StepOutcome)>) -> BTreeMap<StepId, StepOutcome> {
+        entries
+            .into_iter()
+            .map(|(id, outcome)| (StepId(id), outcome))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_dependency_blocks() {
+        let outcomes = outcomes(vec![(1, StepOutcome::Done), (2, failed())]);
+        assert_eq!(
+            blocking_dependency(&[StepId(1), StepId(2)], &outcomes),
+            Some(StepId(2))
+        );
+    }
+
+    #[test]
+    fn a_dependency_blocked_by_a_failed_step_names_that_step() {
+        let outcomes = outcomes(vec![
+            (1, failed()),
+            (
+                2,
+                StepOutcome::NotRun {
+                    reason: NotRunReason::DependsOn { step: StepId(1) },
+                },
+            ),
+        ]);
+        assert_eq!(
+            blocking_dependency(&[StepId(2)], &outcomes),
+            Some(StepId(1))
+        );
+    }
+
+    #[test]
+    fn done_dependencies_do_not_block() {
+        let outcomes = outcomes(vec![(1, StepOutcome::Done), (2, StepOutcome::Done)]);
+        assert_eq!(
+            blocking_dependency(&[StepId(1), StepId(2)], &outcomes),
+            None
+        );
+        assert_eq!(blocking_dependency(&[], &outcomes), None);
+    }
+
+    #[test]
+    fn a_dependency_that_was_held_skipped_or_stopped_blocks() {
+        let held = StepOutcome::InUse {
+            pid: 42,
+            comm: "cargo".to_string(),
+            cwd: PathBuf::from("/home/ana/src/app"),
+        };
+        let skipped = StepOutcome::Skipped {
+            preflight: PreflightResult::Missing {
+                path: PathBuf::from("/home/ana/src/app/target"),
+            },
+        };
+        for outcome in [held, skipped, StepOutcome::Stopped] {
+            let outcomes = outcomes(vec![(1, outcome)]);
+            assert_eq!(
+                blocking_dependency(&[StepId(1)], &outcomes),
+                Some(StepId(1))
+            );
+        }
+    }
+
+    #[test]
+    fn a_dependency_with_no_outcome_yet_blocks() {
+        assert_eq!(
+            blocking_dependency(&[StepId(3)], &BTreeMap::new()),
+            Some(StepId(3))
+        );
+    }
+
+    #[test]
+    fn a_dependency_cycle_in_outcomes_still_ends() {
+        let not_run = |step| StepOutcome::NotRun {
+            reason: NotRunReason::DependsOn { step: StepId(step) },
+        };
+        let outcomes = outcomes(vec![(1, not_run(2)), (2, not_run(1))]);
+        assert!(blocking_dependency(&[StepId(1)], &outcomes).is_some());
+    }
+
+    #[test]
+    fn a_failed_outcome_serializes_with_camel_case_fields() {
+        let outcome = StepOutcome::Failed {
+            exit_code: Some(1),
+            signal: None,
+            stderr_tail: vec!["rm: cannot remove 'x'".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({
+                "outcome": "failed",
+                "exitCode": 1,
+                "signal": null,
+                "stderrTail": ["rm: cannot remove 'x'"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_not_run_outcome_serializes_its_reason() {
+        let outcome = StepOutcome::NotRun {
+            reason: NotRunReason::DependsOn { step: StepId(1) },
+        };
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({
+                "outcome": "not-run",
+                "reason": { "kind": "depends-on", "step": 1 },
+            })
+        );
+    }
+
+    #[test]
+    fn a_line_event_serializes_its_stream() {
+        let event = RunEvent::Line {
+            step: StepId(2),
+            stream: OutputStream::Stderr,
+            line: "removed 'x'".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "kind": "line",
+                "step": 2,
+                "stream": "stderr",
+                "line": "removed 'x'",
+            })
+        );
+    }
+
+    #[test]
+    fn a_lines_omitted_event_serializes_its_step_and_count() {
+        let event = RunEvent::LinesOmitted {
+            step: StepId(2),
+            count: 99_000,
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({ "kind": "lines-omitted", "step": 2, "count": 99_000 })
+        );
+    }
+
+    #[test]
+    fn a_protected_preflight_serializes_its_reason() {
+        let result = PreflightResult::Protected {
+            path: PathBuf::from("/home/ana/link"),
+            resolved: PathBuf::from("/home/ana"),
+            protected: Protected::Unsafe {
+                reason: UnsafePath::Home,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "kind": "protected",
+                "path": "/home/ana/link",
+                "resolved": "/home/ana",
+                "protected": { "kind": "unsafe", "reason": "home" },
+            })
+        );
+    }
+
+    #[test]
+    fn a_resolves_elsewhere_preflight_serializes_both_paths() {
+        let result = PreflightResult::ResolvesElsewhere {
+            path: PathBuf::from("/home/ana/proj/target"),
+            resolved: PathBuf::from("/home/ana/other/target"),
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({
+                "kind": "resolves-elsewhere",
+                "path": "/home/ana/proj/target",
+                "resolved": "/home/ana/other/target",
+            })
+        );
+    }
+}

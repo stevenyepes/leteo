@@ -43,8 +43,8 @@ use leteo_core::detectors::walk::{visit_with, Visit as CoreVisit};
 use leteo_core::detectors::{detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY};
 use leteo_core::domain::{
     walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item,
-    ProgressThrottle, ProjectContext, RescanOutcome, ScanOutcome, ScanProgress, ScanReport,
-    Settings, Volume,
+    ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome, ScanProgress,
+    ScanReport, ScanResult, Settings, Volume,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -202,8 +202,16 @@ impl ScanSession {
         lock(&self.last).clone()
     }
 
+    /// What `read` takes from the last completed Scan, read in place under
+    /// the lock so nothing it leaves is copied, or `None` before the first.
+    pub fn read_last<T>(&self, read: impl FnOnce(&LastScan) -> T) -> Option<T> {
+        lock(&self.last).as_ref().map(read)
+    }
+
     /// Swaps a rescanned Category's `result` into the stored report, leaving
-    /// its `unclaimedBytes` as the Scan's walk measured it.
+    /// its `unclaimedBytes` as the Scan's walk measured it. The devices of
+    /// its Items are read again; those of Items no longer in the report are
+    /// dropped.
     ///
     /// # Errors
     ///
@@ -211,10 +219,21 @@ impl ScanSession {
     /// - [`ScanError::UnknownCategory`]: the report has no Category with
     ///   `result.id`; the report is unchanged.
     pub fn replace_category(&self, result: CategoryResult) -> Result<(), ScanError> {
+        let devs = item_devs(&result.items);
         let mut last = lock(&self.last);
         let last = last.as_mut().ok_or(ScanError::NoPreviousScan)?;
         let id = result.id;
         if core_scan::replace_category(&mut last.report, result) {
+            let kept: BTreeSet<&Path> = last
+                .report
+                .categories
+                .iter()
+                .flat_map(|c| &c.items)
+                .map(|i| i.item.path.as_path())
+                .collect();
+            last.item_devs
+                .retain(|path, _| kept.contains(path.as_path()));
+            last.item_devs.extend(devs);
             Ok(())
         } else {
             Err(ScanError::UnknownCategory(id.to_owned()))
@@ -262,24 +281,66 @@ pub struct LastScan {
     pub skip: BTreeSet<PathBuf>,
     /// The home directory a leading `~` expanded to.
     pub home: PathBuf,
+    /// Each Item path's device as lstat read it when the Scan was stored or
+    /// its Category was swapped in; a path lstat could not read has none.
+    /// It is read after the walk, not during it, so a mount made over an
+    /// Item path during the Scan is recorded as the new device; the
+    /// preflight's live mount check (`MountRoot` / `HoldsMountPoint`)
+    /// refuses that path instead.
+    pub item_devs: BTreeMap<PathBuf, u64>,
 }
 
 impl LastScan {
     /// The Scan of `input` that produced `report`.
     pub fn new(input: &ScanInput<'_>, report: ScanReport) -> Self {
         Self {
-            report,
             volume: input.volume.clone(),
             roots: input.roots.clone(),
             skip: input.skip.clone(),
             home: input.home.to_path_buf(),
+            item_devs: item_devs(report.categories.iter().flat_map(|c| &c.items)),
+            report,
         }
     }
+
+    /// The Scan as a Plan reads it: `home`, every Item of the report in
+    /// report order, and as mount points the walked roots, the skipped paths
+    /// and every mount of the scanned Volume, sorted, each once. Listing a
+    /// path that is not a mount point only makes the Plan refuse more.
+    pub fn scan_result(&self) -> ScanResult {
+        let mount_points: BTreeSet<PathBuf> = self
+            .roots
+            .iter()
+            .chain(&self.skip)
+            .cloned()
+            .chain(self.volume.mounts.iter().map(|m| PathBuf::from(&m.target)))
+            .collect();
+        let items = self
+            .report
+            .categories
+            .iter()
+            .flat_map(|c| &c.items)
+            .map(|i| i.item.clone())
+            .collect();
+        ScanResult::new(self.home.clone(), mount_points.into_iter().collect(), items)
+    }
+}
+
+/// The device of each of `items`' paths, read by lstat now. A path lstat
+/// cannot read has no entry, so a preflight cannot take it as unchanged.
+pub fn item_devs<'a>(items: impl IntoIterator<Item = &'a ScanItem>) -> BTreeMap<PathBuf, u64> {
+    items
+        .into_iter()
+        .filter_map(|i| {
+            let meta = fs::symlink_metadata(&i.item.path).ok()?;
+            Some((i.item.path.clone(), meta.dev()))
+        })
+        .collect()
 }
 
 /// Locks `mutex`, recovering the data if a holder panicked: every value it
 /// guards is whole after each write.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 /// The FNV-1a 64 offset basis.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -23,6 +24,36 @@ impl Fingerprint {
 impl fmt::Display for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
+    }
+}
+
+/// Why a string is not a [`Fingerprint`]: it is not 16 lower-case hex
+/// characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseFingerprintError;
+
+impl fmt::Display for ParseFingerprintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a fingerprint is 16 lower-case hex characters")
+    }
+}
+
+impl std::error::Error for ParseFingerprintError {}
+
+/// Reads back what [`Display`](fmt::Display) writes: exactly 16 lower-case
+/// hex characters.
+impl FromStr for Fingerprint {
+    type Err = ParseFingerprintError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // `from_str_radix` alone would take a sign, upper case and fewer digits.
+        let canonical = s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !canonical {
+            return Err(ParseFingerprintError);
+        }
+        u64::from_str_radix(s, 16)
+            .map(Self)
+            .map_err(|_| ParseFingerprintError)
     }
 }
 
@@ -98,6 +129,32 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{Category, CleanMethod, Item, ItemId, Plan, Safety, ScanResult, Staleness};
+    use std::path::PathBuf;
+
+    fn plan() -> Plan {
+        let path = PathBuf::from("/home/ana/a/target");
+        let item = Item {
+            path: path.clone(),
+            category: Category::BuildArtifacts,
+            safety: Safety::Regenerates,
+            clean: CleanMethod::RemoveTree { path },
+            size_bytes: 1024,
+            staleness: Staleness::Unknown,
+            orphaned: false,
+            detector: "test",
+            label: "Test",
+            recurrence_tip: None,
+            note: None,
+            owner: None,
+        };
+        let scan = ScanResult::new(
+            PathBuf::from("/home/ana"),
+            vec![PathBuf::from("/"), PathBuf::from("/home")],
+            vec![item],
+        );
+        Plan::from_selection(&scan, &[ItemId(0)]).unwrap()
+    }
 
     #[test]
     fn fnv1a_64_matches_the_reference_vectors() {
@@ -134,5 +191,41 @@ mod tests {
         );
         let json = serde_json::to_value(Fingerprint(u64::MAX)).unwrap();
         assert_eq!(json, serde_json::Value::String("f".repeat(16)));
+    }
+
+    #[test]
+    fn a_fingerprint_reads_back_what_it_displays() {
+        let fingerprint = plan().fingerprint();
+        assert_eq!(fingerprint.to_string().parse(), Ok(fingerprint));
+        for hash in [0, 1, 0xdead_beef_0123_abcd, u64::MAX] {
+            let fingerprint = Fingerprint(hash);
+            assert_eq!(fingerprint.to_string().parse(), Ok(fingerprint));
+        }
+    }
+
+    #[test]
+    fn only_sixteen_lower_case_hex_chars_parse() {
+        for bad in [
+            "",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789ABCDEF",
+            "0123456789abcdeF",
+            "0123456789abcdeg",
+            "+123456789abcdef",
+            " 123456789abcdef",
+            "0x23456789abcdef",
+            "é123456789abcde",
+        ] {
+            assert_eq!(
+                bad.parse::<Fingerprint>(),
+                Err(ParseFingerprintError),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            ParseFingerprintError.to_string(),
+            "a fingerprint is 16 lower-case hex characters"
+        );
     }
 }

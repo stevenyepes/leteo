@@ -4,12 +4,14 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use super::fingerprint::Encoder;
-use super::{Category, CleanMethod, Fingerprint, Item, ItemId, OpError, PrivilegedOp, ScanResult};
+use super::{
+    Category, CleanMethod, Fingerprint, Item, ItemId, OpError, OwnerKind, PrivilegedOp, ScanResult,
+};
 
 /// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(transparent)]
-pub struct StepId(u32);
+pub struct StepId(pub(crate) u32);
 
 impl StepId {
     /// The id as a number; the first Step is `1`.
@@ -54,6 +56,10 @@ pub struct Step {
     needs_root: bool,
     expected_bytes: u64,
     depends_on: Vec<StepId>,
+    /// Read by the Run's in-use check only, so it is not part of the
+    /// pinned JSON shape.
+    #[serde(skip)]
+    project_roots: Vec<PathBuf>,
 }
 
 impl Step {
@@ -110,6 +116,32 @@ impl Step {
         &self.depends_on
     }
 
+    /// The trees this Step removes, read from its argv as the Plan's
+    /// remove-path refusals read them: the `rm` operands, the `find`
+    /// starting points, the `cargo clean --target-dir` and the
+    /// `uv cache clean --cache-dir`. A `RemoveTree` Item's path shows up as
+    /// its `rm` operand. Empty for a gated Step and for a command that names
+    /// no tree, such as `gio trash --empty` or a `docker … prune`.
+    pub fn removed_operands(&self) -> Vec<PathBuf> {
+        match &self.kind {
+            StepKind::UserCommand { argv } => match command_trees(argv) {
+                Ok(Some(trees)) => trees.into_iter().map(PathBuf::from).collect(),
+                _ => Vec::new(),
+            },
+            StepKind::Privileged { .. } => Vec::new(),
+        }
+    }
+
+    /// The projects the covered Items belong to, for the Run's in-use check:
+    /// each covered Item's [`Owner::group`](super::Owner::group) when set,
+    /// except a linked worktree's, whose group is the main repository, then
+    /// the directory of each `cargo clean --manifest-path`. The Scan's home
+    /// and its ancestors are left out, so a dotfiles repository at home does
+    /// not hold every Step. Each path appears once, in that order.
+    pub fn project_roots(&self) -> Vec<PathBuf> {
+        self.project_roots.clone()
+    }
+
     /// The total order Steps sort by inside their group.
     fn sort_key(&self) -> (Category, Reverse<u64>, &str, Option<ItemId>) {
         (
@@ -133,7 +165,8 @@ pub struct Plan {
 }
 
 /// Why a remove path in [`PlanError::UnsafeRemovePath`] was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum UnsafePath {
     /// The path is `/`.
     Root,
@@ -406,7 +439,7 @@ impl Plan {
         let mut steps = Vec::new();
         for group in groups {
             if let Some(&(id, lead)) = group.first() {
-                steps.push(build_step(id, lead, &group)?);
+                steps.push(build_step(id, lead, &group, scan.home())?);
             }
         }
         let steps = order(steps);
@@ -778,18 +811,20 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 /// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
 /// (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
-    let (program, args) = match clean {
-        CleanMethod::RemoveTree { path } => {
-            return path
-                .to_str()
-                .map(|path| Some(vec![path]))
-                .ok_or(UnsafePath::NonUtf8);
-        }
-        CleanMethod::ToolCommand { argv } => match argv.split_first() {
-            Some(split) => split,
-            None => return Ok(None),
-        },
-        CleanMethod::Privileged { .. } => return Ok(None),
+    match clean {
+        CleanMethod::RemoveTree { path } => path
+            .to_str()
+            .map(|path| Some(vec![path]))
+            .ok_or(UnsafePath::NonUtf8),
+        CleanMethod::ToolCommand { argv } => command_trees(argv),
+        CleanMethod::Privileged { .. } => Ok(None),
+    }
+}
+
+/// [`removed_trees`] of one user-level argv.
+fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
+    let Some((program, args)) = argv.split_first() else {
+        return Ok(None);
     };
     let trees = match basename(program) {
         "rm" => rm_operands(args).ok_or(UnsafePath::MissingOperand)?,
@@ -959,38 +994,48 @@ fn lexical_reason(path: &Path) -> Option<UnsafePath> {
     }
 }
 
-/// Why removing `operand` is refused, if it is. The root, home and mount
-/// checks compare it as a [`Path`], which drops a trailing `/`, a `//` and a
-/// `.` component, so `/home/ana/` is still home. The raw string is what runs,
-/// so any operand that passes them must also be canonical; that check comes
-/// last so a path refused for what it names keeps that reason. A path that
-/// holds a mount point is refused too: `--one-file-system` and `-xdev` would
-/// only skip the mount, leaving a removal nobody was shown.
-///
-/// Every check here is lexical. The Run's preflight must resolve each
-/// operand, symlinks included, and re-run these refusals on the resolved
-/// path, refusing the Run on any hit; otherwise a symlinked ancestor of home
-/// lets an operand that names home under another path pass (D62).
+/// Why removing `operand` is refused, if it is: [`lexical_reason`], then
+/// [`unsafe_remove_path`], then canonical form. The raw string is what runs,
+/// so any operand that passes the first two must also be canonical; that
+/// check comes last so a path refused for what it names keeps that reason.
 fn unsafe_reason(scan: &ScanResult, operand: &str) -> Option<UnsafePath> {
     let path = Path::new(operand);
-    if let Some(reason) = lexical_reason(path) {
-        Some(reason)
-    } else if path == Path::new("/") {
+    lexical_reason(path)
+        .or_else(|| unsafe_remove_path(path, scan.home(), scan.mount_points()))
+        .or_else(|| (!is_canonical(operand)).then_some(UnsafePath::NotCanonical))
+}
+
+/// Why removing `path` would reach what nobody chose, if it would: it is
+/// `/` ([`UnsafePath::Root`]), `home` ([`UnsafePath::Home`]), an ancestor
+/// of `home` ([`UnsafePath::HomeAncestor`]), one of `mount_points`
+/// ([`UnsafePath::MountRoot`]), or holds one ([`UnsafePath::HoldsMountPoint`]):
+/// `--one-file-system` and `-xdev` would only skip the mount, leaving a
+/// removal nobody was shown. First match wins, in that order.
+///
+/// Paths compare component by component, which drops a trailing `/`, a `//`
+/// and a `.` component, so `/home/ana/` is still home. Every check is
+/// lexical: the Run's preflight must resolve each operand, symlinks
+/// included, and re-run this on the resolved path, refusing the Run on any
+/// hit; otherwise a symlinked ancestor of home lets an operand that names
+/// home under another path pass (D62).
+pub fn unsafe_remove_path(
+    path: &Path,
+    home: &Path,
+    mount_points: &[PathBuf],
+) -> Option<UnsafePath> {
+    if path == Path::new("/") {
         Some(UnsafePath::Root)
-    } else if path == scan.home() {
+    } else if path == home {
         Some(UnsafePath::Home)
-    } else if scan.home().starts_with(path) {
+    } else if home.starts_with(path) {
         Some(UnsafePath::HomeAncestor)
-    } else if scan.mount_points().iter().any(|mount| path == mount) {
+    } else if mount_points.iter().any(|mount| path == mount) {
         Some(UnsafePath::MountRoot)
-    } else if scan
-        .mount_points()
+    } else if mount_points
         .iter()
         .any(|mount| mount.starts_with(path) && mount != path)
     {
         Some(UnsafePath::HoldsMountPoint)
-    } else if !is_canonical(operand) {
-        Some(UnsafePath::NotCanonical)
     } else {
         None
     }
@@ -998,7 +1043,7 @@ fn unsafe_reason(scan: &ScanResult, operand: &str) -> Option<UnsafePath> {
 
 /// Whether `operand` has no trailing `/`, no `//` and no `.` component.
 /// Symlinks are not resolved here; the Run's preflight must resolve them
-/// and re-run [`unsafe_reason`] on the result.
+/// and re-run [`unsafe_remove_path`] on the result.
 fn is_canonical(operand: &str) -> bool {
     !(operand.len() > 1 && operand.ends_with('/')
         || operand.contains("//")
@@ -1051,7 +1096,12 @@ fn basename(program: &str) -> &str {
 
 /// The Step covering `group`, whose lowest-id Item is `lead`. Its id is
 /// assigned by [`order`].
-fn build_step(lead_id: ItemId, lead: &Item, group: &[(ItemId, &Item)]) -> Result<Step, PlanError> {
+fn build_step(
+    lead_id: ItemId,
+    lead: &Item,
+    group: &[(ItemId, &Item)],
+    home: &Path,
+) -> Result<Step, PlanError> {
     let kind = match &lead.clean {
         CleanMethod::Privileged { op } => StepKind::Privileged { op: op.clone() },
         user => match user.commands().into_iter().next() {
@@ -1078,7 +1128,48 @@ fn build_step(lead_id: ItemId, lead: &Item, group: &[(ItemId, &Item)]) -> Result
             .iter()
             .fold(0, |sum: u64, (_, item)| sum.saturating_add(item.size_bytes)),
         depends_on: Vec::new(),
+        project_roots: project_roots(group, home),
     })
+}
+
+/// [`Step::project_roots`] of the Step covering `group`, in a Scan whose home
+/// is `home`.
+fn project_roots(group: &[(ItemId, &Item)], home: &Path) -> Vec<PathBuf> {
+    let groups = group.iter().filter_map(|(_, item)| {
+        let owner = item.owner.as_ref()?;
+        if owner.kind == OwnerKind::Worktree {
+            return None;
+        }
+        owner.group.clone()
+    });
+    let manifests = group
+        .iter()
+        .flat_map(|(_, item)| manifest_dirs(&item.clean));
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in groups.chain(manifests) {
+        if !home.starts_with(&root) && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// The directory of each `--manifest-path` a `cargo` command names.
+fn manifest_dirs(clean: &CleanMethod) -> Vec<PathBuf> {
+    let CleanMethod::ToolCommand { argv } = clean else {
+        return Vec::new();
+    };
+    match argv.split_first() {
+        Some((program, args)) if basename(program) == "cargo" => {
+            flag_values(args, "--manifest-path")
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|manifest| Path::new(manifest).parent())
+                .map(Path::to_path_buf)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// User-level Steps, then gated ones, each group in [`Step::sort_key`]
@@ -1163,7 +1254,7 @@ fn rail_id(category: Category) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Safety, Staleness};
+    use crate::domain::{Owner, OwnerKind, Safety, Staleness};
 
     const HOME: &str = "/home/ana";
 
@@ -2749,6 +2840,25 @@ mod tests {
     }
 
     #[test]
+    fn an_item_selected_twice_yields_the_plan_for_it_selected_once() {
+        let scan = mixed_scan();
+        let once = Plan::from_selection(&scan, &ids(&[0, 1, 2])).unwrap();
+        let twice = Plan::from_selection(&scan, &ids(&[0, 1, 1, 2, 1])).unwrap();
+        assert_eq!(twice, once);
+        assert_eq!(twice.fingerprint(), once.fingerprint());
+        let holding: Vec<&[ItemId]> = twice
+            .steps()
+            .iter()
+            .map(Step::item_ids)
+            .filter(|step_ids| step_ids.contains(&ItemId(1)))
+            .collect();
+        let [step_ids] = holding.as_slice() else {
+            panic!("expected one Step with Item 1, got {holding:?}");
+        };
+        assert_eq!(step_ids.iter().filter(|&&id| id == ItemId(1)).count(), 1);
+    }
+
+    #[test]
     fn check_fingerprint_refuses_a_different_plan() {
         let scan = fingerprint_scan();
         let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4])).unwrap();
@@ -2807,5 +2917,188 @@ mod tests {
             r#""fingerprint":"66ae756a965e368f"}"#,
         );
         assert_eq!(serde_json::to_string(&plan).unwrap(), expected);
+    }
+
+    /// The one Step a single user-level Item with `clean` at `path` plans to.
+    fn only_step(path: &str, clean: CleanMethod) -> Step {
+        let scan = scan(vec![item(path, Category::BuildArtifacts, 10, clean)]);
+        let plan = Plan::from_selection(&scan, &ids(&[0])).unwrap();
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        step.clone()
+    }
+
+    fn paths(paths: &[&str]) -> Vec<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn removed_operands_are_the_trees_each_step_removes() {
+        let rows = [
+            (tree("/home/ana/p/target"), vec!["/home/ana/p/target"]),
+            (
+                tool(&[
+                    "rm",
+                    "-rf",
+                    "--one-file-system",
+                    "--",
+                    "/home/ana/.cache/x",
+                    "/home/ana/.cache/y",
+                ]),
+                vec!["/home/ana/.cache/x", "/home/ana/.cache/y"],
+            ),
+            (
+                tool(&[
+                    "find",
+                    "/home/ana/.cache/x",
+                    "-xdev",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ]),
+                vec!["/home/ana/.cache/x"],
+            ),
+            (cargo_clean("/home/ana/p"), vec!["/home/ana/p/target"]),
+            (tool(UV_CLEAN), vec!["/home/ana/.cache/uv"]),
+            (tool(&["gio", "trash", "--empty"]), vec![]),
+            (
+                tool(&["docker", "--host", DOCKER_SOCKET, "builder", "prune", "-f"]),
+                vec![],
+            ),
+        ];
+        for (clean, expected) in rows {
+            let display = clean.display();
+            let step = only_step("/home/ana/.cache/x", clean);
+            assert_eq!(step.removed_operands(), paths(&expected), "{display}");
+        }
+    }
+
+    #[test]
+    fn a_gated_step_has_no_removed_operands() {
+        let step = only_step(
+            "/var/lib/systemd/coredump",
+            privileged(PrivilegedOp::CoredumpClean),
+        );
+        assert!(step.needs_root());
+        assert_eq!(step.removed_operands(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn project_roots_are_owner_groups_then_cargo_manifest_dirs() {
+        let owned = |path: &str, kind: OwnerKind, group: Option<&str>| Item {
+            owner: Some(Owner {
+                kind,
+                group: group.map(PathBuf::from),
+                worktree: None,
+            }),
+            ..item(path, Category::PackageCaches, 10, tool(UV_CLEAN))
+        };
+        let owners = scan(vec![
+            owned(
+                "/home/ana/.cache/uv/a",
+                OwnerKind::Repo,
+                Some("/home/ana/p"),
+            ),
+            owned(
+                "/home/ana/.cache/uv/b",
+                OwnerKind::Repo,
+                Some("/home/ana/p"),
+            ),
+            owned("/home/ana/.cache/uv/c", OwnerKind::Repo, None),
+            owned(
+                "/home/ana/.cache/uv/d",
+                OwnerKind::Repo,
+                Some("/home/ana/q"),
+            ),
+            owned(
+                "/home/ana/.cache/uv/e",
+                OwnerKind::BuildLeftover,
+                Some("/home/ana/aur/foo"),
+            ),
+        ]);
+        let plan = Plan::from_selection(&owners, &ids(&[0, 1, 2, 3, 4])).unwrap();
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(
+            step.project_roots(),
+            paths(&["/home/ana/p", "/home/ana/q", "/home/ana/aur/foo"])
+        );
+
+        let cargo = Item {
+            owner: Some(Owner {
+                kind: OwnerKind::Worktree,
+                group: Some(PathBuf::from("/home/ana/main")),
+                worktree: None,
+            }),
+            ..item(
+                "/home/ana/wt/target",
+                Category::BuildArtifacts,
+                10,
+                cargo_clean("/home/ana/wt"),
+            )
+        };
+        let plan = Plan::from_selection(&scan(vec![cargo]), &ids(&[0])).unwrap();
+        assert_eq!(plan.steps()[0].project_roots(), paths(&["/home/ana/wt"]));
+
+        let bare = only_step("/home/ana/p/target", tree("/home/ana/p/target"));
+        assert_eq!(bare.project_roots(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn project_roots_leave_out_home_and_its_ancestors() {
+        let owned = |path: &str, group: &str, clean: CleanMethod| Item {
+            owner: Some(Owner {
+                kind: OwnerKind::Repo,
+                group: Some(PathBuf::from(group)),
+                worktree: None,
+            }),
+            ..item(path, Category::BuildArtifacts, 10, clean)
+        };
+        let rows = [
+            owned("/home/ana/target", HOME, tree("/home/ana/target")),
+            owned("/home/ana/target", "/home", tree("/home/ana/target")),
+            owned("/home/ana/target", HOME, cargo_clean(HOME)),
+            owned("/home/ana/target", "/home", cargo_clean(HOME)),
+        ];
+        for row in rows {
+            let plan = Plan::from_selection(&scan(vec![row]), &ids(&[0])).unwrap();
+            assert_eq!(plan.steps()[0].project_roots(), Vec::<PathBuf>::new());
+        }
+
+        let nested = owned("/home/ana/p/target", HOME, cargo_clean("/home/ana/p"));
+        let plan = Plan::from_selection(&scan(vec![nested]), &ids(&[0])).unwrap();
+        assert_eq!(plan.steps()[0].project_roots(), paths(&["/home/ana/p"]));
+    }
+
+    #[test]
+    fn unsafe_remove_path_holds_the_root_home_and_mount_rules() {
+        let home = Path::new(HOME);
+        let mounts = paths(&["/", "/home", "/mnt/data"]);
+        let rows = [
+            ("/", Some(UnsafePath::Root)),
+            ("/home/ana", Some(UnsafePath::Home)),
+            ("/home", Some(UnsafePath::HomeAncestor)),
+            ("/mnt/data", Some(UnsafePath::MountRoot)),
+            ("/mnt", Some(UnsafePath::HoldsMountPoint)),
+            ("/home/ana/.cache/foo", None),
+            ("/mnt/data/old", None),
+        ];
+        for (path, expected) in rows {
+            assert_eq!(
+                unsafe_remove_path(Path::new(path), home, &mounts),
+                expected,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_path_serialises_kebab_case() {
+        assert_eq!(
+            serde_json::to_string(&UnsafePath::HoldsMountPoint).unwrap(),
+            r#""holds-mount-point""#
+        );
     }
 }

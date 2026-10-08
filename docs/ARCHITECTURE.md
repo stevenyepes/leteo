@@ -37,17 +37,21 @@ through a port.
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today three paths run through it: `get_app_info`, `list_volumes` and
-the Scan commands (`start_scan`, `cancel_scan` and `rescan_category`).
+`ports/`. Today four paths run through it: `get_app_info`, `list_volumes`, the
+Scan commands (`start_scan`, `cancel_scan` and `rescan_category`) and the Run
+commands (`build_plan`, `preflight`, `start_run` and `stop_run`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. The Scan commands call the engine in
 `src-tauri/src/adapters/scan/`, which walks the disk itself and hands each
 directory's evidence to the pure `leteo_core::detectors::walk::visit_with`, then
 the findings to the pure `leteo_core::detectors::scan::report` (see
-[The Scan engine](#the-scan-engine)). Both adapters call pure functions, not
-traits, so `ports/` is still a documented, empty module (D78). Add a port only
-when a domain rule needs one.
+[The Scan engine](#the-scan-engine)). The Run commands call
+`src-tauri/src/adapters/run/`, which rebuilds the Plan with the pure
+`leteo_core::domain::Plan::from_selection`, preflights its Steps against the pure
+`protected_reason` and spawns them (see [Runs](#runs)). These adapters call pure
+functions, not traits, so `ports/` is still a documented, empty module (D78). Add
+a port only when a domain rule needs one.
 
 `leteo-helper` is not part of the app process. It is a separate binary that runs
 as root, and the app reaches it only by spawning
@@ -55,7 +59,8 @@ as root, and the app reaches it only by spawning
 its stdin. It reads back the op's stdout and stderr, streamed live, and the
 helper's own exit code. The helper depends on `leteo-core` for `PrivilegedOp`,
 its `validate()` and `commands()`, and the pure parsers. Nothing in `src-tauri`
-calls it yet: the Run ticket wires the app side.
+calls it yet: a Run reports each gated Step as not available yet, and M3 wires
+the app side.
 
 ## Directory layout
 
@@ -126,7 +131,8 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
-│           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
+│           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
+│           │   └── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -169,22 +175,28 @@ calls it yet: the Run ticket wires the app side.
 │   ├── icons/
 │   └── src/
 │       ├── main.rs
-│       ├── lib.rs             Builder: registers commands, manages the ScanSession, runs the app
+│       ├── lib.rs             Builder: registers commands, manages the ScanSession and RunSession, runs the app
 │       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
-│       │   └── scan/          the Scan engine
-│       │       ├── mod.rs     scan(), rescan(), ScanSession, ScanError, run_scan(), run_rescan()
-│       │       ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
-│       │       ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
-│       │       ├── probe.rs   runs a Probe detector's argv and returns its stdout
-│       │       └── tests.rs   real-filesystem tests on temp-dir fixtures
+│       │   ├── scan/          the Scan engine
+│       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
+│       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
+│       │   │   ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
+│       │   │   ├── probe.rs   runs a Probe detector's argv and returns its stdout
+│       │   │   └── tests.rs   real-filesystem tests on temp-dir fixtures
+│       │   └── run/           the Run engine: the first code path that deletes
+│       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
+│       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use
+│       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop
+│       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
+│           ├── run.rs         build_plan, preflight, start_run, stop_run
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
@@ -201,6 +213,8 @@ calls it yet: the Run ticket wires the app side.
 │   │   ├── volumes.test.ts
 │   │   ├── scan.ts            Scan types and the typed wrappers for start_scan, cancel_scan, rescan_category
 │   │   ├── scan.test.ts
+│   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run
+│   │   ├── run.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
 │   ├── state/                Scan session, Item selection and Overview derivations; no invoke
@@ -704,12 +718,12 @@ drift; it is not a tamper seal (D57).
 
 **The run engine never accepts a Plan from the webview.** `Plan` has no
 `Deserialize`. The webview shows the Plan and sends back the selection and the
-fingerprint the user reviewed. The run engine (not written yet) rebuilds the Plan
-with `from_selection` from the `ScanResult` the reviewed Plan was built from, and
-runs it only if `Plan::check_fingerprint(reviewed)` is `Ok`; otherwise it stops with
-`FingerprintMismatch`. A fresh Scan would not do: the fingerprint hashes expected
-bytes, so any drift would refuse every Run. Drift in bytes since that Scan is
-checked by preflight, not by the fingerprint.
+fingerprint the user reviewed. The run engine (`src-tauri/src/adapters/run/`, see
+[Runs](#runs)) rebuilds the Plan with `from_selection` from the `ScanResult` the
+reviewed Plan was built from, and runs it only if `Plan::check_fingerprint(reviewed)`
+is `Ok`; otherwise it stops with `FingerprintMismatch`. A fresh Scan would not do:
+the fingerprint hashes expected bytes, so any drift would refuse every Run. Drift in
+bytes since that Scan is checked by preflight, not by the fingerprint.
 
 Preflight **must** resolve every removed operand — each `rm` operand, `find`
 starting point, `cargo clean` `--target-dir` and `uv` `--cache-dir`, following
@@ -717,18 +731,156 @@ symlinks in the operand and in its ancestors — and re-run the remove-path refu
 (`Root`, `Home`, `HomeAncestor`, `MountRoot`, `HoldsMountPoint`) on the resolved
 path, against a resolved home too. Any hit refuses the whole Run before a Step
 starts. The Plan's checks are lexical (D62), so without this a symlinked ancestor
-of home lets `rm -rf --one-file-system` delete home. The `pkexec` helper argv and
-the Run itself belong to later work.
+of home lets `rm -rf --one-file-system` delete home. [Runs](#runs) describes how the
+preflight does it; the `pkexec` helper argv belongs to M3.
+
+## Runs
+
+A Run executes one reviewed Plan, Step by Step, as the user. It is the first code
+path in Leteo that deletes files, and it was written under the AGENTS.md §6 deletion
+Gate with the user's explicit approval. It runs nothing as root and never calls
+`pkexec`. The engine is the I/O adapter `src-tauri/src/adapters/run/`; its pure
+rules and types are in `leteo-core`'s `domain/run.rs`, and the four commands in
+`src-tauri/src/commands/run.rs` only parse, call it and map errors.
+
+**The input is a selection and a reviewed fingerprint** (D109). The webview sends
+the selected Item paths, as its selection store holds them (D97), and the 16-hex
+fingerprint of the Plan it showed. The engine takes one snapshot of the stored Scan
+(`ScanSession::last_scan()`), turns it into a `ScanResult` (`LastScan::scan_result`:
+home, every walked root, skipped path and mount of the scanned Volume as mount
+points, the Items in report order) and maps each path to the one Item that has it
+(`ScanResult::ids_of`). A path no Item has, or that two Items share, refuses the
+request. `Plan::from_selection` then rebuilds the Plan, and `check_fingerprint`
+refuses it unless it is the one reviewed. A rescan that replaced a Category since
+the review changes the Plan, so its fingerprint catches it.
+
+- `build_plan(selection)` returns that Plan, for review. Nothing runs.
+- `preflight(selection, reviewedFingerprint)` returns every Step's preflight, in
+  Plan order. A dry run: it reads the disk and `/proc` and nothing else.
+- `start_run(selection, reviewedFingerprint, onEvent)` runs the Plan and returns a
+  `RunReport`, streaming `RunEvent`s over a `Channel`.
+- `stop_run()` asks the running Run to stop; `false` when no Run is running.
+
+**Whole-Run refusal, then a check per Step** (D112). Before any Step starts, every
+Step is preflighted. If any result is `protected`, the whole Run is refused with
+`RunError::Protected`, no Step starts and no event is sent. Each Step is preflighted
+again immediately before it would start, so a path that changed between the two
+passes is caught (TOCTOU). At that second pass, anything but `ok` keeps the Step from
+starting.
+
+**The preflight** (`preflight.rs`). A gated Step is `gate-not-available-yet` without
+a look at the disk. Otherwise each Item path, then each removed operand
+(`Step::removed_operands`: the `rm` operands, `find` starting points, `--target-dir`,
+`--cache-dir` or `RemoveTree` path), is checked in turn, and the first result that
+is not `ok` is the Step's:
+
+- `missing`: `lstat` finds nothing.
+- `symlink`: `lstat` finds a symlink. It is never followed.
+- `unreadable`: `lstat` or `canonicalize` fails otherwise.
+- `protected`: the pure `protected_reason` refuses the path as named or as resolved
+  by `canonicalize`, against home as named and as resolved. It re-runs the Plan's
+  `Root`, `Home`, `HomeAncestor`, `MountRoot` and `HoldsMountPoint` refusals
+  (`unsafe_remove_path`, shared with the Plan), then the floor list: a path that
+  equals, lies under or holds `~/.ssh`, `~/.gnupg` or `~/.local/share/keyrings`
+  (`FLOOR_DIRS`). The resolved path only detects a protected target; the Step
+  still acts on the path as named.
+- `device-unknown` or `device-changed`, for an Item path only: its `st_dev` now is
+  compared with the one recorded for it when the Scan was stored (`LastScan.item_devs`,
+  read again for a rescanned Category). No recorded device fails closed (D110).
+
+Once every path passes, `/proc` is read: a process other than Leteo whose
+working directory is inside an Item path or one of the Step's project roots
+(`Step::project_roots`: an Item's owner group, the directory of a `cargo`
+`--manifest-path`) holds the Step as `in-use`, with its PID, `comm` and cwd. A
+process Leteo may not inspect is passed over, and a cwd that was already removed
+is not counted.
+
+**Executing a Step** (`exec.rs`). Steps run in Plan order. Before each one:
+
+- once a stop was requested, it is `not-run` (`stopped`);
+- a Step it depends on that did not end `done` makes it `not-run` (`depends-on`,
+  naming the Step that started the chain; the pure `blocking_dependency`);
+- a gated Step is `not-run` (`gate-not-available-yet`) and is never spawned, until
+  M3 wires the `pkexec` helper (D114);
+- its preflight is `in-use` → the Step is `in-use`; any other result but `ok` →
+  `skipped`, carrying the preflight result.
+
+Otherwise the Step's argv is spawned exactly as the user was shown it, program
+first, with no shell and no rewriting: `Command::new(argv[0]).args(&argv[1..])`, in
+its own process group (`process_group(0)`), with `/` as its working directory, stdin
+closed, `PATH=/usr/bin`, so a bare `rm` or `cargo` finds the system's program and
+nothing earlier on the user's `PATH`, and `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and
+`UV_CONFIG_FILE` removed from its environment (D113, OPEN_QUESTIONS §7). Each pipe
+is drained on its own thread, line by line as lossy UTF-8, holding at most 4 KiB of
+a line: the rest of a longer one is read past, and the line is cut on a char
+boundary. A Step's first 1000 lines are each sent as `RunEvent::Line` tagged with
+the Step and its stream; later ones are only counted, and however the program ends
+their number is sent as one `RunEvent::LinesOmitted` before the Step's
+`StepFinished`. The child is polled every 25 ms. Exit 0 is `done`; anything else is
+`failed`, with its exit code or signal and its last 20 stderr lines, sent or not,
+each cut to 4 KiB. A program that cannot start is `failed`
+with no code. A Step that fails, or does not start, never stops the Steps after it,
+except those that depend on it.
+
+**Outcomes.** These are DESIGN's Run states: `done`, `failed`, `skipped` (a path
+changed, vanished or turned protected since the whole-Run pass), `in-use` (held, not
+failed), `not-run` (with its reason) and `stopped`. An in-use Step is not retried in
+place: a retry is a new Plan over that Step's Items (D116).
+
+**Stop** (D111). `stop_run` sets the Run's stop flag and returns at once. The Run's
+own poll loop sends SIGTERM to the running Step's process group, as the argv
+`/usr/bin/kill -s TERM -- -<pgid>`, so a `cargo` and the `rustc` it started both
+get it. A group still running 5 s later gets `/usr/bin/kill -s KILL` and the
+program `Child::kill`. Signals go to the group only while the `Child` is unreaped,
+so its pid, the group's id, cannot have been reused. A program still running 1 s
+after SIGKILL, stuck in the kernel, is left unreaped, never waited on. The running
+Step is `stopped` however it exits, and every Step after it is `not-run`
+(`stopped`). That includes a Step that exits 0 just after SIGTERM, even one that had
+finished its work: it is reported `stopped` with 0 deleted bytes, so for it the
+Reconciliation must rely on the Volume's available bytes before and after the Run,
+not on the deleted bytes.
+
+**One Run, and no Scan beside it.** `RunSession`, managed by the Tauri `Builder`,
+holds one busy slot with a fresh stop handle per Run; a second Run is refused with
+`a Run is already running`. A Run also holds `ScanSession`'s busy slot for its whole
+length, so a Scan or rescan cannot start while it runs, and a Run cannot start while
+a Scan runs. It never reads that slot's cancel flag: `cancel_scan` cannot stop a Run
+and `stop_run` cannot cancel a Scan. `start_run` takes both slots before it moves
+the Run to `spawn_blocking`, and both are freed when the Run returns, by error or
+panic too.
+
+**The report.** `RunReport` holds one `StepResult` per Step, in Plan order: its
+outcome and its deleted bytes. A Step's deleted bytes are its `expected_bytes`, the
+scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
+included (D115). The report's `deletedBytes` is their sum. It also holds the scanned
+Volume's available bytes read by `volumes::detect()` (matched by UUID) just before
+the first Step and just after the last, `null` when a reading fails. These are the
+inputs of the Reconciliation (D20): the space actually freed can be smaller than the
+space deleted, because btrfs snapshots can pin deleted data. Turning the two
+readings into the Reconciliation the user sees is later work.
+
+**What the tests cannot show.** `src-tauri/src/adapters/run/tests.rs` runs real
+programs (`/usr/bin/sleep`, `/usr/bin/false`, `/usr/bin/rm`, `/usr/bin/pwd`,
+`/usr/bin/find`) on fixtures under the temp directory, with a test home and mount
+list. A Step's working directory, `PATH` and removed variables are asserted on the
+`Command` it is built as (`step_command`), never by changing the test process's
+environment. A stop is shown to kill a child the Step's program waits on, found by a
+unique argument in `/proc/<pid>/cmdline`. SIGKILL after the 5 s grace is tested
+with a shortened grace. A Run on a real Volume, the in-use check against
+processes in other mount namespaces (flatpak, containers), and a `cargo` or `uv`
+config file that moves the removed tree (OPEN_QUESTIONS §7) are checked by hand, not
+by `npm run checks`.
 
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
 module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
-`src/lib/volumes.ts`, exporting `listVolumes()`, and `src/lib/scan.ts`, exporting
-`startScan()`, `cancelScan()` and `rescanCategory()`), and the UI imports that.
-A command that streams, as the Scan's progress does, takes a `Channel` that the
-wrapper creates and whose `onmessage` it points at the caller's callback; the UI
-never sees the `Channel`.
+`src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
+`startScan()`, `cancelScan()` and `rescanCategory()`, and `src/lib/run.ts`,
+exporting `buildPlan()`, `preflight()`, `startRun()` and `stopRun()`), and the UI
+imports that. A command that streams, as the Scan's progress and a Run's events do,
+takes a `Channel` that the wrapper creates and whose `onmessage` it points at the
+caller's callback; the UI never sees the `Channel`.
 
 The existing Scan IPC result has two additive fields. `ScanItem.command` is
 `CleanMethod::display()` built in `leteo-core`, so the frontend displays that
@@ -763,11 +915,11 @@ To add a command:
   `main`.
 - No Tauri plugins are registered: no filesystem, shell, opener, dialog or
   notification access.
-- **Channels need no capability.** The Scan streams its progress over a
-  `tauri::ipc::Channel`, not an event, and that adds no grant. `build.rs` calls
-  plain `tauri_build::build()` with no app manifest, so the app's own commands
-  (`start_scan` and the rest) skip the ACL check, and the channel's
-  `plugin:__TAURI_CHANNEL__|fetch` command is exempt by name. Both were checked in
+- **Channels need no capability.** The Scan streams its progress, and a Run its
+  events, over a `tauri::ipc::Channel`, not an event, and that adds no grant.
+  `build.rs` calls plain `tauri_build::build()` with no app manifest, so the app's
+  own commands (`start_scan`, `start_run` and the rest) skip the ACL check, and the
+  channel's `plugin:__TAURI_CHANNEL__|fetch` command is exempt by name. Both were checked in
   the Tauri 2.12.1 source. `core:default` stays the only grant. An app manifest
   added to `build.rs` later would put the app's own commands under the ACL, and
   needs that check again.

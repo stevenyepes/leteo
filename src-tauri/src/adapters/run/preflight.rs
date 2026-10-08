@@ -1,0 +1,304 @@
+//! A Step's preflight: whether the paths it acts on are still the ones the
+//! user reviewed, read from the disk just before it would start.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use leteo_core::adapters::mountinfo;
+use leteo_core::domain::{protected_reason, PreflightResult};
+
+use super::{PreflightContext, RunStep};
+
+/// Where the kernel lists the mounts Leteo sees now.
+pub const MOUNTINFO: &str = "/proc/self/mountinfo";
+
+/// The text of [`MOUNTINFO`] now. A byte that is not UTF-8 is replaced
+/// rather than failing the read; see [`mountinfo::mount_points`].
+pub fn read_mountinfo() -> io::Result<String> {
+    fs::read(MOUNTINFO).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What stops `step` from starting now, or [`PreflightResult::Ok`]: its
+/// [`preflight_paths`], then, once every path passes, whether a process
+/// holds it ([`in_use`]) as `/proc` reads now. Resolves home, reads the
+/// live mount table through `read_mountinfo` and reads `/proc` afresh, so
+/// it reflects the moment it is called; a pass over many Steps takes one
+/// [`MountPoints`] and one [`ProcCwds`] and resolves home once instead.
+pub fn preflight_step(
+    step: &RunStep,
+    ctx: &PreflightContext,
+    read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+) -> PreflightResult {
+    let mounts = MountPoints::read(ctx, read_mountinfo);
+    match preflight_paths(step, ctx, &homes(&ctx.home), &mounts) {
+        PreflightResult::Ok => in_use(step, &ProcCwds::read(ctx.own_pid)),
+        held => held,
+    }
+}
+
+/// The mount points one preflight pass checks paths against: every one the
+/// Scan knew of and every one in the live mount table, read once for the
+/// pass. A mount made since the Scan is among them, so a path that is or
+/// holds one is protected even when it is a bind mount of the same
+/// filesystem, which `--one-file-system` would cross into.
+///
+/// When the live table cannot be read or parsed the pass fails closed:
+/// every path's preflight is the [`PreflightResult::Unreadable`] of
+/// [`MOUNTINFO`], never a check against the Scan's mount points alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountPoints(Result<Vec<PathBuf>, PreflightResult>);
+
+impl MountPoints {
+    /// The mount points of `ctx` and of the table `read_mountinfo` returns,
+    /// sorted and without duplicates.
+    pub fn read(
+        ctx: &PreflightContext,
+        read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    ) -> Self {
+        let unreadable = |error: String| PreflightResult::Unreadable {
+            path: PathBuf::from(MOUNTINFO),
+            error,
+        };
+        let live = read_mountinfo()
+            .map_err(|e| unreadable(e.to_string()))
+            .and_then(|text| mountinfo::mount_points(&text).map_err(|e| unreadable(e.to_string())));
+        Self(live.map(|live| {
+            let mut points = ctx.mount_points.clone();
+            points.extend(live.into_iter().map(PathBuf::from));
+            points.sort();
+            points.dedup();
+            points
+        }))
+    }
+}
+
+/// `home` as named and, when it differs, as resolved now: what
+/// [`preflight_paths`] checks protected paths against, and the one prefix
+/// a path may resolve through.
+pub fn homes(home: &Path) -> Vec<PathBuf> {
+    let mut homes = vec![home.to_path_buf()];
+    if let Ok(resolved) = fs::canonicalize(home) {
+        if resolved != home {
+            homes.push(resolved);
+        }
+    }
+    homes
+}
+
+/// Whether the paths `step` acts on are still the ones the Scan saw, with
+/// `homes` from [`homes`] and `mounts` from [`MountPoints::read`]. Never
+/// reads `/proc` or the mount table.
+///
+/// A gated Step is [`PreflightResult::GateNotAvailableYet`] without a look
+/// at the disk, and when the live mount table could not be read, any other
+/// Step is the [`PreflightResult::Unreadable`] `mounts` holds. Otherwise each Item path, then
+/// each removed operand, is checked in turn and the first that is not ok
+/// is the result:
+///
+/// - lstat finds nothing: [`PreflightResult::Missing`];
+/// - lstat finds a symlink: [`PreflightResult::Symlink`];
+/// - lstat or canonicalize fails otherwise: [`PreflightResult::Unreadable`];
+/// - [`protected_reason`] refuses the path as named or as resolved, against
+///   each of `homes` and every one of `mounts`: [`PreflightResult::Protected`];
+/// - the path resolves elsewhere than as named, beyond one of `homes` as
+///   named resolving to another of them: [`PreflightResult::ResolvesElsewhere`];
+/// - for an Item path only, the Scan recorded no device for it:
+///   [`PreflightResult::DeviceUnknown`], or another device than lstat's:
+///   [`PreflightResult::DeviceChanged`]. A removed operand has no recorded
+///   device of its own.
+///
+/// A symlink is reported as one before its device is compared, and a
+/// protected path as protected, which refuses a whole Run, rather than as
+/// moved or as resolving elsewhere.
+///
+/// The resolved path detects a protected target and a symlinked ancestor;
+/// the Step still acts on the path as named, and never through a symlink
+/// but home's own. Mount points are compared as the kernel lists them, the
+/// Scan's and the live table's alike: the kernel's mount table already
+/// names each mount by its resolved path, so none is resolved again.
+pub fn preflight_paths(
+    step: &RunStep,
+    ctx: &PreflightContext,
+    homes: &[PathBuf],
+    mounts: &MountPoints,
+) -> PreflightResult {
+    if step.gated {
+        return PreflightResult::GateNotAvailableYet;
+    }
+    let mount_points = match &mounts.0 {
+        Ok(points) => points,
+        Err(unreadable) => return unreadable.clone(),
+    };
+    let items = step
+        .item_paths
+        .iter()
+        .map(|path| (path, Some(&ctx.item_devs)));
+    let operands = step.removed_operands.iter().map(|path| (path, None));
+    items
+        .chain(operands)
+        .map(|(path, devs)| preflight_path(path, devs, homes, mount_points))
+        .find(|result| *result != PreflightResult::Ok)
+        .unwrap_or(PreflightResult::Ok)
+}
+
+/// [`PreflightResult::InUse`] when a process in `procs` works inside one of
+/// `step`'s Items or project roots, each as resolved now, else
+/// [`PreflightResult::Ok`]. Held is not failed.
+pub fn in_use(step: &RunStep, procs: &ProcCwds) -> PreflightResult {
+    let trees: Vec<PathBuf> = step
+        .item_paths
+        .iter()
+        .chain(&step.project_roots)
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
+    procs.inside(&trees).unwrap_or(PreflightResult::Ok)
+}
+
+/// The working directory of every process but Leteo's own, read from
+/// `/proc` once, so a pass over many Steps sweeps it once.
+///
+/// A process this one may not inspect, such as another user's, or one that
+/// exits mid-read is passed over, so only what can be seen holds a Step.
+#[derive(Debug)]
+pub struct ProcCwds {
+    /// The `/proc` the entries were read from, read again for a match.
+    proc: PathBuf,
+    /// Each process's pid and working directory, in `/proc` order.
+    cwds: Vec<(u32, PathBuf)>,
+}
+
+impl ProcCwds {
+    /// The working directories in `/proc` now, but `own_pid`'s.
+    pub fn read(own_pid: u32) -> Self {
+        Self::read_from(Path::new("/proc"), own_pid)
+    }
+
+    /// The working directories in the `/proc` at `proc`, but `own_pid`'s.
+    /// An entry that is no pid or whose `cwd` cannot be read is passed
+    /// over; an unreadable `proc` lists none.
+    pub fn read_from(proc: &Path, own_pid: u32) -> Self {
+        let cwds = fs::read_dir(proc)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                if pid == own_pid {
+                    return None;
+                }
+                let cwd = fs::read_link(proc.join(entry.file_name()).join("cwd")).ok()?;
+                Some((pid, cwd))
+            })
+            .collect();
+        Self {
+            proc: proc.to_path_buf(),
+            cwds,
+        }
+    }
+
+    /// The first process whose working directory is inside one of `trees`,
+    /// as [`PreflightResult::InUse`].
+    ///
+    /// Only a match is read again. A working directory removed since the
+    /// process entered it is no longer in any tree: the kernel names it
+    /// with a ` (deleted)` suffix, which may still read as inside one, so
+    /// it is told apart by its zero link count. A process gone since the
+    /// snapshot is passed over the same way.
+    fn inside(&self, trees: &[PathBuf]) -> Option<PreflightResult> {
+        self.cwds.iter().find_map(|(pid, cwd)| {
+            if !trees.iter().any(|tree| cwd.starts_with(tree)) {
+                return None;
+            }
+            let dir = self.proc.join(pid.to_string());
+            if fs::metadata(dir.join("cwd")).ok()?.nlink() == 0 {
+                return None;
+            }
+            let comm = fs::read_to_string(dir.join("comm")).unwrap_or_default();
+            Some(PreflightResult::InUse {
+                pid: *pid,
+                comm: comm.trim_end().to_owned(),
+                cwd: cwd.clone(),
+            })
+        })
+    }
+}
+
+/// The preflight of one path, an Item path when `devs` holds the devices
+/// the Scan recorded: see [`preflight_paths`].
+fn preflight_path(
+    path: &Path,
+    devs: Option<&BTreeMap<PathBuf, u64>>,
+    homes: &[PathBuf],
+    mount_points: &[PathBuf],
+) -> PreflightResult {
+    let unreadable = |e: io::Error| PreflightResult::Unreadable {
+        path: path.to_path_buf(),
+        error: e.to_string(),
+    };
+    let now = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return PreflightResult::Missing {
+                path: path.to_path_buf(),
+            }
+        }
+        Err(e) => return unreadable(e),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return PreflightResult::Symlink {
+                path: path.to_path_buf(),
+            }
+        }
+        Ok(meta) => meta.dev(),
+    };
+    let resolved = match fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(e) => return unreadable(e),
+    };
+    let protected = [path, resolved.as_path()]
+        .into_iter()
+        .find_map(|candidate| {
+            homes
+                .iter()
+                .find_map(|home| protected_reason(candidate, home, mount_points))
+        });
+    if let Some(protected) = protected {
+        return PreflightResult::Protected {
+            path: path.to_path_buf(),
+            resolved,
+            protected,
+        };
+    }
+    if !resolves_as_named(path, &resolved, homes) {
+        return PreflightResult::ResolvesElsewhere {
+            path: path.to_path_buf(),
+            resolved,
+        };
+    }
+    let Some(devs) = devs else {
+        return PreflightResult::Ok;
+    };
+    match devs.get(path) {
+        None => PreflightResult::DeviceUnknown {
+            path: path.to_path_buf(),
+        },
+        Some(&recorded) if recorded != now => PreflightResult::DeviceChanged {
+            path: path.to_path_buf(),
+            recorded,
+            now,
+        },
+        Some(_) => PreflightResult::Ok,
+    }
+}
+
+/// Whether `path` resolves to itself, or, under one of `homes`, to the same
+/// place under another of them: home's own resolved prefix is the one
+/// symlink a scanned path may pass through, since a Scan never follows one.
+fn resolves_as_named(path: &Path, resolved: &Path, homes: &[PathBuf]) -> bool {
+    resolved == path
+        || homes
+            .iter()
+            .filter_map(|home| path.strip_prefix(home).ok())
+            .any(|rest| homes.iter().any(|home| resolved == home.join(rest)))
+}

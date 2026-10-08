@@ -2509,3 +2509,150 @@ incomplete. The `leftover` doc comment says the same.
 
 Rejected: **following the `/var/lib/docker` link alone**, which breaks the
 §2 invariant that a Scan never follows symlinks, and could leave the Volume.
+
+## 2026-10-08 — D109: a Run is requested by Item path and reviewed fingerprint, and its Plan rebuilt from the stored Scan
+
+The Run is the first code path in Leteo that deletes files. AGENTS.md §6 gates
+it, and it was written with the user's explicit approval at that Gate. It runs
+as the user only: no root, no `pkexec`, no new dependency, no capability change.
+
+`Plan` has no `Deserialize` (ARCHITECTURE "Plans"), so the webview cannot hand a
+Run a Plan. `build_plan`, `preflight` and `start_run` take the selected Item
+**paths** and, for the last two, the 16-hex fingerprint of the Plan the user
+reviewed. The adapter snapshots the stored Scan once, builds its `ScanResult`,
+maps each path to the one Item that has it (`ScanResult::ids_of`), rebuilds the
+Plan with `Plan::from_selection` and checks the fingerprint before anything is
+preflighted or spawned. A path no Item has is `UnknownPath`; a path two Items
+share is `AmbiguousPath`. Either refuses the request. `Fingerprint` gains
+`FromStr` for exactly 16 lower-case hex characters, so the reviewed value can be
+parsed.
+
+Paths are what the selection store already keys by (D97), so the UI needs no
+new id. `ItemId`s are positions in one `ScanResult` (D58): a rescan that swaps a
+Category can shift every later id, while a path keeps naming the same thing. If
+a rescan changed the Items since the review, the rebuilt Plan's fingerprint
+differs and the Run is refused.
+
+Rejected: **an `id` on `ScanItem`**, which a rescan would have to invalidate
+and which the UI does not hold today. **Building the Plan from a fresh Scan**,
+which would refuse every Run, since the fingerprint hashes expected bytes.
+
+## 2026-10-08 — D110: each Item's `st_dev` is recorded when the Scan is stored and checked at preflight
+
+`LastScan.item_devs` holds the `lstat` device of every Item path, read when a
+completed Scan is stored and read again for a rescanned Category's Items. The
+preflight compares it with the path's device now: a different one is
+`device-changed`, and a path with no recorded device is `device-unknown`. Both
+keep the Step from starting. A missing record fails closed; it is never taken
+as unchanged.
+
+The device is recorded per Item, not once per Volume, because btrfs subvolumes
+of one Volume have distinct `st_dev`s. A path that is now on another device is
+no longer the tree the Scan measured, whatever its name: a mount appeared
+there, or the directory was replaced. Removed operands have no device of their
+own and are covered by the Item path checks and `--one-file-system` / `-xdev`
+(D63).
+
+## 2026-10-08 — D111: a Step runs in its own process group and is stopped with `/usr/bin/kill`
+
+Each Step is spawned with `process_group(0)`. `stop_run` only sets the Run's
+stop flag. The Run's poll loop then sends SIGTERM to the Step's group as the
+argv `/usr/bin/kill -s TERM -- -<pgid>`, and after a 5 s grace SIGKILL the same
+way, plus `Child::kill`. The group reaches what the program started, such as
+`rustc` under `cargo`. Signals are sent only while the `Child` is unreaped, so
+its pid, the group's id, cannot have been reused. A program still running 1 s
+after SIGKILL is left unreaped, never waited on (as `adapters::process` does).
+The running Step is `stopped` and every Step after it is `not-run` (`stopped`).
+
+std cannot send SIGTERM on the pinned toolchain: `ChildExt::send_signal` is
+nightly-only and `Child::kill` is SIGKILL. `/usr/bin/kill` is util-linux, always
+present on Arch, and run with an argv, never a shell.
+
+Rejected: **`libc::kill` or `nix`**, a new dependency and an AGENTS.md §6 Gate
+of its own. **SIGKILL straight away**, which gives a tool no chance to leave its
+cache consistent. **Signalling only the child's pid**, which leaves its
+children running.
+
+## 2026-10-08 — D112: a protected path refuses the whole Run; every Step is preflighted again just before it starts
+
+Before any Step starts, every Step of the Plan is preflighted. If any one is
+`protected`, the whole Run is refused with nothing spawned and no event sent.
+ARCHITECTURE "Plans" requires that resolved-path hit to refuse the Run, and a
+Plan that would reach home, a mount root or the floor list (`~/.ssh`,
+`~/.gnupg`, `~/.local/share/keyrings`) is wrong as a whole, not one bad Step.
+
+Each Step is then preflighted again immediately before it would start, because
+earlier Steps take time and the disk can change in between. At that pass any
+result but `ok` keeps the Step from starting: `in-use` makes it `in-use`,
+anything else `skipped`, carrying the result. A skipped Step is not a failure,
+and the Run goes on.
+
+The preflight never follows a symlink to decide what to delete.
+`canonicalize` is used only to detect a protected target, on the path as
+named and as resolved, against home as named and as resolved. The floor rule
+is the pure `protected_reason` in `leteo-core`, after the Plan's own
+`unsafe_remove_path` refusals, which are shared rather than copied.
+
+Rejected: **only the per-Step check**, which would skip the protected Step but
+still run every other Step of a Plan that is wrong as a whole. **Only the whole-Run check**, which leaves the
+time between it and a late Step unchecked.
+
+## 2026-10-08 — D113: a Step runs in `/`, with `PATH=/usr/bin` and three variables removed
+
+Every Step is spawned with `/` as its working directory, stdin closed,
+`PATH=/usr/bin`, and `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and
+`UV_CONFIG_FILE` removed. The rest of the user's environment, `HOME` included,
+is kept, since `gio trash` and the tools need it.
+
+A fixed working directory keeps a project's `uv.toml`, `pyproject.toml` or
+`.cargo/config.toml` above the app's own cwd from applying. The three variables
+would move the tree `cargo clean` or `uv cache clean` removes away from the one
+shown. A pinned `PATH` makes a bare `rm`, `find`, `cargo`, `uv`, `gio` or
+`docker`, as the allowlist admits (D59), resolve to `/usr/bin` and never to an
+earlier `~/bin/rm`. The argv the user was shown is never rewritten (D62).
+
+This settles part of OPEN_QUESTIONS §7. The user's and the project's config
+files (`~/.config/uv/uv.toml`, `$CARGO_HOME/config.toml`, a `.cargo/config.toml`
+at or above the manifest's directory) still apply and stay open there.
+
+Rejected: **rewriting a bare program to `/usr/bin/<name>`**, which changes the
+shown command. **Clearing the whole environment**, which breaks `gio` and the
+tools' own lookups of `HOME`.
+
+## 2026-10-08 — D114: gated Steps are "not available yet" until M3
+
+A gated Step, one whose `needs_root` is true, is never spawned by the Run. Its
+preflight is `gate-not-available-yet` without a look at the disk, and its
+outcome is `not-run` (`gate-not-available-yet`). The Steps after it still run,
+except those that depend on it. Gated Steps sort after every user-level Step
+(D55), so they never hold up user-level work.
+
+Wiring the `pkexec` helper (D12) is M3's work. Until then the app never calls
+`pkexec`, and a gated Step is shown as not available yet rather than failed,
+since nothing went wrong.
+
+## 2026-10-08 — D115: a Step's deleted bytes are its Items' scanned size when it ends done
+
+`StepResult.deletedBytes` is the Step's `expected_bytes`, the scanned size of
+its Items, when it ends `done`, and `0` for every other outcome, `stopped`
+included. `RunReport.deletedBytes` is their saturating sum.
+
+The Run cannot measure what one Step removed without walking the tree again
+before it, and the number the user reviewed is the scanned size. A stopped Step
+may have removed part of its tree. That is not counted as deleted. The Volume's
+available bytes, read just before the first Step and just after the last
+(`availBeforeBytes`, `availAfterBytes`, `null` when a reading fails), catch it.
+They are the inputs of the Reconciliation (D20), which shows the space actually
+freed beside the space deleted.
+
+## 2026-10-08 — D116: a Step held in use is retried as a new Plan
+
+A Step whose preflight finds a process working inside one of its Items or
+project roots ends `in-use`, named with the process's PID, `comm` and cwd. It
+is held, not failed. The Run does not pause on it: it goes on to the next Step.
+
+DESIGN's **Retry** for an in-use Step is a new `build_plan` and `start_run`
+over that Step's Items once the process has gone, reviewed again like any
+Plan. A Run that pauses and waits for Retry or Skip would need a command pair
+for both and a Run that can wait on the user; that belongs to the Run screen's
+work, if it is wanted.
