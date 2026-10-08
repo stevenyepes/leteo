@@ -17,6 +17,8 @@
 //!   reflog line's commit time.
 //! - [`docker`]: the parsers for `docker system df` rows and their decimal
 //!   sizes, and the classifier for a failed `docker` command's stderr.
+//! - [`pins`]: the parsers for toolchain pin files (`.tool-versions`, …)
+//!   into the pins a project holds.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -30,5 +32,7 @@ pub mod git;
 pub mod lsblk;
 pub mod pacman;
 pub mod pairs;
+pub mod pins;
 pub mod snapshots;
+mod toml_subset;
 pub mod volumes;

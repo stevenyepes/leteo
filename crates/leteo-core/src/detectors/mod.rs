@@ -256,7 +256,8 @@ pub struct Detector {
     pub safety: Safety,
     /// Where it reads when its Item was last used.
     pub staleness: StalenessSignal,
-    /// File names whose mtimes the Scan records; also feeds the D15 pin index.
+    /// File names whose mtimes the Scan records. The pin index reads its own
+    /// files, [`PIN_FILES`](crate::adapters::pins::PIN_FILES), not these.
     pub files_of_interest: &'static [&'static str],
     /// File names whose contents the Scan reads.
     pub files_to_read: &'static [&'static str],

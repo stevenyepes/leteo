@@ -13,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{cache_remainder, detector_in, expand_home, Detector, ProbeReading, Signature};
 use crate::domain::{
-    preselected, Category, CategoryResult, DeniedPath, DeniedReason, Item, ScanItem, ScanReport,
-    Settings, Volume,
+    preselected, Category, CategoryResult, DeniedPath, DeniedReason, Item, PinIndex, ScanItem,
+    ScanReport, Settings, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -175,6 +175,8 @@ pub struct ReportInput<'a> {
     pub now: i64,
     /// The settings pre-selection follows.
     pub settings: &'a Settings,
+    /// The pin index the walk built, moved into the report unchanged.
+    pub pins: PinIndex,
 }
 
 /// The report of a completed Scan.
@@ -198,6 +200,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         duration_ms,
         now,
         settings,
+        pins,
     } = input;
     let mut categories: Vec<CategoryResult> = registry
         .iter()
@@ -226,6 +229,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         denied,
         duration_ms,
         snapper_configured: false,
+        pins,
     }
 }
 
@@ -237,6 +241,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
 /// walks only the Category's roots, so it never re-measures unclaimed space:
 /// an Item that grew did not take bytes from it, and an Item a Run removed
 /// does not give its bytes back to it, since they are no longer on disk.
+/// `pins` is left as the Scan's walk built it.
 pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool {
     let Some(slot) = report.categories.iter_mut().find(|c| c.id == result.id) else {
         return false;
@@ -270,7 +275,7 @@ fn unclaimed(
 mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
-    use crate::domain::{CleanMethod, PrivilegedOp, Safety, Staleness, VolumeMount};
+    use crate::domain::{CleanMethod, Pin, PrivilegedOp, Safety, Staleness, VolumeMount};
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -383,6 +388,7 @@ mod tests {
             duration_ms: 7,
             now: NOW,
             settings,
+            pins: PinIndex::default(),
         }
     }
 
@@ -858,5 +864,45 @@ mod tests {
         let fresh = result("nope", found(vec![sized("/a", 5)]));
         assert!(!replace_category(&mut report, fresh));
         assert_eq!(report, before);
+    }
+
+    fn pins() -> PinIndex {
+        let mut pins = PinIndex::default();
+        pins.insert(
+            Path::new("/home/u/p"),
+            [
+                Pin::Version {
+                    tool: "node".into(),
+                    version: "20.11.1".into(),
+                },
+                Pin::Unknown { tool: None },
+            ],
+        );
+        pins
+    }
+
+    #[test]
+    fn report_moves_the_pins_in_unchanged() {
+        let settings = Settings::default();
+        let report = report(ReportInput {
+            pins: pins(),
+            ..input(&settings)
+        });
+        assert_eq!(report.pins, pins());
+        assert!(!report.pins.pinned().is_empty());
+    }
+
+    #[test]
+    fn replace_category_leaves_the_pins_as_the_walk_built_them() {
+        let settings = Settings::default();
+        let mut report = report(ReportInput {
+            pins: pins(),
+            ..input(&settings)
+        });
+        let before = report.pins.clone();
+        let fresh = result("known", found(vec![sized("/a", 5)]));
+        assert!(replace_category(&mut report, fresh));
+        assert_eq!(report.pins, before);
+        assert_eq!(report.categories[0].items.len(), 1);
     }
 }

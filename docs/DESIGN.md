@@ -370,7 +370,11 @@ pre-selected: a project that pins it would download it again (D91). The pacman c
 is a gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`,
 and the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains
 that no project pins are flagged "no project pins this" (D15), and like the Maven
-repository, which can hold artifacts no remote has, they stay amber. A Go build
+repository, which can hold artifacts no remote has, they stay amber. The flag's
+tooltip says what the pin index does not cover: other Volumes (D114), directories
+the Scan could not list (D117), and third-party trees such as `node_modules` and
+toolchain install trees (D116). A tool with an unknown pin, one the Scan could not
+read or could not resolve, shows no flag on any of its versions (D111, D115). A Go build
 cache marked "built 2 days ago" shows an emerald row left unticked because it is not
 stale.
 

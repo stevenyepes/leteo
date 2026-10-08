@@ -7,6 +7,7 @@ mod evidence;
 mod fingerprint;
 mod item;
 mod owner;
+mod pins;
 mod plan;
 mod preselect;
 mod privileged_op;
@@ -25,6 +26,7 @@ pub use evidence::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext, M
 pub use fingerprint::Fingerprint;
 pub use item::{Item, RecurrenceTip};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};
+pub use pins::{canonical_tool, Pin, PinIndex, PinStatus};
 pub use plan::{Plan, PlanError, ScanContextError, Step, StepId, StepKind, UnsafePath};
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};

@@ -54,6 +54,7 @@ function report(durationMs: number): ScanReport {
     unclaimedBytes: 0,
     durationMs,
     snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };
 }
 

@@ -66,6 +66,7 @@ function report(
     unclaimedBytes: 0,
     durationMs: 0,
     snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };
 }
 

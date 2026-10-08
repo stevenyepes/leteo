@@ -125,6 +125,7 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
+│           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D110–D112)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
 │           ├── detectors/
@@ -159,7 +160,17 @@ calls it yet: the Run ticket wires the app side.
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
+│               ├── pins/              toolchain pin files into Pins, one parser per format (D109)
+│               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D111); indexes_pins_at() (D116)
+│               │   ├── tool_versions.rs  .tool-versions (asdf, mise)
+│               │   ├── mise_toml.rs   mise.toml and .mise.toml [tools]; out-of-subset values are unknown pins
+│               │   ├── nvmrc.rs       .nvmrc (node)
+│               │   ├── python_version.rs  .python-version (python)
+│               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
+│               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt
+│                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml
 │   ├── build.rs
@@ -355,7 +366,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    directory on the same device counts, never a symlink (D94). All three are
    unions over the registry (`files_of_interest_with`, `files_to_read_with`), so a
    new detector tells the walker what to collect just by declaring it. The engine
-   computes them once per Scan (`Wanted`), not once per directory. A file is read
+   computes them once per Scan (`Wanted`), not once per directory. A full Scan
+   also reads core's `adapters::pins::PIN_FILES`, which no detector declares, for
+   the pin index (D109). A file is read
    only if its lstat says it is a regular file, checked again once it is open.
    The walker reads only the first `MAX_READ_BYTES` (64 KiB, D73) of each file to
    read and decodes them lossily (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is
@@ -539,6 +552,19 @@ one `CategoryResult` per registry detector, keyed by its detector id and listed
 even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
 `denied` order and `unclaimedBytes` (D79) are decided there.
 
+**The pin index** (`pins`) is complete by then: it is built during the walk. A
+full Scan reads the `PIN_FILES` with the bounded reader (`Wanted::for_scan`).
+`visit_dir` calls core's `pins_of` on every unclaimed directory the walk offers
+whose pins core's `indexes_pins_at` keeps, on the worker that listed it, and
+reports the pins with the directory's other result. The coordinator folds them
+into one `PinIndex` under the directory's path. A claimed Item's own pin files
+and those below it are not indexed. Neither are those below a `node_modules`,
+`site-packages`, `dist-packages` or `.git` component, or under a home toolchain
+install root, though the walk still descends into and measures those trees
+(D116). A symlinked, unread or truncated pin file is an unknown pin (D109, D111).
+`report` moves the index into `ScanReport::pins` unchanged. It covers only the
+scanned Volume (D114).
+
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
 the coordinator after a directory is listed, at most once per 100 ms
 (`ProgressThrottle`). The cancel flag is checked before each directory is taken,
@@ -561,7 +587,9 @@ outside every other Category's Items. Each is offered to the whole registry and
 kept only if the named detector still wins it (for `cache-remainder`, only if no
 detector claims it), then sized the way a claimed Item is. The result replaces that
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
-measured it (D82).
+measured it (D82). A rescan reads no pin file (`Wanted::from_registry`), and
+`pins` is kept as the Scan's walk built it; only a new full Scan rebuilds it
+(D113).
 
 **What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
 real engine on fixtures under the temp directory. Behaviour on a real Volume

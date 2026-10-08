@@ -12,17 +12,54 @@
 //! and reading its `logs/HEAD` reads that filesystem; it never walks it.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use leteo_core::adapters::git;
+use leteo_core::adapters::pins::PIN_FILES;
 use leteo_core::detectors::{files_of_interest_with, files_to_read_with, Detector};
 use leteo_core::domain::{DirEvidence, EntryKind, ProjectContext, Settings, MAX_READ_BYTES};
 
 /// [`MAX_READ_BYTES`] as a byte count for `Read::take` and `Seek`.
 const READ_BOUND: u64 = MAX_READ_BYTES as u64;
+
+// `open(2)` flags, from the Linux uapi headers: `include/uapi/asm-generic/
+// fcntl.h`, which x86, riscv and loongarch use, and
+// `arch/arm{,64}/include/uapi/asm/fcntl.h`, which move `O_NOFOLLOW`. Spelled
+// out here so std is enough; the tests of `read_bounded` prove them on the
+// platform that runs them.
+/// `O_NONBLOCK`: opening a FIFO returns at once instead of waiting for a writer.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
+const O_NONBLOCK: i32 = 0o4000;
+/// `O_NOFOLLOW`: opening a symlink fails with `ELOOP`.
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "riscv64",
+    target_arch = "loongarch64"
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+/// `O_NOFOLLOW`: opening a symlink fails with `ELOOP`.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "x86",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+)))]
+compile_error!("O_NOFOLLOW and O_NONBLOCK are not spelled out for this target_arch");
 
 /// The file names a Scan records something about. Computed once per Scan,
 /// not once per directory.
@@ -42,6 +79,15 @@ impl Wanted {
             files_of_interest: files_of_interest_with(registry),
             files_to_read: files_to_read_with(registry),
         }
+    }
+
+    /// What a full Scan reads: [`from_registry`](Self::from_registry), plus
+    /// the [`PIN_FILES`] the Scan's pin index is built from. A rescan keeps
+    /// the Scan's index, so it uses `from_registry` and reads no pin file.
+    pub fn for_scan(registry: &'static [Detector]) -> Self {
+        let mut wanted = Self::from_registry(registry);
+        wanted.files_to_read.extend(PIN_FILES);
+        wanted
     }
 
     /// Whether a file with this name has its mtime recorded or its contents
@@ -173,10 +219,17 @@ fn read_regular(path: &Path, part: Part) -> Option<String> {
 }
 
 /// At most [`MAX_READ_BYTES`] of a file whose lstat said it is a regular
-/// file, decoded lossily. It checks again once open, in case the path was
-/// swapped in between.
+/// file, decoded lossily. The path may be swapped after that lstat, so it is
+/// opened with `O_NOFOLLOW`, which fails on a symlink rather than read its
+/// target, and `O_NONBLOCK`, which returns at once on a FIFO rather than wait
+/// for a writer the cancel flag cannot interrupt. It then checks again once
+/// open that it holds a regular file, whose reads `O_NONBLOCK` leaves as they
+/// were.
 fn read_bounded(path: &Path, part: Part) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(
@@ -446,6 +499,39 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_reads_a_regular_pin_file() {
+        let dir = fixture();
+        write(&dir.join(".nvmrc"), b"lts/iron\n");
+
+        let evidence = evidence_of(&dir, &Wanted::for_scan(&[]));
+        assert_eq!(evidence.content(".nvmrc"), Some("lts/iron\n"));
+        assert_eq!(kind_of(&evidence, ".nvmrc"), Some(EntryKind::File));
+    }
+
+    #[test]
+    fn a_scan_does_not_follow_a_symlinked_pin_file() {
+        let dir = fixture();
+        let target = fixture();
+        write(&target.join(".tool-versions"), b"nodejs 20.11.1\n");
+        symlink(target.join(".tool-versions"), dir.join(".tool-versions"))
+            .expect("could not link the pin file");
+
+        let evidence = evidence_of(&dir, &Wanted::for_scan(&[]));
+        assert_eq!(
+            kind_of(&evidence, ".tool-versions"),
+            Some(EntryKind::Symlink)
+        );
+        assert_eq!(evidence.content(".tool-versions"), None);
+    }
+
+    #[test]
+    fn a_rescan_does_not_read_pin_files() {
+        assert!(PIN_FILES
+            .iter()
+            .all(|name| !Wanted::from_registry(&[]).wants(name)));
+    }
+
+    #[test]
     fn a_git_symlink_is_not_followed() {
         let repo = fixture();
         let real = fixture();
@@ -471,5 +557,38 @@ mod tests {
         let evidence = evidence_of(&dir, &wanted);
         assert_eq!(kind_of(&evidence, "CACHEDIR.TAG"), Some(EntryKind::Other));
         assert_eq!(evidence.content("CACHEDIR.TAG"), None);
+    }
+
+    #[test]
+    fn read_bounded_refuses_a_symlink() {
+        let dir = fixture();
+        write(&dir.join("target"), b"nodejs 20.11.1\n");
+        symlink(dir.join("target"), dir.join(".tool-versions")).expect("could not link");
+
+        let read = read_bounded(&dir.join(".tool-versions"), Part::Head);
+        assert!(read.is_err(), "the link target was read: {read:?}");
+    }
+
+    #[test]
+    fn read_bounded_does_not_block_on_a_fifo() {
+        let dir = fixture();
+        let fifo = dir.join(".nvmrc");
+        let made = match std::process::Command::new("mkfifo").arg(&fifo).status() {
+            Ok(status) => status,
+            Err(e) => {
+                eprintln!("SKIPPED read_bounded_does_not_block_on_a_fifo: cannot run mkfifo ({e})");
+                return;
+            }
+        };
+        assert!(made.success(), "mkfifo failed");
+
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(read_bounded(&fifo, Part::Head).is_err());
+        });
+        let refused = received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read_bounded blocked on a FIFO");
+        assert!(refused, "a FIFO was read as a regular file");
     }
 }

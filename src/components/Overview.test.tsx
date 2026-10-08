@@ -113,6 +113,7 @@ const scanReport: ScanReport = {
   unclaimedBytes: 0,
   durationMs: 1200,
   snapperConfigured: true,
+  pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
 
 interface Pending {
