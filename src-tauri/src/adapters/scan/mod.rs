@@ -507,7 +507,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// The current time in Unix seconds; 0 if the clock is before 1970.
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
