@@ -862,7 +862,7 @@ fn rescan_roots(
     if let Some(found) = last.categories.iter().find(|c| c.id == id) {
         paths.extend(found.items.iter().map(|i| i.item.path.clone()));
     }
-    let known = core_scan::known_roots(detector, input.home);
+    let known = core_scan::known_roots(detector, input.home, input.host);
     paths.extend(known.exact);
     for pattern in &known.patterns {
         paths.extend(expand_pattern(pattern));

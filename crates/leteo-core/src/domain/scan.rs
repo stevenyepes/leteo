@@ -197,6 +197,7 @@ mod tests {
             size_bytes: 2048,
             staleness: Staleness::Unknown,
             orphaned: false,
+            project: None,
             detector: "cargo-target",
             label: "Cargo target",
             recurrence_tip: None,

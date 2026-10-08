@@ -2509,3 +2509,256 @@ incomplete. The `leftover` doc comment says the same.
 
 Rejected: **following the `/var/lib/docker` link alone**, which breaks the
 §2 invariant that a Scan never follows symlinks, and could leave the Volume.
+
+## 2026-10-07 — D109: `node_modules` is claimed by `DirNamed`, only where a project lives (S1, S2)
+
+D109 to D113 record the decisions of the Node.js detectors: `node-modules`, `npm`,
+`pnpm`, `yarn` and `bun`. Their code comments cite them as S1 to S7: D109 is S1 and
+S2, D110 is S3, D111 is S4, D112 is S5 and S6, and D113 is S7.
+
+One `node-modules` detector claims each project's `node_modules` as one Item, a
+`BuildArtifacts` Item that `Regenerates`, removed as one tree. The walk does not
+enter a claimed directory, so a `node_modules` nested inside it, such as pnpm's
+`.pnpm/*/node_modules`, is part of that Item and never one of its own.
+
+It is built on a new `Signature::DirNamed { dir_name, accept }`, specificity 2: a
+directory with that exact name for which `accept` holds, whatever sits beside it.
+`MarkerBeside` could not do this, as it claims a directory only when its marker
+is there, so it never offers an orphan. With `DirNamed`, a `node_modules` with no
+`package.json` beside it is claimed too, and the detector's `orphaned` says so. A
+`package.json` that is a directory or a symlink does not count. `DirNamed` gives
+no rescan roots, as `MarkerBeside` gives none. At specificity 2 it beats
+`CacheDirTag`, so a `node_modules` holding a valid `CACHEDIR.TAG` is a
+`node-modules` Item.
+
+**The scope guard.** An orphaned or stale emerald Item starts ticked (D16), and
+installed software keeps `node_modules` too: `/usr/lib/node_modules`, a version
+manager's `~/.nvm/versions/node/*/lib/node_modules`, `~/.local/lib/node_modules`,
+an editor extension's under `~/.vscode/extensions`, npx's `~/.npm/_npx`, and an
+app bundle's under `/opt/<app>`. Nothing reinstalls those. `accept` is
+`in_a_project`, which:
+
+- never claims a `node_modules` whose parent is named `lib`, where global
+  installs live, not even inside a repository;
+- otherwise claims one inside a repository (`repo_root`), under an agent
+  checkout, or under home but not under a dot-directory of home (the first
+  component below home starts with `.`).
+
+Everything else is left alone, such as `/srv/www/app` or `/tmp/x` outside a
+repository, or a `node_modules` in `~/.config/<x>` that is not a repository. A
+missed Item costs space; a wrong one breaks installed software.
+
+Rejected: **`MarkerBeside` with `package.json`**, which never reports an orphan.
+**Any `node_modules` beside a `package.json`**, which would tick an editor
+extension or an app bundle for deletion. **A second detector for orphans**, a
+second rule over the same directory name, with a tie to break.
+
+## 2026-10-07 — D110: `FirstMtime` reads a list of files in the directory, then a list beside it (S3)
+
+A new `StalenessSignal::FirstMtime { in_dir, in_parent }` gives the mtime of the
+first file in `in_dir` that the directory has one for, else of the first file in
+`in_parent` that the parent has one for. A hit is `Staleness::EvidenceMtime`,
+naming the file it found; a miss is `Unknown`, so the Item is not pre-selected.
+
+`node-modules` uses it with `in_dir` holding `.package-lock.json`, which npm
+rewrites inside `node_modules` on each install, and `in_parent` holding the
+lockfiles a project keeps beside it, in this order: `package-lock.json`,
+`npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`.
+Every one of them is in `files_of_interest`, so the walker records their mtimes.
+
+Rejected: **`EvidenceMtime`**, which looks for one name in both places, while
+the file in the directory and the files beside it have different names.
+**Changing `EvidenceMtime` to take a list**, which would touch every detector
+that uses it for a rule only one detector needs.
+
+## 2026-10-07 — D111: a tool's own path is host data, matched by `ToolPath`; the core still runs nothing (S4)
+
+pnpm and yarn can say where their store or cache is (`pnpm store path`,
+`yarn cache dir`), and a config can move it from the default. The core cannot
+run them (AGENTS §2), so `HostContext` gains `tool_paths`, a map from a key to a
+path the host resolved, with the lookup `tool_path(key)`. The keys are the
+constants `PNPM_STORE` (`"pnpm-store"`) and `YARN_CACHE` (`"yarn-cache"`). Like
+`commands` (D39), it is plain data the engine fills; the core only reads it.
+
+A new `Signature::ToolPath { key, default }`, specificity 3 like `KnownPath`,
+matches the host's path when the host supplied a usable one, else `default`.
+Only one of the two is ever matched. Matching both would claim the default
+first, and the walk would never reach a resolved path inside it, such as
+`~/.local/share/pnpm/store/v10`. A host path is usable when it is absolute,
+valid UTF-8, has no `..` component and is neither `/`, home nor an ancestor of
+home. Otherwise the default is used, silently. `known_roots` takes the
+`HostContext` too, so a rescan starts from the path the full Scan matched.
+
+What a tool reports is its versioned store, such as `store/v10` or
+`yarn/v6`, while its clean flag names the directory that holds it. `store_root`
+gives the parent when the last component is `v` followed by one or more ASCII
+digits, else the path itself. The Item's path stays the directory it measures;
+only the argv uses the root (D112).
+
+**No probe is written yet.** Nothing in `src-tauri` runs `pnpm store path` or
+`yarn cache dir`, so `tool_paths` is empty in production and both detectors
+claim their defaults, `~/.local/share/pnpm/store` and `~/.cache/yarn`. The probes
+are recorded in [OPEN_QUESTIONS.md §7](OPEN_QUESTIONS.md).
+
+Rejected: **a `Signature::Probe` detector**, which yields size readings, never a
+directory to claim (D75). **Two `KnownPath`s**, one for the default and one for
+a common override, which claim a tree the tool may not be using. **Reading the
+tools' config files in the core**, which is I/O.
+
+## 2026-10-07 — D112: npm, pnpm and yarn clean the tree shown; bun cannot be pinned (S5, S6; amends D64, D67)
+
+Each Node.js cache is a `PackageCaches` Item that `Regenerates`. When the host
+has the tool (D39), the Item is cleaned by the tool's own command, with the tree
+**pinned in the argv**, so what is shown is what is cleaned (AGENTS §2):
+
+| Item | Argv |
+|---|---|
+| `~/.npm/_cacache` | `npm cache clean --force --cache ~/.npm` |
+| the pnpm store | `pnpm store prune --store-dir <store root>` |
+| the yarn cache | `yarn cache clean --cache-folder <cache root>` |
+| `~/.bun/install/cache` | `bun pm cache rm` |
+
+npm keeps `_cacache` inside the directory `--cache` names, so its argv names the
+Item's parent. Without the tool, each Item is `RemoveTree` of the path shown.
+The pnpm Item's note says the command removes only packages no project
+references; what it frees is reported by the Reconciliation.
+
+D67's argument applies to each of them. npm reads `cache` from `~/.npmrc` and
+`NPM_CONFIG_CACHE`; pnpm reads `store-dir` from its rc and `.npmrc`; yarn v1
+reads `cache-folder` from `.yarnrc` and `YARN_CACHE_FOLDER`. A bare clean command
+could remove a tree nobody was shown. The flag wins over all of them.
+
+`USER_PROGRAMS` gains four rows, D59's rule being that a detector adding a tool
+command adds its row in the same change:
+
+- **`npm cache clean --force`** followed by exactly one `--cache`;
+- **`pnpm store prune`** followed by exactly one `--store-dir`;
+- **`yarn cache clean`** followed by exactly one `--cache-folder`;
+- **`bun pm cache rm`**, exactly, and nothing more.
+
+The pinning flag is required, as D67 made `--cache-dir` for uv, so a bare npm,
+pnpm or yarn clean command is `UnlistedProgram`, and so is any other flag
+(`--global`, `--userconfig`, `--config`, `--dir`). `removed_trees` reads the
+pinned value, so D61's path check and D69's overlap check apply to it: a pin
+that is home, `/` or relative is `UnsafeRemovePath`, and an npm Item planned
+beside a `RemoveTree` of `~/.npm/_cacache` is `OverlappingRemoval`.
+That amends D64, which dropped the `npm cache clean` row because no detector
+produced it.
+
+**bun stays bare.** No known `bun pm cache rm` flag names the cache dir, and
+`BUN_INSTALL_CACHE_DIR` or `install.cache.dir` in `bunfig.toml` can move what it
+removes. That is the gap D67 left open for cargo. Like `gio trash --empty`, it
+names no tree, so it is checked for duplicates only (D69). The Run has to start
+it from a fixed working directory with that variable removed
+([OPEN_QUESTIONS.md §7](OPEN_QUESTIONS.md)).
+
+Rejected: **the bare commands the ticket and the mock show**, which clean
+whatever the user's config says. **Adding the pin when it is missing**, for
+D61's reason. **Always `RemoveTree` for bun**, which is pinned but not bun's own
+command; it stays the fallback when bun is absent.
+
+## 2026-10-07 — D113: an Item carries the checkout it sits in, as `project` (S7)
+
+The design groups Items by owner, with badges for Repo, Worktree, Agent checkout
+and Orphan. The `ProjectContext` that knows the checkout is gone once a `Claim`
+becomes an Item, so `Item` gains `project: Option<ProjectGroup>`, set by
+`Claim::item` for every detector from the candidate's project:
+
+- `agent-checkout`, with its `repoRoot` when inside a repository, if the
+  directory is under an agent checkout root;
+- else `worktree`, with `repoRoot` and `worktreeOf`, in a linked worktree;
+- else `repo`, with `repoRoot`, in a main repository;
+- else `null`.
+
+That order is `ProjectGroup::of`. Orphan is not a group: it is `orphaned`. The
+`~/.cache` remainder's Items have no project. In the IPC JSON it is `"project"`,
+a tagged object such as
+`{"kind":"worktree","repoRoot":"/p/wt","worktreeOf":"/p/main"}`, and
+`src/lib/scan.ts` mirrors it. Grouping is this key; no function groups Items and
+no component reads it yet. It is not part of the Plan fingerprint or of Step
+merging, which depend only on what a Step runs.
+
+Rejected: **grouping by `repo_root` alone**, which cannot tell a worktree or an
+agent checkout from a main repository. **Putting the whole `ProjectContext` on
+the Item**, which would send the worktree's prunable flag and commit times over
+IPC for no reader.
+
+## 2026-10-07 — D114: the node_modules guard refuses one nested in another node_modules, and a repo spanning a home dot-directory does not override it (amends D109)
+
+D109's `in_a_project` refused a `node_modules` only when its parent was named
+`lib`, then claimed it whenever it had a `repo_root`. The walk enters a refused
+`node_modules`, and every directory below a `.git` gets that repository's
+`repo_root`. nvm is installed as a git clone into `~/.nvm`, so
+`~/.nvm/versions/node/*/lib/node_modules/npm/node_modules`, npm's own bundled
+dependencies, became an emerald, regenerating, non-orphan Item, and so did every
+global CLI's. Such a package often ships an `npm-shrinkwrap.json` or `yarn.lock`
+whose tarball mtime is 1985, so the Item was stale and pre-selected (D16).
+Nothing reinstalls it, and removing it breaks `npm`. The same override let a
+dotfiles repo at `$HOME` claim `~/.vscode/extensions/<ext>/node_modules` and
+`~/.npm/_npx/<hash>/node_modules`, and a `~/.config` repo claim
+`~/.config/coc/extensions/node_modules`. A user npm prefix such as
+`~/npm-global/lib/node_modules/<pkg>/node_modules` was claimed with no repository
+at all.
+
+`in_a_project` now:
+
+- never claims a `node_modules` with an ancestor named `node_modules`. A
+  project's outer `node_modules` is claimed first and never walked into, so this
+  only drops the ones below a `node_modules` the guard already refused: a global
+  or installed package's own dependencies. It costs no project Item;
+- never claims one whose parent is named `lib`, as before;
+- under a dot-directory of home `D` (the first component below home starts with
+  `.`), claims one only under an agent checkout or in a repository rooted
+  strictly below `D`. A repository at home, above home or at `D` itself does not
+  count, so `~/.config/nvim` as a repository still has its `node_modules`
+  claimed, and a `~/.config` dotfiles repository does not open up the rest of
+  `~/.config`;
+- elsewhere under home, claims one; outside home, claims one only in a
+  repository or under an agent checkout, as before.
+
+Rejected: **keeping `repo_root.is_some()` as an unconditional override**. A
+repository says the directory is under version control, not that the
+`node_modules` is a project's: nvm, dotfiles at home and `~/.config` repositories
+are all common, and each turned installed software into a ticked emerald Item.
+
+## 2026-10-07 — D115: the node_modules guard refuses Electron apps and plugin-manager clones, and claims a monorepo's `lib` package (amends D109, D113, D114)
+
+D114 still let three shapes through, or kept one out:
+
+- **An Electron app's code.** `~/Downloads/VSCode-linux-x64/resources/app/node_modules`,
+  an `~/Applications/<App>/resources/app` or an extracted AppImage's
+  `squashfs-root/resources/app` reached the "under home, not a dot-directory"
+  arm. `resources/app/package.json` sits beside each, so it was a non-orphan,
+  emerald `Regenerates` Item. Nothing reinstalls it, and removing it breaks the
+  app. `in_a_project` now never claims a `node_modules` whose parent is `app` or
+  `app.asar.unpacked` inside a directory named `resources`, not even in a
+  repository.
+- **A plugin manager's clone under a dot-directory.** lazy.nvim's
+  `~/.local/share/nvim/lazy/<plugin>`, vim-plug's `plugged/<plugin>`, Vundle's
+  and pathogen's `bundle/<plugin>`, and a native package's
+  `pack/<name>/{start,opt}/<plugin>` are repositories rooted strictly below their
+  dot-directory, so D114 claimed their `node_modules`, pre-selected once stale.
+  The dependencies come back only through the plugin's build hook
+  (`:Lazy build`, `mkdp#util#install()`), not through an install the user would
+  think to run. Such a repository no longer counts under a dot-directory. A
+  user's own `~/.config/nvim` repository still does.
+- **A monorepo package named `lib`.** D109 refused every `node_modules` whose
+  parent is named `lib`, so `~/code/mono/packages/lib/node_modules` was never
+  claimed. Now that D114's ancestor rule drops a global package's own
+  dependencies, the `lib` rule only has to keep out a global prefix such as
+  `/usr/lib` or `~/.nvm/versions/node/*/lib`. A `lib/node_modules` is claimed
+  when a `package.json` regular file sits in `lib` and it is in a repository or
+  under an agent checkout. A global prefix has no `package.json`.
+
+`ProjectGroup::of` (D113) groups a worktree as a `repo` when its `worktreeOf`
+is not valid UTF-8 or holds a control or bidi formatting character. That path
+comes from the worktree's `.git` file, not from the walk, so `classify` never
+checked it: a non-UTF-8 one made the whole Scan's IPC payload fail to
+serialise, and an unsafe one would reach the owner badge raw.
+
+Rejected: **requiring install evidence**, a lockfile beside the `node_modules`
+or `.package-lock.json` inside it, before an Item `Regenerates`. Many projects
+keep no lockfile, and a missing one already makes staleness `Unknown`, so the
+Item is not pre-selected; the label would change for them too.
+**A `recurrence_tip` for plugin clones**, which is per detector, not per Item,
+and would leave the Item ticked.
