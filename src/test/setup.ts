@@ -76,6 +76,13 @@ vi.mock('@tauri-apps/api/core', () => ({
         };
       case 'stop_run':
         return false;
+      case 'get_settings':
+        return {
+          staleAfterDays: 14,
+          agentCheckoutRoots: [],
+          scanStaleAfterHours: 24,
+          protectedPaths: [],
+        };
       case 'load_cached_scan':
         // No cached Scan by default.
         return null;

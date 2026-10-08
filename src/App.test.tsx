@@ -61,6 +61,7 @@ const scanReport: ScanReport = {
           recurrenceTip: null,
           note: null,
           preselected: false,
+          protected: false,
           sizeComplete: true,
           command: 'rm -- /data/build',
         },
@@ -89,6 +90,7 @@ const scanReport: ScanReport = {
           recurrenceTip: null,
           note: null,
           preselected: false,
+          protected: false,
           sizeComplete: true,
           command: 'rm -- /data/game',
         },
@@ -414,5 +416,38 @@ describe('App', () => {
     );
     expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+  });
+
+  it('shows the Settings screen from the rail footer, and leaves it from the list', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_settings') {
+        return {
+          staleAfterDays: 14,
+          agentCheckoutRoots: [],
+          scanStaleAfterHours: 24,
+          protectedPaths: ['/home/u/work'],
+        };
+      }
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<App />);
+    await volumesDetected();
+    await screen.findByText(/0\.0\.0-test/);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const settings = within(rail).getByRole('button', { name: 'Settings' });
+
+    fireEvent.click(settings);
+    expect(settings).toHaveAttribute('aria-current', 'page');
+    expect(within(rail).getByRole('button', { name: 'Overview' })).not.toHaveAttribute(
+      'aria-current',
+    );
+    expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Protected paths' })).toBeInTheDocument();
+    expect(await screen.findByText('/home/u/work')).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith('get_settings');
+
+    fireEvent.click(within(rail).getByRole('button', { name: 'History' }));
+    expect(settings).not.toHaveAttribute('aria-current');
+    expect(screen.queryByRole('heading', { name: 'Protected paths' })).not.toBeInTheDocument();
   });
 });

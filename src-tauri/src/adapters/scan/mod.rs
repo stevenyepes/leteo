@@ -355,7 +355,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// machine's other mount targets come from [`volumes::detect`]; the roots
 /// are its mounts kept by [`walk_mounts`]; `home` is `$HOME` resolved by
 /// [`volumes::home_path`]; the host's commands are those on `PATH`. The
-/// whole [`REGISTRY`] runs with default [`Settings`], on at most
+/// whole [`REGISTRY`] runs with the caller's `settings`, on at most
 /// [`MAX_THREADS`] workers. A completed report's `snapper_configured` is
 /// [`snapper::configured`] on [`snapper::CONFIGS_DIR`], set before it is
 /// stored, so a rescan keeps it.
@@ -369,6 +369,7 @@ pub fn run_scan(
     session: &ScanSession,
     run: RunGuard,
     volume_id: &str,
+    settings: &Settings,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanOutcome, ScanError> {
     if run.cancel_flag().load(Ordering::Relaxed) {
@@ -377,14 +378,13 @@ pub fn run_scan(
     let (volume, roots, skip) = scan_target(volumes::detect()?, volume_id)?;
     let home = home();
     let host = host_context(env::var_os("PATH").as_deref());
-    let settings = Settings::default();
     let input = ScanInput {
         volume,
         roots,
         skip,
         home: &home,
         host: &host,
-        settings: &settings,
+        settings,
         now: unix_now(),
         registry: REGISTRY,
         threads: threads(),
@@ -403,8 +403,8 @@ pub fn run_scan(
 ///
 /// `run` is `session`'s busy slot, taken by the caller as [`run_scan`]'s
 /// is, and freed when the rescan returns. The Volume, roots, skip
-/// set and `home` are the last Scan's; the host and settings are built as
-/// [`run_scan`] builds them.
+/// set and `home` are the last Scan's; the host is built as [`run_scan`]
+/// builds it, and `settings` are the caller's, read fresh for this rescan.
 ///
 /// # Errors
 ///
@@ -414,6 +414,7 @@ pub fn run_rescan(
     session: &ScanSession,
     run: RunGuard,
     id: &str,
+    settings: &Settings,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<RescanOutcome, ScanError> {
     let LastScan {
@@ -425,14 +426,13 @@ pub fn run_rescan(
         ..
     } = session.last_scan().ok_or(ScanError::NoPreviousScan)?;
     let host = host_context(env::var_os("PATH").as_deref());
-    let settings = Settings::default();
     let input = ScanInput {
         volume,
         roots,
         skip,
         home: &home,
         host: &host,
-        settings: &settings,
+        settings,
         now: unix_now(),
         registry: REGISTRY,
         threads: threads(),

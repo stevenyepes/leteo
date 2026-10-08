@@ -36,6 +36,7 @@ const safe: ScanItem = {
   recurrenceTip: null,
   note: null,
   preselected: true,
+  protected: false,
   sizeComplete: true,
   command: 'rm -rf --one-file-system -- /home/u/p/target',
 };

@@ -68,8 +68,13 @@ export interface Item {
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */
 export interface ScanItem extends Item {
-  /** Only Items that regenerate are ever pre-selected. */
+  /** Only Items that regenerate, and are not protected, are ever pre-selected. */
   preselected: boolean;
+  /**
+   * Whether it is, is under, or holds one of the user's protected paths at Scan time.
+   * A protected Item is never pre-selected, and the selection refuses it.
+   */
+  protected: boolean;
   /** False when something inside could not be read, so `sizeBytes` is a lower bound. */
   sizeComplete: boolean;
   /** The exact shell-quoted line that removes it, built by core. Show verbatim. */
@@ -215,6 +220,7 @@ function isScanItem(value: unknown): boolean {
     typeof value.command === 'string' &&
     typeof value.safety === 'string' &&
     typeof value.preselected === 'boolean' &&
+    typeof value.protected === 'boolean' &&
     typeof value.sizeComplete === 'boolean' &&
     isFiniteNumber(value.sizeBytes) &&
     isRecord(value.clean) &&

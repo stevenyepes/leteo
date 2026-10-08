@@ -1,5 +1,6 @@
 import { formatBytes } from '../lib/format';
 import type { Category, CategoryResult, ScanReport } from '../lib/scan';
+import { protectingEntry } from '../lib/settings';
 
 export interface OverviewCard {
   id: string;
@@ -7,6 +8,7 @@ export interface OverviewCard {
   label: string;
   result: CategoryResult;
   tone: 'safe' | 'decision';
+  /** The emerald Items the card's toggle selects; protected ones are never among them. */
   emeraldPaths: readonly string[];
   pressed: 'true' | 'false' | 'mixed';
   sizeBytes: number;
@@ -14,6 +16,8 @@ export interface OverviewCard {
   command: string;
   moreCommands: number;
   sudo: boolean;
+  /** How many of the card's Items, of either colour, are protected. */
+  protectedCount: number;
   detail: string;
 }
 
@@ -54,8 +58,15 @@ function percent(bytes: number, sizeBytes: number): number {
   return sizeBytes === 0 ? 0 : Math.round((bytes / sizeBytes) * 100);
 }
 
-/** Derives every Overview display value from one completed Scan and its Item selection. */
-export function deriveOverview(report: ScanReport, selection: ReadonlySet<string>): OverviewData {
+/**
+ * Derives every Overview display value from one completed Scan and its Item selection. An
+ * Item is protected when the Scan marked it or one of the current `protectedPaths` covers it.
+ */
+export function deriveOverview(
+  report: ScanReport,
+  selection: ReadonlySet<string>,
+  protectedPaths: readonly string[] = [],
+): OverviewData {
   const cards: OverviewCard[] = [];
   const errors: OverviewData['errors'] = [];
   let selectedBytes = 0;
@@ -74,16 +85,22 @@ export function deriveOverview(report: ScanReport, selection: ReadonlySet<string
 
     const emeraldPaths: string[] = [];
     const commands = new Set<string>();
+    let emeraldInCard = false;
     let amberInCard = 0;
+    let protectedCount = 0;
     let incomplete = false;
     let sudo = false;
     let categorySelected = false;
 
     for (const item of result.items) {
       commands.add(item.command);
+      const isProtected = item.protected || protectingEntry(item.path, protectedPaths) !== null;
+      if (isProtected) protectedCount += 1;
       if (item.safety === 'regenerates') {
-        emeraldPaths.push(item.path);
-      } else {
+        emeraldInCard = true;
+        if (!isProtected) emeraldPaths.push(item.path);
+      } else if (!isProtected) {
+        // A protected amber Item is not the user's call: nothing they decide removes it.
         amberInCard += 1;
         amberCount += 1;
         amberBytes += item.sizeBytes;
@@ -97,7 +114,8 @@ export function deriveOverview(report: ScanReport, selection: ReadonlySet<string
     }
 
     if (categorySelected) selectedCategories += 1;
-    const tone = emeraldPaths.length > 0 ? 'safe' : 'decision';
+    // Protection does not change what an Item is: an all-protected emerald card stays safe.
+    const tone = emeraldInCard ? 'safe' : 'decision';
     const selectedEmeraldCount = emeraldPaths.filter((path) => selection.has(path)).length;
     const pressed =
       selectedEmeraldCount === 0
@@ -120,6 +138,7 @@ export function deriveOverview(report: ScanReport, selection: ReadonlySet<string
       command: first.command,
       moreCommands: commands.size - 1,
       sudo,
+      protectedCount,
       detail: `${itemCount(result.items.length)}${tone === 'safe' && amberInCard > 0 ? ` · ${amberInCard} need your call` : ''}`,
     });
   }

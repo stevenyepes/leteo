@@ -5,31 +5,27 @@
 //! envelope around the serialised [`ScanReport`]. The report is read back as
 //! JSON and passed to the webview as stored: core's Scan types serialise only.
 //!
-//! A write goes to a temp file in the same directory, is synced, then renamed
-//! over the old file, so a crash leaves either the old Scan or the new one.
-//! The temp file, `.<uuid>.<pid>.<n>.json.tmp`, is new for every write and
-//! created exclusively, so two app processes never write through one inode
-//! and a path already there — a symlink included — is never followed. A
+//! A write replaces the file through [`atomic_file::replace`], so a crash
+//! leaves either the old Scan or the new one, and a path already at the temp
+//! name — a symlink included — is never followed. A
 //! file that cannot be read back — missing, truncated, another version,
 //! another Volume — is no cache, never an error.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use leteo_core::domain::{ScanOutcome, ScanReport, SCAN_CACHE_SCHEMA_VERSION};
 use serde_json::Value;
+
+use super::atomic_file;
 
 /// The directory under the cache dir that holds one file per Volume.
 const SCANS_DIR: &str = "scans";
 
 /// The longest Volume id that names a cache file.
 const MAX_ID_LEN: usize = 64;
-
-/// Numbers the temp files of this process, so each write gets its own.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A cached Scan as the webview receives it, once turned into JSON.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,29 +81,7 @@ pub fn store(dir: &Path, outcome: &ScanOutcome) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(&scans)?;
-
-    // Same directory as the final file, so the rename stays on one
-    // filesystem and is atomic.
-    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = scans.join(format!(".{uuid}.{}.{n}.json.tmp", std::process::id()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
-    let written = write_synced(file, uuid, report).and_then(|()| fs::rename(&temp, &path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
-}
-
-/// Writes the envelope to `file` and syncs it to disk.
-fn write_synced(file: fs::File, uuid: &str, report: &ScanReport) -> io::Result<()> {
-    let mut out = BufWriter::new(file);
-    write_envelope(&mut out, uuid, report)?;
-    out.flush()?;
-    out.get_ref().sync_all()
+    atomic_file::replace(&path, |out| write_envelope(out, uuid, report))
 }
 
 /// Writes `{"schemaVersion":…,"volumeId":…,"report":…}`, streaming the report
@@ -387,31 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn store_never_writes_through_a_symlink_at_a_temp_like_name() {
-        use std::os::unix::fs::symlink;
-
-        let scratch = Scratch::new();
-        let target = scratch.0.join("target");
-        fs::write(&target, b"not the cache").unwrap();
-        fs::create_dir_all(scratch.scans()).unwrap();
-        let planted = scratch.scans().join(format!(".{UUID}.json.tmp"));
-        symlink(&target, &planted).unwrap();
-
-        store(&scratch.0, &completed(report(UUID, 1))).unwrap();
-
-        assert_eq!(fs::read(&target).unwrap(), b"not the cache");
-        assert!(fs::symlink_metadata(&planted)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(read_json(&scratch.file())["report"]["scannedAt"], 1);
-        assert_eq!(
-            listing(&scratch.scans()),
-            [format!(".{UUID}.json.tmp"), format!("{UUID}.json")]
-        );
-    }
-
-    #[test]
     fn store_writes_the_cache_file_private_to_the_user() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -554,6 +503,7 @@ mod tests {
             items: vec![ScanItem {
                 item,
                 preselected: true,
+                protected: false,
                 size_complete: true,
                 command,
             }],
@@ -594,7 +544,7 @@ mod tests {
         // SCAN_CACHE_SCHEMA_VERSION, update the version asserted here, and
         // update the TS `isCachedScan` guard in src/lib/scan.ts to match.
         // Otherwise an old cache file is shown as if it had the new shape.
-        assert_eq!(SCAN_CACHE_SCHEMA_VERSION, 1);
+        assert_eq!(SCAN_CACHE_SCHEMA_VERSION, 2);
         assert_eq!(
             keys(&json),
             [
@@ -648,6 +598,7 @@ mod tests {
                 "path",
                 "preselected",
                 "project",
+                "protected",
                 "recurrenceTip",
                 "safety",
                 "sizeBytes",

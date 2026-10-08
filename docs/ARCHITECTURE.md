@@ -37,9 +37,10 @@ through a port.
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today four paths run through it: `get_app_info`, `list_volumes`, the
-Scan commands (`start_scan`, `cancel_scan` and `rescan_category`) and the Run
-commands (`build_plan`, `preflight`, `start_run` and `stop_run`).
+`ports/`. Today five paths run through it: `get_app_info`, `list_volumes`, the
+Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
+commands (`build_plan`, `preflight`, `start_run` and `stop_run`) and the settings
+commands (`get_settings`, `add_protected_path` and `remove_protected_path`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. The Scan commands call the engine in
@@ -49,7 +50,10 @@ the findings to the pure `leteo_core::detectors::scan::report` (see
 [The Scan engine](#the-scan-engine)). The Run commands call
 `src-tauri/src/adapters/run/`, which rebuilds the Plan with the pure
 `leteo_core::domain::Plan::from_selection`, preflights its Steps against the pure
-`protected_reason` and spawns them (see [Runs](#runs)). These adapters call pure
+`protected_reason` and spawns them (see [Runs](#runs)). The settings commands
+call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
+`settings.json` and has the pure `Settings::add_protected_path` validate each
+entry (see [Settings](#settings)). These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
 a port only when a domain rule needs one.
 
@@ -126,7 +130,7 @@ the app side.
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
-│           │   ├── settings.rs        Settings and agent-checkout-root matching
+│           │   ├── settings.rs        Settings, agent-checkout-root matching, protected paths: is_protected, protecting_entry, ProtectedPathError
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
@@ -194,7 +198,7 @@ the app side.
 │   ├── icons/
 │   └── src/
 │       ├── main.rs
-│       ├── lib.rs             Builder: registers commands, manages the ScanSession and RunSession, runs the app
+│       ├── lib.rs             Builder: registers commands, manages the ScanSession, RunSession and SettingsLock, runs the app
 │       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
@@ -202,7 +206,9 @@ the app side.
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
+│       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
+│       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
 │       │   ├── scan/          the Scan engine
 │       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -219,6 +225,7 @@ the app side.
 │           ├── app_info.rs    get_app_info
 │           ├── run.rs         build_plan, preflight, start_run, stop_run
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
+│           ├── settings.rs    get_settings, add_protected_path, remove_protected_path
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -226,7 +233,7 @@ the app side.
 │   ├── App.test.tsx
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
-│   ├── components/            Rail, Header, Overview, ComingSoon, VolumePicker, icons (+ tests)
+│   ├── components/            Rail, Header, Overview, Settings, ComingSoon, VolumePicker, icons (+ tests)
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts
@@ -236,6 +243,8 @@ the app side.
 │   │   ├── scan.test.ts
 │   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run
 │   │   ├── run.test.ts
+│   │   ├── settings.ts        Settings, validateProtectedPath() and the typed wrappers for get_settings, add_protected_path, remove_protected_path
+│   │   ├── settings.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
 │   ├── state/                Scan session, Item selection and Overview derivations; no invoke
@@ -285,7 +294,7 @@ targets it.
 | Crate | Path | Owns |
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache uses (D127). |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127) and the settings store use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
@@ -470,7 +479,10 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    settings)` reads (D87).
 5. Whether an Item starts ticked is decided by `preselected(item, now, settings)`
    (D16): only orphaned or stale emerald Items. Amber Items and Unknown staleness are
-   never pre-selected.
+   never pre-selected. Before that, `detectors::scan::category_result` sets
+   `ScanItem.protected` when the Item's path is, is under, or holds an entry of
+   `Settings::protected_paths` (`protecting_entry`, D137), and a protected Item is
+   never pre-selected, whatever `preselected` says.
 6. The walk sizes each unclaimed directory directly inside `~/.cache` as a
    `CacheEntry`. After the walk, the engine calls `cache_remainder::remainder(home, entries, claimed)` with
    every Item the walk claimed. An entry that holds a claimed Item or lies inside one
@@ -611,13 +623,23 @@ when the run ends, by error or panic too. `cancel_scan` signals only the run
 that holds it. A completed Scan's report and inputs are kept, in memory, for
 rescans.
 
+**Settings.** `start_scan` and `rescan_category` read the user's settings with
+`settings_store::load` on the blocking thread, on every call, and hand them to
+`run_scan` and `run_rescan`; the engine never builds `Settings::default()`. Settings
+that cannot be read fail the Scan or rescan (D139). A path added to the protected
+list after a Scan is marked from the next Scan or rescan; the Run does not wait for
+that, since its preflight reads the list itself (D138).
+
 **The Scan cache** (D127). `start_scan` also hands a completed outcome to
 `adapters/scan_cache.rs`, which writes it to `<app_cache_dir>/scans/<uuid>.json`
-through a synced temp file and a rename. A cancelled Scan writes nothing, and a
-failed write is logged, never returned. `load_cached_scan` reads that file back,
-on a blocking thread, for one Volume: its report as stored, plus `staleAfterSecs` from
-`Settings::default()`. A file that is missing, unreadable or of another
-`SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The engine
+through `atomic_file::replace`: a synced temp file and a rename. A cancelled Scan
+writes nothing, and a failed write is logged, never returned. `load_cached_scan`
+reads that file back, on a blocking thread, for one Volume: its report as stored,
+plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()`, so a
+corrupt settings file fails it too. A file that is missing, unreadable or of another
+`SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
+version 2, since `ScanItem` gained `protected`; a version 1 file is discarded, not
+migrated, and the webview's `isScanItem` rejects an Item without `protected`. The engine
 itself (`run_scan`) knows nothing of the cache. A cached load fills no
 `ScanSession`, so `rescan_category` needs a full Scan in this app session first.
 
@@ -818,6 +840,14 @@ the review changes the Plan, so its fingerprint catches it.
   `RunReport`, streaming `RunEvent`s over a `Channel`.
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
 
+**The user's protected paths are read fresh** (D138). `preflight` and `start_run`
+load `settings.json` with `settings_store::load` on every call, on the blocking
+thread, and pass `Settings::protected_paths` to `preflight_selection` and `start`,
+which put it on the `PreflightContext`. Enforcement never reads
+`ScanItem.protected` or the cached Scan, so an entry added after the Scan still
+refuses its Items. Settings that cannot be read refuse the request before any Step
+starts (D139).
+
 **Whole-Run refusal, then a check per Step** (D132). Before any Step starts, every
 Step is preflighted. If any result is `protected`, the whole Run is refused with
 `RunError::Protected`, no Step starts and no event is sent. Each Step is preflighted
@@ -839,7 +869,13 @@ is not `ok` is the Step's:
   `Root`, `Home`, `HomeAncestor`, `MountRoot` and `HoldsMountPoint` refusals
   (`unsafe_remove_path`, shared with the Plan), then the floor list: a path that
   equals, lies under or holds `~/.ssh`, `~/.gnupg` or `~/.local/share/keyrings`
-  (`FLOOR_DIRS`). The resolved path only detects a protected target; the Step
+  (`FLOOR_DIRS`), then the user's protected paths: a path that equals, lies under
+  or holds an entry is `Protected::User`, naming the entry as stored (D137). Each
+  entry is checked as stored and as `canonicalize` resolves it now, so an entry
+  typed through a symlinked ancestor still catches the resolved Item; an entry that
+  cannot be resolved is checked as stored alone. Every form of the path is checked
+  for `Unsafe` and `Floor` before any user entry, so those stay the reason when
+  both apply. The resolved path only detects a protected target; the Step
   still acts on the path as named.
 - `device-unknown` or `device-changed`, for an Item path only: its `st_dev` now is
   compared with the one recorded for it when the Scan was stored (`LastScan.item_devs`,
@@ -946,6 +982,73 @@ processes in other mount namespaces (flatpak, containers), and a `cargo` or `uv`
 config file that moves the removed tree (OPEN_QUESTIONS §7) are checked by hand, not
 by `npm run checks`.
 
+## Settings
+
+The user's settings are one `leteo_core::domain::Settings`, kept in
+`<app_config_dir>/settings.json` (`$XDG_CONFIG_HOME/com.stvcloud.leteo/settings.json`)
+by the I/O adapter `src-tauri/src/adapters/settings_store.rs`. Only the Protected
+paths are editable today; the other fields keep their defaults.
+
+**`Settings::protected_paths`** lists the paths that are never deleted, whatever a
+detector finds inside. Matching is by path component, never by string prefix: the
+pure `protecting_entry(path, list)` returns the entry `path` equals, lies under or
+holds, since removing a parent removes the protected child (D137), and
+`is_protected(path, list)` is exactly `protecting_entry(path, list).is_some()`
+(D142). `/home/u/workbench` is not
+under `/home/u/work`. The struct carries `#[serde(default)]`, so a file without
+`protectedPaths`, or without any field, loads with the defaults.
+
+**Validation** (D140). `Settings::add_protected_path(raw)` trims `raw`, rebuilds it
+from its components (dropping a trailing `/`, repeated `/` and `.`) and refuses it,
+in this order, as empty, relative (`~/…` included), holding `..`, or already listed;
+it returns the entry as stored. `remove_protected_path` normalises the same way and
+refuses an entry not listed. Both are lexical, so `leteo-core` stays pure. The
+adapter then refuses an entry nothing is at (`symlink_metadata`, so a dangling
+symlink exists) with `<path> does not exist`. `validateProtectedPath` in
+`src/lib/settings.ts` mirrors the lexical checks for feedback as the user types; the
+backend re-validates every add.
+
+**The store.**
+
+- `load(dir)`: a missing file is `Settings::default()`. A file that is there but
+  cannot be read or parsed is a `SettingsStoreError` naming the file, never the
+  defaults, and the load leaves its bytes as they were. Every command that needs
+  settings returns that error, so a corrupt file fails closed (D139). A parsed
+  file then goes through the pure `Settings::checked_protected_paths`, which
+  normalises each entry by its components, collapses the duplicates that makes,
+  and refuses an empty or relative entry, or one holding `..`, as
+  `SettingsStoreError::Invalid` naming the file and the entry (D144).
+- `store(dir, settings)`: creates `dir` with mode 0700 when it is missing, then
+  replaces the file through `atomic_file::replace`: a temp file
+  `.settings.<pid>.<n>.json.tmp` in the same directory, created exclusively with
+  mode 0600 (a symlink already at that name is never followed), synced, then
+  renamed over `settings.json`. A failed write removes the temp file and keeps the
+  old file. The Scan cache writes through the same function.
+- A rewrite serialises only the fields `Settings` knows, so an unknown field in the
+  file is dropped (D141).
+
+**The commands** (`src-tauri/src/commands/settings.rs`), each on a blocking thread
+and each returning the whole `Settings`:
+
+- `get_settings()` returns the loaded settings.
+- `add_protected_path(path)` adds an entry and returns the new settings.
+- `remove_protected_path(path)` removes one and returns the new settings.
+
+Add and remove hold the `SettingsLock`, a mutex the `Builder` manages, across load
+→ change → store (`add_protected_path_in`, `remove_protected_path_in`), so two
+changes in one process never overwrite each other. A lock poisoned by a panicking
+holder is taken anyway, since it guards no data and every write is atomic (D144).
+Each refusal leaves the file as it was. The
+Scan and Run commands only load, so they take no lock: a write is one rename, and a
+load sees the old file or the new one.
+
+**Where it is enforced.** A Scan marks `ScanItem.protected` and never pre-selects a
+protected Item (see [Detectors](#detectors)); the webview's selection store refuses
+to select one, and the Overview card shows a slate lock and "N protected". That is
+display only. The guard is the Run's preflight, which reads the list fresh and
+refuses with `Protected::User` (see [Runs](#runs)). This feature only refuses: it
+adds no delete path and nothing that runs as root.
+
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
@@ -953,11 +1056,12 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
-`stopRun()`), and the UI imports that. A command that streams, as the Scan's progress
+`stopRun()`, and `src/lib/settings.ts`, exporting `getSettings()`,
+`addProtectedPath()` and `removeProtectedPath()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 
-The existing Scan IPC result has three additive fields. `ScanItem.command` is
+The existing Scan IPC result has four additive fields. `ScanItem.command` is
 `CleanMethod::display()` built in `leteo-core`, so the frontend displays that
 shell-quoted line verbatim rather than quoting it again. `ScanReport.snapperConfigured`
 is a machine-wide boolean filled by `src-tauri/src/adapters/snapper.rs` after a
@@ -965,7 +1069,8 @@ completed Scan; core leaves it false. The Overview uses it with the Scan
 Volume's btrfs type to decide whether to show the snapshot note.
 `ScanReport.scannedAt` is when the Scan started, in Unix seconds, set by core
 from the `now` it is given before the walk. The Overview shows the report's age from it and
-decides whether it is stale (D127).
+decides whether it is stale (D127). `ScanItem.protected` is whether the Item is,
+is under, or holds a user-protected path at Scan time (D137).
 
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as

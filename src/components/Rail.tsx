@@ -1,11 +1,13 @@
 import { type KeyboardEvent, useId, useRef, useState } from 'react';
 import { NAV_ITEMS, type NavId } from '../nav';
-import { BrandMark } from './icons';
+import { BrandMark, SlidersIcon } from './icons';
 import { type VolumeOption, VolumePicker, type VolumePickerStatus } from './VolumePicker';
 
 interface RailProps {
-  active: NavId;
+  /** The shown view: a list entry, or the Settings screen. */
+  active: NavId | 'settings';
   onSelect: (id: NavId) => void;
+  onOpenSettings?: () => void;
   volumes?: readonly VolumeOption[];
   selectedVolumeId?: string;
   onSelectVolume?: (id: string) => void;
@@ -19,11 +21,13 @@ interface RailProps {
  * Roving tabindex: the list holds one tab stop, which follows focus and returns
  * to the active entry whenever `active` changes. Arrows and Home/End only move
  * focus; Enter and Space select. The Volume picker below the list is its own
- * tab stop, outside the roving set.
+ * tab stop, outside the roving set, and so is the Settings entry in the footer
+ * (DESIGN Departure 13). While Settings is shown, the list keeps its last tab stop.
  */
 export function Rail({
   active,
   onSelect,
+  onOpenSettings,
   volumes = [],
   selectedVolumeId,
   onSelectVolume,
@@ -31,15 +35,15 @@ export function Rail({
   volumeError,
   onRetryVolumes,
 }: RailProps) {
-  const [tabStop, setTabStop] = useState<NavId>(active);
-  const [prevActive, setPrevActive] = useState<NavId>(active);
+  const [tabStop, setTabStop] = useState<NavId>(active === 'settings' ? 'overview' : active);
+  const [prevActive, setPrevActive] = useState(active);
   const volumeLabelId = useId();
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Adjust during render, not in an effect, so a new `active` costs no second render.
   if (active !== prevActive) {
     setPrevActive(active);
-    setTabStop(active);
+    if (active !== 'settings') setTabStop(active);
   }
 
   function focusAt(index: number) {
@@ -115,6 +119,17 @@ export function Rail({
         error={volumeError}
         onRetry={onRetryVolumes}
       />
+      <div className="rail__footer">
+        <button
+          type="button"
+          className="rail__item"
+          aria-current={active === 'settings' ? 'page' : undefined}
+          onClick={onOpenSettings}
+        >
+          <SlidersIcon className="rail__icon" />
+          <span>Settings</span>
+        </button>
+      </div>
     </nav>
   );
 }

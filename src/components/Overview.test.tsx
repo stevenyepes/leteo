@@ -43,6 +43,7 @@ function scanItem(
     recurrenceTip: null,
     note: null,
     preselected,
+    protected: false,
     sizeComplete: true,
     command,
     ...changes,
@@ -541,6 +542,95 @@ describe('Overview', () => {
     expect(games).toContainElement(choose);
     fireEvent.click(choose);
     expect(navigate).toHaveBeenCalledWith(scanReport.categories[2]?.category);
+  });
+
+  it('shows a slate lock and the protected count on a card with protected Items', async () => {
+    const pending = mockScan();
+    const protectedReport: ScanReport = {
+      ...scanReport,
+      categories: [
+        category('cargo-target', 'Build output', [
+          scanItem('/data/build/open', 100, 'regenerates', true, 'rm -- /data/build/open'),
+          scanItem('/data/build/locked', 50, 'regenerates', true, 'rm -- /data/build/locked', {
+            protected: true,
+          }),
+          scanItem('/data/build/mine', 25, 'your-call', false, 'rm -- /data/build/mine', {
+            protected: true,
+          }),
+        ]),
+        category('all-locked', 'Locked cache', [
+          scanItem('/data/locked', 10, 'regenerates', true, 'rm -- /data/locked', {
+            protected: true,
+          }),
+        ]),
+        category('games', 'Games', [
+          scanItem('/data/game', 30, 'your-call', false, 'rm -- /data/game'),
+        ]),
+      ],
+    };
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: protectedReport }));
+
+    const [build, locked, games] = [
+      ...container.querySelectorAll('.category-grid > .category-card'),
+    ];
+    const count = build?.querySelector('.category-card__protected');
+    expect(count).toHaveTextContent('2 protected');
+    expect(count?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(within(count as HTMLElement).getByText('2 protected')).toHaveClass('mono');
+    expect(games?.querySelector('.category-card__protected')).toBeNull();
+
+    // Every unprotected emerald Item is selected, so the card reads fully on.
+    const toggle = screen.getByRole('button', { name: 'Exclude Build output' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect([...getSelection()]).toEqual(['/data/build/open']);
+
+    // An emerald card whose Items are all protected stays safe but has nothing to toggle.
+    expect(locked).toHaveTextContent('1 protected');
+    expect(locked?.querySelector('.badge--safe')).not.toBeNull();
+    expect(locked?.querySelector('[aria-pressed]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open Locked cache' })).toBeInTheDocument();
+  });
+
+  it('applies the protected paths from get_settings on mount to the cards and selection', async () => {
+    const laterReport: ScanReport = {
+      ...scanReport,
+      categories: [
+        category('cargo-target', 'Build output', [
+          scanItem('/data/work/target', 100, 'regenerates', true, 'rm -- /data/work/target'),
+          scanItem('/data/workbench/target', 50, 'regenerates', true, 'rm -- /data/workbench'),
+        ]),
+      ],
+    };
+    await loadCachedReport(laterReport);
+    // The Scan marked nothing, so the cached report seeds both emerald Items.
+    expect([...getSelection()].sort()).toEqual(['/data/work/target', '/data/workbench/target']);
+    const served = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_settings') {
+        return {
+          staleAfterDays: 14,
+          agentCheckoutRoots: [],
+          scanStaleAfterHours: 24,
+          protectedPaths: ['/data/work'],
+        };
+      }
+      return served?.(cmd, args);
+    });
+
+    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+
+    const card = container.querySelector('.category-grid > .category-card');
+    await waitFor(() =>
+      expect(card?.querySelector('.category-card__protected')).toHaveTextContent('1 protected'),
+    );
+    expect(card?.querySelector('.category-card__protected svg')).not.toBeNull();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'get_settings')).toHaveLength(1);
+    expect([...getSelection()]).toEqual(['/data/workbench/target']);
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    expect([...getSelection()]).toEqual(['/data/workbench/target']);
   });
 
   it('shows an empty Result without cards while keeping Capacity and the snapshot note', async () => {

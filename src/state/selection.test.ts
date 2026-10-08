@@ -1,16 +1,26 @@
+import { invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import {
+  getProtectedPaths,
   getSelection,
+  refreshProtectedPaths,
   resetSelection,
   seedSelection,
   setCategorySelected,
   setItemSelected,
+  setProtectedPaths,
+  useProtectedPaths,
   useSelection,
 } from './selection';
 
-function item(path: string, safety: ScanItem['safety'], preselected: boolean): ScanItem {
+function item(
+  path: string,
+  safety: ScanItem['safety'],
+  preselected: boolean,
+  isProtected = false,
+): ScanItem {
   return {
     path,
     category: 'build-artifacts',
@@ -25,6 +35,7 @@ function item(path: string, safety: ScanItem['safety'], preselected: boolean): S
     recurrenceTip: null,
     note: null,
     preselected,
+    protected: isProtected,
     sizeComplete: true,
     command: `rm -rf --one-file-system -- ${path}`,
   };
@@ -71,9 +82,12 @@ const safeNotPre = item('/home/u/b/target', 'regenerates', false);
 const amberPre = item('/home/u/games/big.iso', 'your-call', true);
 const amber = item('/home/u/vm/disk.qcow2', 'your-call', false);
 const otherSafe = item('/home/u/c/target', 'regenerates', true);
+// Core never preselects a protected Item, but the store must not trust that either.
+const protectedPre = item('/home/u/work/target', 'regenerates', true, true);
 
 const mixed = result('mixed', [safePre, safeNotPre, amberPre, amber]);
 const other = result('other', [otherSafe]);
+const guarded = result('guarded', [protectedPre, safeNotPre]);
 
 afterEach(() => {
   act(() => resetSelection());
@@ -97,6 +111,12 @@ describe('seedSelection', () => {
     seedSelection(report([other]));
     expect([...getSelection()]).toEqual([otherSafe.path]);
   });
+
+  it('never seeds a protected Item, even a preselected emerald one', () => {
+    seedSelection(report([guarded, other]));
+    expect(getSelection().has(protectedPre.path)).toBe(false);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
 });
 
 describe('setCategorySelected', () => {
@@ -112,6 +132,18 @@ describe('setCategorySelected', () => {
     setCategorySelected(mixed, false);
     expect([...getSelection()].sort()).toEqual([amber.path, otherSafe.path].sort());
   });
+
+  it('skips a protected Item when selecting a result', () => {
+    setCategorySelected(guarded, true);
+    expect([...getSelection()]).toEqual([safeNotPre.path]);
+  });
+
+  it('clears a protected Item that is somehow already selected', () => {
+    // Selected while unprotected, then a rescan marked the same path protected.
+    setItemSelected({ ...protectedPre, protected: false }, true);
+    setCategorySelected(guarded, false);
+    expect(getSelection().has(protectedPre.path)).toBe(false);
+  });
 });
 
 describe('setItemSelected', () => {
@@ -120,6 +152,132 @@ describe('setItemSelected', () => {
     expect(getSelection().has(amber.path)).toBe(true);
     setItemSelected(amber, false);
     expect(getSelection().has(amber.path)).toBe(false);
+  });
+
+  it('leaves the selection unchanged when opting a protected Item in', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    setItemSelected(protectedPre, true);
+    expect(getSelection()).toBe(before);
+    expect(getSelection().has(protectedPre.path)).toBe(false);
+  });
+
+  it('clears a protected Item that is somehow already selected', () => {
+    // Selected while unprotected, then a rescan marked the same path protected.
+    setItemSelected({ ...protectedPre, protected: false }, true);
+    setItemSelected(protectedPre, false);
+    expect(getSelection().has(protectedPre.path)).toBe(false);
+  });
+});
+
+describe('protected paths applied after the Scan', () => {
+  // Marked unprotected by the Scan; /home/u/work is protected afterwards.
+  const work = item('/home/u/work/target', 'regenerates', true);
+  const workAmber = item('/home/u/work/disk.qcow2', 'your-call', false);
+  const bench = item('/home/u/workbench/x', 'regenerates', true);
+  const later = result('later', [work, bench]);
+
+  it('does not seed a preselected emerald Item under a path protected since', () => {
+    setProtectedPaths(['/home/u/work']);
+    seedSelection(report([later]));
+    expect([...getSelection()]).toEqual([bench.path]);
+  });
+
+  it('does not select it from its category or as an Item', () => {
+    setProtectedPaths(['/home/u/work']);
+    setCategorySelected(later, true);
+    expect([...getSelection()]).toEqual([bench.path]);
+    setItemSelected(work, true);
+    setItemSelected(workAmber, true);
+    expect([...getSelection()]).toEqual([bench.path]);
+  });
+
+  it('prunes selected Items equal to, under or holding a newly protected path', () => {
+    const equal = item('/home/u/work', 'your-call', false);
+    const holder = item('/home/u', 'your-call', false);
+    seedSelection(report([later]));
+    setItemSelected(equal, true);
+    setItemSelected(holder, true);
+    setItemSelected(workAmber, true);
+
+    setProtectedPaths(['/home/u/work']);
+
+    expect([...getSelection()]).toEqual([bench.path]);
+    expect(getProtectedPaths()).toEqual(['/home/u/work']);
+  });
+
+  it('publishes only when the list or the selection changes', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    setProtectedPaths(['/srv/data']);
+    expect(getSelection()).toBe(before);
+    const { result: hook } = renderHook(() => useProtectedPaths());
+    let renders = 0;
+    renderHook(() => {
+      renders += 1;
+      return useSelection();
+    });
+    const settled = renders;
+    act(() => setProtectedPaths(['/srv/data']));
+    expect(renders).toBe(settled);
+    act(() => setProtectedPaths(['/srv/data', '/srv/more']));
+    expect(hook.current).toEqual(['/srv/data', '/srv/more']);
+  });
+
+  it('refreshes the list from get_settings', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      staleAfterDays: 14,
+      agentCheckoutRoots: [],
+      scanStaleAfterHours: 24,
+      protectedPaths: ['/home/u/work'],
+    });
+    seedSelection(report([later]));
+    await act(() => refreshProtectedPaths());
+    expect(getProtectedPaths()).toEqual(['/home/u/work']);
+    expect([...getSelection()]).toEqual([bench.path]);
+  });
+
+  it('drops a get_settings result that lands after a newer list was applied', async () => {
+    let answer: (value: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const refresh = refreshProtectedPaths();
+    setProtectedPaths(['/a', '/x']);
+    answer({
+      staleAfterDays: 14,
+      agentCheckoutRoots: [],
+      scanStaleAfterHours: 24,
+      protectedPaths: ['/a'],
+    });
+    await act(() => refresh);
+
+    expect(getProtectedPaths()).toEqual(['/a', '/x']);
+    const underX = item('/x/target', 'regenerates', true);
+    setItemSelected(underX, true);
+    expect(getSelection().has(underX.path)).toBe(false);
+  });
+
+  it('keeps the current list and logs when get_settings fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setProtectedPaths(['/home/u/work']);
+    vi.mocked(invoke).mockRejectedValueOnce('cannot read settings.json');
+    await act(() => refreshProtectedPaths());
+    expect(getProtectedPaths()).toEqual(['/home/u/work']);
+    expect(error).toHaveBeenCalledWith(
+      '[leteo] could not load the protected paths:',
+      'cannot read settings.json',
+    );
+    error.mockRestore();
+  });
+
+  it('is cleared by resetSelection', () => {
+    setProtectedPaths(['/home/u/work']);
+    resetSelection();
+    expect(getProtectedPaths()).toEqual([]);
   });
 });
 

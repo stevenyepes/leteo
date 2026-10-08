@@ -16,6 +16,7 @@ pub fn run() {
     let result = tauri::Builder::default()
         .manage(adapters::run::RunSession::default())
         .manage(adapters::scan::ScanSession::default())
+        .manage(adapters::settings_store::SettingsLock::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info::get_app_info,
             commands::run::build_plan,
@@ -26,6 +27,9 @@ pub fn run() {
             commands::scan::cancel_scan,
             commands::scan::rescan_category,
             commands::scan::load_cached_scan,
+            commands::settings::get_settings,
+            commands::settings::add_protected_path,
+            commands::settings::remove_protected_path,
             commands::volumes::list_volumes,
         ])
         .run(tauri::generate_context!());

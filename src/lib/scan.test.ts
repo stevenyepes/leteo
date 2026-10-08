@@ -33,6 +33,7 @@ const category: CategoryResult = {
       recurrenceTip: null,
       note: null,
       preselected: true,
+      protected: false,
       sizeComplete: false,
       command: 'rm -rf --one-file-system -- /home/u/p/target',
     },
@@ -285,6 +286,16 @@ describe('isCachedScan', () => {
         report: {
           ...report,
           categories: [{ ...category, items: [{ ...item, preselected: 'yes' }] }],
+        },
+      },
+    ],
+    [
+      'an Item without protected, as a v1 cache holds',
+      {
+        ...cached,
+        report: {
+          ...report,
+          categories: [{ ...category, items: [{ ...item, protected: undefined }] }],
         },
       },
     ],
