@@ -50,6 +50,6 @@ pub use scan::{
     ScanItem, ScanOutcome, ScanProgress, ScanReport, SCAN_CACHE_SCHEMA_VERSION,
 };
 pub use scan_result::{ItemId, ScanResult, SelectionError};
-pub use settings::{matches_root, Settings};
+pub use settings::{is_protected, matches_root, protecting_entry, ProtectedPathError, Settings};
 pub use staleness::Staleness;
 pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};

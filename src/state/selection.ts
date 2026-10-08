@@ -1,10 +1,21 @@
 import { useSyncExternalStore } from 'react';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
+import { getSettings, protectingEntry } from '../lib/settings';
 
 // The selected Items, keyed by `ScanItem.path`. Every change publishes a new Set, so
 // `useSyncExternalStore` sees it by identity; a published Set is never mutated.
+//
+// The store also holds the current protected paths. `ScanItem.protected` was marked when
+// the Scan ran (D138); the current list applies on top of it, so a path protected since
+// is neither selected nor counted as reclaimable. Display and selection only: the Run's
+// preflight is the guard.
+//
+// Every list applied bumps a generation, and a fetch applies its answer only if the
+// generation is still the one it started under, so it never overwrites a newer list.
 
 let selection: ReadonlySet<string> = new Set();
+let protectedPaths: readonly string[] = [];
+let protectedGeneration = 0;
 const listeners = new Set<() => void>();
 
 function publish(next: ReadonlySet<string>): void {
@@ -23,6 +34,14 @@ function isEmerald(item: ScanItem): boolean {
   return item.safety === 'regenerates';
 }
 
+/**
+ * Whether `item` may be selected at all: a protected Item never is, whatever its colour,
+ * whether the Scan marked it or a path protected since covers it.
+ */
+function isSelectable(item: ScanItem): boolean {
+  return !item.protected && protectingEntry(item.path, protectedPaths) === null;
+}
+
 export function getSelection(): ReadonlySet<string> {
   return selection;
 }
@@ -31,37 +50,90 @@ export function useSelection(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, getSelection, getSelection);
 }
 
-/** Replaces the selection with the Items that are preselected AND emerald. */
+export function getProtectedPaths(): readonly string[] {
+  return protectedPaths;
+}
+
+export function useProtectedPaths(): readonly string[] {
+  return useSyncExternalStore(subscribe, getProtectedPaths, getProtectedPaths);
+}
+
+/**
+ * Counts the protected lists applied. A fetch reads it before it starts and drops its
+ * answer if it has moved by the time the answer lands.
+ */
+export function protectedPathsGeneration(): number {
+  return protectedGeneration;
+}
+
+/** Replaces the protected paths and drops every selected path one of them covers. */
+export function setProtectedPaths(paths: readonly string[]): void {
+  protectedGeneration += 1;
+  const listChanged =
+    paths.length !== protectedPaths.length || paths.some((path, i) => path !== protectedPaths[i]);
+  protectedPaths = paths;
+  const next = new Set([...selection].filter((path) => protectingEntry(path, paths) === null));
+  if (next.size !== selection.size) publish(next);
+  else if (listChanged) publish(selection);
+}
+
+/**
+ * Fetches the protected paths from the settings. On failure, or when a newer list was
+ * applied while the fetch was in flight, keeps the current list.
+ */
+export async function refreshProtectedPaths(): Promise<void> {
+  const started = protectedGeneration;
+  try {
+    const settings = await getSettings();
+    if (protectedGeneration === started) setProtectedPaths(settings.protectedPaths);
+  } catch (reason: unknown) {
+    console.error('[leteo] could not load the protected paths:', reason);
+  }
+}
+
+/** Replaces the selection with the Items that are preselected AND emerald AND not protected. */
 export function seedSelection(report: ScanReport): void {
   const next = new Set<string>();
   for (const result of report.categories) {
     for (const item of result.items) {
-      if (item.preselected && isEmerald(item)) next.add(item.path);
+      if (item.preselected && isEmerald(item) && isSelectable(item)) next.add(item.path);
     }
   }
   publish(next);
 }
 
-/** Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched. */
+/**
+ * Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched,
+ * and protected ones are cleared but never selected.
+ */
 export function setCategorySelected(result: CategoryResult, on: boolean): void {
   const next = new Set(selection);
   for (const item of result.items) {
     if (!isEmerald(item)) continue;
-    if (on) next.add(item.path);
-    else next.delete(item.path);
+    if (!on) next.delete(item.path);
+    else if (isSelectable(item)) next.add(item.path);
   }
   publish(next);
 }
 
-/** The per-Item opt-in later screens use; the only way an amber Item is selected. */
+/**
+ * The per-Item opt-in later screens use; the only way an amber Item is selected. Opting a
+ * protected Item in leaves the selection as it is; clearing one still removes it.
+ */
 export function setItemSelected(item: ScanItem, on: boolean): void {
+  if (on && !isSelectable(item)) return;
   const next = new Set(selection);
   if (on) next.add(item.path);
   else next.delete(item.path);
   publish(next);
 }
 
-/** Test helper: empties the store. */
+/**
+ * Test helper: empties the store, the protected paths included. It bumps the generation
+ * rather than zeroing it, so a fetch still in flight from before is dropped.
+ */
 export function resetSelection(): void {
+  protectedGeneration += 1;
+  protectedPaths = [];
   publish(new Set());
 }

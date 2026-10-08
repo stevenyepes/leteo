@@ -594,6 +594,20 @@ Paths are typed into a text field and validated as the user types: "exists"
 no folder picker.** A native picker needs `tauri-plugin-dialog`, which is a new
 dependency and a change to `src-tauri/capabilities/` (AGENTS.md §6).
 
+**Built: the rail footer entry and the Protected paths panel** (`src/components/Settings.tsx`).
+The screen shows the shared header ("Settings") and the two-column grid with
+only that panel, first in the left column; the other panels are not built yet. The
+panel holds its hint, then one row per entry: the path in mono, a slate lock and a
+**Remove <path>** button. Under the list sit the "Add a protected path" field and
+an outlined **Add**. The field is validated as the user types (`validateProtectedPath`):
+empty, not absolute (`~/` included), holding `..`, or already listed. An error
+sets `aria-invalid` and disables **Add**. Errors show on one message line under the
+field, in ruby: the validator's, the backend's (such as `… does not exist`), or a
+failure to load the list or remove an entry. A successful add or remove replaces
+the list with the one the backend returns. After a successful remove, a cyan line
+under the list reads "Items under a removed path stay locked until the next Scan."
+There is no "exists" or "not found · kept" state (Departure 24).
+
 ### Literals the in-repo artboards add
 
 They reuse the canvas copies' literals, plus tints of colours already in the
@@ -612,7 +626,9 @@ are not dimmed (Departure 19). Its future
 Category row states include permission denied (the Item, a command for the user
 to run and Copy only), protected (a slate lock, not selectable, with the reason)
 and "built N days ago" on an emerald row left unticked because it is not stale
-(D16). Those Category row states are not built yet.
+(D16). Those Category row states are not built yet. Until they are, a protected
+Item shows only on its Overview card, as a slate lock and "N protected"
+(Departure 24).
 
 ## Departures from the canvas
 
@@ -714,6 +730,18 @@ Where the app knowingly differs from the canvas:
     enabled. The backend performs the refusal (D132), rather than silently
     leaving out the protected Step as the artboard depicts. The resulting error
     is held by the Run store (D141).
+24. **Protected paths are absolute and must exist, and the lock is on the Overview
+    card for now.** Settings draws `~/…` entries and an amber "not found · kept"
+    state. M2 accepts neither: an entry must be absolute and something must be at
+    it when it is added, or **Add** reports the ruby error (D140). There is no
+    emerald "exists" hint, since the check runs on **Add**, not as the user
+    types. The per-row slate lock of the Category screens waits for those screens.
+    Until then, an Overview card with protected Items shows a slate lock and "N
+    protected" in mono in its footer, after the badges, and its emerald toggle
+    leaves those Items out. The artboard has no line for a removed path. A Scan
+    marks Items protected when it runs, so removing a path does not unlock them
+    until the next Scan (D143). Once a remove succeeds, the panel says so in a cyan
+    line under the list. The line has no action; Rescan stays on the Overview.
 
 ## Fonts
 

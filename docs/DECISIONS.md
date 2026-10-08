@@ -3298,7 +3298,186 @@ Plan. A Run that pauses and waits for Retry or Skip would need a command pair
 for both and a Run that can wait on the user; that belongs to the Run screen's
 work, if it is wanted.
 
-## 2026-10-08 — D137: the Reconciliation is one df reading pair on the touched mounts
+## 2026-10-08 — D137: a protected path matches by component, and an Item that holds one is refused too
+
+A user-protected entry protects a path that equals it or lies under it, compared
+component by component (`Path::starts_with`), never as a string prefix:
+`/home/u/workbench` is not under `/home/u/work`. A path that **holds** an entry is
+protected as well, so `~/.cache` is refused when `~/.cache/keep` is listed, because
+removing the parent removes the child. That is the rule `Protected::Floor` already
+follows. The pure `protecting_entry` decides it for both the Scan's
+`ScanItem.protected` and the Run's `Protected::User`, which names the entry as
+stored.
+
+The Run's preflight checks each entry as stored and as `canonicalize` resolves it
+now, against the Item as named and as resolved, so an entry typed through a
+symlinked ancestor still catches the resolved Item. `Unsafe` and `Floor` are
+checked first, so they stay the reason when both apply.
+
+Rejected: **"under" only**, as the ticket worded it, which would let a Plan remove
+a protected directory by removing its parent. **String-prefix matching**, which
+protects siblings that share a prefix.
+
+## 2026-10-08 — D138: the Run reads the protected paths fresh at preflight; a Scan marks them from the next Scan
+
+`preflight` and `start_run` load `settings.json` on every call and pass its
+`protected_paths` to the Run's preflight. Enforcement never reads
+`ScanItem.protected` or the cached Scan, so a path protected after the Scan still
+refuses its Items, at the whole-Run pass and at the pass before each Step (D132).
+
+`ScanItem.protected` is set when the Scan or rescan assembles its report, from the
+settings loaded for it. A path added or removed afterwards changes the marks, the
+lock and "N protected" on the Overview, and pre-selection only from the next Scan or
+rescan. That mark is display, not the guard.
+
+Rejected: **re-marking the stored Scan on every settings change**, which would
+rewrite the Scan session and the cache from a settings command for what the
+preflight already enforces. **Enforcing from `ScanItem.protected`**, which would
+miss every path protected after the Scan.
+
+## 2026-10-08 — D139: a corrupt settings.json fails closed
+
+A `settings.json` that is missing is `Settings::default()`. One that is there but
+cannot be read or parsed is an error naming the file. It is never replaced by the
+defaults and never rewritten, and every command that needs settings returns the
+error: `get_settings`, both protected-path commands, `start_scan`,
+`rescan_category`, `load_cached_scan`, `preflight` and `start_run`. The user fixes
+or removes the file by hand; the UI offers no reset in M2.
+
+Falling back to the defaults would turn the protected list into an empty one, and
+the next Run could remove what the user protected. A Scan is read-only, so failing
+it is stricter than needed, but it keeps one rule for every reader. This replaces
+D127's `staleAfterSecs` from `Settings::default()`: `load_cached_scan` now reads it
+from the loaded settings.
+
+Rejected: **defaults on a parse error**, which loses the protected list in silence.
+**Failing only the Run**, which would show a Scan with no protected marks from
+settings the Run then refuses to read.
+
+## 2026-10-08 — D140: a protected path must be absolute and exist; `~/` is not accepted
+
+An entry is trimmed and normalised by its components (a trailing `/`, repeated `/`
+and `.` dropped), then refused when it is empty, relative, holds `..` or is already
+listed. `~/work` is relative and refused: core does no home expansion. The
+Tauri adapter then refuses an entry nothing is at (`<path> does not exist`), with
+`symlink_metadata`, so a dangling symlink still counts as there. The webview's
+`validateProtectedPath` mirrors the lexical checks for feedback as the user types;
+the backend re-validates every add.
+
+This departs from DESIGN's Settings, which accepts `~/…` and keeps a path that is
+not found as "not found · kept" (amber). An absolute, existing path is what the Run
+can compare without guessing whose home a `~` meant, and a typo is caught when it
+is typed rather than silently protecting nothing. An entry that later vanishes is
+kept and still checked as stored. `~` expansion and "not found · kept" can be added
+later if they are wanted.
+
+Rejected: **expanding `~` in core**, which needs `$HOME`, an I/O read core may not
+make. **Accepting a missing path**, which hides a typo.
+
+## 2026-10-08 — D141: unknown settings fields are not preserved on rewrite
+
+`Settings` deserialises with `#[serde(default)]`, so a file missing a field loads,
+and serde ignores a field it does not know. When an add or remove rewrites the
+file, it serialises only the fields `Settings` has, so an unknown field, one a
+newer Leteo wrote or a hand edit, is dropped.
+
+Only the protected paths are written today, and no other version of the file
+exists. The later Settings work may keep unknown fields with a
+`#[serde(flatten)]` passthrough if it needs to.
+
+Rejected: **a passthrough map now**, which adds a field to the domain type with no
+reader. **Refusing a file with unknown fields**, which would fail closed (D139) on a
+harmless addition.
+
+## 2026-10-08 — D142: `is_protected` means equal, under or holds
+
+`is_protected(path, list)` is now `protecting_entry(path, list).is_some()`: true
+when `path` equals an entry, lies under one, or holds one. It used to answer only
+equal or under, so `/home/u` was not protected while `/home/u/work` was listed,
+though the Scan and the Run's preflight both refuse it (D137). No production caller
+used it, but its name invites one, and a later screen deciding selectability with it
+would offer an Item the Run then refuses. No safety API in core may be weaker than
+the guard.
+
+Rejected: **keeping the narrower meaning and documenting it as "not a deletion
+guard"**, which leaves the obviously named function the wrong one to call.
+**Removing `is_protected`**, which the protected-paths feature asked for by name.
+
+## 2026-10-08 — D143: the webview applies the current protected paths on top of the Scan's marks
+
+This amends D138. The selection store holds the current protected paths: the
+Overview fetches them with `get_settings` on mount, and the Settings panel hands
+over the list after it loads and after every add or remove. An Item counts as
+protected when the Scan marked it **or** `protectingEntry` (a mirror of core's
+`protecting_entry`, by component) finds an entry it equals, lies under or holds.
+Such an Item is never seeded, never selected by its card or as an Item, is
+dropped from the selection when its path becomes protected, and shows in the
+card's lock and "N protected". A protected amber Item is left out of "Needs your
+call" and the card's "N need your call", since nothing the user decides removes
+it; the card size stays what the Scan measured.
+
+Without it, a path protected after the Scan stayed preselected in the cached
+report until the next Scan, and the Run then refused the whole Plan. This is
+display and selection only: the Run's preflight, reading `settings.json` fresh,
+is still the guard. The backend, the Scan cache and `ScanItem.protected` are
+unchanged. Removing a protected path does not unlock an Item the Scan marked;
+that waits for the next Scan, which fails safe.
+
+Rejected: **re-marking the stored Scan in the backend**, for D138's reasons.
+**Only a "rescan to apply" hint**, which leaves the stale selection in place.
+
+## 2026-10-08 — D144: a hand-edited protected path is checked on load; a poisoned settings lock is recovered
+
+This amends D139. `settings_store::load` now passes the parsed settings through
+`Settings::checked_protected_paths`. Each entry is rebuilt from its components, as
+`add_protected_path` does, so `/home/u/work/` and `/home/u//work` load as one
+`/home/u/work`. An entry that is empty, not absolute (`work`) or contains `..`
+(`/home/u/../u/work`) fails the load with `SettingsStoreError::Invalid`, naming the
+file and the entry: `settings <file> are not valid: protected path work is not
+absolute`. Like a parse error, it reaches every reader D139 lists, and the file is
+never rewritten by a load; normalised entries reach the file only with the next add
+or remove.
+
+Both shapes match nothing lexically, so the Scan would not mark the Items under them,
+and a relative entry is inert in the Run's preflight too. The user believes the path
+is protected while nothing protects it. Whitespace in a stored entry is kept, since
+a stored entry is a path and not typed input; a leading space makes it relative.
+
+`SettingsLock::hold` is now infallible and takes a poisoned lock with
+`PoisonError::into_inner`, and `SettingsUpdateError::Poisoned` is gone. The lock
+guards `()`, and every write goes through `atomic_file::replace`, so a holder that
+panicked leaves either the old file or the new one. Before, one panic made every add
+and remove fail until the app restarted. The lock is in-process only: two app
+instances can still each read, change and store, and one change is lost. That is
+accepted for a desktop app.
+
+Rejected: **dropping an invalid entry and loading the rest**, which silently shrinks
+the protected list, as D139 rejects for a parse error. **Resolving `..` lexically**,
+which can be wrong under a symlinked parent; the user fixes the entry. **Rewriting
+the normalised file on load**, which breaks D139's rule that a load never writes.
+**Keeping `Poisoned`**, which turns a single failure into a permanent one with no
+gain in safety.
+
+## 2026-10-08 — D145: a protected-paths fetch older than the last applied list is dropped
+
+This amends D143. Every list applied to the selection store bumps a generation. A
+`get_settings` fetch records the generation when it starts, and when it answers, applies
+its list only if no other list was applied in the meantime. Two fetches follow this
+rule: the Overview's `refreshProtectedPaths` and the Settings panel's mount load. The
+mount load's failure is dropped the same way. The Settings panel shows the store's list
+instead of a copy of its own, so the panel and the selection cannot disagree.
+
+Without it, a fetch that answers late could undo an add. The Overview's fetch is still
+in flight, the user adds `/x` in Settings, and then the late answer brings back the old
+list. Items under `/x` become selectable again, and the Run is refused whole by
+`Protected::User`. The same race inside Settings overwrote the panel. This is still
+display and selection only: the preflight is the guard.
+
+Rejected: **a flag local to the Settings panel**, which misses a mount load from an
+earlier visit to Settings and does nothing for the Overview's fetch. **Ordering by
+request start instead of by applied list**, which would let a fetch that answers late
+overwrite an add's answer.
+## 2026-10-08 — D146: the Reconciliation is one df reading pair on the touched mounts
 
 `RunReport.reconciliation` (D20) holds `deletedBytes`, `gainedBytes`,
 `notYetReturnedBytes`, the two readings, `measuredAt` and
@@ -3344,7 +3523,7 @@ one number. **Summing the per-mount readings**, which counts one filesystem's
 space once per mount. **Waiting for btrfs to settle here**, which holds up
 every Run's report for a btrfs-only effect.
 
-## 2026-10-08 — D138: the Reconciliation pairs the first readings, always has a target, and reads only the Volume
+## 2026-10-08 — D147: the Reconciliation pairs the first readings, always has a target, and reads only the Volume
 
 Amends D137 in three places. D137 is otherwise unchanged.
 

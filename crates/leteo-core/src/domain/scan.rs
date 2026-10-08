@@ -8,7 +8,7 @@ use super::{Category, Item, PinIndex, Volume};
 /// The version of the on-disk scan cache: the serialised [`ScanReport`] and
 /// the envelope that wraps it. Bump it whenever the serialised shape of either
 /// changes. A cache file with any other version is discarded, never migrated.
-pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 1;
+pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 2;
 
 /// How a Scan of one Volume ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -104,6 +104,9 @@ pub struct ScanItem {
     pub item: Item,
     /// Whether it starts selected; only Items that regenerate ever are.
     pub preselected: bool,
+    /// Whether it is, is under, or holds one of `Settings::protected_paths`
+    /// at Scan time. A protected Item is never preselected.
+    pub protected: bool,
     /// False when something inside it could not be read, so its size is a
     /// lower bound.
     pub size_complete: bool,
@@ -221,6 +224,7 @@ mod tests {
         ScanItem {
             item: item(),
             preselected: true,
+            protected: false,
             size_complete: false,
             command: item().clean.display(),
         }
@@ -390,6 +394,7 @@ mod tests {
         let mut expected = serde_json::to_value(item()).unwrap();
         let fields = expected.as_object_mut().unwrap();
         fields.insert("preselected".into(), json!(true));
+        fields.insert("protected".into(), json!(false));
         fields.insert("sizeComplete".into(), json!(false));
         fields.insert(
             "command".into(),

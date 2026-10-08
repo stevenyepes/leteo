@@ -22,6 +22,7 @@ function item(
     recurrenceTip: null,
     note: null,
     preselected: false,
+    protected: false,
     sizeComplete: true,
     command: `rm -- ${path}`,
     ...changes,
@@ -152,6 +153,56 @@ describe('deriveOverview cards', () => {
     expect(deriveOverview(scan, new Set([safeA.path])).cards[0]?.pressed).toBe('mixed');
     expect(deriveOverview(scan, new Set([safeA.path, safeB.path])).cards[0]?.pressed).toBe('true');
   });
+
+  it('leaves protected emerald Items out of the toggle set and counts protected Items', () => {
+    const safeA = item('/safe-a', 'regenerates', 10);
+    const safeB = item('/safe-b', 'regenerates', 20);
+    const locked = item('/locked', 'regenerates', 30, { protected: true });
+    const lockedAmber = item('/locked-amber', 'your-call', 40, { protected: true });
+    const scan = report([
+      result('mixed', [safeA, locked, safeB, lockedAmber]),
+      result('plain', [item('/plain', 'regenerates', 5)]),
+    ]);
+    const [card, plain] = deriveOverview(scan, new Set([safeA.path, safeB.path])).cards;
+
+    expect(card).toMatchObject({
+      tone: 'safe',
+      emeraldPaths: ['/safe-a', '/safe-b'],
+      pressed: 'true',
+      protectedCount: 2,
+    });
+    expect(plain?.protectedCount).toBe(0);
+  });
+
+  it('counts an Item under a path protected since the Scan as protected', () => {
+    const work = item('/home/u/work/target', 'regenerates', 30);
+    const workAmber = item('/home/u/work/disk', 'your-call', 40);
+    const bench = item('/home/u/workbench/target', 'regenerates', 20);
+    const amber = item('/home/u/vm', 'your-call', 7);
+    const scan = report([result('later', [work, bench, workAmber, amber])]);
+    const overview = deriveOverview(scan, new Set([bench.path]), ['/home/u/work']);
+
+    expect(overview.cards[0]).toMatchObject({
+      emeraldPaths: ['/home/u/workbench/target'],
+      pressed: 'true',
+      protectedCount: 2,
+      detail: '4 items · 1 need your call',
+    });
+    // Without the list, the Scan-time marks alone apply.
+    expect(deriveOverview(scan, new Set()).cards[0]?.protectedCount).toBe(0);
+  });
+
+  it('keeps an all-protected emerald card safe, with nothing to toggle', () => {
+    const locked = item('/locked', 'regenerates', 30, { protected: true });
+    const card = deriveOverview(report([result('locked', [locked])]), new Set()).cards[0];
+
+    expect(card).toMatchObject({
+      tone: 'safe',
+      emeraldPaths: [],
+      pressed: 'false',
+      protectedCount: 1,
+    });
+  });
 });
 
 describe('deriveOverview totals and copy', () => {
@@ -223,6 +274,23 @@ describe('deriveOverview totals and copy', () => {
       value: '300 B',
       hint: '30% of 1.0 kB',
     });
+  });
+
+  it('leaves protected amber Items out of Needs your call and the card detail', () => {
+    const safe = item('/safe', 'regenerates', 100);
+    const marked = item('/marked', 'your-call', 60, { protected: true });
+    const later = item('/later/disk', 'your-call', 50);
+    const open = item('/open', 'your-call', 9);
+    const overview = deriveOverview(
+      report([result('mixed', [safe, marked, later, open])]),
+      new Set(),
+      ['/later'],
+    );
+
+    expect(overview.stats.needsYourCall).toMatchObject({ value: '9 B', hint: '1 item' });
+    expect(overview.cards[0]?.detail).toBe('4 items · 1 need your call');
+    // The card size is what the Scan measured, protected Items included.
+    expect(overview.cards[0]?.sizeBytes).toBe(219);
   });
 
   it('uses singular and plural denied-path headings', () => {

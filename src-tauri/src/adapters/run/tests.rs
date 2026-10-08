@@ -62,6 +62,7 @@ fn scan_item(item: Item) -> ScanItem {
     ScanItem {
         item,
         preselected: false,
+        protected: false,
         size_complete: true,
         command,
     }
@@ -250,8 +251,18 @@ fn reviewed(session: &ScanSession, selection: &[PathBuf]) -> Fingerprint {
 
 /// The one preflight result of the one-Step Plan for `selection`.
 fn preflight_one(session: &ScanSession, selection: &[PathBuf]) -> PreflightResult {
+    preflight_one_protecting(session, selection, &[])
+}
+
+/// The one preflight result of the one-Step Plan for `selection`, with
+/// `protected_paths` the user's protected paths.
+fn preflight_one_protecting(
+    session: &ScanSession,
+    selection: &[PathBuf],
+    protected_paths: &[PathBuf],
+) -> PreflightResult {
     let fingerprint = reviewed(session, selection);
-    let results = preflight_selection(session, selection, fingerprint).unwrap();
+    let results = preflight_selection(session, selection, fingerprint, protected_paths).unwrap();
     let [only] = results.as_slice() else {
         panic!("expected one Step, got {results:?}");
     };
@@ -295,7 +306,8 @@ fn preflight_rejects_a_path_that_became_a_symlink_after_the_scan() {
     fs::remove_dir(&path).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
 
-    let results = preflight_selection(&session, std::slice::from_ref(&path), fingerprint).unwrap();
+    let results =
+        preflight_selection(&session, std::slice::from_ref(&path), fingerprint, &[]).unwrap();
     assert_eq!(
         results.iter().map(|r| r.result.clone()).collect::<Vec<_>>(),
         [PreflightResult::Symlink { path: path.clone() }],
@@ -500,7 +512,7 @@ fn preflight_holds_a_gated_step_as_not_available_yet_and_checks_the_others() {
     let selection = [tree.clone(), dumps.clone()];
     let (_, plan) = plan_for_selection(&session, &selection).unwrap();
 
-    let results = preflight_selection(&session, &selection, plan.fingerprint()).unwrap();
+    let results = preflight_selection(&session, &selection, plan.fingerprint(), &[]).unwrap();
 
     let expected: Vec<StepPreflight> = plan
         .steps()
@@ -543,7 +555,7 @@ fn preflight_selection_refuses_a_fingerprint_other_than_the_plans_and_deletes_no
     .parse()
     .unwrap();
 
-    match preflight_selection(&session, std::slice::from_ref(&path), other) {
+    match preflight_selection(&session, std::slice::from_ref(&path), other, &[]) {
         Err(RunError::Plan(PlanError::FingerprintMismatch {
             reviewed,
             actual: rebuilt,
@@ -679,7 +691,7 @@ fn preflight_all_checks_every_step_against_one_proc_snapshot() {
     let session = ScanSession::default();
     session.store(last_scan(&root, vec![category("test", items)]));
     let (_, plan) = plan_for_selection(&session, &paths).unwrap();
-    let (plan, ctx, _) = reviewed_plan(&session, &paths, plan.fingerprint()).unwrap();
+    let (plan, ctx, _) = reviewed_plan(&session, &paths, plan.fingerprint(), &[]).unwrap();
     let [first, second, third] = plan.steps() else {
         panic!("expected three Steps, got {:?}", plan.steps());
     };
@@ -821,13 +833,14 @@ fn preflight_protects_an_item_that_holds_a_mount_made_after_the_scan() {
     let selection = [path.clone()];
     let fingerprint = reviewed(&session, &selection);
     // The Scan's snapshot has no mount inside the Item; only the live table does.
-    let (_, ctx, _) = reviewed_plan(&session, &selection, fingerprint).unwrap();
+    let (_, ctx, _) = reviewed_plan(&session, &selection, fingerprint, &[]).unwrap();
     assert!(!ctx.mount_points.iter().any(|m| m.starts_with(&path)));
     let table = live_table(&[&path]);
 
-    let results =
-        preflight_selection_reading(&session, &selection, fingerprint, &mut || Ok(table.clone()))
-            .unwrap();
+    let results = preflight_selection_reading(&session, &selection, fingerprint, &[], &mut || {
+        Ok(table.clone())
+    })
+    .unwrap();
 
     assert_eq!(
         results.iter().map(|r| r.result.clone()).collect::<Vec<_>>(),
@@ -866,6 +879,7 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         &session,
         &selection,
         fingerprint,
+        &[],
         &mut |_| unreachable!("a refused Run reads no available bytes"),
         &mut || unreachable!("a refused Run reads no clock"),
         &mut || Ok(table.clone()),
@@ -956,7 +970,7 @@ fn an_unreadable_or_unparsable_mount_table_fails_every_ungated_step_closed() {
         };
         let mut read = || table.map(str::to_owned).map_err(std::io::Error::other);
         let results =
-            preflight_selection_reading(&session, &selection, fingerprint, &mut read).unwrap();
+            preflight_selection_reading(&session, &selection, fingerprint, &[], &mut read).unwrap();
         let results: Vec<_> = results.into_iter().map(|r| r.result).collect();
         assert!(results.contains(&PreflightResult::GateNotAvailableYet));
         assert_eq!(
@@ -995,7 +1009,8 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         read_mountinfo()
     };
 
-    let results = preflight_selection_reading(&session, &paths, fingerprint, &mut counted).unwrap();
+    let results =
+        preflight_selection_reading(&session, &paths, fingerprint, &[], &mut counted).unwrap();
     assert_eq!(results.len(), 3);
     assert_eq!(reads, 1, "one dry-run pass over three Steps");
 
@@ -1009,6 +1024,7 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         &session,
         &paths,
         fingerprint,
+        &[],
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut counted,
@@ -1781,6 +1797,7 @@ fn a_plan_whose_fingerprint_differs_from_the_reviewed_one_is_refused_and_deletes
         &session,
         std::slice::from_ref(&path),
         other,
+        &[],
         &mut |event| events.push(event),
     );
 
@@ -1832,6 +1849,7 @@ fn a_run_with_a_protected_path_is_refused_whole_before_any_step_starts() {
         &session,
         &selection,
         plan.fingerprint(),
+        &[],
         &mut |event| events.push(event),
     );
 
@@ -1863,6 +1881,185 @@ fn a_run_with_a_protected_path_is_refused_whole_before_any_step_starts() {
     assert_eq!(fs::read(home.join(".ssh/keep")).unwrap(), b"keep");
 }
 
+/// A stored Scan of `root` with one Item at `path`, which is made a tree.
+fn scan_of_one_item(root: &Path, path: &Path) -> ScanSession {
+    tree(path);
+    let session = ScanSession::default();
+    session.store(last_scan(
+        root,
+        vec![category("test", vec![item(path, 10)])],
+    ));
+    session
+}
+
+#[test]
+fn preflight_rejects_an_item_under_a_user_protected_path() {
+    let root = fixture();
+    let entry = root.join("home/work");
+    let path = entry.join("a/target");
+    let session = scan_of_one_item(&root, &path);
+
+    assert_eq!(
+        preflight_one_protecting(
+            &session,
+            std::slice::from_ref(&path),
+            std::slice::from_ref(&entry)
+        ),
+        PreflightResult::Protected {
+            path: path.clone(),
+            resolved: fs::canonicalize(&path).unwrap(),
+            protected: Protected::User {
+                protected_path: entry,
+            },
+        },
+    );
+    assert_eq!(fs::read(path.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn preflight_rejects_an_item_that_holds_a_user_protected_path() {
+    let root = fixture();
+    let path = root.join("home/a/target");
+    let entry = path.join("notes");
+    let session = scan_of_one_item(&root, &path);
+    tree(&entry);
+
+    assert_eq!(
+        preflight_one_protecting(
+            &session,
+            std::slice::from_ref(&path),
+            std::slice::from_ref(&entry)
+        ),
+        PreflightResult::Protected {
+            path: path.clone(),
+            resolved: fs::canonicalize(&path).unwrap(),
+            protected: Protected::User {
+                protected_path: entry.clone(),
+            },
+        },
+    );
+    assert_eq!(fs::read(entry.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn preflight_rejects_an_item_under_a_user_protected_path_stored_through_a_symlinked_ancestor() {
+    let root = fixture();
+    let home = root.join("home");
+    let path = home.join("work/target");
+    let session = scan_of_one_item(&root, &path);
+    // `<root>/link` is home, so the entry as stored never names the Item's
+    // path; only the entry as resolved now does.
+    std::os::unix::fs::symlink(&home, root.join("link")).unwrap();
+    let entry = root.join("link/work");
+
+    assert_eq!(
+        preflight_one_protecting(
+            &session,
+            std::slice::from_ref(&path),
+            std::slice::from_ref(&entry)
+        ),
+        PreflightResult::Protected {
+            path: path.clone(),
+            resolved: fs::canonicalize(&path).unwrap(),
+            protected: Protected::User {
+                protected_path: entry,
+            },
+        },
+    );
+    assert_eq!(fs::read(path.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn preflight_passes_an_item_under_no_user_protected_path() {
+    let root = fixture();
+    let home = root.join("home");
+    // `workbench` shares a string prefix with `work`, not a component; the
+    // entry that is gone cannot be resolved and is checked as stored.
+    let path = home.join("workbench/target");
+    let session = scan_of_one_item(&root, &path);
+    let entries = [home.join("work"), root.join("gone")];
+
+    assert_eq!(
+        preflight_one_protecting(&session, std::slice::from_ref(&path), &entries),
+        PreflightResult::Ok
+    );
+    assert!(path.is_dir());
+}
+
+#[test]
+fn preflight_reports_a_floor_directory_before_a_user_protected_path() {
+    let root = fixture();
+    let home = root.join("home");
+    let path = home.join(".ssh/target");
+    let session = scan_of_one_item(&root, &path);
+
+    assert_eq!(
+        preflight_one_protecting(&session, std::slice::from_ref(&path), &[home.join(".ssh")]),
+        PreflightResult::Protected {
+            path: path.clone(),
+            resolved: fs::canonicalize(&path).unwrap(),
+            protected: Protected::Floor {
+                floor: home.join(".ssh"),
+            },
+        },
+    );
+}
+
+#[test]
+fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
+    let root = fixture();
+    let home = root.join("home");
+    let ordinary = home.join("a/target");
+    let entry = home.join("work");
+    let kept = entry.join("target");
+    tree(&ordinary);
+    tree(&kept);
+    let session = ScanSession::default();
+    // The ordinary Item is larger, so its Step comes first in the Plan.
+    session.store(last_scan(
+        &root,
+        vec![category(
+            "test",
+            vec![item(&ordinary, 2048), item(&kept, 10)],
+        )],
+    ));
+    let selection = [ordinary.clone(), kept.clone()];
+    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    assert_eq!(
+        plan.steps()[0].item_paths(),
+        std::slice::from_ref(&ordinary)
+    );
+    let runs = RunSession::default();
+    let mut events = Vec::new();
+
+    let refused = start(
+        runs.begin(&session).unwrap(),
+        &session,
+        &selection,
+        plan.fingerprint(),
+        std::slice::from_ref(&entry),
+        &mut |event| events.push(event),
+    );
+
+    match refused {
+        Err(RunError::Protected {
+            step,
+            path,
+            protected: Protected::User { protected_path },
+            ..
+        }) => {
+            assert_eq!(step, plan.steps()[1].id());
+            assert_eq!(path, kept);
+            assert_eq!(protected_path, entry);
+        }
+        other => panic!("expected a user-protected path, got {other:?}"),
+    }
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(fs::read(ordinary.join("keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(kept.join("keep")).unwrap(), b"keep");
+    // The refused Run freed both slots.
+    assert!(runs.begin(&session).is_ok());
+}
 /// The fixed time [`start_selection`]'s clock reads, in Unix seconds.
 const NOW: i64 = 1_791_470_430;
 
@@ -1881,6 +2078,7 @@ fn start_selection(
         session,
         selection,
         fingerprint,
+        &[],
         read_avail,
         &mut || NOW,
         &mut read_mountinfo,
@@ -2018,6 +2216,7 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         &session,
         &selection,
         fingerprint,
+        &[],
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
@@ -2623,6 +2822,7 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
         &session,
         &selection,
         fingerprint,
+        &[],
         &mut |targets| {
             readings.push((targets.to_vec(), big.exists(), small.exists()));
             vec![avail.next()]

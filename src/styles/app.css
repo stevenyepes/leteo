@@ -213,6 +213,13 @@ svg {
   padding: 0 var(--space-2-5) var(--space-2);
 }
 
+/* Settings, under the Volume picker and a hairline, outside the list (Departure 13). */
+.rail__footer {
+  margin-top: var(--space-2-5);
+  padding-top: var(--space-2-5);
+  border-top: 1px solid var(--border-glass);
+}
+
 /*
  * Volume picker: an emerald dot when a Volume is shown, its mount point and fs type,
  * a detail line with the LUKS lock and used/free, then chevrons.
@@ -756,6 +763,16 @@ svg {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--tone-muted);
+}
+
+/* Protected Items: a slate lock and their count, never selectable from the card. */
+.category-card__protected {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
 }
 
 .category-card__more {
@@ -1401,4 +1418,131 @@ svg {
 }
 .run-view__figures dd {
   font-size: var(--text-xl);
+}
+
+/* Settings: two columns of panels under the header. */
+.settings__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-8);
+}
+
+.settings__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+}
+
+.settings-panel__title {
+  font-size: var(--text-lg);
+}
+
+.settings-panel__hint {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* A cyan hint under the list, apart from the ruby message line. */
+.settings-panel__note {
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+/* One row per path: the path in mono, a slate lock, and a quiet remove button. */
+.path-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.path-list__path {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.path-list__lock {
+  flex-shrink: 0;
+  color: var(--tone-inert);
+}
+
+.path-list__remove {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--space-6) + var(--space-1));
+  height: calc(var(--space-6) + var(--space-1));
+  border-radius: var(--radius-item);
+  color: var(--tone-muted);
+  transition: color var(--transition-fast);
+}
+
+.path-list__remove:hover {
+  color: var(--tone-control);
+}
+
+/* The add field: a mono input and Add, then the message line under them. */
+.path-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1);
+}
+
+.path-field__row {
+  display: flex;
+  gap: var(--space-2-5);
+}
+
+.path-field__input {
+  flex-grow: 1;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+}
+
+.path-field__input[aria-invalid="true"] {
+  border-color: var(--tone-error);
+}
+
+/* Errors only, so always ruby. Empty but kept, so aria-describedby has a target. */
+.path-field__message {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+.path-field__message-icon {
+  flex-shrink: 0;
+}
+
+@media (max-width: 1100px) {
+  .settings__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

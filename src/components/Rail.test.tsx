@@ -252,6 +252,77 @@ describe('Rail keyboard', () => {
   });
 });
 
+describe('Rail Settings entry', () => {
+  it('sits outside the nav list and reports a click through onOpenSettings', () => {
+    const onSelect = vi.fn();
+    const onOpenSettings = vi.fn();
+    render(<Rail active="overview" onSelect={onSelect} onOpenSettings={onOpenSettings} />);
+    const settings = screen.getByRole('button', { name: 'Settings' });
+    expect(settings).toHaveAttribute('type', 'button');
+    expect(settings.closest('.rail__list')).toBeNull();
+    expect(settings).not.toHaveAttribute('aria-current');
+
+    fireEvent.click(settings);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('draws its sliders icon as one decorative inline svg', () => {
+    render(<Rail active="overview" onSelect={() => {}} />);
+    const svgs = screen.getByRole('button', { name: 'Settings' }).querySelectorAll('svg');
+    expect(svgs).toHaveLength(1);
+    expect(svgs[0]).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('is never reached by the arrow keys, Home or End', () => {
+    render(<Rail active="overview" onSelect={() => {}} />);
+    const settings = screen.getByRole('button', { name: 'Settings' });
+    const history = screen.getByRole('button', { name: 'History' });
+    history.focus();
+
+    fireEvent.keyDown(history, { key: 'ArrowDown' });
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Overview' }), { key: 'ArrowUp' });
+    expect(history).toHaveFocus();
+    fireEvent.keyDown(history, { key: 'End' });
+    expect(history).toHaveFocus();
+    expect(settings).not.toHaveFocus();
+  });
+
+  it('is its own tab stop, and arrows on it do not move focus into the list', () => {
+    const onSelect = vi.fn();
+    render(<Rail active="overview" onSelect={onSelect} />);
+    const settings = screen.getByRole('button', { name: 'Settings' });
+    expect(settings.tabIndex).toBe(0);
+    settings.focus();
+    fireEvent.keyDown(settings, { key: 'ArrowUp' });
+    fireEvent.keyDown(settings, { key: 'ArrowDown' });
+    expect(settings).toHaveFocus();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('carries aria-current="page" when Settings is shown, and no list entry does', () => {
+    render(<Rail active="settings" onSelect={() => {}} />);
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    for (const { label } of NAV_ITEMS) {
+      expect(screen.getByRole('button', { name: label })).not.toHaveAttribute('aria-current');
+    }
+  });
+
+  it('keeps the list reachable with one tab stop while Settings is shown', () => {
+    const { rerender } = render(<Rail active="snapshots" onSelect={() => {}} />);
+    rerender(<Rail active="settings" onSelect={() => {}} />);
+    const stops = NAV_ITEMS.map(({ label }) => screen.getByRole('button', { name: label })).filter(
+      (entry) => entry.tabIndex === 0,
+    );
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toHaveAccessibleName('Snapshots');
+  });
+});
+
 describe('icons.tsx', () => {
   it('paints with currentColor only', () => {
     expect(iconsTsx).toContain('currentColor');

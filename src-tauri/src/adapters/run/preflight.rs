@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use leteo_core::adapters::mountinfo;
-use leteo_core::domain::{protected_reason, PreflightResult};
+use leteo_core::domain::{protected_reason, PreflightResult, Protected};
 
 use super::{PreflightContext, RunStep};
 
@@ -102,7 +102,13 @@ pub fn homes(home: &Path) -> Vec<PathBuf> {
 /// - lstat finds a symlink: [`PreflightResult::Symlink`];
 /// - lstat or canonicalize fails otherwise: [`PreflightResult::Unreadable`];
 /// - [`protected_reason`] refuses the path as named or as resolved, against
-///   each of `homes` and every one of `mounts`: [`PreflightResult::Protected`];
+///   each of `homes` and every one of `mounts`: [`PreflightResult::Protected`].
+///   An unsafe path or a floor directory is the reason before any user
+///   protected path, whichever form of the path it is found by;
+/// - the path as named or as resolved is, is under, or holds one of `ctx`'s
+///   protected paths, each as stored and as resolved now (as stored alone
+///   when it cannot be resolved): [`PreflightResult::Protected`] with
+///   [`Protected::User`] naming the entry as stored;
 /// - the path resolves elsewhere than as named, beyond one of `homes` as
 ///   named resolving to another of them: [`PreflightResult::ResolvesElsewhere`];
 /// - for an Item path only, the Scan recorded no device for it:
@@ -137,9 +143,10 @@ pub fn preflight_paths(
         .iter()
         .map(|path| (path, Some(&ctx.item_devs)));
     let operands = step.removed_operands.iter().map(|path| (path, None));
+    let user = UserEntries::now(&ctx.protected_paths);
     items
         .chain(operands)
-        .map(|(path, devs)| preflight_path(path, devs, homes, mount_points))
+        .map(|(path, devs)| preflight_path(path, devs, homes, mount_points, &user))
         .find(|result| *result != PreflightResult::Ok)
         .unwrap_or(PreflightResult::Ok)
 }
@@ -226,13 +233,60 @@ impl ProcCwds {
     }
 }
 
+/// The user's protected paths one preflight checks against: each entry as
+/// stored, then each one that resolves now to another path as resolved,
+/// with the entry as stored that each form stands for.
+struct UserEntries<'a> {
+    /// Every form, the entries as stored first.
+    forms: Vec<PathBuf>,
+    /// The entry as stored of each of `forms`, at the same index.
+    entries: Vec<&'a PathBuf>,
+}
+
+impl<'a> UserEntries<'a> {
+    /// `entries` as stored and as resolved now. An entry that cannot be
+    /// resolved, gone or unreadable, is checked as stored alone.
+    fn now(entries: &'a [PathBuf]) -> Self {
+        let resolved = entries.iter().filter_map(|entry| {
+            fs::canonicalize(entry)
+                .ok()
+                .filter(|resolved| resolved != entry)
+                .map(|resolved| (resolved, entry))
+        });
+        let (forms, entries) = entries
+            .iter()
+            .map(|entry| (entry.clone(), entry))
+            .chain(resolved)
+            .unzip();
+        Self { forms, entries }
+    }
+
+    /// `protected`, with a [`Protected::User`] found by a resolved form
+    /// naming the entry as stored instead.
+    fn as_stored(&self, protected: Protected) -> Protected {
+        match protected {
+            Protected::User { protected_path } => Protected::User {
+                protected_path: self
+                    .forms
+                    .iter()
+                    .zip(&self.entries)
+                    .find(|(form, _)| **form == protected_path)
+                    .map_or(protected_path, |(_, entry)| (*entry).clone()),
+            },
+            other => other,
+        }
+    }
+}
+
 /// The preflight of one path, an Item path when `devs` holds the devices
-/// the Scan recorded: see [`preflight_paths`].
+/// the Scan recorded, against the user's protected paths in `user`: see
+/// [`preflight_paths`].
 fn preflight_path(
     path: &Path,
     devs: Option<&BTreeMap<PathBuf, u64>>,
     homes: &[PathBuf],
     mount_points: &[PathBuf],
+    user: &UserEntries<'_>,
 ) -> PreflightResult {
     let unreadable = |e: io::Error| PreflightResult::Unreadable {
         path: path.to_path_buf(),
@@ -256,13 +310,20 @@ fn preflight_path(
         Ok(resolved) => resolved,
         Err(e) => return unreadable(e),
     };
-    let protected = [path, resolved.as_path()]
+    // Every form is checked without the user's entries first, so an unsafe
+    // path or a floor directory is the reason before a user entry is.
+    let protected = [&[][..], &user.forms]
         .into_iter()
-        .find_map(|candidate| {
-            homes
-                .iter()
-                .find_map(|home| protected_reason(candidate, home, mount_points))
-        });
+        .find_map(|entries| {
+            [path, resolved.as_path()]
+                .into_iter()
+                .find_map(|candidate| {
+                    homes
+                        .iter()
+                        .find_map(|home| protected_reason(candidate, home, mount_points, entries))
+                })
+        })
+        .map(|protected| user.as_stored(protected));
     if let Some(protected) = protected {
         return PreflightResult::Protected {
             path: path.to_path_buf(),

@@ -6,4 +6,5 @@
 pub mod app_info;
 pub mod run;
 pub mod scan;
+pub mod settings;
 pub mod volumes;

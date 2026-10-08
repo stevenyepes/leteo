@@ -11,9 +11,14 @@ import {
 } from '../state/overview';
 import { beginRun, useRun } from '../state/run';
 import { beginScan, stopScan, useScan } from '../state/scan';
-import { setCategorySelected, useSelection } from '../state/selection';
+import {
+  refreshProtectedPaths,
+  setCategorySelected,
+  useProtectedPaths,
+  useSelection,
+} from '../state/selection';
 import { Header, ScanActions } from './Header';
-import { CheckIcon, WarningIcon } from './icons';
+import { CheckIcon, LockIcon, WarningIcon } from './icons';
 import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
 
@@ -160,7 +165,7 @@ function CategoryCards({
               className={`category-card${card.tone === 'decision' ? ' category-card--decision' : ''}${selected ? ' category-card--selected' : ''}`}
             >
               <div className="category-card__header">
-                {card.tone === 'safe' ? (
+                {card.emeraldPaths.length ? (
                   <button
                     type="button"
                     className="category-card__toggle"
@@ -210,6 +215,12 @@ function CategoryCards({
                   {card.tone === 'safe' ? 'Safe · regenerates' : 'Your call'}
                 </span>
                 {card.sudo ? <span className="badge badge--sudo">sudo</span> : null}
+                {card.protectedCount ? (
+                  <span className="category-card__protected">
+                    <LockIcon />
+                    <span className="mono">{card.protectedCount} protected</span>
+                  </span>
+                ) : null}
                 <span className="mono category-card__command" title={card.command}>
                   {card.command}
                 </span>
@@ -237,6 +248,7 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
   const { run, report, staleAfterSecs } = useScan();
   const activeRun = useRun();
   const selection = useSelection();
+  const protectedPaths = useProtectedPaths();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
   const scanReasonId = useId();
@@ -257,6 +269,11 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
       reviewPlanRef.current?.focus();
     }
   }, [review]);
+
+  // The Scan marked the paths protected when it ran; this applies the ones protected since.
+  useEffect(() => {
+    refreshProtectedPaths();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -281,7 +298,7 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
   const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
-  const data = result ? deriveOverview(report, selection) : null;
+  const data = result ? deriveOverview(report, selection, protectedPaths) : null;
   const reportItemPaths = result
     ? new Set(report.categories.flatMap((category) => category.items.map((item) => item.path)))
     : null;

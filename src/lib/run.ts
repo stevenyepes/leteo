@@ -55,11 +55,16 @@ export type UnsafePath =
   | 'missing-operand'
   | 'not-canonical';
 
-/** Why a path may not be removed: one of the Plan's refusals, or a floor directory. */
+/**
+ * Why a path may not be removed: one of the Plan's refusals, a floor directory, or a
+ * user-protected path.
+ */
 export type Protected =
   | { kind: 'unsafe'; reason: UnsafePath }
   /** The path is, is under or holds `floor`, such as `~/.ssh`. */
-  | { kind: 'floor'; floor: string };
+  | { kind: 'floor'; floor: string }
+  /** The path is, is under or holds `protectedPath`, an entry of the user's protected paths. */
+  | { kind: 'user'; protectedPath: string };
 
 /** What one Step's preflight found. `ok` is the only result that lets the Step start. */
 export type PreflightResult =

@@ -3,6 +3,7 @@ import { ComingSoon } from './components/ComingSoon';
 import { Overview } from './components/Overview';
 import { Rail } from './components/Rail';
 import { RunView } from './components/RunView';
+import { Settings } from './components/Settings';
 import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
@@ -10,7 +11,8 @@ import { useRun } from './state/run';
 import { loadCached } from './state/scan';
 
 function App() {
-  const [active, setActive] = useState<NavId>('overview');
+  // A rail list entry, or the Settings screen reached from the rail footer.
+  const [active, setActive] = useState<NavId | 'settings'>('overview');
   const [showRun, setShowRun] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const run = useRun();
@@ -19,7 +21,7 @@ function App() {
   const [volumeStatus, setVolumeStatus] = useState<VolumePickerStatus>('loading');
   const [volumeError, setVolumeError] = useState<string>();
   const label = NAV_ITEMS.find((item) => item.id === active)?.label ?? active;
-  const navigate = (id: NavId) => {
+  const navigate = (id: NavId | 'settings') => {
     setShowRun(false);
     setActive(id);
   };
@@ -93,6 +95,7 @@ function App() {
         active={active}
         modalOpen={reviewOpen}
         onSelect={navigate}
+        onOpenSettings={() => navigate('settings')}
         volumes={volumes}
         selectedVolumeId={selectedVolumeId}
         onSelectVolume={setSelectedVolumeId}
@@ -124,6 +127,8 @@ function App() {
             onStartRun={() => setShowRun(true)}
             onReviewOpenChange={setReviewOpen}
           />
+        ) : active === 'settings' ? (
+          <Settings />
         ) : (
           <ComingSoon label={label} />
         )}
