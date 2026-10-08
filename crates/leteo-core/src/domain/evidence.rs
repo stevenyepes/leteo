@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many bytes of a file a Scan reads, 64 KiB: the first bytes of each file
 /// the walker reads into [`DirEvidence::contents`], and the tail of a gitdir's
@@ -8,6 +8,14 @@ use std::path::PathBuf;
 ///
 /// It is the single read bound: `src-tauri` defines no second one.
 pub const MAX_READ_BYTES: usize = 65_536;
+
+/// The [`HostContext::tool_paths`] key for the pnpm content-addressable
+/// store, as `pnpm store path` reports it.
+pub const PNPM_STORE: &str = "pnpm-store";
+
+/// The [`HostContext::tool_paths`] key for the yarn cache folder, as `yarn
+/// cache dir` reports it.
+pub const YARN_CACHE: &str = "yarn-cache";
 
 /// What a directory entry is, as reported without following symlinks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +161,10 @@ pub struct ProjectContext {
 pub struct HostContext {
     /// The names of the commands found on `PATH`.
     pub commands: BTreeSet<String>,
+    /// Paths tools reported for themselves, keyed by what they name, such as
+    /// `pnpm store path` under `"pnpm-store"`. Plain data: `src-tauri` runs the
+    /// probe, the core only reads the result.
+    pub tool_paths: BTreeMap<String, PathBuf>,
     /// The directories the user configured as cargo's shared target dir: from
     /// `build.target-dir` in `~/.cargo/config.toml` (parsed by
     /// [`crate::adapters::cargo_config::target_dir`]) and from `CARGO_TARGET_DIR` /
@@ -164,6 +176,12 @@ impl HostContext {
     /// Whether a command with this name was found on `PATH`.
     pub fn has_command(&self, name: &str) -> bool {
         self.commands.contains(name)
+    }
+
+    /// The path a tool reported under this key, such as [`PNPM_STORE`], if
+    /// the probe ran and found one.
+    pub fn tool_path(&self, key: &str) -> Option<&Path> {
+        self.tool_paths.get(key).map(PathBuf::as_path)
     }
 }
 
@@ -269,5 +287,28 @@ mod tests {
         assert!(host.has_command("gio"));
         assert!(!host.has_command("gi"));
         assert!(!HostContext::default().has_command("gio"));
+    }
+
+    #[test]
+    fn tool_path_looks_up_by_key() {
+        let host = HostContext {
+            tool_paths: BTreeMap::from([(
+                PNPM_STORE.to_string(),
+                PathBuf::from("/home/u/.local/share/pnpm/store/v3"),
+            )]),
+            ..HostContext::default()
+        };
+        assert_eq!(
+            host.tool_path(PNPM_STORE),
+            Some(Path::new("/home/u/.local/share/pnpm/store/v3"))
+        );
+        assert_eq!(host.tool_path(YARN_CACHE), None);
+        assert_eq!(HostContext::default().tool_path(PNPM_STORE), None);
+    }
+
+    #[test]
+    fn the_tool_path_keys_are_kebab_case() {
+        assert_eq!(PNPM_STORE, "pnpm-store");
+        assert_eq!(YARN_CACHE, "yarn-cache");
     }
 }

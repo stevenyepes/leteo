@@ -17,6 +17,7 @@ const safe: ScanItem = {
   sizeBytes: 2048,
   staleness: { kind: 'unknown' },
   orphaned: false,
+  project: null,
   detector: 'cargo-target',
   label: 'Cargo target',
   recurrenceTip: null,

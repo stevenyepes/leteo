@@ -19,6 +19,7 @@ function item(path: string, safety: ScanItem['safety'], preselected: boolean): S
     sizeBytes: 1024,
     staleness: { kind: 'unknown' },
     orphaned: false,
+    project: null,
     detector: 'cargo-target',
     label: 'Cargo target',
     recurrenceTip: null,

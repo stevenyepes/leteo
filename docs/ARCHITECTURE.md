@@ -118,14 +118,15 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item, RecurrenceTip
+│           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
-│           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D110–D112)
+│           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   └── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder (D57)
 │           ├── detectors/
@@ -137,6 +138,11 @@ calls it yet: the Run ticket wires the app side.
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
+│           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
+│           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)
+│           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D111, D112)
+│           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D85)
 │           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D85)
@@ -161,8 +167,8 @@ calls it yet: the Run ticket wires the app side.
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
-│               ├── pins/              toolchain pin files into Pins, one parser per format (D109)
-│               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D111); indexes_pins_at() (D116)
+│               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
+│               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D118); indexes_pins_at() (D123)
 │               │   ├── tool_versions.rs  .tool-versions (asdf, mise)
 │               │   ├── mise_toml.rs   mise.toml and .mise.toml [tools]; out-of-subset values are unknown pins
 │               │   ├── nvmrc.rs       .nvmrc (node)
@@ -327,9 +333,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 **Module layout.**
 
 - `domain/` holds the value types the detectors produce and read: `Category`,
-  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
-  (`DirEvidence`, `ProjectContext`, `HostContext`), `Owner` and the
-  `stale_worktree()` rule, `Settings` and the `preselected()` rule.
+  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, `ProjectGroup`,
+  the evidence types (`DirEvidence`, `ProjectContext`, `HostContext`), `Owner` and
+  the `stale_worktree()` rule, `Settings` and the `preselected()` rule.
   `domain/scan.rs` holds what a Scan reports (`ScanOutcome`, `ScanReport`,
   `CategoryResult`, …) and `ProgressThrottle`.
 - `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
@@ -368,7 +374,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    new detector tells the walker what to collect just by declaring it. The engine
    computes them once per Scan (`Wanted`), not once per directory. A full Scan
    also reads core's `adapters::pins::PIN_FILES`, which no detector declares, for
-   the pin index (D109). A file is read
+   the pin index (D116). A file is read
    only if its lstat says it is a regular file, checked again once it is open.
    The walker reads only the first `MAX_READ_BYTES` (64 KiB, D73) of each file to
    read and decodes them lossily (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is
@@ -391,21 +397,28 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
    evidence, the project, the home directory and the `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
-   Scan: the commands found on `PATH`, and `cargo_target_dirs`, the directories
-   configured as cargo's shared target dir. The core never reads `PATH`, a cargo
-   config or the environment itself (D39, D89).
+   Scan: the commands found on `PATH`; `tool_paths`, the paths tools reported
+   for themselves, such as `pnpm store path` under `PNPM_STORE`; and
+   `cargo_target_dirs`, the directories configured as cargo's shared target dir.
+   The core never reads `PATH`, a cargo config or the environment, or runs a tool
+   itself (D39, D89, D111). No probe fills `tool_paths` yet, so a `ToolPath`
+   detector matches its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath`, `PathPattern`, `ConfiguredTargetDir` and a `Probe` that claims a
-   path (3) > `MarkerBeside` and `NamedTag` (2) > `CacheDirTag` (1). A tie goes to
-   the detector listed first in `REGISTRY` (D29). A `PathPattern` is a list of
-   paths in which a `*` component stands for exactly one name (D37). A `NamedTag`
-   matches a directory with the given name that holds a valid `CACHEDIR.TAG`
-   containing the given text, whatever sits beside it; `cargo-target` uses it for
-   a `target/` holding cargo's tag (D83, D92). A tag-less `target/` beside
-   `Cargo.toml` is not claimed, since `cargo clean --target-dir` refuses it; the
-   walk descends into it. The `Cargo.toml` beside a claimed `target/` decides only
-   its clean method and whether it is an orphan. With it, the command is `cargo
-   clean --manifest-path <parent>/Cargo.toml --target-dir <path> --config
+   `KnownPath`, `PathPattern`, `ToolPath`, `ConfiguredTargetDir` and a `Probe`
+   that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
+   `CacheDirTag` (1). A tie goes to the detector listed first in `REGISTRY` (D29).
+   A `PathPattern` is a list of paths in which a `*` component stands for exactly
+   one name (D37). A `ToolPath` matches the path the host resolved under its key,
+   when usable, else its default, never both (D111). A `DirNamed` matches a
+   directory by name when its `accept` function holds, whatever sits beside it, so
+   its detector can report an orphan (D109). A `NamedTag` matches a
+   directory with the given name that holds a valid `CACHEDIR.TAG` containing the
+   given text, whatever sits beside it; `cargo-target` uses it for a `target/`
+   holding cargo's tag (D83, D92). A tag-less `target/` beside `Cargo.toml` is not
+   claimed, since `cargo clean --target-dir` refuses it; the walk descends into
+   it. The `Cargo.toml` beside a claimed `target/` decides only its clean method
+   and whether it is an orphan. With it, the command is `cargo clean
+   --manifest-path <parent>/Cargo.toml --target-dir <path> --config
    build.build-dir="<path>"`: `cargo clean` also removes cargo's build dir, so
    both are pinned to the shown path (D93). A
    `ConfiguredTargetDir` matches a directory listed in
@@ -422,7 +435,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
    orphan status come from the detector's functions; Category, Safety, id, label,
    recurrence tip and note (a caution such as "Close Firefox first.") are copied
-   from it. A `StalenessSignal::NewestMtime` takes the newest of the named files'
+   from it. `project` is the checkout it sits in, from the candidate's
+   `ProjectContext` (`ProjectGroup::of`, D113).
+   A `StalenessSignal::NewestMtime` takes the newest of the named files'
    mtimes, then, when asked, the `dir_mtimes`, then the `nested_dir_mtimes` whose
    inner name it lists in `nested_dirs`, from the claimed directory only, never
    its parent; a tie goes to the earlier one, and a nested winner is reported as
@@ -561,9 +576,9 @@ into one `PinIndex` under the directory's path. A claimed Item's own pin files
 and those below it are not indexed. Neither are those below a `node_modules`,
 `site-packages`, `dist-packages` or `.git` component, or under a home toolchain
 install root, though the walk still descends into and measures those trees
-(D116). A symlinked, unread or truncated pin file is an unknown pin (D109, D111).
+(D123). A symlinked, unread or truncated pin file is an unknown pin (D116, D118).
 `report` moves the index into `ScanReport::pins` unchanged. It covers only the
-scanned Volume (D114).
+scanned Volume (D121).
 
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
 the coordinator after a directory is listed, at most once per 100 ms
@@ -589,7 +604,7 @@ detector claims it), then sized the way a claimed Item is. The result replaces t
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
 measured it (D82). A rescan reads no pin file (`Wanted::from_registry`), and
 `pins` is kept as the Scan's walk built it; only a new full Scan rebuilds it
-(D113).
+(D120).
 
 **What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
 real engine on fixtures under the temp directory. Behaviour on a real Volume

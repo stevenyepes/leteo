@@ -566,6 +566,8 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// The closed allowlist for user-level argvs: a program, the leading
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
+/// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
+/// cache rm` names no tree and takes nothing after it.
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
 const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
@@ -588,6 +590,31 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
             required: &["--cache-dir"],
         },
     ),
+    (
+        "npm",
+        &["cache", "clean", "--force"],
+        Tail::Flags {
+            allowed: &["--cache"],
+            required: &["--cache"],
+        },
+    ),
+    (
+        "pnpm",
+        &["store", "prune"],
+        Tail::Flags {
+            allowed: &["--store-dir"],
+            required: &["--store-dir"],
+        },
+    ),
+    (
+        "yarn",
+        &["cache", "clean"],
+        Tail::Flags {
+            allowed: &["--cache-folder"],
+            required: &["--cache-folder"],
+        },
+    ),
+    ("bun", &["pm", "cache", "rm"], Tail::Empty),
     // The docker prunes, each exactly as the docker detector emits it, so no
     // flag can widen one (D106), and each pinned to the rootful daemon's
     // socket, so none follows DOCKER_HOST or a context elsewhere (D107).
@@ -720,10 +747,11 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// and a removed path that is relative, has a `..`, or is `/`, home, an
 /// ancestor of home or a mount point. A `cargo` `--manifest-path` is not
 /// removed, so it must only be absolute and hold no `..`. A `uv` must name
-/// its `--cache-dir`: without one, uv takes the cache from config files and
-/// the environment, which the Plan does not pin (D67). The other listed
-/// argvs, `gio trash --empty` and the five `docker --host … prune` (D106,
-/// D107), take no operand and pass.
+/// its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its `--store-dir` and
+/// a `yarn` its `--cache-folder`: without one, the tool takes the tree from
+/// config files and the environment, which the Plan does not pin (D67). The
+/// other listed argvs, `gio trash --empty`, `bun pm cache rm` and the five
+/// `docker --host … prune` (D106, D107), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -770,11 +798,13 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 
 /// The trees a user-level command removes: the path of a `RemoveTree`, the
 /// operands of `rm`, the starting points of `find`, the `--target-dir` of
-/// `cargo clean` and the `--cache-dir` of `uv`. `Ok(None)` when the command
-/// names no tree — a Privileged op, an empty argv, or any other program, of
-/// which only `gio trash --empty` and the `docker … prune`s are listed. `Err`
-/// for a `RemoveTree` path that is not UTF-8 (`NonUtf8`), for a `rm`, `find`,
-/// `cargo` or `uv` that names no tree or leaves a flag without its value
+/// `cargo clean`, the `--cache-dir` of `uv`, the `--cache` of `npm`, the
+/// `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
+/// when the command names no tree — a Privileged op, an empty argv, or any
+/// other program, of which only `gio trash --empty`, `bun pm cache rm` and
+/// the `docker … prune`s are listed. `Err` for a `RemoveTree` path that is
+/// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `npm`, `pnpm`
+/// or `yarn` that names no tree or leaves a flag without its value
 /// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
 /// (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
@@ -796,6 +826,12 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
         "find" => find_start_points(args),
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
         "uv" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
+        // npm clears only `<cache>/_cacache`, but the whole `--cache` dir is
+        // reported: safe for the overlap check, though it would refuse a
+        // future Item under `~/.npm/_npx` or `~/.npm/_logs` beside the npm one.
+        "npm" => flag_values(args, "--cache").ok_or(UnsafePath::MissingOperand)?,
+        "pnpm" => flag_values(args, "--store-dir").ok_or(UnsafePath::MissingOperand)?,
+        "yarn" => flag_values(args, "--cache-folder").ok_or(UnsafePath::MissingOperand)?,
         _ => return Ok(None),
     };
     if trees.is_empty() {
@@ -1179,6 +1215,7 @@ mod tests {
             size_bytes: size,
             staleness: Staleness::Unknown,
             orphaned: false,
+            project: None,
             detector: "test",
             label: "Test",
             recurrence_tip: None,
@@ -1970,8 +2007,11 @@ mod tests {
             &["gio", "trash", "/home/ana/Documents"],
             &["gio", "trash", "-f", "/home/ana"],
             &["gio", "trash", "--empty", "/home/ana"],
-            &["npm", "cache", "clean", "--force"],
-            &["npm", "cache", "clean", "--force", "--cache", "/home/ana"],
+            &["npm", "cache", "clean"],
+            &["npm", "cache", "verify"],
+            &["pnpm", "store", "status"],
+            &["yarn", "cache", "list"],
+            &["bun", "pm", "cache"],
             &["uv", "cache", "prune"],
             // A bare `uv cache clean` lets config files and the environment
             // pick the cache it removes (D67).
@@ -2580,6 +2620,178 @@ mod tests {
         assert!(plan_with(privileged(PrivilegedOp::CoredumpClean)).is_ok());
     }
 
+    /// The npm row's command, its cache pinned.
+    const NPM_CLEAN: &[&str] = &[
+        "npm",
+        "cache",
+        "clean",
+        "--force",
+        "--cache",
+        "/home/ana/.npm",
+    ];
+
+    /// The pnpm row's command, its store pinned.
+    const PNPM_PRUNE: &[&str] = &[
+        "pnpm",
+        "store",
+        "prune",
+        "--store-dir",
+        "/home/ana/.local/share/pnpm/store",
+    ];
+
+    /// The yarn row's command, its cache pinned.
+    const YARN_CLEAN: &[&str] = &[
+        "yarn",
+        "cache",
+        "clean",
+        "--cache-folder",
+        "/home/ana/.cache/yarn",
+    ];
+
+    /// The bun row's command, which takes no arguments.
+    const BUN_RM: &[&str] = &["bun", "pm", "cache", "rm"];
+
+    #[test]
+    fn node_detectors_tool_commands_plan() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/.npm/_cacache",
+                Category::PackageCaches,
+                400,
+                tool(NPM_CLEAN),
+            ),
+            item(
+                "/home/ana/.local/share/pnpm/store",
+                Category::PackageCaches,
+                300,
+                tool(PNPM_PRUNE),
+            ),
+            item(
+                "/home/ana/.cache/yarn",
+                Category::PackageCaches,
+                200,
+                tool(YARN_CLEAN),
+            ),
+            item(
+                "/home/ana/.bun/install/cache",
+                Category::PackageCaches,
+                100,
+                tool(BUN_RM),
+            ),
+            item(
+                "/home/ana/code/app/node_modules",
+                Category::BuildArtifacts,
+                500,
+                tree("/home/ana/code/app/node_modules"),
+            ),
+        ]);
+        let plan = plan_all(&scan);
+        assert_eq!(plan.steps().len(), 5);
+        for step in plan.steps() {
+            assert_eq!(step.item_ids().len(), 1, "{step:?}");
+            assert!(!step.needs_root(), "{step:?}");
+        }
+        let displays: Vec<&str> = plan.steps().iter().map(Step::display).collect();
+        assert_eq!(
+            displays,
+            [
+                "rm -rf --one-file-system -- /home/ana/code/app/node_modules",
+                "npm cache clean --force --cache /home/ana/.npm",
+                "pnpm store prune --store-dir /home/ana/.local/share/pnpm/store",
+                "yarn cache clean --cache-folder /home/ana/.cache/yarn",
+                "bun pm cache rm",
+            ]
+        );
+        // npm also takes its pin as `--cache=<p>`.
+        let joined = ["npm", "cache", "clean", "--force", "--cache=/home/ana/.npm"];
+        assert!(plan_with(tool(&joined)).is_ok());
+    }
+
+    #[test]
+    fn npm_pnpm_and_yarn_must_pin_their_tree() {
+        // Without its pin, each tool takes the tree from config files and the
+        // environment, which the Plan does not pin (D67). No other flag may
+        // move or widen it.
+        let refused: &[&[&str]] = &[
+            &["npm", "cache", "clean", "--force"],
+            &["pnpm", "store", "prune"],
+            &["yarn", "cache", "clean"],
+            &[
+                "npm",
+                "cache",
+                "clean",
+                "--force",
+                "--cache",
+                "/home/ana/.npm",
+                "--global",
+            ],
+            &[
+                "npm",
+                "cache",
+                "clean",
+                "--force",
+                "--cache",
+                "/home/ana/.npm",
+                "--userconfig",
+                "x",
+            ],
+            &["npm", "cache", "clean", "--cache", "/home/ana/.npm"],
+            &[
+                "pnpm",
+                "store",
+                "prune",
+                "--store-dir",
+                "/home/ana/.local/share/pnpm/store",
+                "--config",
+                "x",
+            ],
+            &[
+                "pnpm",
+                "store",
+                "prune",
+                "--store-dir",
+                "/home/ana/.local/share/pnpm/store",
+                "--dir",
+                "/home/ana",
+            ],
+            &[
+                "pnpm",
+                "store",
+                "prune",
+                "--store-dir",
+                "/home/ana/.local/share/pnpm/store",
+                "--store-dir=/home/ana",
+            ],
+            &[
+                "yarn",
+                "cache",
+                "clean",
+                "--cache-folder",
+                "/home/ana/.cache/yarn",
+                "--global",
+            ],
+            &[
+                "yarn",
+                "cache",
+                "clean",
+                "--cache-folder",
+                "/home/ana/.cache/yarn",
+                "--cache-folder",
+                "/home/ana/.cache/yarn",
+            ],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
     /// The program and endpoint every docker prune the detector emits starts
     /// with (D107).
     const DOCKER_PINNED: [&str; 3] = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"];
@@ -2695,6 +2907,117 @@ mod tests {
                 "{argv:?}"
             );
         }
+    }
+
+    #[test]
+    fn node_cache_pins_are_path_checked() {
+        let pinned = |program: &[&str], flag: &str, dir: &str| {
+            let mut argv = program.to_vec();
+            argv.extend_from_slice(&[flag, dir]);
+            plan_with(tool(&argv))
+        };
+        let rows: [(&[&str], &str); 3] = [
+            (&["npm", "cache", "clean", "--force"], "--cache"),
+            (&["pnpm", "store", "prune"], "--store-dir"),
+            (&["yarn", "cache", "clean"], "--cache-folder"),
+        ];
+        for (program, flag) in rows {
+            assert_eq!(
+                pinned(program, flag, HOME),
+                unsafe_path(HOME, UnsafePath::Home),
+                "{program:?}"
+            );
+            assert_eq!(
+                pinned(program, flag, "/"),
+                unsafe_path("/", UnsafePath::Root),
+                "{program:?}"
+            );
+            assert_eq!(
+                pinned(program, flag, ".npm"),
+                unsafe_path(".npm", UnsafePath::Relative),
+                "{program:?}"
+            );
+            assert_eq!(
+                pinned(program, flag, "/mnt/data"),
+                unsafe_path("/mnt/data", UnsafePath::MountRoot),
+                "{program:?}"
+            );
+            let mut bare = program.to_vec();
+            bare.push(flag);
+            assert_eq!(
+                plan_with(tool(&bare)),
+                unsafe_path("", UnsafePath::MissingOperand),
+                "{program:?}"
+            );
+        }
+        assert_eq!(
+            plan_with(tool(&["npm", "cache", "clean", "--force", "--cache=/"])),
+            unsafe_path("/", UnsafePath::Root)
+        );
+        // The npm Step removes `~/.npm`, which holds `~/.npm/_cacache`.
+        let scan = scan(vec![
+            item(
+                "/home/ana/.npm",
+                Category::PackageCaches,
+                400,
+                tool(NPM_CLEAN),
+            ),
+            item(
+                "/home/ana/.npm/_cacache",
+                Category::PackageCaches,
+                300,
+                tree("/home/ana/.npm/_cacache"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(0),
+                inner: ItemId(1),
+            })
+        );
+    }
+
+    #[test]
+    fn bun_pm_cache_rm_takes_no_arguments() {
+        assert!(plan_with(tool(BUN_RM)).is_ok());
+        let refused: &[&[&str]] = &[
+            &["bun", "pm", "cache", "rm", "/x"],
+            &["bun", "pm", "cache", "rm", "--global"],
+            &["bun", "pm", "cache", "rm", "-g"],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+        // It names no tree, so two Steps running it are only a duplicate.
+        let scan = scan(vec![
+            item(
+                "/home/ana/.bun/install/cache",
+                Category::PackageCaches,
+                100,
+                tool(BUN_RM),
+            ),
+            item(
+                "/home/ana/.cache/bun",
+                Category::BuildArtifacts,
+                50,
+                tool(BUN_RM),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Err(PlanError::DuplicateCommand {
+                first: ItemId(0),
+                second: ItemId(1),
+            })
+        );
     }
 
     /// Two merged uv Items, two standalone `RemoveTree` Items and a gate.

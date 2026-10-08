@@ -11,6 +11,7 @@ mod pins;
 mod plan;
 mod preselect;
 mod privileged_op;
+mod project_group;
 mod safety;
 mod scan;
 mod scan_result;
@@ -22,7 +23,10 @@ pub use app_info::AppInfo;
 pub use category::Category;
 pub(crate) use clean_method::is_unsafe_display_char;
 pub use clean_method::CleanMethod;
-pub use evidence::{DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES};
+pub use evidence::{
+    DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES, PNPM_STORE,
+    YARN_CACHE,
+};
 pub use fingerprint::Fingerprint;
 pub use item::{Item, RecurrenceTip};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};
@@ -30,6 +34,7 @@ pub use pins::{canonical_tool, Pin, PinIndex, PinStatus};
 pub use plan::{Plan, PlanError, ScanContextError, Step, StepId, StepKind, UnsafePath};
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
+pub use project_group::ProjectGroup;
 pub use safety::Safety;
 pub use scan::{
     CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,

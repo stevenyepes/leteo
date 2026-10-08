@@ -32,6 +32,12 @@ export type Staleness =
   | { kind: 'explicit'; at: number }
   | { kind: 'unknown' };
 
+/** Which kind of checkout an Item sits in: what the owner badges show. */
+export type ProjectGroup =
+  | { kind: 'agent-checkout'; repoRoot: string | null }
+  | { kind: 'worktree'; repoRoot: string; worktreeOf: string }
+  | { kind: 'repo'; repoRoot: string };
+
 /** A hint for keeping a kind of space from growing back. */
 export interface RecurrenceTip {
   text: string;
@@ -49,6 +55,8 @@ export interface Item {
   staleness: Staleness;
   /** Whether whatever owned it is gone. */
   orphaned: boolean;
+  /** The checkout it sits in; `null` outside any repository or agent checkout. */
+  project: ProjectGroup | null;
   /** The id of the detector that found it. */
   detector: string;
   /** The detector's label: the finer kind within the Category. */

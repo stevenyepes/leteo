@@ -505,7 +505,7 @@ enum Found {
 ///    the Scan's [`PinIndex`] under the directory's path. A claimed Item's
 ///    own pin files are not indexed, nor are those inside it, which is never
 ///    offered; nor are those in third-party trees or toolchain install
-///    roots, which the walk still descends into (D116);
+///    roots, which the walk still descends into (D123);
 /// 4. the walk's counted bytes are totalled;
 /// 5. the `~/.cache` entries no detector claimed become the remainder;
 /// 6. each `Signature::Probe` detector runs its command, with no shell and
@@ -899,7 +899,7 @@ fn rescan_roots(
     if let Some(found) = last.categories.iter().find(|c| c.id == id) {
         paths.extend(found.items.iter().map(|i| i.item.path.clone()));
     }
-    let known = core_scan::known_roots(detector, input.home);
+    let known = core_scan::known_roots(detector, input.home, input.host);
     paths.extend(known.exact);
     for pattern in &known.patterns {
         paths.extend(expand_pattern(pattern));
@@ -1156,7 +1156,7 @@ fn root_unit(path: &Path, input: &ScanInput<'_>) -> Result<Unit, ScanError> {
 /// The engine's answer for one directory outside any claimed Item: what the
 /// registry makes of it, and what the coordinator should record. Its pins are
 /// recorded only when it is not claimed and [`indexes_pins_at`] keeps them
-/// (D116); they never change what the walk decides.
+/// (D123); they never change what the walk decides.
 fn visit_dir(
     dir: &Dir<'_>,
     input: &ScanInput<'_>,

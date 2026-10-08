@@ -38,6 +38,7 @@
 //!
 //! `detectors/` may import from `domain/`; `domain/` never imports from here.
 
+pub mod bun;
 pub mod cache_remainder;
 pub mod cachedir_tag;
 pub mod cargo_git;
@@ -50,19 +51,23 @@ pub mod firefox;
 #[cfg(test)]
 mod fixture;
 pub mod jetbrains;
+pub mod node_modules;
+pub mod npm;
+pub mod pnpm;
 pub mod rustup;
 pub mod scan;
 pub mod thumbnails;
 pub mod trash;
 pub mod vscode;
 pub mod walk;
+pub mod yarn;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use crate::domain::{
     is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, Owner,
-    ProjectContext, RecurrenceTip, Safety, Staleness,
+    ProjectContext, ProjectGroup, RecurrenceTip, Safety, Staleness,
 };
 
 /// The file a [`Signature::CacheDirTag`] looks for.
@@ -96,6 +101,17 @@ pub enum Signature {
         dir_name: &'static str,
         /// The file that must sit beside it, in its parent.
         marker: &'static str,
+    },
+    /// A directory named `dir_name` for which `accept` holds, whatever sits
+    /// beside it: unlike [`MarkerBeside`](Signature::MarkerBeside), it also
+    /// claims a directory whose owner is gone, so its detector's
+    /// [`orphaned`](Detector::orphaned) can say so.
+    DirNamed {
+        /// The directory's own name.
+        dir_name: &'static str,
+        /// Whether this one may be claimed; refuses directories that are not
+        /// the detector's to take, such as an installed tool's.
+        accept: fn(&Candidate<'_>) -> bool,
     },
     /// A directory holding a valid `CACHEDIR.TAG` regular file, unless it is
     /// a protected root: the scan root, a Volume root, the home directory or an
@@ -131,6 +147,16 @@ pub enum Signature {
         /// The patterns; a leading `~` expands to the home directory.
         patterns: &'static [&'static str],
     },
+    /// A path a tool reports for itself, supplied by the host under `key`
+    /// ([`HostContext::tool_path`]), else `default`, absolute or starting
+    /// with `~/`. Only one of the two is ever matched.
+    ToolPath {
+        /// The [`HostContext::tool_paths`] key.
+        key: &'static str,
+        /// The path used when the host supplied none; a leading `~` expands to
+        /// home.
+        default: &'static str,
+    },
     /// Space only a tool can report, read from its output rather than from a
     /// directory. Matches only the directory it [`claims`](Signature::Probe::claims),
     /// if any.
@@ -156,18 +182,21 @@ impl Signature {
     /// How specific the signature is; when several detectors match one
     /// directory, the highest wins. [`KnownPath`](Signature::KnownPath),
     /// [`PathPattern`](Signature::PathPattern),
+    /// [`ToolPath`](Signature::ToolPath),
     /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) and
-    /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside)
-    /// and [`NamedTag`](Signature::NamedTag) 2,
+    /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside),
+    /// [`DirNamed`](Signature::DirNamed) and
+    /// [`NamedTag`](Signature::NamedTag) 2,
     /// [`CacheDirTag`](Signature::CacheDirTag) 1. A Probe that claims nothing
     /// never matches, so its rank only matters for a claimed path.
     pub fn specificity(&self) -> u8 {
         match self {
             Self::KnownPath { .. }
             | Self::PathPattern { .. }
+            | Self::ToolPath { .. }
             | Self::ConfiguredTargetDir
             | Self::Probe { .. } => 3,
-            Self::MarkerBeside { .. } | Self::NamedTag { .. } => 2,
+            Self::MarkerBeside { .. } | Self::DirNamed { .. } | Self::NamedTag { .. } => 2,
             Self::CacheDirTag => 1,
         }
     }
@@ -220,6 +249,14 @@ pub enum StalenessSignal {
         file: &'static str,
         /// Turns the content into Unix seconds, if it holds a timestamp.
         parse: fn(&str) -> Option<i64>,
+    },
+    /// The modification time of the first file found: one named in `in_dir`
+    /// inside the directory, else one named in `in_parent` beside it.
+    FirstMtime {
+        /// Looked up in the directory, in order.
+        in_dir: &'static [&'static str],
+        /// Looked up in the parent, in order.
+        in_parent: &'static [&'static str],
     },
     /// The newest modification time among the named files, every child
     /// directory when `child_dirs`, and the named directories inside any child
@@ -278,6 +315,7 @@ impl Detector {
             Signature::MarkerBeside { dir_name, marker } => {
                 c.dir.name() == Some(dir_name) && c.parent.is_some_and(|p| p.has_file(marker))
             }
+            Signature::DirNamed { dir_name, accept } => c.dir.name() == Some(dir_name) && accept(c),
             Signature::CacheDirTag => valid_tag(c).is_some(),
             Signature::NamedTag { dir_name, tag_text } => {
                 c.dir.name() == Some(dir_name)
@@ -291,6 +329,9 @@ impl Detector {
             Signature::PathPattern { patterns } => patterns
                 .iter()
                 .any(|p| matches_pattern(&c.dir.path, &expand_home(p, c.home))),
+            Signature::ToolPath { key, default } => {
+                c.dir.path == resolved_tool_path(key, default, c.home, c.host)
+            }
             Signature::Probe { claims, .. } => {
                 claims.is_some_and(|p| c.dir.path == expand_home(p, c.home))
             }
@@ -314,6 +355,19 @@ impl Detector {
             StalenessSignal::ParsedTimestamp { file, parse } => dir_then_parent()
                 .find_map(|ev| ev.content(file).and_then(parse))
                 .map(|at| Staleness::Explicit { at }),
+            StalenessSignal::FirstMtime { in_dir, in_parent } => {
+                let first_in = |ev: &DirEvidence, files: &'static [&'static str]| {
+                    files
+                        .iter()
+                        .find_map(|&file| ev.mtime(file).map(|at| (file, at)))
+                };
+                first_in(c.dir, in_dir)
+                    .or_else(|| c.parent.and_then(|p| first_in(p, in_parent)))
+                    .map(|(file, at)| Staleness::EvidenceMtime {
+                        file: file.to_string(),
+                        at,
+                    })
+            }
             StalenessSignal::NewestMtime {
                 files,
                 child_dirs,
@@ -352,7 +406,8 @@ pub struct Claim<'a> {
 impl Claim<'_> {
     /// The Item for this claim, measured at `size_bytes`. Staleness, the clean
     /// method and orphan status come from the detector's functions; the
-    /// Category, safety, id, label, tip and note are copied from it. A Build
+    /// Category, safety, id, label, tip and note are copied from it; the
+    /// project group comes from the candidate's [`ProjectContext`]. A Build
     /// artifacts Item also gets its [`Owner`] from the candidate's project.
     pub fn item(&self, size_bytes: u64) -> Item {
         let d = self.detector;
@@ -365,6 +420,7 @@ impl Claim<'_> {
             size_bytes,
             staleness: d.staleness_of(&self.candidate),
             orphaned: (d.orphaned)(&self.candidate),
+            project: ProjectGroup::of(self.candidate.project),
             detector: d.id,
             label: d.label,
             recurrence_tip: d.recurrence_tip.clone(),
@@ -385,6 +441,11 @@ pub static REGISTRY: &[Detector] = &[
     vscode::DETECTOR,
     firefox::DETECTOR,
     chromium::DETECTOR,
+    node_modules::DETECTOR,
+    npm::DETECTOR,
+    pnpm::DETECTOR,
+    yarn::DETECTOR,
+    bun::DETECTOR,
     docker::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
@@ -533,6 +594,52 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// The path a [`Signature::ToolPath`] matches: the one the host reported
+/// under `key`, if it is usable, else `default` with `~` expanded to `home`.
+///
+/// A reported path is usable when it is absolute, valid UTF-8, holds no `..`
+/// component, and is neither `/` nor `home` nor an ancestor of it. An
+/// unusable one falls back to the default silently.
+fn resolved_tool_path(key: &str, default: &str, home: &Path, host: &HostContext) -> PathBuf {
+    host.tool_path(key)
+        .filter(|p| {
+            p.is_absolute()
+                && p.to_str().is_some()
+                && !p.components().any(|c| c == Component::ParentDir)
+                && !home.starts_with(p)
+        })
+        .map_or_else(|| expand_home(default, home), Path::to_path_buf)
+}
+
+/// The root of a tool's store or cache given the path it reported: the parent
+/// when the last component is `v` followed by one or more ASCII digits, such
+/// as pnpm's `store/v10`, else the path itself.
+pub(crate) fn store_root(path: &Path) -> &Path {
+    let versioned = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix('v'))
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    match path.parent() {
+        Some(parent) if versioned => parent,
+        _ => path,
+    }
+}
+
+/// The tool's own clean command, `argv` followed by the tree `pin`, when the
+/// host has the program `argv` starts with (D39, D112); otherwise the claimed
+/// directory is removed as one tree.
+fn tool_or_remove_tree(c: &Candidate<'_>, argv: &[&str], pin: &Path) -> CleanMethod {
+    match argv.first() {
+        Some(program) if c.host.has_command(program) => {
+            let mut argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            argv.push(pin.to_string_lossy().into_owned());
+            CleanMethod::ToolCommand { argv }
+        }
+        _ => remove_tree(c),
+    }
+}
+
 /// Removes the claimed directory as one tree, for a detector whose tool has
 /// no clean command of its own.
 fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -634,7 +741,7 @@ fn union_over(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Entry, EntryKind, OwnerKind, MAX_READ_BYTES};
+    use crate::domain::{Entry, EntryKind, OwnerKind, MAX_READ_BYTES, PNPM_STORE, YARN_CACHE};
     use std::collections::BTreeMap;
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -754,6 +861,7 @@ mod tests {
 
     static HOST: HostContext = HostContext {
         commands: BTreeSet::new(),
+        tool_paths: BTreeMap::new(),
         cargo_target_dirs: BTreeSet::new(),
     };
 
@@ -1282,6 +1390,169 @@ mod tests {
         assert_eq!(winner(KNOWN_FIRST, c), Some("known"));
     }
 
+    const TOOL: Detector = detector(
+        "tool",
+        Signature::ToolPath {
+            key: PNPM_STORE,
+            default: "~/.local/share/pnpm/store",
+        },
+    );
+
+    fn host_with(path: &str) -> HostContext {
+        HostContext {
+            tool_paths: BTreeMap::from([(PNPM_STORE.to_string(), PathBuf::from(path))]),
+            ..HostContext::default()
+        }
+    }
+
+    #[test]
+    fn a_tool_path_matches_the_host_path_when_given_else_the_default() {
+        let project = ProjectContext::default();
+        let (default, reported) = (
+            at("/home/ana/.local/share/pnpm/store"),
+            at("/srv/pnpm/store/v10"),
+        );
+        let host = host_with("/srv/pnpm/store/v10");
+        let with_host = |dir| Candidate {
+            host: &host,
+            ..candidate(dir, None, &project)
+        };
+        assert!(TOOL.matches(&with_host(&reported)));
+        assert!(!TOOL.matches(&with_host(&default)));
+        assert!(TOOL.matches(&candidate(&default, None, &project)));
+        assert!(!TOOL.matches(&candidate(&reported, None, &project)));
+        let other_key = HostContext {
+            tool_paths: BTreeMap::from([(YARN_CACHE.to_string(), PathBuf::from("/srv/yarn"))]),
+            ..HostContext::default()
+        };
+        let c = Candidate {
+            host: &other_key,
+            ..candidate(&default, None, &project)
+        };
+        assert!(TOOL.matches(&c));
+    }
+
+    #[test]
+    fn a_tool_path_ignores_an_unusable_host_path_and_uses_the_default() {
+        let project = ProjectContext::default();
+        let default = at("/home/ana/.local/share/pnpm/store");
+        for unusable in [
+            "pnpm/store",
+            "/srv/pnpm/../store",
+            "/home/ana/../ana/.local/share/pnpm/store",
+            "/",
+            "/home/ana",
+            "/home",
+        ] {
+            let host = host_with(unusable);
+            let c = |dir| Candidate {
+                host: &host,
+                ..candidate(dir, None, &project)
+            };
+            assert!(TOOL.matches(&c(&default)), "{unusable}");
+            assert!(!TOOL.matches(&c(&at(unusable))), "{unusable}");
+        }
+    }
+
+    #[test]
+    fn a_tool_path_ties_with_a_known_path_and_registry_order_decides() {
+        static TOOL_FIRST: &[Detector] = &[
+            detector(
+                "tool",
+                Signature::ToolPath {
+                    key: PNPM_STORE,
+                    default: "~/proj/target",
+                },
+            ),
+            KNOWN,
+        ];
+        static KNOWN_FIRST: &[Detector] = &[
+            KNOWN,
+            detector(
+                "tool",
+                Signature::ToolPath {
+                    key: PNPM_STORE,
+                    default: "~/proj/target",
+                },
+            ),
+        ];
+        assert_eq!(TOOL.signature.specificity(), 3);
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert_eq!(winner(TOOL_FIRST, c), Some("tool"));
+        assert_eq!(winner(KNOWN_FIRST, c), Some("known"));
+    }
+
+    const NAMED: Detector = detector(
+        "named",
+        Signature::DirNamed {
+            dir_name: "node_modules",
+            accept: always,
+        },
+    );
+
+    /// `/home/ana/proj/node_modules`, holding a valid `CACHEDIR.TAG`.
+    fn tagged_node_modules() -> DirEvidence {
+        DirEvidence {
+            path: PathBuf::from("/home/ana/proj/node_modules"),
+            ..tagged_target()
+        }
+    }
+
+    #[test]
+    fn a_dir_named_matches_its_exact_name_when_accept_holds() {
+        let project = ProjectContext::default();
+        let dir = tagged_node_modules();
+        let bare_parent = at("/home/ana/proj");
+        assert!(NAMED.matches(&candidate(&dir, Some(&bare_parent), &project)));
+        assert!(NAMED.matches(&candidate(&dir, None, &project)));
+
+        let refusing = detector(
+            "refusing",
+            Signature::DirNamed {
+                dir_name: "node_modules",
+                accept: never,
+            },
+        );
+        assert!(!refusing.matches(&candidate(&dir, Some(&bare_parent), &project)));
+
+        for other in ["Node_Modules", "NODE_MODULES", "node_modules2", "node"] {
+            let dir = at(&format!("/home/ana/proj/{other}"));
+            assert!(
+                !NAMED.matches(&candidate(&dir, Some(&bare_parent), &project)),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dir_named_beats_a_cachedir_tag() {
+        static CACHE_FIRST: &[Detector] = &[CACHE, NAMED];
+        static NAMED_FIRST: &[Detector] = &[NAMED, CACHE];
+        assert_eq!(NAMED.signature.specificity(), 2);
+        let (dir, parent, project) = (
+            tagged_node_modules(),
+            at("/home/ana/proj"),
+            ProjectContext::default(),
+        );
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(CACHE.matches(&c) && NAMED.matches(&c));
+        assert_eq!(winner(CACHE_FIRST, c), Some("named"));
+        assert_eq!(winner(NAMED_FIRST, c), Some("named"));
+    }
+
+    #[test]
+    fn store_root_strips_only_a_trailing_v_and_digits() {
+        let root = |p: &str| store_root(Path::new(p)).to_path_buf();
+        assert_eq!(root("/p/store/v10"), PathBuf::from("/p/store"));
+        assert_eq!(root("/p/store/v6"), PathBuf::from("/p/store"));
+        assert_eq!(root("/p/store"), PathBuf::from("/p/store"));
+        assert_eq!(root("/c/yarn"), PathBuf::from("/c/yarn"));
+        assert_eq!(root("/p/store/vx"), PathBuf::from("/p/store/vx"));
+        assert_eq!(root("/p/store/v"), PathBuf::from("/p/store/v"));
+        assert_eq!(root("/p/store/v1x"), PathBuf::from("/p/store/v1x"));
+    }
+
     #[test]
     fn staleness_reads_the_named_mtime_from_the_dir_then_the_parent() {
         let d = Detector {
@@ -1321,6 +1592,63 @@ mod tests {
         );
         assert_eq!(
             CACHE.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            Staleness::Unknown
+        );
+    }
+
+    #[test]
+    fn first_mtime_takes_the_first_dir_hit_else_the_first_parent_hit() {
+        let d = Detector {
+            staleness: StalenessSignal::FirstMtime {
+                in_dir: &[".hidden.lock", "inner.lock"],
+                in_parent: &["a.lock", "b.lock"],
+            },
+            ..detector("first", Signature::CacheDirTag)
+        };
+        let project = ProjectContext::default();
+        let with = |files: &[(&str, i64)]| DirEvidence {
+            mtimes: files.iter().map(|&(f, at)| (f.into(), at)).collect(),
+            ..DirEvidence::default()
+        };
+        let mtime = |file: &str, at| Staleness::EvidenceMtime {
+            file: file.into(),
+            at,
+        };
+        let both_inner = with(&[("inner.lock", 10), (".hidden.lock", 20)]);
+        let only_second_inner = with(&[("inner.lock", 10)]);
+        let both_parent = with(&[("b.lock", 30), ("a.lock", 40)]);
+        let only_second_parent = with(&[("b.lock", 30)]);
+        let parent_names = with(&[("a.lock", 50)]);
+        let dir_names = with(&[("inner.lock", 60)]);
+        let bare = DirEvidence::default();
+
+        assert_eq!(
+            d.staleness_of(&candidate(&both_inner, Some(&both_parent), &project)),
+            mtime(".hidden.lock", 20)
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&only_second_inner, Some(&both_parent), &project)),
+            mtime("inner.lock", 10)
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare, Some(&both_parent), &project)),
+            mtime("a.lock", 40)
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare, Some(&only_second_parent), &project)),
+            mtime("b.lock", 30)
+        );
+        // Each list is looked up only in its own place.
+        assert_eq!(
+            d.staleness_of(&candidate(&parent_names, Some(&dir_names), &project)),
+            Staleness::Unknown
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare, Some(&bare), &project)),
+            Staleness::Unknown
+        );
+        assert_eq!(
+            d.staleness_of(&candidate(&bare, None, &project)),
             Staleness::Unknown
         );
     }
@@ -1625,7 +1953,29 @@ mod tests {
         assert_eq!(item.label, "Orphan");
         assert_eq!(item.recurrence_tip, ORPHAN.recurrence_tip);
         assert_eq!(item.note, Some("Close it first."));
+        assert_eq!(item.project, None);
         assert_eq!(item.owner, None);
+    }
+
+    #[test]
+    fn a_claims_item_carries_its_candidates_project_group() {
+        let dir = tagged_target();
+        let project = ProjectContext {
+            repo_root: Some(PathBuf::from("/home/ana/proj-wt")),
+            worktree_of: Some(PathBuf::from("/home/ana/proj")),
+            ..ProjectContext::default()
+        };
+        let claim = Claim {
+            detector: &REGISTRY[0],
+            candidate: candidate(&dir, None, &project),
+        };
+        assert_eq!(
+            claim.item(0).project,
+            Some(ProjectGroup::Worktree {
+                repo_root: PathBuf::from("/home/ana/proj-wt"),
+                worktree_of: PathBuf::from("/home/ana/proj"),
+            })
+        );
     }
 
     #[test]

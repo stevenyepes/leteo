@@ -2510,7 +2510,260 @@ incomplete. The `leftover` doc comment says the same.
 Rejected: **following the `/var/lib/docker` link alone**, which breaks the
 §2 invariant that a Scan never follows symlinks, and could leave the Volume.
 
-## 2026-10-07 — D109: pin files are read through a core-owned `PIN_FILES`, not a detector's files of interest (amends D15)
+## 2026-10-07 — D109: `node_modules` is claimed by `DirNamed`, only where a project lives (S1, S2)
+
+D109 to D113 record the decisions of the Node.js detectors: `node-modules`, `npm`,
+`pnpm`, `yarn` and `bun`. Their code comments cite them as S1 to S7: D109 is S1 and
+S2, D110 is S3, D111 is S4, D112 is S5 and S6, and D113 is S7.
+
+One `node-modules` detector claims each project's `node_modules` as one Item, a
+`BuildArtifacts` Item that `Regenerates`, removed as one tree. The walk does not
+enter a claimed directory, so a `node_modules` nested inside it, such as pnpm's
+`.pnpm/*/node_modules`, is part of that Item and never one of its own.
+
+It is built on a new `Signature::DirNamed { dir_name, accept }`, specificity 2: a
+directory with that exact name for which `accept` holds, whatever sits beside it.
+`MarkerBeside` could not do this, as it claims a directory only when its marker
+is there, so it never offers an orphan. With `DirNamed`, a `node_modules` with no
+`package.json` beside it is claimed too, and the detector's `orphaned` says so. A
+`package.json` that is a directory or a symlink does not count. `DirNamed` gives
+no rescan roots, as `MarkerBeside` gives none. At specificity 2 it beats
+`CacheDirTag`, so a `node_modules` holding a valid `CACHEDIR.TAG` is a
+`node-modules` Item.
+
+**The scope guard.** An orphaned or stale emerald Item starts ticked (D16), and
+installed software keeps `node_modules` too: `/usr/lib/node_modules`, a version
+manager's `~/.nvm/versions/node/*/lib/node_modules`, `~/.local/lib/node_modules`,
+an editor extension's under `~/.vscode/extensions`, npx's `~/.npm/_npx`, and an
+app bundle's under `/opt/<app>`. Nothing reinstalls those. `accept` is
+`in_a_project`, which:
+
+- never claims a `node_modules` whose parent is named `lib`, where global
+  installs live, not even inside a repository;
+- otherwise claims one inside a repository (`repo_root`), under an agent
+  checkout, or under home but not under a dot-directory of home (the first
+  component below home starts with `.`).
+
+Everything else is left alone, such as `/srv/www/app` or `/tmp/x` outside a
+repository, or a `node_modules` in `~/.config/<x>` that is not a repository. A
+missed Item costs space; a wrong one breaks installed software.
+
+Rejected: **`MarkerBeside` with `package.json`**, which never reports an orphan.
+**Any `node_modules` beside a `package.json`**, which would tick an editor
+extension or an app bundle for deletion. **A second detector for orphans**, a
+second rule over the same directory name, with a tie to break.
+
+## 2026-10-07 — D110: `FirstMtime` reads a list of files in the directory, then a list beside it (S3)
+
+A new `StalenessSignal::FirstMtime { in_dir, in_parent }` gives the mtime of the
+first file in `in_dir` that the directory has one for, else of the first file in
+`in_parent` that the parent has one for. A hit is `Staleness::EvidenceMtime`,
+naming the file it found; a miss is `Unknown`, so the Item is not pre-selected.
+
+`node-modules` uses it with `in_dir` holding `.package-lock.json`, which npm
+rewrites inside `node_modules` on each install, and `in_parent` holding the
+lockfiles a project keeps beside it, in this order: `package-lock.json`,
+`npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`.
+Every one of them is in `files_of_interest`, so the walker records their mtimes.
+
+Rejected: **`EvidenceMtime`**, which looks for one name in both places, while
+the file in the directory and the files beside it have different names.
+**Changing `EvidenceMtime` to take a list**, which would touch every detector
+that uses it for a rule only one detector needs.
+
+## 2026-10-07 — D111: a tool's own path is host data, matched by `ToolPath`; the core still runs nothing (S4)
+
+pnpm and yarn can say where their store or cache is (`pnpm store path`,
+`yarn cache dir`), and a config can move it from the default. The core cannot
+run them (AGENTS §2), so `HostContext` gains `tool_paths`, a map from a key to a
+path the host resolved, with the lookup `tool_path(key)`. The keys are the
+constants `PNPM_STORE` (`"pnpm-store"`) and `YARN_CACHE` (`"yarn-cache"`). Like
+`commands` (D39), it is plain data the engine fills; the core only reads it.
+
+A new `Signature::ToolPath { key, default }`, specificity 3 like `KnownPath`,
+matches the host's path when the host supplied a usable one, else `default`.
+Only one of the two is ever matched. Matching both would claim the default
+first, and the walk would never reach a resolved path inside it, such as
+`~/.local/share/pnpm/store/v10`. A host path is usable when it is absolute,
+valid UTF-8, has no `..` component and is neither `/`, home nor an ancestor of
+home. Otherwise the default is used, silently. `known_roots` takes the
+`HostContext` too, so a rescan starts from the path the full Scan matched.
+
+What a tool reports is its versioned store, such as `store/v10` or
+`yarn/v6`, while its clean flag names the directory that holds it. `store_root`
+gives the parent when the last component is `v` followed by one or more ASCII
+digits, else the path itself. The Item's path stays the directory it measures;
+only the argv uses the root (D112).
+
+**No probe is written yet.** Nothing in `src-tauri` runs `pnpm store path` or
+`yarn cache dir`, so `tool_paths` is empty in production and both detectors
+claim their defaults, `~/.local/share/pnpm/store` and `~/.cache/yarn`. The probes
+are recorded in [OPEN_QUESTIONS.md §7](OPEN_QUESTIONS.md).
+
+Rejected: **a `Signature::Probe` detector**, which yields size readings, never a
+directory to claim (D75). **Two `KnownPath`s**, one for the default and one for
+a common override, which claim a tree the tool may not be using. **Reading the
+tools' config files in the core**, which is I/O.
+
+## 2026-10-07 — D112: npm, pnpm and yarn clean the tree shown; bun cannot be pinned (S5, S6; amends D64, D67)
+
+Each Node.js cache is a `PackageCaches` Item that `Regenerates`. When the host
+has the tool (D39), the Item is cleaned by the tool's own command, with the tree
+**pinned in the argv**, so what is shown is what is cleaned (AGENTS §2):
+
+| Item | Argv |
+|---|---|
+| `~/.npm/_cacache` | `npm cache clean --force --cache ~/.npm` |
+| the pnpm store | `pnpm store prune --store-dir <store root>` |
+| the yarn cache | `yarn cache clean --cache-folder <cache root>` |
+| `~/.bun/install/cache` | `bun pm cache rm` |
+
+npm keeps `_cacache` inside the directory `--cache` names, so its argv names the
+Item's parent. Without the tool, each Item is `RemoveTree` of the path shown.
+The pnpm Item's note says the command removes only packages no project
+references; what it frees is reported by the Reconciliation.
+
+D67's argument applies to each of them. npm reads `cache` from `~/.npmrc` and
+`NPM_CONFIG_CACHE`; pnpm reads `store-dir` from its rc and `.npmrc`; yarn v1
+reads `cache-folder` from `.yarnrc` and `YARN_CACHE_FOLDER`. A bare clean command
+could remove a tree nobody was shown. The flag wins over all of them.
+
+`USER_PROGRAMS` gains four rows, D59's rule being that a detector adding a tool
+command adds its row in the same change:
+
+- **`npm cache clean --force`** followed by exactly one `--cache`;
+- **`pnpm store prune`** followed by exactly one `--store-dir`;
+- **`yarn cache clean`** followed by exactly one `--cache-folder`;
+- **`bun pm cache rm`**, exactly, and nothing more.
+
+The pinning flag is required, as D67 made `--cache-dir` for uv, so a bare npm,
+pnpm or yarn clean command is `UnlistedProgram`, and so is any other flag
+(`--global`, `--userconfig`, `--config`, `--dir`). `removed_trees` reads the
+pinned value, so D61's path check and D69's overlap check apply to it: a pin
+that is home, `/` or relative is `UnsafeRemovePath`, and an npm Item planned
+beside a `RemoveTree` of `~/.npm/_cacache` is `OverlappingRemoval`.
+That amends D64, which dropped the `npm cache clean` row because no detector
+produced it.
+
+**bun stays bare.** No known `bun pm cache rm` flag names the cache dir, and
+`BUN_INSTALL_CACHE_DIR` or `install.cache.dir` in `bunfig.toml` can move what it
+removes. That is the gap D67 left open for cargo. Like `gio trash --empty`, it
+names no tree, so it is checked for duplicates only (D69). The Run has to start
+it from a fixed working directory with that variable removed
+([OPEN_QUESTIONS.md §7](OPEN_QUESTIONS.md)).
+
+Rejected: **the bare commands the ticket and the mock show**, which clean
+whatever the user's config says. **Adding the pin when it is missing**, for
+D61's reason. **Always `RemoveTree` for bun**, which is pinned but not bun's own
+command; it stays the fallback when bun is absent.
+
+## 2026-10-07 — D113: an Item carries the checkout it sits in, as `project` (S7)
+
+The design groups Items by owner, with badges for Repo, Worktree, Agent checkout
+and Orphan. The `ProjectContext` that knows the checkout is gone once a `Claim`
+becomes an Item, so `Item` gains `project: Option<ProjectGroup>`, set by
+`Claim::item` for every detector from the candidate's project:
+
+- `agent-checkout`, with its `repoRoot` when inside a repository, if the
+  directory is under an agent checkout root;
+- else `worktree`, with `repoRoot` and `worktreeOf`, in a linked worktree;
+- else `repo`, with `repoRoot`, in a main repository;
+- else `null`.
+
+That order is `ProjectGroup::of`. Orphan is not a group: it is `orphaned`. The
+`~/.cache` remainder's Items have no project. In the IPC JSON it is `"project"`,
+a tagged object such as
+`{"kind":"worktree","repoRoot":"/p/wt","worktreeOf":"/p/main"}`, and
+`src/lib/scan.ts` mirrors it. Grouping is this key; no function groups Items and
+no component reads it yet. It is not part of the Plan fingerprint or of Step
+merging, which depend only on what a Step runs.
+
+Rejected: **grouping by `repo_root` alone**, which cannot tell a worktree or an
+agent checkout from a main repository. **Putting the whole `ProjectContext` on
+the Item**, which would send the worktree's prunable flag and commit times over
+IPC for no reader.
+
+## 2026-10-07 — D114: the node_modules guard refuses one nested in another node_modules, and a repo spanning a home dot-directory does not override it (amends D109)
+
+D109's `in_a_project` refused a `node_modules` only when its parent was named
+`lib`, then claimed it whenever it had a `repo_root`. The walk enters a refused
+`node_modules`, and every directory below a `.git` gets that repository's
+`repo_root`. nvm is installed as a git clone into `~/.nvm`, so
+`~/.nvm/versions/node/*/lib/node_modules/npm/node_modules`, npm's own bundled
+dependencies, became an emerald, regenerating, non-orphan Item, and so did every
+global CLI's. Such a package often ships an `npm-shrinkwrap.json` or `yarn.lock`
+whose tarball mtime is 1985, so the Item was stale and pre-selected (D16).
+Nothing reinstalls it, and removing it breaks `npm`. The same override let a
+dotfiles repo at `$HOME` claim `~/.vscode/extensions/<ext>/node_modules` and
+`~/.npm/_npx/<hash>/node_modules`, and a `~/.config` repo claim
+`~/.config/coc/extensions/node_modules`. A user npm prefix such as
+`~/npm-global/lib/node_modules/<pkg>/node_modules` was claimed with no repository
+at all.
+
+`in_a_project` now:
+
+- never claims a `node_modules` with an ancestor named `node_modules`. A
+  project's outer `node_modules` is claimed first and never walked into, so this
+  only drops the ones below a `node_modules` the guard already refused: a global
+  or installed package's own dependencies. It costs no project Item;
+- never claims one whose parent is named `lib`, as before;
+- under a dot-directory of home `D` (the first component below home starts with
+  `.`), claims one only under an agent checkout or in a repository rooted
+  strictly below `D`. A repository at home, above home or at `D` itself does not
+  count, so `~/.config/nvim` as a repository still has its `node_modules`
+  claimed, and a `~/.config` dotfiles repository does not open up the rest of
+  `~/.config`;
+- elsewhere under home, claims one; outside home, claims one only in a
+  repository or under an agent checkout, as before.
+
+Rejected: **keeping `repo_root.is_some()` as an unconditional override**. A
+repository says the directory is under version control, not that the
+`node_modules` is a project's: nvm, dotfiles at home and `~/.config` repositories
+are all common, and each turned installed software into a ticked emerald Item.
+
+## 2026-10-07 — D115: the node_modules guard refuses Electron apps and plugin-manager clones, and claims a monorepo's `lib` package (amends D109, D113, D114)
+
+D114 still let three shapes through, or kept one out:
+
+- **An Electron app's code.** `~/Downloads/VSCode-linux-x64/resources/app/node_modules`,
+  an `~/Applications/<App>/resources/app` or an extracted AppImage's
+  `squashfs-root/resources/app` reached the "under home, not a dot-directory"
+  arm. `resources/app/package.json` sits beside each, so it was a non-orphan,
+  emerald `Regenerates` Item. Nothing reinstalls it, and removing it breaks the
+  app. `in_a_project` now never claims a `node_modules` whose parent is `app` or
+  `app.asar.unpacked` inside a directory named `resources`, not even in a
+  repository.
+- **A plugin manager's clone under a dot-directory.** lazy.nvim's
+  `~/.local/share/nvim/lazy/<plugin>`, vim-plug's `plugged/<plugin>`, Vundle's
+  and pathogen's `bundle/<plugin>`, and a native package's
+  `pack/<name>/{start,opt}/<plugin>` are repositories rooted strictly below their
+  dot-directory, so D114 claimed their `node_modules`, pre-selected once stale.
+  The dependencies come back only through the plugin's build hook
+  (`:Lazy build`, `mkdp#util#install()`), not through an install the user would
+  think to run. Such a repository no longer counts under a dot-directory. A
+  user's own `~/.config/nvim` repository still does.
+- **A monorepo package named `lib`.** D109 refused every `node_modules` whose
+  parent is named `lib`, so `~/code/mono/packages/lib/node_modules` was never
+  claimed. Now that D114's ancestor rule drops a global package's own
+  dependencies, the `lib` rule only has to keep out a global prefix such as
+  `/usr/lib` or `~/.nvm/versions/node/*/lib`. A `lib/node_modules` is claimed
+  when a `package.json` regular file sits in `lib` and it is in a repository or
+  under an agent checkout. A global prefix has no `package.json`.
+
+`ProjectGroup::of` (D113) groups a worktree as a `repo` when its `worktreeOf`
+is not valid UTF-8 or holds a control or bidi formatting character. That path
+comes from the worktree's `.git` file, not from the walk, so `classify` never
+checked it: a non-UTF-8 one made the whole Scan's IPC payload fail to
+serialise, and an unsafe one would reach the owner badge raw.
+
+Rejected: **requiring install evidence**, a lockfile beside the `node_modules`
+or `.package-lock.json` inside it, before an Item `Regenerates`. Many projects
+keep no lockfile, and a missing one already makes staleness `Unknown`, so the
+Item is not pre-selected; the label would change for them too.
+**A `recurrence_tip` for plugin clones**, which is per detector, not per Item,
+and would leave the Item ticked.
+
+## 2026-10-07 — D116: pin files are read through a core-owned `PIN_FILES`, not a detector's files of interest (amends D15)
 
 D15 named the formats but not how the Scan collects them. Its milestone, and the
 `files_of_interest` field doc, said the pin index is fed through the files of
@@ -2537,7 +2790,7 @@ records mtimes, not contents. **Declaring them in `rustup::DETECTOR`'s
 ties the index to whichever registry a run uses. **A second read pass per
 directory**, which is a new filesystem read path beside the bounded one.
 
-## 2026-10-07 — D110: the `PinIndex` JSON shape, and versions stored as written
+## 2026-10-07 — D117: the `PinIndex` JSON shape, and versions stored as written
 
 `ScanReport.pins` serialises as:
 
@@ -2551,12 +2804,12 @@ directory holding the pin file, as a string. A path that is not UTF-8, or that
 holds an unsafe display character, is stored in its lossy form with each unsafe
 character replaced by U+FFFD. Its pins still count: the path is only shown, and
 nothing acts on it. The fields are private, so `insert` is the only way in, and
-every tool name in the index is canonical (D112). `src/lib/scan.ts` mirrors the
+every tool name in the index is canonical (D119). `src/lib/scan.ts` mirrors the
 shape as `PinIndex`.
 
 Versions are stored **as written**, trimmed and never normalised. `v20.11.0` and
 `20.11.0` are two versions, and `lts/*`, `stable` and `system` stay as they are.
-Matching a version to an installed toolchain is the flag's job (D115).
+Matching a version to an installed toolchain is the flag's job (D122).
 
 Rejected: **a map keyed by `(tool, version)`**, which `serde_json` refuses at
 runtime, failing the whole `start_scan` reply. **`PathBuf` project paths**,
@@ -2565,7 +2818,7 @@ whose path is unsafe to show**, which lets its pins vanish and a pinned toolchai
 look unused. **Normalising versions** (stripping `v`, widening `20`), which
 guesses which installed toolchain a pin names without knowing what is installed.
 
-## 2026-10-07 — D111: an unknown pin suppresses "unpinned", for its tool or for every tool
+## 2026-10-07 — D118: an unknown pin suppresses "unpinned", for its tool or for every tool
 
 A pin the Scan could not read whole is an **unknown pin**, never a guessed
 version and never nothing. `Pin::Unknown { tool: Some(t) }` is scoped to its
@@ -2603,7 +2856,7 @@ breaks AGENTS.md §2 and can read off the Volume. **Parsing the first
 after the cut. **Scoping an any-tool unknown to its own project**, which
 changes nothing: the flag is about a toolchain, and that project may pin any.
 
-## 2026-10-07 — D112: tool names are canonicalised; `nodejs` is `node`, `golang` is `go`
+## 2026-10-07 — D119: tool names are canonicalised; `nodejs` is `node`, `golang` is `go`
 
 asdf names tools by plugin (`nodejs`, `golang`), while mise and the single-tool
 files say `node` and `go`. An index keyed on raw names would hold
@@ -2620,7 +2873,7 @@ Rejected: **storing raw names and leaving aliases to the flag**, which puts the
 alias table in every reader of the index. **Folding case**, which no format here
 asks for and which could merge two distinct plugins.
 
-## 2026-10-07 — D113: a rescan keeps the Scan's pin index
+## 2026-10-07 — D120: a rescan keeps the Scan's pin index
 
 A rescan walks only one Category's roots, and pin files below claimed Items are
 never indexed, so it has nothing to rebuild the index from. It reads no pin file
@@ -2635,7 +2888,7 @@ Rejected: **rebuilding the index from the rescanned roots**, which would empty
 it. **Dropping the index, or marking it stale, after a rescan**, which throws
 away the evidence that suppresses the flag for space the rescan did not touch.
 
-## 2026-10-07 — D114: the pin index covers only the scanned Volume; `~/.tool-versions` is indexed like a project
+## 2026-10-07 — D121: the pin index covers only the scanned Volume; `~/.tool-versions` is indexed like a project
 
 The index holds only what this Scan could read on its Volume. The walk is
 `-xdev`, skips every other mount target and follows no symlink (AGENTS.md §2).
@@ -2656,9 +2909,9 @@ its Volume" and would walk other filesystems to answer one. **Leaving
 default D15 says counts as used. **A separate `globalDefault` field**, which
 adds shape for one file its path already identifies.
 
-## 2026-10-07 — D115: pin sources the index does not read, and aliases are the flag's to resolve
+## 2026-10-07 — D122: pin sources the index does not read, and aliases are the flag's to resolve
 
-The index reads exactly the eight names of D109 (spec Q1). These sources are not
+The index reads exactly the eight names of D116 (spec Q1). These sources are not
 read, so a version pinned only there looks unpinned to it:
 
 - mise's other files: `mise.local.toml`, `.mise.local.toml`, `.config/mise.toml`,
@@ -2672,12 +2925,12 @@ read more of them. The `mise.toml` parser reads the mise variants unchanged. The
 two in a subdirectory, `.config/mise.toml` and `.mise/config.toml`, are outside
 one directory's evidence, which is all `pins_of` sees.
 
-Versions are stored as written (D110), so aliases stay aliases (spec Q2).
+Versions are stored as written (D117), so aliases stay aliases (spec Q2).
 `lts/*`, `lts/iron`, `node`, `latest` and `stable`, and a prefix such as `20` or
 `3.12`, do not name an installed directory. The rule for the flag: an alias or
 prefix pin it cannot resolve against the installed toolchains is an **unknown
 pin for its tool**, never an unpinned one, so no version of that tool is
-flagged. This is D111's rule applied at match time.
+flagged. This is D118's rule applied at match time.
 `ref:`, `path:`, `prefix:` and `sub-…:` versions are already unknown pins in the
 index.
 
@@ -2686,12 +2939,12 @@ formats and needs a JSON parser in core for `package.json`, where `serde_json`
 is a dev-dependency only. **Resolving aliases while indexing**, which needs the
 installed toolchains and, for `lts/*`, Node's release schedule from the network.
 
-## 2026-10-07 — D116: pins are indexed only from directories that can be projects (amends D114)
+## 2026-10-07 — D123: pins are indexed only from directories that can be projects (amends D121)
 
 The index exists to say which projects pin a toolchain (D15). Two kinds of
 directory the walk offers are not projects, so their pin files are no longer
-indexed. This amends D109's "every directory the walk offers, claimed or not"
-and adds to what D114 says the index leaves out.
+indexed. This amends D116's "every directory the walk offers, claimed or not"
+and adds to what D121 says the index leaves out.
 
 1. **Third-party code and toolchain installs.** Core's
    `adapters::pins::indexes_pins_at` drops the pins of a directory when any
@@ -2704,7 +2957,7 @@ and adds to what D114 says the index leaves out.
    a dependency's `.nvmrc` would keep `node 16` "pinned" and list the dependency
    as a project in the tooltip. A symlinked, unread or out-of-subset
    `.tool-versions`, `mise.toml` or `.sdkmanrc` in one would be an any-tool
-   unknown. Under D111 that suppresses every flag on the Volume, because of code
+   unknown. Under D118 that suppresses every flag on the Volume, because of code
    the user never wrote.
 2. **A claimed Item's own directory.** A pin file directly inside a
    `CACHEDIR.TAG` directory or a cargo-target root was indexed under the Item's
@@ -2723,9 +2976,9 @@ unknowns**, which adds shape to the index for evidence that is not the user's.
 suppression above. **Stopping the walk at these trees**, which would hide their
 size from every other Category and from the Scan's totals.
 
-## 2026-10-07 — D117: the flag ticket must consult `report.denied` before "no project pins this" (amends D114)
+## 2026-10-07 — D124: the flag ticket must consult `report.denied` before "no project pins this" (amends D121)
 
-D114 records that a directory the Scan cannot list gives no evidence, so its pin
+D121 records that a directory the Scan cannot list gives no evidence, so its pin
 files are neither indexed nor unknown. It records that as a fact. This entry
 makes it an obligation. A project directory the user cannot list, through its
 permissions or an ACL on a shared checkout, may hold the only pin for a
@@ -2744,16 +2997,16 @@ two things:
 
 The index itself does not do this. Most `DeniedPath`s are not projects: a `/`
 Scan run as the user is denied `/root` and parts of `/var` and `/etc` as a
-matter of course. Making each one an any-tool unknown would, under D111, kill every flag
+matter of course. Making each one an any-tool unknown would, under D118, kill every flag
 on a `/` Scan. The flag ticket can narrow the set, to home or to directories
-that can be projects (D116), where the index cannot.
+that can be projects (D123), where the index cannot.
 
 Rejected: **making denied directories unknown in the index**, which suppresses
 every flag on any Scan that meets one root-owned directory.
 
-## 2026-10-07 — D118: the flag ticket owns mapping mise backend names to tools (amends D112)
+## 2026-10-07 — D125: the flag ticket owns mapping mise backend names to tools (amends D119)
 
-D112 canonicalises `nodejs`, `golang` and `core:<x>` only. mise's other
+D119 canonicalises `nodejs`, `golang` and `core:<x>` only. mise's other
 backends keep their prefix in the index: `asdf:nodejs`, `aqua:nodejs/node`,
 `ubi:…`, `vfox:…` and any other non-`core:` backend name stay as written. A
 project that pins `"asdf:nodejs" = "18"` is therefore invisible to
@@ -2767,14 +3020,14 @@ names, so it owns this mapping too. For the tool it is flagging, it must either:
 - treat any pin whose backend it cannot map as an unknown for that tool.
 
 An unmapped backend pin must never leave a toolchain looking unpinned. This is
-D111's rule applied at match time, as D115 applies it to aliases.
+D118's rule applied at match time, as D122 applies it to aliases.
 
 Rejected: **canonicalising backends in core now**, which cannot know which
 backend tool equals which without the installed-tree mapping: `aqua:nodejs/node`
 is Node, but `ubi:` and `vfox:` names are free-form and an `aqua:` package path
 names a repository, not a tool.
 
-## 2026-10-07 — D119: `ScanOutcome::Completed` boxes its report
+## 2026-10-07 — D126: `ScanOutcome::Completed` boxes its report
 
 `ScanOutcome::Completed.report` is a `Box<ScanReport>`. Once `ScanReport` gained
 `pins`, the unboxed variant grew large enough beside the empty `Cancelled` that

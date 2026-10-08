@@ -16,6 +16,7 @@ function item(
     sizeBytes,
     staleness: { kind: 'unknown' },
     orphaned: false,
+    project: null,
     detector: 'cargo-target',
     label: path,
     recurrenceTip: null,

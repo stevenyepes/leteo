@@ -57,7 +57,7 @@
 //! been cut short.
 //!
 //! [`indexes_pins_at`] says whether a directory's pins are indexed at all:
-//! not inside third-party code or a toolchain install tree (D116).
+//! not inside third-party code or a toolchain install tree (D123).
 
 pub mod mise_toml;
 pub mod nvmrc;
@@ -89,12 +89,12 @@ const fn format_names() -> [&'static str; FORMATS.len()] {
 
 /// The path components below which no pin file is indexed: trees of
 /// third-party code, which a walk descends into but which are not the
-/// user's projects (D116).
+/// user's projects (D123).
 pub const THIRD_PARTY_DIRS: &[&str] = &["node_modules", "site-packages", "dist-packages", ".git"];
 
 /// The toolchain install roots, relative to the home directory, at or below
 /// which no pin file is indexed: what a version manager installed, not a
-/// project of the user's (D116).
+/// project of the user's (D123).
 pub const INSTALL_ROOTS: &[&str] = &[
     ".local/share/mise/installs",
     ".asdf/installs",
@@ -105,7 +105,7 @@ pub const INSTALL_ROOTS: &[&str] = &[
 ];
 
 /// Whether the pins of the directory at `path` are indexed, with `home` as
-/// the home directory (D116).
+/// the home directory (D123).
 ///
 /// They are not when any component of `path` is one of the
 /// [`THIRD_PARTY_DIRS`], or when `path` is at or below one of the
