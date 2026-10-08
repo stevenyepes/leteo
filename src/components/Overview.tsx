@@ -9,6 +9,7 @@ import {
   type OverviewData,
   type OverviewStat,
 } from '../state/overview';
+import { beginRun, useRun } from '../state/run';
 import { beginScan, stopScan, useScan } from '../state/scan';
 import {
   refreshProtectedPaths,
@@ -18,15 +19,19 @@ import {
 } from '../state/selection';
 import { Header, ScanActions } from './Header';
 import { CheckIcon, LockIcon, WarningIcon } from './icons';
+import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
 
 interface OverviewProps {
   volume?: VolumeOption;
   onNavigate: (id: NavId) => void;
+  onStartRun?: () => void;
+  onReviewOpenChange?: (open: boolean) => void;
 }
 
 const NO_VOLUME_REASON = 'No Volume detected yet, so there is nothing to scan.';
 const SCANNING_REASON = 'A Scan is already running.';
+const RUNNING_REASON = 'A Run is already running.';
 
 function Stat({ stat, tone }: { stat: OverviewStat; tone?: string }) {
   return (
@@ -231,14 +236,39 @@ function CategoryCards({
   );
 }
 
-export function Overview({ volume, onNavigate }: OverviewProps) {
+export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }: OverviewProps) {
   const [version, setVersion] = useState<string>();
+  const [review, setReview] = useState<{
+    volumeId: string;
+    mountPoint: string;
+    paths: string[];
+  } | null>(null);
+  const reviewPlanRef = useRef<HTMLButtonElement>(null);
+  const reviewWasOpen = useRef(false);
   const { run, report, staleAfterSecs } = useScan();
+  const activeRun = useRun();
   const selection = useSelection();
   const protectedPaths = useProtectedPaths();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
   const scanReasonId = useId();
+  const activeReview = review?.volumeId === volume?.id ? review : null;
+
+  useEffect(() => {
+    if (review !== null && review.volumeId !== volume?.id) {
+      setReview(null);
+      onReviewOpenChange?.(false);
+    }
+  }, [review, volume?.id, onReviewOpenChange]);
+
+  useEffect(() => {
+    if (review !== null) {
+      reviewWasOpen.current = true;
+    } else if (reviewWasOpen.current) {
+      reviewWasOpen.current = false;
+      reviewPlanRef.current?.focus();
+    }
+  }, [review]);
 
   // The Scan marked the paths protected when it ran; this applies the ones protected since.
   useEffect(() => {
@@ -269,126 +299,176 @@ export function Overview({ volume, onNavigate }: OverviewProps) {
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
   const data = result ? deriveOverview(report, selection, protectedPaths) : null;
+  const reportItemPaths = result
+    ? new Set(report.categories.flatMap((category) => category.items.map((item) => item.path)))
+    : null;
+  const hasSelectedItem = Boolean(
+    reportItemPaths && [...reportItemPaths].some((path) => selection.has(path)),
+  );
   const age = report ? scanAgeSecs(report.scannedAt, now) : null;
 
   return (
     <div className="overview">
-      <Header
-        title="Overview"
-        version={version}
-        actions={
-          <ScanActions
-            onRescan={volume ? () => beginScan(volume.id) : undefined}
-            rescanDisabledReason={disabledReason}
-          />
-        }
-      />
-      <div className="overview__body">
-        {scanning ? (
-          <section className="overview__panel glass-panel scan-progress">
-            <div role="status">
-              <h2>Scanning {volume.mountPoint}</h2>
-            </div>
-            <dl>
-              <dt>Files</dt>
-              <dd className="mono">{run.progress?.files.toLocaleString('en-US') ?? '—'}</dd>
-              <dt>Bytes</dt>
-              <dd className="mono">{run.progress ? formatBytes(run.progress.bytes) : '—'}</dd>
-              <dt>Current path</dt>
-              <dd className="mono scan-progress__path" title={run.progress?.currentPath}>
-                {run.progress?.currentPath ?? '—'}
-              </dd>
-            </dl>
-            <button type="button" className="button button--secondary" onClick={stopScan}>
-              Cancel
-            </button>
-            <p>Nothing found so far is kept.</p>
-          </section>
-        ) : error ? (
-          <section className="overview__panel glass-panel" role="alert">
-            <h2>Couldn't scan {volume.mountPoint}</h2>
-            <p className="mono">{run.message}</p>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => beginScan(volume.id)}
-            >
-              Try again
-            </button>
-          </section>
-        ) : data && volume && report && age !== null ? (
-          <>
-            <p className="scan-age mono">Scanned {formatScanAge(age)}</p>
-            {age > staleAfterSecs ? (
-              <StaleBanner volume={volume} disabledReason={disabledReason} />
-            ) : null}
-            <CapacityPanel data={data} />
-            {report?.volume.fsType === 'btrfs' && report?.snapperConfigured === true ? (
-              <SnapshotNote onNavigate={onNavigate} />
-            ) : null}
-            {data.cards.length ? (
-              <CategoryCards cards={data.cards} selection={selection} onNavigate={onNavigate} />
-            ) : (
-              <section className="overview__panel glass-panel">
-                <div className="empty-state">
-                  <h2 className="empty-state__title">Nothing to reclaim here</h2>
-                  <p className="empty-state__hint">
-                    No reclaimable space was found on{' '}
-                    <span className="mono">{volume.mountPoint}</span>.
-                  </p>
-                </div>
-              </section>
-            )}
-            {data.errors.length ? (
-              <ul className="category-errors">
-                {data.errors.map(({ id, label, error }) => (
-                  <li key={id}>
-                    {label}: {error}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {report.denied.length ? (
-              <section aria-label={data.deniedHeading}>
-                <h2>{data.deniedHeading}</h2>
-                <p>Their size is not counted.</p>
-                <ul className="denied-list">
-                  {report.denied.map((denied) => (
-                    <li key={denied.path}>
-                      <span className="mono">{denied.path}</span> —{' '}
-                      {denied.reason === 'permission-denied' ? 'permission denied' : 'unreadable'}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-          </>
-        ) : (
-          <section className="overview__panel glass-panel">
-            <div className="empty-state">
-              <h2 className="empty-state__title">No Scan yet</h2>
-              <p className="empty-state__hint">
-                Leteo reads one Volume and changes nothing until you approve a Plan.
-              </p>
+      <div
+        className="overview__content"
+        inert={activeReview !== null}
+        aria-hidden={activeReview !== null}
+      >
+        <Header
+          title="Overview"
+          version={version}
+          actions={
+            <ScanActions
+              onRescan={volume ? () => beginScan(volume.id) : undefined}
+              rescanDisabledReason={disabledReason}
+              reviewPlanDisabledReason={activeRun.phase === 'running' ? RUNNING_REASON : undefined}
+              onReviewPlan={
+                volume &&
+                data &&
+                hasSelectedItem &&
+                run.phase !== 'scanning' &&
+                activeRun.phase !== 'running'
+                  ? () => {
+                      setReview({
+                        volumeId: volume.id,
+                        mountPoint: volume.mountPoint,
+                        paths: Array.from(selection).filter((path) => reportItemPaths?.has(path)),
+                      });
+                      onReviewOpenChange?.(true);
+                    }
+                  : undefined
+              }
+              reviewPlanExpanded={activeReview !== null}
+              reviewPlanRef={reviewPlanRef}
+            />
+          }
+        />
+        <div className="overview__body">
+          {scanning ? (
+            <section className="overview__panel glass-panel scan-progress">
+              <div role="status">
+                <h2>Scanning {volume.mountPoint}</h2>
+              </div>
+              <dl>
+                <dt>Files</dt>
+                <dd className="mono">{run.progress?.files.toLocaleString('en-US') ?? '—'}</dd>
+                <dt>Bytes</dt>
+                <dd className="mono">{run.progress ? formatBytes(run.progress.bytes) : '—'}</dd>
+                <dt>Current path</dt>
+                <dd className="mono scan-progress__path" title={run.progress?.currentPath}>
+                  {run.progress?.currentPath ?? '—'}
+                </dd>
+              </dl>
+              <button type="button" className="button button--secondary" onClick={stopScan}>
+                Cancel
+              </button>
+              <p>Nothing found so far is kept.</p>
+            </section>
+          ) : error ? (
+            <section className="overview__panel glass-panel" role="alert">
+              <h2>Couldn't scan {volume.mountPoint}</h2>
+              <p className="mono">{run.message}</p>
               <button
                 type="button"
                 className="button button--primary"
-                disabled={Boolean(disabledReason)}
-                aria-describedby={disabledReason ? scanReasonId : undefined}
-                onClick={volume ? () => beginScan(volume.id) : undefined}
+                onClick={() => beginScan(volume.id)}
               >
-                Scan{volume ? ` ${volume.mountPoint}` : ''}
+                Try again
               </button>
-              {disabledReason ? (
-                <span id={scanReasonId} className="visually-hidden">
-                  {disabledReason}
-                </span>
+            </section>
+          ) : data && volume && report && age !== null ? (
+            <>
+              <p className="scan-age mono">Scanned {formatScanAge(age)}</p>
+              {age > staleAfterSecs ? (
+                <StaleBanner volume={volume} disabledReason={disabledReason} />
               ) : null}
-              <p className="empty-state__hint">Stays on this Volume and never follows symlinks.</p>
-            </div>
-          </section>
-        )}
+              <CapacityPanel data={data} />
+              {report?.volume.fsType === 'btrfs' && report?.snapperConfigured === true ? (
+                <SnapshotNote onNavigate={onNavigate} />
+              ) : null}
+              {data.cards.length ? (
+                <CategoryCards cards={data.cards} selection={selection} onNavigate={onNavigate} />
+              ) : (
+                <section className="overview__panel glass-panel">
+                  <div className="empty-state">
+                    <h2 className="empty-state__title">Nothing to reclaim here</h2>
+                    <p className="empty-state__hint">
+                      No reclaimable space was found on{' '}
+                      <span className="mono">{volume.mountPoint}</span>.
+                    </p>
+                  </div>
+                </section>
+              )}
+              {data.errors.length ? (
+                <ul className="category-errors">
+                  {data.errors.map(({ id, label, error }) => (
+                    <li key={id}>
+                      {label}: {error}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {report.denied.length ? (
+                <section aria-label={data.deniedHeading}>
+                  <h2>{data.deniedHeading}</h2>
+                  <p>Their size is not counted.</p>
+                  <ul className="denied-list">
+                    {report.denied.map((denied) => (
+                      <li key={denied.path}>
+                        <span className="mono">{denied.path}</span> —{' '}
+                        {denied.reason === 'permission-denied' ? 'permission denied' : 'unreadable'}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </>
+          ) : (
+            <section className="overview__panel glass-panel">
+              <div className="empty-state">
+                <h2 className="empty-state__title">No Scan yet</h2>
+                <p className="empty-state__hint">
+                  Leteo reads one Volume and changes nothing until you approve a Plan.
+                </p>
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={Boolean(disabledReason)}
+                  aria-describedby={disabledReason ? scanReasonId : undefined}
+                  onClick={volume ? () => beginScan(volume.id) : undefined}
+                >
+                  Scan{volume ? ` ${volume.mountPoint}` : ''}
+                </button>
+                {disabledReason ? (
+                  <span id={scanReasonId} className="visually-hidden">
+                    {disabledReason}
+                  </span>
+                ) : null}
+                <p className="empty-state__hint">
+                  Stays on this Volume and never follows symlinks.
+                </p>
+              </div>
+            </section>
+          )}
+        </div>
       </div>
+      {activeReview !== null && (
+        <ReviewSheet
+          paths={activeReview.paths}
+          mountPoint={activeReview.mountPoint}
+          onClose={() => {
+            setReview(null);
+            onReviewOpenChange?.(false);
+          }}
+          onStartRun={(paths, fingerprint) => {
+            if (volume?.id !== activeReview.volumeId) return;
+            beginRun(paths, fingerprint);
+            setReview(null);
+            onReviewOpenChange?.(false);
+            onStartRun?.();
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from 'react';
+import { type ReactNode, type Ref, useId } from 'react';
 import { RescanIcon } from './icons';
 
 interface HeaderProps {
@@ -33,6 +33,10 @@ const REVIEW_PLAN_REASON =
 interface ScanActionsProps {
   onRescan?: () => void;
   rescanDisabledReason?: string;
+  onReviewPlan?: () => void;
+  reviewPlanDisabledReason?: string;
+  reviewPlanExpanded?: boolean;
+  reviewPlanRef?: Ref<HTMLButtonElement>;
 }
 
 /*
@@ -40,11 +44,20 @@ interface ScanActionsProps {
  * through a tooltip and aria-describedby. The tooltip sits on a wrapper because
  * disabled buttons get no mouse events in some webviews (WebKitGTK among them).
  */
-export function ScanActions({ onRescan, rescanDisabledReason }: ScanActionsProps) {
+export function ScanActions({
+  onRescan,
+  rescanDisabledReason,
+  onReviewPlan,
+  reviewPlanDisabledReason,
+  reviewPlanExpanded,
+  reviewPlanRef,
+}: ScanActionsProps) {
   const rescanReasonId = useId();
   const reviewPlanReasonId = useId();
   const rescanEnabled = Boolean(onRescan) && !rescanDisabledReason;
   const rescanReason = rescanDisabledReason || RESCAN_REASON;
+  const reviewPlanEnabled = Boolean(onReviewPlan) && !reviewPlanDisabledReason;
+  const reviewPlanReason = reviewPlanDisabledReason || REVIEW_PLAN_REASON;
   const rescanButton = (
     <button
       type="button"
@@ -55,6 +68,20 @@ export function ScanActions({ onRescan, rescanDisabledReason }: ScanActionsProps
     >
       <RescanIcon size={15} />
       Rescan
+    </button>
+  );
+  const reviewPlanButton = (
+    <button
+      ref={reviewPlanRef}
+      type="button"
+      className="button button--primary"
+      disabled={!reviewPlanEnabled}
+      aria-describedby={reviewPlanEnabled ? undefined : reviewPlanReasonId}
+      aria-haspopup={reviewPlanEnabled ? 'dialog' : undefined}
+      aria-expanded={reviewPlanEnabled ? (reviewPlanExpanded ?? false) : undefined}
+      onClick={onReviewPlan}
+    >
+      Review plan
     </button>
   );
 
@@ -72,19 +99,18 @@ export function ScanActions({ onRescan, rescanDisabledReason }: ScanActionsProps
           </span>
         </>
       )}
-      <span className="action-tooltip" title={REVIEW_PLAN_REASON}>
-        <button
-          type="button"
-          className="button button--primary"
-          disabled
-          aria-describedby={reviewPlanReasonId}
-        >
-          Review plan
-        </button>
-      </span>
-      <span id={reviewPlanReasonId} className="visually-hidden">
-        {REVIEW_PLAN_REASON}
-      </span>
+      {reviewPlanEnabled ? (
+        reviewPlanButton
+      ) : (
+        <>
+          <span className="action-tooltip" title={reviewPlanReason}>
+            {reviewPlanButton}
+          </span>
+          <span id={reviewPlanReasonId} className="visually-hidden">
+            {reviewPlanReason}
+          </span>
+        </>
+      )}
     </>
   );
 }
