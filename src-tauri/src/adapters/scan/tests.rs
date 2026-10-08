@@ -8,15 +8,15 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
-    cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target,
-    chromium, firefox, jetbrains, rustup, thumbnails, trash, vscode, Candidate, Detector, ProbeRun,
-    Signature, StalenessSignal, REGISTRY,
+    bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
+    cargo_target, chromium, firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash,
+    vscode, yarn, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
-    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, ProbeReading, Safety,
+    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
     ScanItem, ScanReport, VolumeMount,
 };
 
@@ -35,6 +35,11 @@ static WALK_REGISTRY: &[Detector] = &[
     vscode::DETECTOR,
     firefox::DETECTOR,
     chromium::DETECTOR,
+    node_modules::DETECTOR,
+    npm::DETECTOR,
+    pnpm::DETECTOR,
+    yarn::DETECTOR,
+    bun::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -78,6 +83,35 @@ fn fixture() -> PathBuf {
 fn write(path: &Path, contents: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
+}
+
+/// Deterministic, incompressible bytes (SplitMix64), so a fixture's sizes
+/// survive filesystems that compress.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        bytes.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+/// Waits until each file's blocks cover its length. ZFS reports one block for
+/// fresh data until its transaction group commits, a few seconds later.
+fn settle(paths: &[PathBuf]) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline
+        && paths
+            .iter()
+            .any(|p| disk(p) < fs::symlink_metadata(p).unwrap().len())
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn disk(path: &Path) -> u64 {
@@ -159,7 +193,7 @@ impl Run {
     fn report(&self, registry: &'static [Detector]) -> ScanReport {
         let outcome = scan(&self.input(registry), &AtomicBool::new(false), &mut |_| {});
         match outcome.unwrap() {
-            ScanOutcome::Completed { report } => report,
+            ScanOutcome::Completed { report } => *report,
             ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
         }
     }
@@ -221,12 +255,17 @@ fn test_detector(id: &'static str, signature: Signature) -> Detector {
 fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
     let root = fixture();
     let outside = fixture();
-    write(&outside.join("big"), &vec![b'o'; 4 * 1024 * 1024 + 4096]);
+    write(&outside.join("big"), &noise(4 * 1024 * 1024 + 4096, 1));
     symlink(&outside, root.join("link")).unwrap();
-    write(&root.join("dir/a"), &vec![b'a'; 64 * 1024]);
+    write(&root.join("dir/a"), &noise(64 * 1024, 2));
     fs::hard_link(root.join("dir/a"), root.join("dir/b")).unwrap();
     write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
-    write(&root.join("proj/cache/blob"), &vec![b'c'; 32 * 1024]);
+    write(&root.join("proj/cache/blob"), &noise(32 * 1024, 3));
+    settle(&[
+        outside.join("big"),
+        root.join("dir/a"),
+        root.join("proj/cache/blob"),
+    ]);
 
     let report = Run::new(&root).report(WALK_REGISTRY);
 
@@ -953,7 +992,7 @@ fn rescan_reruns_only_the_named_detector() {
         panic!("the Scan was cancelled");
     };
     let session = ScanSession::default();
-    session.store(LastScan::new(&input, report.clone()));
+    session.store(LastScan::new(&input, ScanReport::clone(&report)));
     let before = result(&report, "cachedir-tag").items[0].item.size_bytes;
 
     write(&tagged.join("more/blob"), &[b'm'; 64 * 1024]);
@@ -1399,4 +1438,172 @@ fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
     let stored = session.last_scan().unwrap().report;
     assert_eq!(result(&stored, "cachedir-tag"), &category);
     assert!(session.begin().is_ok(), "the rescan kept the session busy");
+}
+
+fn pinned(tool: &str, version: &str) -> Pin {
+    Pin::Version {
+        tool: tool.to_owned(),
+        version: version.to_owned(),
+    }
+}
+
+/// Pin files in four projects and six formats under `root/home`, one more
+/// under a claimed Item and one in a `~/.cache` entry.
+fn pin_tree(root: &Path) {
+    let home = root.join("home");
+    write(
+        &home.join("a/.tool-versions"),
+        b"# the team's toolchain\nnodejs 20.11.0\npython 3.12.1 # lts\n",
+    );
+    write(&home.join("a/.nvmrc"), b"20.11.0\n");
+    write(
+        &home.join("b/mise.toml"),
+        b"[tools]\nnode = [\"20.11.0\", \"18.19.0\"]\n",
+    );
+    write(
+        &home.join("b/rust-toolchain.toml"),
+        b"[toolchain]\nchannel = \"1.82.0\"\n",
+    );
+    write(&home.join("c/.python-version"), b"3.12.1\n");
+    write(&home.join("c/.sdkmanrc"), b"java=21.0.2-tem\n");
+    fs::create_dir_all(home.join("d")).unwrap();
+    symlink(home.join("a/.tool-versions"), home.join("d/.tool-versions")).unwrap();
+    write(&home.join("e/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&home.join("e/cache/debug/.nvmrc"), b"22.0.0\n");
+    write(&home.join(".cache/x/.nvmrc"), b"16.20.2\n");
+}
+
+#[test]
+fn the_scan_indexes_the_pins_of_every_offered_directory() {
+    let root = fixture();
+    pin_tree(&root);
+    let run = Run::new(&root);
+    let home = &run.home;
+
+    let report = run.report(WALK_REGISTRY);
+
+    let mut want = PinIndex::default();
+    want.insert(
+        &home.join("a"),
+        [
+            pinned("node", "20.11.0"),
+            pinned("python", "3.12.1"),
+            pinned("node", "20.11.0"),
+        ],
+    );
+    want.insert(
+        &home.join("b"),
+        [
+            pinned("node", "20.11.0"),
+            pinned("node", "18.19.0"),
+            pinned("rust", "1.82.0"),
+        ],
+    );
+    want.insert(
+        &home.join("c"),
+        [pinned("python", "3.12.1"), pinned("java", "21.0.2-tem")],
+    );
+    want.insert(&home.join("d"), [Pin::Unknown { tool: None }]);
+    want.insert(&home.join(".cache/x"), [pinned("node", "16.20.2")]);
+    assert_eq!(report.pins, want);
+
+    let path = |rel: &str| home.join(rel).display().to_string();
+    assert_eq!(
+        report.pins.pinned()["node"]["20.11.0"],
+        BTreeSet::from([path("a"), path("b")])
+    );
+    assert_eq!(report.pins.unknown_any_tool(), &BTreeSet::from([path("d")]));
+    assert!(
+        !report.pins.pinned()["node"].contains_key("22.0.0"),
+        "under a claimed Item"
+    );
+    assert_eq!(
+        result(&report, "cachedir-tag").items[0].item.path,
+        home.join("e/cache")
+    );
+    let cache_entries: Vec<&Path> = result(&report, cache_remainder::ID)
+        .items
+        .iter()
+        .flat_map(|i| cache_remainder::occupied(&i.item))
+        .collect();
+    assert_eq!(cache_entries, [home.join(".cache/x")]);
+}
+
+#[test]
+fn a_rescan_keeps_the_stored_scans_pins() {
+    let root = fixture();
+    pin_tree(&root);
+    let run = Run::new(&root);
+    let report = run.report(WALK_REGISTRY);
+    assert!(!report.pins.pinned().is_empty());
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report.clone()));
+    write(&run.home.join("e/cache/.nvmrc"), b"23.0.0\n");
+    write(&run.home.join("f/.nvmrc"), b"23.0.0\n");
+
+    let category = rescanned(run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "cachedir-tag",
+        &mut |_| {},
+    ));
+
+    let stored = session.last_scan().unwrap().report;
+    assert_eq!(result(&stored, "cachedir-tag"), &category);
+    assert_eq!(stored.pins, report.pins);
+}
+
+/// Every directory path `pins` names, whatever it says of it.
+fn indexed_paths(pins: &PinIndex) -> BTreeSet<&str> {
+    let pinned = pins.pinned().values().flat_map(|v| v.values()).flatten();
+    let unknown = pins.unknown().values().flatten();
+    pinned
+        .chain(unknown)
+        .chain(pins.unknown_any_tool())
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn the_scan_skips_pins_in_third_party_trees_and_claimed_dirs() {
+    let root = fixture();
+    pin_tree(&root);
+    let run = Run::new(&root);
+    let home = &run.home;
+    let before = run.report(WALK_REGISTRY);
+    write(&home.join("proj/.nvmrc"), b"18.19.0\n");
+    write(&home.join("proj/node_modules/dep/.nvmrc"), b"16\n");
+    fs::create_dir_all(home.join("proj/node_modules/dep2")).unwrap();
+    symlink(
+        home.join("a/.tool-versions"),
+        home.join("proj/node_modules/dep2/.tool-versions"),
+    )
+    .unwrap();
+    write(&home.join(".nvm/versions/node/v18/.nvmrc"), b"18\n");
+    write(&home.join("e/cache/.nvmrc"), b"23.0.0\n");
+
+    let report = run.report(WALK_REGISTRY);
+
+    let path = |rel: &str| home.join(rel).display().to_string();
+    let mut want = indexed_paths(&before.pins);
+    let proj = path("proj");
+    want.insert(&proj);
+    assert_eq!(indexed_paths(&report.pins), want);
+    assert_eq!(
+        report.pins.pinned()["node"]["18.19.0"],
+        BTreeSet::from([path("b"), path("proj")])
+    );
+    let any_tool = report.pins.unknown_any_tool();
+    assert!(!any_tool.contains(&path("proj/node_modules/dep2")));
+    assert_eq!(any_tool, before.pins.unknown_any_tool());
+    for version in ["16", "18", "23.0.0"] {
+        assert!(
+            !report.pins.pinned()["node"].contains_key(version),
+            "{version}"
+        );
+    }
+    assert_eq!(
+        result(&report, "cachedir-tag").items[0].item.path,
+        home.join("e/cache")
+    );
 }

@@ -57,11 +57,12 @@ bcachefs machine, to become core fixtures.
 ## 7. Pinning the working directory, environment and config of a tool Step
 
 **For the run engine's preflight.** A Step has no working-directory or environment
-field, so neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md)). The
-Run pins them instead ([D113](DECISIONS.md)); config files are what is left.
+field, so neither the Plan nor its fingerprint pins them ([D67](DECISIONS.md),
+[D112](DECISIONS.md)). The Run pins them instead ([D133](DECISIONS.md)); config
+files are what is left.
 
 **Question.** How does the Run make sure a tool command removes the tree its Step
-shows, when uv and cargo read where that tree is from outside the argv?
+shows, when uv, cargo and bun read where that tree is from outside the argv?
 
 - uv reads `cache-dir` from `uv.toml` or `pyproject.toml` `[tool.uv]` in the
   working directory and its ancestors, from `~/.config/uv/uv.toml`, and from
@@ -72,29 +73,65 @@ shows, when uv and cargo read where that tree is from outside the argv?
   `.cargo/config.toml` in the working directory and its ancestors, from
   `$CARGO_HOME/config.toml`, and from `CARGO_BUILD_BUILD_DIR`. The argv cannot pin it
   without admitting `--config`, which D64 refused.
+- npm reads `cache` from `~/.npmrc`, a project `.npmrc` and `NPM_CONFIG_CACHE`. They
+  don't matter: a listed `npm cache clean --force` names its `--cache`, which wins
+  over all of them.
+- pnpm reads `store-dir` from its rc file and `.npmrc`, and yarn v1 reads
+  `cache-folder` from `.yarnrc` and `YARN_CACHE_FOLDER`. Both are pinned the same
+  way: a listed `pnpm store prune` names its `--store-dir`, and a listed
+  `yarn cache clean` its `--cache-folder`.
+- bun reads its cache dir from `BUN_INSTALL_CACHE_DIR` and from `install.cache.dir`
+  in `bunfig.toml`, global or in the working directory. `bun pm cache rm` has no
+  known flag to pin it, so it is **unpinned**, like cargo's build-dir.
 
-**What is settled.** The Run ([D113](DECISIONS.md)) spawns every Step with `/` as
-its working directory, `PATH=/usr/bin`, and `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR`
-and `UV_CONFIG_FILE` removed from its environment; the rest of the environment,
-`HOME` included, is kept. So no config file above the app's own working directory
-applies, no variable moves the removed tree, and a bare program name resolves under
-`/usr/bin` without the shown argv changing.
+**What is settled.** The Run ([D133](DECISIONS.md)) spawns every Step with `/` as
+its working directory, `PATH=/usr/bin`, and `BUN_INSTALL_CACHE_DIR`,
+`CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE` removed from its
+environment; the rest of the environment, `HOME` included, is kept. So no project
+`.npmrc`, `bunfig.toml`, `.cargo/config.toml` or `packageManager` field applies, no
+config file above the app's own working directory applies, no variable moves the
+removed tree, and a bare program name resolves under `/usr/bin` without the shown
+argv changing.
+
+**bun.** `bun pm cache rm` names no tree ([D112](DECISIONS.md)), so the scrubbed
+environment and the fixed working directory are the only things keeping it on the
+`~/.bun/install/cache` the Step shows (AGENTS §2). The Run must refuse the bun Step,
+not run it, whenever it cannot enforce both. If that proves impractical, bun switches
+to the pinned `RemoveTree` that is already its fallback.
+
+**yarn berry and Corepack.** `--cache-folder` is a yarn v1 flag. Under yarn 2
+or later, installed globally or picked by Corepack from a `packageManager` field
+in the working directory, `yarn cache clean --cache-folder <root>` fails before
+it removes anything. That fails safe, but the Step shows as failed. The fixed
+working directory above keeps Corepack from choosing berry; a global berry still
+fails. Either the host probe records yarn's major version and the detector falls
+back to `RemoveTree` for 2 and later, or the Run reports the failure as it is.
 
 **What is open.** The user's and the project's config files still apply:
-`~/.config/uv/uv.toml`, `$CARGO_HOME/config.toml`, and any `.cargo/config.toml` in
-the manifest's directory or above it. Any of them can move the removed tree. The Run's
-preflight does not read them yet; closing the gap means accounting for them there.
+`~/.config/uv/uv.toml`, `$CARGO_HOME/config.toml`, any `.cargo/config.toml` in
+the manifest's directory or above it, and the global `bunfig.toml`. Any of them can
+move the removed tree. The Run's preflight does not read them yet; closing the gap
+means accounting for them there.
 
 **Options.**
 
 - Read those files in the preflight and refuse the Step, or show the extra tree, when
-  one sets `cache-dir` or `build.build-dir`.
+  one sets `cache-dir`, `build.build-dir` or `install.cache.dir`.
 - Run uv with `--no-config` and cargo with its build-dir pinned to the target dir,
   which adds them to the allowlist rows and changes the shown argv.
 - Accept the gap and say in the Step's detail that a config file can widen it.
 
 **What would decide it.** Whether the preflight may read config files outside the
 Scan, and how the Reconciliation reports a tree that was not shown.
+
+**Not yet written, and owed as a follow-up ticket: the `pnpm store path` and
+`yarn cache dir` probes.** Until
+`src-tauri` runs them and fills `HostContext::tool_paths` (`PNPM_STORE`,
+`YARN_CACHE`), the pnpm and yarn detectors claim only their default paths
+([D111](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
+and so never shown or removed. The probes need the same bounded runner as the
+Scan's other probes, and a decision on what a failed or slow probe means for the
+Scan.
 
 ## 8. Docker data outside /var/lib/docker
 
@@ -135,7 +172,7 @@ up on the machines Leteo targets.
 
 **For the Run's in-use check.** A Step is held `in-use` when a process's
 `/proc/<pid>/cwd` lies inside one of its Items or project roots
-([D116](DECISIONS.md)).
+([D136](DECISIONS.md)).
 
 **Question.** How should the check read the cwd of a process that runs in
 another mount namespace, such as a Flatpak app or a container?
@@ -166,15 +203,15 @@ allowed for the user's own processes.
 ## 10. The window between a Step's preflight and its tool's walk
 
 **For the privileged Steps of M3.** Each Step is preflighted again just before it
-is spawned ([D112](DECISIONS.md)), then runs as an argv whose tool resolves its
-operands by name ([D111](DECISIONS.md)).
+is spawned ([D132](DECISIONS.md)), then runs as an argv whose tool resolves its
+operands by name ([D131](DECISIONS.md)).
 
 **Question.** How should a Step make sure the tree its tool walks is the one its
 preflight checked, when the tool resolves the path again after the preflight?
 
 **What is settled.** Just before each spawn, the preflight re-checks the leaf for
 a symlink, the path's resolution through its ancestors
-(`resolves-elsewhere`), the Item's `st_dev` against the Scan's ([D110](DECISIONS.md)),
+(`resolves-elsewhere`), the Item's `st_dev` against the Scan's ([D130](DECISIONS.md)),
 the floor, and the live mount table. Once it runs, `rm --one-file-system` and
 `find -xdev`, which never follows a symlink by default (`-P`), keep any damage on
 the operand's own filesystem and never descend into a symlinked operand's target.

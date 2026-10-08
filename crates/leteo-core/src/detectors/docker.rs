@@ -256,6 +256,7 @@ fn gated(walked: &[(Item, bool)]) -> (Item, bool) {
         size_bytes,
         staleness: Staleness::Unknown,
         orphaned: false,
+        project: None,
         detector: DETECTOR.id,
         label: DETECTOR.label,
         recurrence_tip: None,
@@ -276,6 +277,7 @@ fn item(p: &Prune, size_bytes: u64) -> Item {
         size_bytes,
         staleness: Staleness::Unknown,
         orphaned: false,
+        project: None,
         detector: DETECTOR.id,
         label: p.label,
         recurrence_tip: None,
@@ -816,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_rescan_starts_from_the_data_root() {
-        let roots = known_roots(&DETECTOR, Path::new(HOME));
+        let roots = known_roots(&DETECTOR, Path::new(HOME), &HostContext::default());
         assert_eq!(roots.exact, [PathBuf::from("/var/lib/docker")]);
         assert!(roots.patterns.is_empty());
     }

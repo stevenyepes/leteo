@@ -327,6 +327,15 @@ The screen also handles these states:
   separately below the cards or empty state.
 - **Permission denied:** unreadable paths and their reasons are listed below
   the result; their sizes are not counted.
+- **Cached and stale:** at startup and on a Volume switch the Overview opens on
+  that Volume's cached last Scan, if there is one (D127). Above the Capacity
+  panel, a line in mono gives its age: "Scanned just now", "Scanned 3 hours ago",
+  "Scanned 1 day ago". Once the age passes the stale threshold (default 24 h), a
+  cyan banner (`role="status"`) says this is the last Scan of the Volume, so
+  sizes may be out of date. It has a **Rescan**, disabled with the same reason as
+  the header's. The report stays rendered and selectable beneath it.
+  A cached load replaces the selection with that report's pre-selected emerald
+  Items, so switching Volumes and back loses manual opt-ins (D127, D128).
 
 ### Other rail entries
 
@@ -370,7 +379,11 @@ pre-selected: a project that pins it would download it again (D91). The pacman c
 is a gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`,
 and the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains
 that no project pins are flagged "no project pins this" (D15), and like the Maven
-repository, which can hold artifacts no remote has, they stay amber. A Go build
+repository, which can hold artifacts no remote has, they stay amber. The flag's
+tooltip says what the pin index does not cover: other Volumes (D121), directories
+the Scan could not list (D124), and third-party trees such as `node_modules` and
+toolchain install trees (D123). A tool with an unknown pin, one the Scan could not
+read or could not resolve, shows no flag on any of its versions (D118, D122). A Go build
 cache marked "built 2 days ago" shows an emerald row left unticked because it is not
 stale.
 
@@ -578,8 +591,9 @@ sheet backdrop `rgba(0,0,0,0.6)`. None is a token yet; add one when code needs i
 
 The `docs/design/states.dc.html` artboard draws shared states on the Package
 caches screen. Overview implements first run, scanning, empty, error and
-permission denied as described above. The artboard also shows stale data with
-the Scan's age in a cyan hint and dimmed rows until a Rescan. Its future
+permission denied as described above. It also implements the artboard's stale
+data: the Scan's age, and a cyan hint with a Rescan once it is stale. The rows
+are not dimmed (Departure 19). Its future
 Category row states include permission denied (the Item, a command for the user
 to run and Copy only), protected (a slate lock, not selectable, with the reason)
 and "built N days ago" on an emerald row left unticked because it is not stale
@@ -659,6 +673,12 @@ Where the app knowingly differs from the canvas:
 18. **The snapshot note describes possible pinned data.** It does not repeat the
     canvas's promise that Leteo adds a snapshot Step; the current Overview only
     links to Snapshots.
+19. **A stale Scan is not dimmed.** The states artboard dims a stale Scan's rows
+    until a Rescan. The Overview leaves its data at full strength and selectable,
+    and puts the Scan's age above the Capacity panel, with a cyan banner and a
+    **Rescan** once it is stale. Dimming would read as disabled, and the sizes
+    are still the last ones measured. The age sits in the body, not in the header's
+    meta line, which keeps the version (see 5).
 
 ## Fonts
 

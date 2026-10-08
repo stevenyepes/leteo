@@ -1,0 +1,4 @@
+# Pythons for this project, read by pyenv: the first is the default.
+
+3.12.1   # for the app
+3.11.7

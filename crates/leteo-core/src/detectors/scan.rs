@@ -11,10 +11,13 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use super::{cache_remainder, detector_in, expand_home, Detector, ProbeReading, Signature};
+use super::{
+    cache_remainder, detector_in, expand_home, resolved_tool_path, Detector, ProbeReading,
+    Signature,
+};
 use crate::domain::{
-    preselected, Category, CategoryResult, DeniedPath, DeniedReason, Item, ScanItem, ScanReport,
-    Settings, Volume,
+    preselected, Category, CategoryResult, DeniedPath, DeniedReason, HostContext, Item, PinIndex,
+    ScanItem, ScanReport, Settings, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -30,22 +33,27 @@ pub struct KnownRoots {
 /// The paths `d` can claim wherever they are on disk, with a leading `~`
 /// expanded to `home`.
 ///
-/// A [`KnownPath`](Signature::KnownPath), and each
+/// A [`KnownPath`](Signature::KnownPath), a
+/// [`ToolPath`](Signature::ToolPath)'s path as `host` resolves it, and each
 /// [`PathPattern`](Signature::PathPattern) pattern with no `*` component, go
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
 /// [`MarkerBeside`](Signature::MarkerBeside),
+/// [`DirNamed`](Signature::DirNamed),
 /// [`CacheDirTag`](Signature::CacheDirTag) and
 /// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere, and
 /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
-/// the [`HostContext`](crate::domain::HostContext) knows, so they give no
-/// roots. A [`Probe`](Signature::Probe) gives the path it
+/// the [`HostContext`] knows, so they give no roots. A
+/// [`Probe`](Signature::Probe) gives the path it
 /// [`claims`](Signature::Probe::claims) to `exact`, and nothing if it claims
 /// none.
-pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
+pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots {
     let mut roots = KnownRoots::default();
     match &d.signature {
         Signature::KnownPath { path } => roots.exact.push(expand_home(path, home)),
+        Signature::ToolPath { key, default } => roots
+            .exact
+            .push(resolved_tool_path(key, default, home, host)),
         Signature::PathPattern { patterns } => {
             for pattern in patterns.iter().map(|p| expand_home(p, home)) {
                 let wild = pattern
@@ -60,6 +68,7 @@ pub fn known_roots(d: &Detector, home: &Path) -> KnownRoots {
         }
         Signature::Probe { claims, .. } => roots.exact.extend(claims.map(|p| expand_home(p, home))),
         Signature::MarkerBeside { .. }
+        | Signature::DirNamed { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
         | Signature::ConfiguredTargetDir => {}
@@ -84,7 +93,9 @@ pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
         Signature::Probe { claims, .. } => claims.is_none() || !walked.is_empty(),
         Signature::KnownPath { .. }
         | Signature::PathPattern { .. }
+        | Signature::ToolPath { .. }
         | Signature::MarkerBeside { .. }
+        | Signature::DirNamed { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
         | Signature::ConfiguredTargetDir => false,
@@ -175,6 +186,8 @@ pub struct ReportInput<'a> {
     pub now: i64,
     /// The settings pre-selection follows.
     pub settings: &'a Settings,
+    /// The pin index the walk built, moved into the report unchanged.
+    pub pins: PinIndex,
 }
 
 /// The report of a completed Scan.
@@ -198,6 +211,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         duration_ms,
         now,
         settings,
+        pins,
     } = input;
     let mut categories: Vec<CategoryResult> = registry
         .iter()
@@ -225,7 +239,9 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         categories,
         denied,
         duration_ms,
+        scanned_at: now,
         snapper_configured: false,
+        pins,
     }
 }
 
@@ -237,6 +253,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
 /// walks only the Category's roots, so it never re-measures unclaimed space:
 /// an Item that grew did not take bytes from it, and an Item a Run removed
 /// does not give its bytes back to it, since they are no longer on disk.
+/// `pins` is left as the Scan's walk built it.
 pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool {
     let Some(slot) = report.categories.iter_mut().find(|c| c.id == result.id) else {
         return false;
@@ -270,7 +287,9 @@ fn unclaimed(
 mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
-    use crate::domain::{CleanMethod, PrivilegedOp, Safety, Staleness, VolumeMount};
+    use crate::domain::{
+        CleanMethod, HostContext, Pin, PrivilegedOp, Safety, Staleness, VolumeMount, PNPM_STORE,
+    };
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -325,6 +344,7 @@ mod tests {
             size_bytes,
             staleness,
             orphaned: false,
+            project: None,
             detector: "known",
             label: "Test",
             recurrence_tip: None,
@@ -383,6 +403,7 @@ mod tests {
             duration_ms: 7,
             now: NOW,
             settings,
+            pins: PinIndex::default(),
         }
     }
 
@@ -665,6 +686,14 @@ mod tests {
     }
 
     #[test]
+    fn report_is_stamped_with_the_now_it_was_given() {
+        let settings = Settings::default();
+        let input = input(&settings);
+        let now = input.now;
+        assert_eq!(report(input).scanned_at, now);
+    }
+
+    #[test]
     fn denied_is_sorted_by_path() {
         let settings = Settings::default();
         let mut input = input(&settings);
@@ -684,7 +713,7 @@ mod tests {
                 path: "~/.cache/thumbnails",
             },
         );
-        let roots = known_roots(&d, Path::new("/home/ana"));
+        let roots = known_roots(&d, Path::new("/home/ana"), &HostContext::default());
         assert_eq!(roots.exact, [PathBuf::from("/home/ana/.cache/thumbnails")]);
         assert!(roots.patterns.is_empty());
     }
@@ -702,7 +731,7 @@ mod tests {
                 ],
             },
         );
-        let roots = known_roots(&d, Path::new("/home/ana"));
+        let roots = known_roots(&d, Path::new("/home/ana"), &HostContext::default());
         assert_eq!(
             roots.exact,
             [
@@ -720,6 +749,34 @@ mod tests {
     }
 
     #[test]
+    fn known_roots_of_a_tool_path_is_the_host_path_when_given_else_the_default() {
+        let d = detector(
+            "t",
+            Signature::ToolPath {
+                key: PNPM_STORE,
+                default: "~/.local/share/pnpm/store",
+            },
+        );
+        let home = Path::new("/home/ana");
+        let roots = known_roots(&d, home, &HostContext::default());
+        assert_eq!(
+            roots.exact,
+            [PathBuf::from("/home/ana/.local/share/pnpm/store")]
+        );
+        assert!(roots.patterns.is_empty());
+        let host = HostContext {
+            tool_paths: BTreeMap::from([(
+                PNPM_STORE.to_string(),
+                PathBuf::from("/srv/pnpm/store/v10"),
+            )]),
+            ..HostContext::default()
+        };
+        let roots = known_roots(&d, home, &host);
+        assert_eq!(roots.exact, [PathBuf::from("/srv/pnpm/store/v10")]);
+        assert!(roots.patterns.is_empty());
+    }
+
+    #[test]
     fn known_roots_of_a_claiming_probe_is_its_expanded_claim() {
         let d = detector(
             "p",
@@ -729,7 +786,7 @@ mod tests {
                 read: no_findings,
             },
         );
-        let roots = known_roots(&d, Path::new("/home/ana"));
+        let roots = known_roots(&d, Path::new("/home/ana"), &HostContext::default());
         assert_eq!(roots.exact, [PathBuf::from("/var/lib/x")]);
         assert!(roots.patterns.is_empty());
 
@@ -741,7 +798,7 @@ mod tests {
                 read: no_findings,
             },
         );
-        let roots = known_roots(&d, Path::new("/home/ana"));
+        let roots = known_roots(&d, Path::new("/home/ana"), &HostContext::default());
         assert_eq!(roots.exact, [PathBuf::from("/home/ana/.local/share/x")]);
     }
 
@@ -780,6 +837,13 @@ mod tests {
         );
         let named = detector(
             "n",
+            Signature::DirNamed {
+                dir_name: "node_modules",
+                accept: |_| true,
+            },
+        );
+        let tagged = detector(
+            "t",
             Signature::NamedTag {
                 dir_name: "target",
                 tag_text: "created by cargo",
@@ -789,12 +853,13 @@ mod tests {
         for d in [
             &marker,
             &named,
+            &tagged,
             &configured,
             &TEST_REGISTRY[1],
             &TEST_REGISTRY[2],
         ] {
             assert_eq!(
-                known_roots(d, Path::new("/home/ana")),
+                known_roots(d, Path::new("/home/ana"), &HostContext::default()),
                 KnownRoots::default(),
                 "{}",
                 d.id
@@ -858,5 +923,45 @@ mod tests {
         let fresh = result("nope", found(vec![sized("/a", 5)]));
         assert!(!replace_category(&mut report, fresh));
         assert_eq!(report, before);
+    }
+
+    fn pins() -> PinIndex {
+        let mut pins = PinIndex::default();
+        pins.insert(
+            Path::new("/home/u/p"),
+            [
+                Pin::Version {
+                    tool: "node".into(),
+                    version: "20.11.1".into(),
+                },
+                Pin::Unknown { tool: None },
+            ],
+        );
+        pins
+    }
+
+    #[test]
+    fn report_moves_the_pins_in_unchanged() {
+        let settings = Settings::default();
+        let report = report(ReportInput {
+            pins: pins(),
+            ..input(&settings)
+        });
+        assert_eq!(report.pins, pins());
+        assert!(!report.pins.pinned().is_empty());
+    }
+
+    #[test]
+    fn replace_category_leaves_the_pins_as_the_walk_built_them() {
+        let settings = Settings::default();
+        let mut report = report(ReportInput {
+            pins: pins(),
+            ..input(&settings)
+        });
+        let before = report.pins.clone();
+        let fresh = result("known", found(vec![sized("/a", 5)]));
+        assert!(replace_category(&mut report, fresh));
+        assert_eq!(report.pins, before);
+        assert_eq!(report.categories[0].items.len(), 1);
     }
 }

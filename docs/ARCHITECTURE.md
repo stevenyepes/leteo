@@ -123,13 +123,15 @@ the app side.
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item, RecurrenceTip
+│           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
 │           │   ├── settings.rs        Settings and agent-checkout-root matching
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
+│           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   └── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
@@ -142,6 +144,11 @@ the app side.
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
+│           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
+│           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
+│           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)
+│           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D111, D112)
+│           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D85)
 │           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D85)
@@ -165,9 +172,19 @@ the app side.
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
+│               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
+│               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D118); indexes_pins_at() (D123)
+│               │   ├── tool_versions.rs  .tool-versions (asdf, mise)
+│               │   ├── mise_toml.rs   mise.toml and .mise.toml [tools]; out-of-subset values are unknown pins
+│               │   ├── nvmrc.rs       .nvmrc (node)
+│               │   ├── python_version.rs  .python-version (python)
+│               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
+│               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt
+│                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
-│   ├── Cargo.toml
+│   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
 │   ├── build.rs
 │   ├── tauri.conf.json        window `main`, CSP, bundle targets
 │   ├── capabilities/
@@ -182,6 +199,7 @@ the app side.
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
+│       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── scan/          the Scan engine
 │       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -197,7 +215,7 @@ the app side.
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
 │           ├── run.rs         build_plan, preflight, start_run, stop_run
-│           ├── scan.rs        start_scan, cancel_scan, rescan_category
+│           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -264,7 +282,7 @@ targets it.
 | Crate | Path | Owns |
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git` and `docker`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine among them. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache uses (D127). |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
@@ -330,9 +348,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 **Module layout.**
 
 - `domain/` holds the value types the detectors produce and read: `Category`,
-  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, the evidence types
-  (`DirEvidence`, `ProjectContext`, `HostContext`), `Owner` and the
-  `stale_worktree()` rule, `Settings` and the `preselected()` rule.
+  `Safety`, `Staleness`, `PrivilegedOp`, `CleanMethod`, `Item`, `ProjectGroup`,
+  the evidence types (`DirEvidence`, `ProjectContext`, `HostContext`), `Owner` and
+  the `stale_worktree()` rule, `Settings` and the `preselected()` rule.
   `domain/scan.rs` holds what a Scan reports (`ScanOutcome`, `ScanReport`,
   `CategoryResult`, …) and `ProgressThrottle`.
 - `detectors/mod.rs` holds the registry types (`Detector`, `Signature`,
@@ -369,7 +387,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    directory on the same device counts, never a symlink (D94). All three are
    unions over the registry (`files_of_interest_with`, `files_to_read_with`), so a
    new detector tells the walker what to collect just by declaring it. The engine
-   computes them once per Scan (`Wanted`), not once per directory. A file is read
+   computes them once per Scan (`Wanted`), not once per directory. A full Scan
+   also reads core's `adapters::pins::PIN_FILES`, which no detector declares, for
+   the pin index (D116). A file is read
    only if its lstat says it is a regular file, checked again once it is open.
    The walker reads only the first `MAX_READ_BYTES` (64 KiB, D73) of each file to
    read and decodes them lossily (`String::from_utf8_lossy`): a `CACHEDIR.TAG` is
@@ -392,21 +412,28 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
    evidence, the project, the home directory and the `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
-   Scan: the commands found on `PATH`, and `cargo_target_dirs`, the directories
-   configured as cargo's shared target dir. The core never reads `PATH`, a cargo
-   config or the environment itself (D39, D89).
+   Scan: the commands found on `PATH`; `tool_paths`, the paths tools reported
+   for themselves, such as `pnpm store path` under `PNPM_STORE`; and
+   `cargo_target_dirs`, the directories configured as cargo's shared target dir.
+   The core never reads `PATH`, a cargo config or the environment, or runs a tool
+   itself (D39, D89, D111). No probe fills `tool_paths` yet, so a `ToolPath`
+   detector matches its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath`, `PathPattern`, `ConfiguredTargetDir` and a `Probe` that claims a
-   path (3) > `MarkerBeside` and `NamedTag` (2) > `CacheDirTag` (1). A tie goes to
-   the detector listed first in `REGISTRY` (D29). A `PathPattern` is a list of
-   paths in which a `*` component stands for exactly one name (D37). A `NamedTag`
-   matches a directory with the given name that holds a valid `CACHEDIR.TAG`
-   containing the given text, whatever sits beside it; `cargo-target` uses it for
-   a `target/` holding cargo's tag (D83, D92). A tag-less `target/` beside
-   `Cargo.toml` is not claimed, since `cargo clean --target-dir` refuses it; the
-   walk descends into it. The `Cargo.toml` beside a claimed `target/` decides only
-   its clean method and whether it is an orphan. With it, the command is `cargo
-   clean --manifest-path <parent>/Cargo.toml --target-dir <path> --config
+   `KnownPath`, `PathPattern`, `ToolPath`, `ConfiguredTargetDir` and a `Probe`
+   that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
+   `CacheDirTag` (1). A tie goes to the detector listed first in `REGISTRY` (D29).
+   A `PathPattern` is a list of paths in which a `*` component stands for exactly
+   one name (D37). A `ToolPath` matches the path the host resolved under its key,
+   when usable, else its default, never both (D111). A `DirNamed` matches a
+   directory by name when its `accept` function holds, whatever sits beside it, so
+   its detector can report an orphan (D109). A `NamedTag` matches a
+   directory with the given name that holds a valid `CACHEDIR.TAG` containing the
+   given text, whatever sits beside it; `cargo-target` uses it for a `target/`
+   holding cargo's tag (D83, D92). A tag-less `target/` beside `Cargo.toml` is not
+   claimed, since `cargo clean --target-dir` refuses it; the walk descends into
+   it. The `Cargo.toml` beside a claimed `target/` decides only its clean method
+   and whether it is an orphan. With it, the command is `cargo clean
+   --manifest-path <parent>/Cargo.toml --target-dir <path> --config
    build.build-dir="<path>"`: `cargo clean` also removes cargo's build dir, so
    both are pinned to the shown path (D93). A
    `ConfiguredTargetDir` matches a directory listed in
@@ -423,7 +450,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
    orphan status come from the detector's functions; Category, Safety, id, label,
    recurrence tip and note (a caution such as "Close Firefox first.") are copied
-   from it. A `StalenessSignal::NewestMtime` takes the newest of the named files'
+   from it. `project` is the checkout it sits in, from the candidate's
+   `ProjectContext` (`ProjectGroup::of`, D113).
+   A `StalenessSignal::NewestMtime` takes the newest of the named files'
    mtimes, then, when asked, the `dir_mtimes`, then the `nested_dir_mtimes` whose
    inner name it lists in `nested_dirs`, from the claimed directory only, never
    its parent; a tie goes to the earlier one, and a nested winner is reported as
@@ -553,6 +582,19 @@ one `CategoryResult` per registry detector, keyed by its detector id and listed
 even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
 `denied` order and `unclaimedBytes` (D79) are decided there.
 
+**The pin index** (`pins`) is complete by then: it is built during the walk. A
+full Scan reads the `PIN_FILES` with the bounded reader (`Wanted::for_scan`).
+`visit_dir` calls core's `pins_of` on every unclaimed directory the walk offers
+whose pins core's `indexes_pins_at` keeps, on the worker that listed it, and
+reports the pins with the directory's other result. The coordinator folds them
+into one `PinIndex` under the directory's path. A claimed Item's own pin files
+and those below it are not indexed. Neither are those below a `node_modules`,
+`site-packages`, `dist-packages` or `.git` component, or under a home toolchain
+install root, though the walk still descends into and measures those trees
+(D123). A symlinked, unread or truncated pin file is an unknown pin (D116, D118).
+`report` moves the index into `ScanReport::pins` unchanged. It covers only the
+scanned Volume (D121).
+
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
 the coordinator after a directory is listed, at most once per 100 ms
 (`ProgressThrottle`). The cancel flag is checked before each directory is taken,
@@ -566,6 +608,16 @@ when the run ends, by error or panic too. `cancel_scan` signals only the run
 that holds it. A completed Scan's report and inputs are kept, in memory, for
 rescans.
 
+**The Scan cache** (D127). `start_scan` also hands a completed outcome to
+`adapters/scan_cache.rs`, which writes it to `<app_cache_dir>/scans/<uuid>.json`
+through a synced temp file and a rename. A cancelled Scan writes nothing, and a
+failed write is logged, never returned. `load_cached_scan` reads that file back,
+on a blocking thread, for one Volume: its report as stored, plus `staleAfterSecs` from
+`Settings::default()`. A file that is missing, unreadable or of another
+`SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The engine
+itself (`run_scan`) knows nothing of the cache. A cached load fills no
+`ScanSession`, so `rescan_category` needs a full Scan in this app session first.
+
 **Rescan** (D80). `rescan_category` needs a completed Scan in this app session.
 It re-runs one Category without a full walk, starting from that Category's last
 Item paths and its detector's `known_roots` (a `*` expanded one level), or every
@@ -575,7 +627,9 @@ outside every other Category's Items. Each is offered to the whole registry and
 kept only if the named detector still wins it (for `cache-remainder`, only if no
 detector claims it), then sized the way a claimed Item is. The result replaces that
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
-measured it (D82).
+measured it (D82). A rescan reads no pin file (`Wanted::from_registry`), and
+`pins` is kept as the Scan's walk built it; only a new full Scan rebuilds it
+(D120).
 
 **What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
 real engine on fixtures under the temp directory. Behaviour on a real Volume
@@ -743,7 +797,7 @@ Gate with the user's explicit approval. It runs nothing as root and never calls
 rules and types are in `leteo-core`'s `domain/run.rs`, and the four commands in
 `src-tauri/src/commands/run.rs` only parse, call it and map errors.
 
-**The input is a selection and a reviewed fingerprint** (D109). The webview sends
+**The input is a selection and a reviewed fingerprint** (D129). The webview sends
 the selected Item paths, as its selection store holds them (D97), and the 16-hex
 fingerprint of the Plan it showed. The engine takes one snapshot of the stored Scan
 (`ScanSession::last_scan()`), turns it into a `ScanResult` (`LastScan::scan_result`:
@@ -761,7 +815,7 @@ the review changes the Plan, so its fingerprint catches it.
   `RunReport`, streaming `RunEvent`s over a `Channel`.
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
 
-**Whole-Run refusal, then a check per Step** (D112). Before any Step starts, every
+**Whole-Run refusal, then a check per Step** (D132). Before any Step starts, every
 Step is preflighted. If any result is `protected`, the whole Run is refused with
 `RunError::Protected`, no Step starts and no event is sent. Each Step is preflighted
 again immediately before it would start, so a path that changed between the two
@@ -786,7 +840,7 @@ is not `ok` is the Step's:
   still acts on the path as named.
 - `device-unknown` or `device-changed`, for an Item path only: its `st_dev` now is
   compared with the one recorded for it when the Scan was stored (`LastScan.item_devs`,
-  read again for a rescanned Category). No recorded device fails closed (D110).
+  read again for a rescanned Category). No recorded device fails closed (D130).
 
 Once every path passes, `/proc` is read: a process other than Leteo whose
 working directory is inside an Item path or one of the Step's project roots
@@ -801,7 +855,7 @@ is not counted.
 - a Step it depends on that did not end `done` makes it `not-run` (`depends-on`,
   naming the Step that started the chain; the pure `blocking_dependency`);
 - a gated Step is `not-run` (`gate-not-available-yet`) and is never spawned, until
-  M3 wires the `pkexec` helper (D114);
+  M3 wires the `pkexec` helper (D134);
 - its preflight is `in-use` → the Step is `in-use`; any other result but `ok` →
   `skipped`, carrying the preflight result.
 
@@ -809,8 +863,9 @@ Otherwise the Step's argv is spawned exactly as the user was shown it, program
 first, with no shell and no rewriting: `Command::new(argv[0]).args(&argv[1..])`, in
 its own process group (`process_group(0)`), with `/` as its working directory, stdin
 closed, `PATH=/usr/bin`, so a bare `rm` or `cargo` finds the system's program and
-nothing earlier on the user's `PATH`, and `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and
-`UV_CONFIG_FILE` removed from its environment (D113, OPEN_QUESTIONS §7). Each pipe
+nothing earlier on the user's `PATH`, and `BUN_INSTALL_CACHE_DIR`,
+`CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE` removed from its
+environment (D133, OPEN_QUESTIONS §7). Each pipe
 is drained on its own thread, line by line as lossy UTF-8, holding at most 4 KiB of
 a line: the rest of a longer one is read past, and the line is cut on a char
 boundary. A Step's first 1000 lines are each sent as `RunEvent::Line` tagged with
@@ -825,9 +880,9 @@ except those that depend on it.
 **Outcomes.** These are DESIGN's Run states: `done`, `failed`, `skipped` (a path
 changed, vanished or turned protected since the whole-Run pass), `in-use` (held, not
 failed), `not-run` (with its reason) and `stopped`. An in-use Step is not retried in
-place: a retry is a new Plan over that Step's Items (D116).
+place: a retry is a new Plan over that Step's Items (D136).
 
-**Stop** (D111). `stop_run` sets the Run's stop flag and returns at once. The Run's
+**Stop** (D131). `stop_run` sets the Run's stop flag and returns at once. The Run's
 own poll loop sends SIGTERM to the running Step's process group, as the argv
 `/usr/bin/kill -s TERM -- -<pgid>`, so a `cargo` and the `rustc` it started both
 get it. A group still running 5 s later gets `/usr/bin/kill -s KILL` and the
@@ -852,7 +907,7 @@ panic too.
 **The report.** `RunReport` holds one `StepResult` per Step, in Plan order: its
 outcome and its deleted bytes. A Step's deleted bytes are its `expected_bytes`, the
 scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
-included (D115). The report's `deletedBytes` is their sum. It also holds the scanned
+included (D135). The report's `deletedBytes` is their sum. It also holds the scanned
 Volume's available bytes read by `volumes::detect()` (matched by UUID) just before
 the first Step and just after the last, `null` when a reading fails. These are the
 inputs of the Reconciliation (D20): the space actually freed can be smaller than the
@@ -876,18 +931,21 @@ by `npm run checks`.
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
 module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
-`startScan()`, `cancelScan()` and `rescanCategory()`, and `src/lib/run.ts`,
-exporting `buildPlan()`, `preflight()`, `startRun()` and `stopRun()`), and the UI
-imports that. A command that streams, as the Scan's progress and a Run's events do,
-takes a `Channel` that the wrapper creates and whose `onmessage` it points at the
-caller's callback; the UI never sees the `Channel`.
+`startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
+`src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
+`stopRun()`), and the UI imports that. A command that streams, as the Scan's progress
+and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
+it points at the caller's callback; the UI never sees the `Channel`.
 
-The existing Scan IPC result has two additive fields. `ScanItem.command` is
+The existing Scan IPC result has three additive fields. `ScanItem.command` is
 `CleanMethod::display()` built in `leteo-core`, so the frontend displays that
 shell-quoted line verbatim rather than quoting it again. `ScanReport.snapperConfigured`
 is a machine-wide boolean filled by `src-tauri/src/adapters/snapper.rs` after a
 completed Scan; core leaves it false. The Overview uses it with the Scan
 Volume's btrfs type to decide whether to show the snapshot note.
+`ScanReport.scannedAt` is when the Scan started, in Unix seconds, set by core
+from the `now` it is given before the walk. The Overview shows the report's age from it and
+decides whether it is stale (D127).
 
 This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all of
 `src/**` except `src/lib/**`, so a new folder or a file at the `src/` root, such as

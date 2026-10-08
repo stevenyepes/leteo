@@ -25,6 +25,7 @@ pub fn run() {
             commands::scan::start_scan,
             commands::scan::cancel_scan,
             commands::scan::rescan_category,
+            commands::scan::load_cached_scan,
             commands::volumes::list_volumes,
         ])
         .run(tauri::generate_context!());

@@ -50,7 +50,12 @@ const STEP_PATH: &str = "/usr/bin";
 
 /// Variables that would move what a Step's command removes away from the
 /// path the user was shown; a Step runs without them.
-const REMOVED_ENV: [&str; 3] = ["CARGO_BUILD_BUILD_DIR", "UV_CACHE_DIR", "UV_CONFIG_FILE"];
+const REMOVED_ENV: [&str; 4] = [
+    "BUN_INSTALL_CACHE_DIR",
+    "CARGO_BUILD_BUILD_DIR",
+    "UV_CACHE_DIR",
+    "UV_CONFIG_FILE",
+];
 
 /// How long a stopped Step's process group has to exit after SIGTERM
 /// before it is sent SIGKILL.

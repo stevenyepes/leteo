@@ -19,6 +19,7 @@ function item(path: string, safety: ScanItem['safety'], preselected: boolean): S
     sizeBytes: 1024,
     staleness: { kind: 'unknown' },
     orphaned: false,
+    project: null,
     detector: 'cargo-target',
     label: 'Cargo target',
     recurrenceTip: null,
@@ -58,7 +59,9 @@ function report(categories: CategoryResult[]): ScanReport {
     denied: [],
     unclaimedBytes: 0,
     durationMs: 1,
+    scannedAt: 1_700_000_000,
     snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };
 }
 

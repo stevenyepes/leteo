@@ -1,0 +1,10 @@
+# The toolchain this project builds with, read by rustup.
+
+[toolchain] # rustup reads only this table
+channel = "1.82.0"  # the MSRV, kept in step with Cargo.toml
+components = [
+    "rustfmt",
+    "clippy",  # for `cargo clippy` in CI
+]
+targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
+profile = "minimal"

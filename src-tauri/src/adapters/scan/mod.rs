@@ -6,9 +6,9 @@
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
-//! - [`scan`]: the pipeline over all three: walk and classify, size what was
-//!   claimed, the `~/.cache` remainder, the probes, then the report
-//!   `leteo_core` assembles.
+//! - [`scan`]: the pipeline over all three: walk and classify, index the
+//!   pins, size what was claimed, the `~/.cache` remainder, the probes, then
+//!   the report `leteo_core` assembles.
 //! - [`rescan`]: one Category again, from the paths it can claim rather than
 //!   a full walk.
 //! - [`ScanSession`]: one Scan at a time, its cancel flag, and the last
@@ -37,14 +37,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use leteo_core::adapters::pins::{indexes_pins_at, pins_of};
 use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_with, Visit as CoreVisit};
 use leteo_core::detectors::{detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY};
 use leteo_core::domain::{
     walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item,
-    ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome, ScanProgress,
-    ScanReport, ScanResult, Settings, Volume,
+    Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
+    ScanProgress, ScanReport, ScanResult, Settings, Volume,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -392,7 +393,7 @@ pub fn run_scan(
     let mut outcome = scan(&input, run.cancel_flag(), progress)?;
     if let ScanOutcome::Completed { report } = &mut outcome {
         report.snapper_configured = snapper::configured(Path::new(snapper::CONFIGS_DIR));
-        session.store(LastScan::new(&input, report.clone()));
+        session.store(LastScan::new(&input, ScanReport::clone(report)));
     }
     Ok(outcome)
 }
@@ -519,7 +520,24 @@ fn threads() -> NonZeroUsize {
     NonZeroUsize::new(MAX_THREADS).map_or(cores, |max| cores.min(max))
 }
 
-/// What the visitor hands the coordinator about one directory.
+/// What the visitor hands the coordinator about one directory: what it was
+/// found to be, and the pins its pin files hold.
+#[derive(Debug)]
+struct Reported {
+    /// What the directory was found to be, if anything worth recording.
+    found: Option<Found>,
+    /// The pins of its pin files, from [`pins_of`].
+    pins: Vec<Pin>,
+}
+
+impl Reported {
+    /// `found` and `pins` as one report, or `None` when both are empty.
+    fn of(found: Option<Found>, pins: Vec<Pin>) -> Option<Self> {
+        (found.is_some() || !pins.is_empty()).then_some(Self { found, pins })
+    }
+}
+
+/// What one directory was found to be.
 #[derive(Debug)]
 enum Found {
     /// A detector claimed it: the `n`th Item, sized once the walk is done.
@@ -542,15 +560,22 @@ enum Found {
 ///    entry. A directory that cannot be listed is still offered, with no
 ///    entries: claimed, it is an Item whose size is incomplete (S4);
 ///    unclaimed, it is a [`DeniedPath`];
-/// 3. the walk's counted bytes are totalled;
-/// 4. the `~/.cache` entries no detector claimed become the remainder;
-/// 5. each `Signature::Probe` detector runs its command, with no shell and
+/// 3. every unclaimed directory the walk offers whose pins
+///    [`indexes_pins_at`] keeps gives the pins its pin files hold
+///    ([`pins_of`]), read on the worker that listed it. They are folded into
+///    the Scan's [`PinIndex`] under the directory's path. A claimed Item's
+///    own pin files are not indexed, nor are those inside it, which is never
+///    offered; nor are those in third-party trees or toolchain install
+///    roots, which the walk still descends into (D123);
+/// 4. the walk's counted bytes are totalled;
+/// 5. the `~/.cache` entries no detector claimed become the remainder;
+/// 6. each `Signature::Probe` detector runs its command, with no shell and
 ///    for at most `input.probe_timeout`. What happened — its stdout, its
 ///    stderr on a non-zero exit, or that it is not installed — goes to the
 ///    detector's `read` in `leteo_core`, with the Items the walk claimed for
 ///    it, and `read` decides its findings. A failed probe never fails the
 ///    Scan (S5);
-/// 6. `leteo_core` assembles the report, pre-selection included.
+/// 7. `leteo_core` assembles the report, pre-selection included.
 ///
 /// `progress` receives what the walk has counted so far, on the calling
 /// thread after a directory is listed, at most once per
@@ -594,7 +619,7 @@ fn scan_with_clock(
     let next_item = AtomicUsize::new(0);
     let next_entry = AtomicUsize::new(0);
     let visit = |dir: &Dir<'_>| visit_dir(dir, input, &cache, &next_item, &next_entry);
-    let wanted = Wanted::from_registry(input.registry);
+    let wanted = Wanted::for_scan(input.registry);
     let options = WalkOptions {
         threads: input.threads,
         cancel: Some(cancel),
@@ -604,6 +629,7 @@ fn scan_with_clock(
     let mut items = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut denied = Vec::new();
+    let mut pins = PinIndex::default();
     let mut throttle = ProgressThrottle::new();
     let walked = walk(roots, &options, visit, |listed| {
         if throttle.should_emit(clock()) {
@@ -613,7 +639,11 @@ fn scan_with_clock(
                 current_path: listed.path.to_string_lossy().into_owned(),
             });
         }
-        match listed.report {
+        let Some(reported) = listed.report else {
+            return;
+        };
+        pins.insert(listed.path, reported.pins);
+        match reported.found {
             Some(Found::Item(n, item)) => {
                 items.insert(n, *item);
             }
@@ -682,8 +712,11 @@ fn scan_with_clock(
         duration_ms: millis(started.elapsed()),
         now: input.now,
         settings: input.settings,
+        pins,
     });
-    Ok(ScanOutcome::Completed { report })
+    Ok(ScanOutcome::Completed {
+        report: Box::new(report),
+    })
 }
 
 /// What a rescan root was accepted as.
@@ -721,6 +754,10 @@ enum Accepted {
 /// `progress`. A detector's probe runs again. `cache-remainder` re-applies
 /// the remainder rule with every other Item in `last` as claimed. The result
 /// is assembled by [`category_result`](core_scan::category_result).
+///
+/// No pin file is read and the Scan's [`PinIndex`] is not rebuilt: the
+/// result is one Category, and the stored report keeps the `pins` its walk
+/// built.
 ///
 /// # Errors
 ///
@@ -923,7 +960,7 @@ fn rescan_roots(
     if let Some(found) = last.categories.iter().find(|c| c.id == id) {
         paths.extend(found.items.iter().map(|i| i.item.path.clone()));
     }
-    let known = core_scan::known_roots(detector, input.home);
+    let known = core_scan::known_roots(detector, input.home, input.host);
     paths.extend(known.exact);
     for pattern in &known.patterns {
         paths.extend(expand_pattern(pattern));
@@ -1178,14 +1215,16 @@ fn root_unit(path: &Path, input: &ScanInput<'_>) -> Result<Unit, ScanError> {
 }
 
 /// The engine's answer for one directory outside any claimed Item: what the
-/// registry makes of it, and what the coordinator should record.
+/// registry makes of it, and what the coordinator should record. Its pins are
+/// recorded only when it is not claimed and [`indexes_pins_at`] keeps them
+/// (D123); they never change what the walk decides.
 fn visit_dir(
     dir: &Dir<'_>,
     input: &ScanInput<'_>,
     cache: &Path,
     next_item: &AtomicUsize,
     next_entry: &AtomicUsize,
-) -> Visit<Found> {
+) -> Visit<Reported> {
     let unit = dir.unit;
     let project = child_context(&unit.project, dir.evidence, input.settings, input.home)
         .map_or_else(|| Arc::clone(&unit.project), Arc::new);
@@ -1202,7 +1241,7 @@ fn visit_dir(
         // Item depends on the size.
         return Visit {
             decision: Decision::Size(n),
-            report: Some(Found::Item(n, Box::new(claim.item(0)))),
+            report: Reported::of(Some(Found::Item(n, Box::new(claim.item(0)))), Vec::new()),
         };
     }
     let (owner, report) = if let Some(error) = dir.error {
@@ -1214,9 +1253,14 @@ fn visit_dir(
     } else {
         (unit.owner, None)
     };
+    let pins = if indexes_pins_at(&unit.path, input.home) {
+        pins_of(dir.evidence)
+    } else {
+        Vec::new()
+    };
     Visit {
         decision: Decision::Descend { owner, project },
-        report,
+        report: Reported::of(report, pins),
     }
 }
 

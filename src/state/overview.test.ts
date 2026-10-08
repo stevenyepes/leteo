@@ -16,6 +16,7 @@ function item(
     sizeBytes,
     staleness: { kind: 'unknown' },
     orphaned: false,
+    project: null,
     detector: 'cargo-target',
     label: path,
     recurrenceTip: null,
@@ -65,7 +66,9 @@ function report(
     denied: [],
     unclaimedBytes: 0,
     durationMs: 0,
+    scannedAt: 1_700_000_000,
     snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };
 }
 

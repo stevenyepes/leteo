@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_with, Visit};
 use super::{nested_dirs, union_over, Candidate, Claim, Detector};
-use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, ProjectContext};
+use crate::adapters::pins::{indexes_pins_at, pins_of, PIN_FILES};
+use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, PinIndex, ProjectContext};
 
 /// The home directory of [`matches_at`] and [`item_at`].
 pub const HOME: &str = "/home/ana";
@@ -217,7 +218,7 @@ impl Tree {
     /// directory, in path order.
     ///
     /// Each directory's evidence holds contents only for the registry's
-    /// `files_to_read`, file mtimes only for its `files_of_interest`, the
+    /// `files_to_read` and the [`PIN_FILES`], file mtimes only for its `files_of_interest`, the
     /// mtime of every child directory that has one, and the mtime of every
     /// directory named in its `nested_dirs` inside a child directory, when
     /// the walk may enter both. Each directory sits in
@@ -232,19 +233,63 @@ impl Tree {
         home: &Path,
         host: &HostContext,
     ) -> Vec<Item> {
+        self.scan_in(registry, &[("", project.clone())], home, host)
+    }
+
+    /// Walks the tree as [`Tree::scan`] does, with a ProjectContext per
+    /// subtree: a directory has the project declared nearest above it with
+    /// [`Tree::project`], else the one in `projects` whose relative path is its
+    /// longest prefix, component by component, else none.
+    pub fn scan_in(
+        &self,
+        registry: &'static [Detector],
+        projects: &[(&str, ProjectContext)],
+        home: &Path,
+        host: &HostContext,
+    ) -> Vec<Item> {
+        self.walk(registry, projects, home, host).items
+    }
+
+    /// Walks the tree as [`Tree::scan`] does and returns the pin index of
+    /// every directory it descends into whose pins
+    /// [`indexes_pins_at`] keeps, each keyed by its absolute path (D123). A
+    /// claimed directory's pin files are not indexed, nor are those inside
+    /// it, which is never offered; nor are those the walk never reaches,
+    /// across a device or a symlink.
+    pub fn pins(
+        &self,
+        registry: &'static [Detector],
+        project: &ProjectContext,
+        home: &Path,
+        host: &HostContext,
+    ) -> PinIndex {
+        self.walk(registry, &[("", project.clone())], home, host)
+            .pins
+    }
+
+    fn walk(
+        &self,
+        registry: &'static [Detector],
+        projects: &[(&str, ProjectContext)],
+        home: &Path,
+        host: &HostContext,
+    ) -> Found {
+        let mut to_read = union_over(registry, |d| d.files_to_read);
+        to_read.extend(PIN_FILES);
         let walk = Walk {
             tree: self,
             registry,
-            project,
+            projects,
+            no_project: ProjectContext::default(),
             home,
             host,
-            to_read: union_over(registry, |d| d.files_to_read),
+            to_read,
             of_interest: union_over(registry, |d| d.files_of_interest),
             nested_of_interest: union_over(registry, nested_dirs),
         };
-        let mut items = Vec::new();
-        walk.visit(Path::new(""), None, &mut items);
-        items
+        let mut found = Found::default();
+        walk.visit(Path::new(""), None, &mut found);
+        found
     }
 
     /// One [`CacheEntry`] per child directory of `rel` that a walk may
@@ -325,11 +370,34 @@ impl Tree {
     }
 }
 
+/// What one walk over a [`Tree`] found: the Items it claimed, in path
+/// order, and the pins of every directory it descended into that
+/// [`indexes_pins_at`] keeps.
+#[derive(Default)]
+struct Found {
+    items: Vec<Item>,
+    pins: PinIndex,
+}
+
+/// The ProjectContext in `projects` whose relative path is the longest
+/// prefix of `rel`, comparing whole components; `None` when none is.
+fn project_for<'p>(
+    projects: &'p [(&str, ProjectContext)],
+    rel: &Path,
+) -> Option<&'p ProjectContext> {
+    projects
+        .iter()
+        .filter(|(prefix, _)| rel.starts_with(prefix))
+        .max_by_key(|(prefix, _)| Path::new(prefix).components().count())
+        .map(|(_, project)| project)
+}
+
 /// One walk over a [`Tree`] with a fixed registry.
 struct Walk<'a> {
     tree: &'a Tree,
     registry: &'static [Detector],
-    project: &'a ProjectContext,
+    projects: &'a [(&'a str, ProjectContext)],
+    no_project: ProjectContext,
     home: &'a Path,
     host: &'a HostContext,
     to_read: BTreeSet<&'static str>,
@@ -338,7 +406,7 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, items: &mut Vec<Item>) {
+    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, found: &mut Found) {
         let dir = self.evidence(rel);
         let candidate = Candidate {
             dir: &dir,
@@ -348,11 +416,14 @@ impl<'a> Walk<'a> {
             host: self.host,
         };
         match visit_with(self.registry, candidate) {
-            Visit::Claimed(claim) => items.push(claim.item(self.tree.size_of(rel))),
+            Visit::Claimed(claim) => found.items.push(claim.item(self.tree.size_of(rel))),
             Visit::Descend => {
+                if indexes_pins_at(&dir.path, self.home) {
+                    found.pins.insert(&dir.path, pins_of(&dir));
+                }
                 for (child, node) in self.tree.children(rel) {
                     if self.tree.may_enter(rel, node) {
-                        self.visit(child, Some(&dir), items);
+                        self.visit(child, Some(&dir), found);
                     }
                 }
             }
@@ -360,11 +431,12 @@ impl<'a> Walk<'a> {
     }
 
     /// The project of the nearest declared ancestor-or-self of `rel`, or
-    /// else the scan's.
-    fn project_of(&self, rel: &Path) -> &'a ProjectContext {
+    /// else the scan's for `rel`, or else none.
+    fn project_of(&self, rel: &Path) -> &ProjectContext {
         rel.ancestors()
             .find_map(|dir| self.tree.projects.get(dir))
-            .unwrap_or(self.project)
+            .or_else(|| project_for(self.projects, rel))
+            .unwrap_or(&self.no_project)
     }
 
     fn evidence(&self, rel: &Path) -> DirEvidence {
@@ -424,12 +496,13 @@ mod tests {
     use super::*;
     use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
     use crate::detectors::{
-        cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        firefox, jetbrains, rustup, thumbnails, trash, vscode, Signature, StalenessSignal,
-        CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
+        firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash, vscode, yarn,
+        Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
-        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Safety, Settings, Staleness,
+        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, ProjectGroup, Safety,
+        Settings, Staleness, PNPM_STORE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -657,7 +730,8 @@ mod tests {
         let walk = Walk {
             tree: &tree,
             registry: MARKER_ONLY,
-            project: &ProjectContext::default(),
+            projects: &[],
+            no_project: ProjectContext::default(),
             home: Path::new(HOME),
             host: &HostContext::default(),
             to_read: BTreeSet::new(),
@@ -691,7 +765,8 @@ mod tests {
         let walk = Walk {
             tree: &tree,
             registry: MARKER_ONLY,
-            project: &ProjectContext::default(),
+            projects: &[],
+            no_project: ProjectContext::default(),
             home: Path::new(HOME),
             host: &HostContext::default(),
             to_read: BTreeSet::new(),
@@ -889,7 +964,7 @@ mod tests {
         );
         let gio = HostContext {
             commands: BTreeSet::from(["gio".to_string()]),
-            cargo_target_dirs: BTreeSet::new(),
+            ..HostContext::default()
         };
         assert_eq!(trash_of(&gio).clean.display(), "gio trash --empty");
     }
@@ -1377,6 +1452,698 @@ mod tests {
             for name in ["uv", "pip", "mozilla", "mounted", "linked", "loose"] {
                 assert!(!shown.contains(name), "{name} in {shown}");
             }
+        }
+    }
+
+    fn version(tool: &str, version: &str) -> Pin {
+        Pin::Version {
+            tool: tool.to_owned(),
+            version: version.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_pin_index_holds_every_offered_dir_and_nothing_the_walk_skips() {
+        let tree = Tree::new(HOME)
+            .file_with("a/.tool-versions", "nodejs 20.11.0 # lts\npython 3.12.1\n")
+            .file_with("a/.nvmrc", "20.11.0\n")
+            .file_with(
+                "b/mise.toml",
+                "[tools]\nnode = [\"20.11.0\", \"18.19.0\"]\n",
+            )
+            .file_with(
+                "b/rust-toolchain.toml",
+                "[toolchain]\nchannel = \"1.82.0\"\n",
+            )
+            .file_with("c/.python-version", "3.12.1\n")
+            .file_with("c/.sdkmanrc", "java=21.0.2-tem\n")
+            .symlink("d/.tool-versions", "a/.tool-versions")
+            .file_with("e/Cargo.toml", "[package]\n")
+            .file_with("e/target/CACHEDIR.TAG", &cargo_tag())
+            .file_with("e/target/debug/.nvmrc", "22.0.0\n")
+            .dir_on("f", 2)
+            .file_with("f/.nvmrc", "16.20.2\n");
+        let claimed = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&claimed),
+            [("/home/ana/e/target".into(), cargo_target::DETECTOR.id)]
+        );
+
+        let mut want = PinIndex::default();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|rel| Path::new(HOME).join(rel));
+        want.insert(
+            &a,
+            [
+                version("node", "20.11.0"),
+                version("python", "3.12.1"),
+                version("node", "20.11.0"),
+            ],
+        );
+        want.insert(
+            &b,
+            [
+                version("node", "20.11.0"),
+                version("node", "18.19.0"),
+                version("rust", "1.82.0"),
+            ],
+        );
+        want.insert(
+            &c,
+            [version("python", "3.12.1"), version("java", "21.0.2-tem")],
+        );
+        want.insert(&d, [Pin::Unknown { tool: None }]);
+        let pins = tree.pins(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        assert_eq!(pins, want);
+
+        let shared = &pins.pinned()["node"]["20.11.0"];
+        assert_eq!(
+            shared,
+            &BTreeSet::from(["/home/ana/a".to_string(), "/home/ana/b".to_string()])
+        );
+        assert_eq!(
+            pins.unknown_any_tool(),
+            &BTreeSet::from(["/home/ana/d".to_string()])
+        );
+        assert!(
+            !pins.pinned()["node"].contains_key("22.0.0"),
+            "under a claim"
+        );
+        assert!(
+            !pins.pinned()["node"].contains_key("16.20.2"),
+            "on another device"
+        );
+    }
+
+    /// Every directory path the index names, whatever it says of it.
+    fn indexed_paths(pins: &PinIndex) -> BTreeSet<&str> {
+        let pinned = pins.pinned().values().flat_map(|v| v.values()).flatten();
+        let unknown = pins.unknown().values().flatten();
+        pinned
+            .chain(unknown)
+            .chain(pins.unknown_any_tool())
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn the_pin_index_skips_pins_in_third_party_trees_and_claimed_dirs() {
+        let tree = Tree::new(HOME)
+            .file_with("proj/.nvmrc", "20.11.0\n")
+            .file_with("proj/node_modules/dep/.nvmrc", "16\n")
+            .file_with("other/.tool-versions", "nodejs 21.0.0\n")
+            .symlink(
+                "proj/node_modules/dep2/.tool-versions",
+                "other/.tool-versions",
+            )
+            .file_with("proj/.venv/lib/site-packages/pkg/.python-version", "3.8\n")
+            .file_with("proj/.git/modules/sub/.nvmrc", "16\n")
+            .file_with(".nvm/versions/node/v18/.nvmrc", "18\n")
+            .file_with(".nvm/versions-old/.nvmrc", "14\n")
+            .file_with("e/cache/CACHEDIR.TAG", &tag())
+            .file_with("e/cache/.nvmrc", "22.0.0\n");
+        let claimed = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&claimed),
+            [
+                ("/home/ana/e/cache".into(), "cachedir-tag"),
+                (
+                    "/home/ana/proj/node_modules".into(),
+                    node_modules::DETECTOR.id
+                ),
+            ]
+        );
+
+        let pins = tree.pins(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+
+        assert_eq!(
+            indexed_paths(&pins),
+            BTreeSet::from([
+                "/home/ana/.nvm/versions-old",
+                "/home/ana/other",
+                "/home/ana/proj",
+            ])
+        );
+        assert_eq!(
+            pins.pinned()["node"]["20.11.0"],
+            BTreeSet::from(["/home/ana/proj".to_string()])
+        );
+        assert!(pins.unknown_any_tool().is_empty(), "the symlink in dep2");
+        for version in ["16", "18", "22.0.0"] {
+            assert!(!pins.pinned()["node"].contains_key(version), "{version}");
+        }
+        assert!(!pins.pinned().contains_key("python"));
+    }
+
+    fn node_modules_items(items: &[Item]) -> Vec<&Item> {
+        items
+            .iter()
+            .filter(|item| item.detector == node_modules::DETECTOR.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_node_modules_beside_package_json_is_one_regenerating_build_artifact() {
+        let tree = Tree::new(HOME)
+            .file_with("code/app/package.json", "{}")
+            .file("code/app/src/index.js", 40)
+            .file("code/app/node_modules/left-pad/index.js", 100)
+            .file("code/app/node_modules/left-pad/package.json", 20)
+            .file("code/app/node_modules/.bin/tool", 5);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(items.len(), 1, "{items:?}");
+        let item = &items[0];
+        let path = PathBuf::from("/home/ana/code/app/node_modules");
+        assert_eq!(item.path, path);
+        assert_eq!(item.detector, "node-modules");
+        assert_eq!(item.category, Category::BuildArtifacts);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert!(!item.orphaned);
+        assert_eq!(item.clean, CleanMethod::RemoveTree { path });
+        assert_eq!(
+            item.clean.display(),
+            "rm -rf --one-file-system -- /home/ana/code/app/node_modules"
+        );
+        assert_eq!(item.size_bytes, 125);
+    }
+
+    #[test]
+    fn node_modules_staleness_reads_the_hidden_lockfile_else_the_one_beside() {
+        let staleness_of = |tree: &Tree| {
+            let items = scan(tree, REGISTRY);
+            assert_eq!(ids(&items), ["node-modules"]);
+            items[0].staleness.clone()
+        };
+        let beside = || {
+            Tree::new(HOME)
+                .file_with("code/app/package.json", "{}")
+                .file("code/app/pnpm-lock.yaml", 10)
+                .mtime("code/app/pnpm-lock.yaml", 1_600_000_000)
+                .file("code/app/node_modules/a/index.js", 100)
+        };
+        let hidden = beside()
+            .file("code/app/node_modules/.package-lock.json", 10)
+            .mtime("code/app/node_modules/.package-lock.json", 1_700_000_000);
+        assert_eq!(
+            staleness_of(&hidden),
+            Staleness::EvidenceMtime {
+                file: ".package-lock.json".into(),
+                at: 1_700_000_000
+            }
+        );
+        assert_eq!(
+            staleness_of(&beside()),
+            Staleness::EvidenceMtime {
+                file: "pnpm-lock.yaml".into(),
+                at: 1_600_000_000
+            }
+        );
+        let yarn = Tree::new(HOME)
+            .file_with("code/web/package.json", "{}")
+            .file("code/web/yarn.lock", 10)
+            .mtime("code/web/yarn.lock", 1_500_000_000)
+            .file("code/web/node_modules/a/index.js", 100);
+        assert_eq!(
+            staleness_of(&yarn),
+            Staleness::EvidenceMtime {
+                file: "yarn.lock".into(),
+                at: 1_500_000_000
+            }
+        );
+        let none = Tree::new(HOME)
+            .file_with("code/app/package.json", "{}")
+            .file("code/app/node_modules/a/index.js", 100);
+        assert_eq!(staleness_of(&none), Staleness::Unknown);
+    }
+
+    #[test]
+    fn nested_node_modules_inside_a_claimed_one_are_not_items_of_their_own() {
+        let tree = Tree::new(HOME)
+            .file_with("app/package.json", "{}")
+            .file_with("app/node_modules/a/package.json", "{}")
+            .file("app/node_modules/a/node_modules/b/x", 100)
+            .file("app/node_modules/.pnpm/c/node_modules/d/x", 200);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].detector, "node-modules");
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/app/node_modules"));
+        assert_eq!(items[0].size_bytes, 2 + 100 + 200);
+    }
+
+    #[test]
+    fn a_node_modules_without_package_json_beside_it_is_orphaned() {
+        let tree = Tree::new(HOME)
+            .file("code/old/node_modules/x", 100)
+            .file_with("code/linked/real.json", "{}")
+            .symlink("code/linked/package.json", "code/linked/real.json")
+            .file("code/linked/node_modules/x", 100)
+            .dir("code/dir/package.json")
+            .file("code/dir/node_modules/x", 100)
+            .file_with("code/live/package.json", "{}")
+            .file("code/live/node_modules/x", 100);
+        let items = scan(&tree, REGISTRY);
+        let orphaned: Vec<(String, bool)> = node_modules_items(&items)
+            .iter()
+            .map(|item| (item.path.display().to_string(), item.orphaned))
+            .collect();
+        assert_eq!(
+            orphaned,
+            [
+                ("/home/ana/code/dir/node_modules".into(), true),
+                ("/home/ana/code/linked/node_modules".into(), true),
+                ("/home/ana/code/live/node_modules".into(), false),
+                ("/home/ana/code/old/node_modules".into(), true),
+            ]
+        );
+        for item in node_modules_items(&items) {
+            assert_eq!(item.safety, Safety::Regenerates);
+            assert_eq!(item.category, Category::BuildArtifacts);
+        }
+    }
+
+    #[test]
+    fn global_and_app_node_modules_are_never_claimed() {
+        let outside_home = Tree::new("/")
+            .file("usr/lib/node_modules/npm/package.json", 10)
+            .file_with("opt/App/resources/app/package.json", "{}")
+            .file("opt/App/resources/app/node_modules/a/index.js", 10);
+        let npm = ".nvm/versions/node/v22.0.0/lib/node_modules/npm";
+        let nvm = Tree::new(HOME)
+            .file(&format!("{npm}/index.js"), 10)
+            .file_with(&format!("{npm}/package.json"), "{}")
+            .file_with(&format!("{npm}/npm-shrinkwrap.json"), "{}")
+            .file(&format!("{npm}/node_modules/x/index.js"), 10);
+        let in_home = Tree::new(HOME)
+            .file(".local/lib/node_modules/npm/index.js", 10)
+            .file_with(".vscode/extensions/ext/package.json", "{}")
+            .file(".vscode/extensions/ext/node_modules/a/index.js", 10)
+            .file(".npm/_npx/abc/node_modules/a/index.js", 10);
+        let coc = Tree::new(HOME)
+            .file_with(".config/coc/extensions/package.json", "{}")
+            .file(".config/coc/extensions/node_modules/a/index.js", 10);
+        let npm_prefix = Tree::new(HOME)
+            .file_with("npm-global/lib/node_modules/pkg/package.json", "{}")
+            .file(
+                "npm-global/lib/node_modules/pkg/node_modules/a/index.js",
+                10,
+            );
+        let repo = |root: &str| ProjectContext {
+            repo_root: Some(PathBuf::from(root)),
+            ..ProjectContext::default()
+        };
+        let host = HostContext::default();
+        for (tree, project) in [
+            (&outside_home, ProjectContext::default()),
+            (&in_home, ProjectContext::default()),
+            (&in_home, repo(HOME)),
+            (&coc, repo("/home/ana/.config")),
+            (&npm_prefix, ProjectContext::default()),
+            (&nvm, ProjectContext::default()),
+            (&nvm, repo("/home/ana/.nvm")),
+        ] {
+            let items = tree.scan(REGISTRY, &project, Path::new(HOME), &host);
+            assert_eq!(node_modules_items(&items), Vec::<&Item>::new());
+        }
+    }
+
+    #[test]
+    fn an_electron_app_unpacked_under_home_is_never_claimed() {
+        // A lockfile beside it would pre-select it if it were claimed.
+        let vscode = Tree::new(HOME)
+            .file_with(
+                "Downloads/VSCode-linux-x64/resources/app/package.json",
+                "{}",
+            )
+            .file_with(
+                "Downloads/VSCode-linux-x64/resources/app/package-lock.json",
+                "{}",
+            )
+            .file(
+                "Downloads/VSCode-linux-x64/resources/app/node_modules/a/index.js",
+                10,
+            );
+        let unpacked = "Applications/Obsidian/resources/app.asar.unpacked";
+        let obsidian = Tree::new(HOME)
+            .file_with(&format!("{unpacked}/package.json"), "{}")
+            .file(&format!("{unpacked}/node_modules/a/index.js"), 10);
+        let host = HostContext::default();
+        for tree in [&vscode, &obsidian] {
+            for project in [ProjectContext::default(), repo(HOME)] {
+                let items = tree.scan(REGISTRY, &project, Path::new(HOME), &host);
+                assert_eq!(node_modules_items(&items), Vec::<&Item>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_managers_clone_under_a_dot_directory_is_never_claimed() {
+        let lazy = ".local/share/nvim/lazy/markdown-preview.nvim";
+        let markdown_preview = Tree::new(HOME)
+            .file_with(&format!("{lazy}/app/package.json"), "{}")
+            .file_with(&format!("{lazy}/app/package-lock.json"), "{}")
+            .file(&format!("{lazy}/app/node_modules/a/index.js"), 10);
+        let coc = Tree::new(HOME)
+            .file_with(".vim/plugged/coc.nvim/package.json", "{}")
+            .file(".vim/plugged/coc.nvim/node_modules/a/index.js", 10);
+        let host = HostContext::default();
+        for (tree, root) in [
+            (&markdown_preview, format!("{HOME}/{lazy}")),
+            (&coc, format!("{HOME}/.vim/plugged/coc.nvim")),
+        ] {
+            let items = tree.scan(REGISTRY, &repo(&root), Path::new(HOME), &host);
+            assert_eq!(node_modules_items(&items), Vec::<&Item>::new());
+        }
+    }
+
+    #[test]
+    fn a_monorepo_package_named_lib_is_claimed_only_in_a_repo() {
+        let tree = Tree::new(HOME)
+            .file_with("code/mono/packages/lib/package.json", "{}")
+            .file("code/mono/packages/lib/node_modules/a/index.js", 10)
+            .file(
+                "code/mono/packages/lib/node_modules/a/node_modules/b/index.js",
+                10,
+            );
+        let host = HostContext::default();
+        let items = tree.scan(
+            REGISTRY,
+            &repo("/home/ana/code/mono"),
+            Path::new(HOME),
+            &host,
+        );
+        let paths: Vec<&Path> = node_modules_items(&items)
+            .iter()
+            .map(|item| item.path.as_path())
+            .collect();
+        assert_eq!(
+            paths,
+            [Path::new("/home/ana/code/mono/packages/lib/node_modules")]
+        );
+        let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        assert_eq!(node_modules_items(&items), Vec::<&Item>::new());
+    }
+
+    #[test]
+    fn a_node_modules_holding_a_cachedir_tag_is_a_node_modules_item() {
+        let tree = Tree::new(HOME)
+            .file_with("code/app/package.json", "{}")
+            .file_with("code/app/node_modules/CACHEDIR.TAG", &tag())
+            .file("code/app/node_modules/a/index.js", 100);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [("/home/ana/code/app/node_modules".into(), "node-modules")]
+        );
+    }
+
+    fn repo(root: &str) -> ProjectContext {
+        ProjectContext {
+            repo_root: Some(PathBuf::from(root)),
+            ..ProjectContext::default()
+        }
+    }
+
+    #[test]
+    fn a_directory_takes_the_project_of_its_longest_prefix() {
+        let projects = [
+            ("code", repo("/home/ana/code")),
+            ("code/main", repo("/home/ana/code/main")),
+        ];
+        let root_of =
+            |rel: &str| project_for(&projects, Path::new(rel)).and_then(|p| p.repo_root.clone());
+        assert_eq!(root_of("code/main"), Some("/home/ana/code/main".into()));
+        assert_eq!(
+            root_of("code/main/node_modules"),
+            Some("/home/ana/code/main".into())
+        );
+        // Component-wise: `code/mainline` is not under `code/main`.
+        assert_eq!(root_of("code/mainline"), Some("/home/ana/code".into()));
+        assert_eq!(root_of("code"), Some("/home/ana/code".into()));
+        assert_eq!(root_of("scratch"), None);
+        assert_eq!(root_of(""), None);
+        let everywhere = [("", repo("/home/ana"))];
+        assert_eq!(
+            project_for(&everywhere, Path::new("")).and_then(|p| p.repo_root.clone()),
+            Some("/home/ana".into())
+        );
+    }
+
+    #[test]
+    fn node_modules_items_are_grouped_by_their_project() {
+        let tree = Tree::new(HOME)
+            .file_with("code/main/package.json", "{}")
+            .file("code/main/node_modules/x", 10)
+            .file_with("code/main-wt/package.json", "{}")
+            .file("code/main-wt/node_modules/x", 10)
+            .file_with("agents/task/package.json", "{}")
+            .file("agents/task/node_modules/x", 10)
+            .file_with("scratch/package.json", "{}")
+            .file("scratch/node_modules/x", 10);
+        let worktree = ProjectContext {
+            worktree_of: Some(PathBuf::from("/home/ana/code/main")),
+            ..repo("/home/ana/code/main-wt")
+        };
+        let agent = ProjectContext {
+            under_agent_checkout: true,
+            ..repo("/home/ana/agents/task")
+        };
+        let projects = [
+            ("code/main", repo("/home/ana/code/main")),
+            ("code/main-wt", worktree),
+            ("agents/task", agent),
+        ];
+        let items = tree.scan_in(
+            REGISTRY,
+            &projects,
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        let groups: Vec<(String, Option<ProjectGroup>)> = node_modules_items(&items)
+            .into_iter()
+            .map(|item| (item.path.display().to_string(), item.project.clone()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (
+                    "/home/ana/agents/task/node_modules".into(),
+                    Some(ProjectGroup::AgentCheckout {
+                        repo_root: Some("/home/ana/agents/task".into())
+                    })
+                ),
+                (
+                    "/home/ana/code/main/node_modules".into(),
+                    Some(ProjectGroup::Repo {
+                        repo_root: "/home/ana/code/main".into()
+                    })
+                ),
+                (
+                    "/home/ana/code/main-wt/node_modules".into(),
+                    Some(ProjectGroup::Worktree {
+                        repo_root: "/home/ana/code/main-wt".into(),
+                        worktree_of: "/home/ana/code/main".into(),
+                    })
+                ),
+                ("/home/ana/scratch/node_modules".into(), None),
+            ]
+        );
+    }
+
+    /// The Item `detector` makes of `tree` scanned from home on `host`.
+    fn cache_item(tree: &Tree, detector: &Detector, host: &HostContext) -> Item {
+        tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), host)
+            .into_iter()
+            .find(|item| item.detector == detector.id)
+            .unwrap_or_else(|| panic!("{} claims its cache", detector.id))
+    }
+
+    fn host_with(command: &str) -> HostContext {
+        HostContext {
+            commands: BTreeSet::from([command.to_string()]),
+            ..HostContext::default()
+        }
+    }
+
+    #[test]
+    fn the_npm_cache_is_cleaned_by_npm() {
+        let tree = Tree::new(HOME).file(".npm/_cacache/index-v5/x", 10);
+        let item = cache_item(&tree, &npm::DETECTOR, &host_with("npm"));
+        assert_eq!(item.path, PathBuf::from("/home/ana/.npm/_cacache"));
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(
+            item.clean.display(),
+            "npm cache clean --force --cache /home/ana/.npm"
+        );
+    }
+
+    #[test]
+    fn the_pnpm_store_is_pruned_by_pnpm() {
+        let tree = Tree::new(HOME).file(".local/share/pnpm/store/v10/files/x", 10);
+        let item = cache_item(&tree, &pnpm::DETECTOR, &host_with("pnpm"));
+        assert_eq!(
+            item.path,
+            PathBuf::from("/home/ana/.local/share/pnpm/store")
+        );
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(
+            item.clean.display(),
+            "pnpm store prune --store-dir /home/ana/.local/share/pnpm/store"
+        );
+    }
+
+    #[test]
+    fn a_versioned_pnpm_store_without_a_host_path_is_one_item_at_the_store_root() {
+        let tree = Tree::new(HOME)
+            .file(".local/share/pnpm/store/v10/files/x", 10)
+            .file(".local/share/pnpm/store/v10/index/y", 20);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        assert_eq!(
+            by_path(&items),
+            [("/home/ana/.local/share/pnpm/store".into(), "pnpm")]
+        );
+        assert_eq!(items[0].size_bytes, 30);
+    }
+
+    #[test]
+    fn the_yarn_cache_is_cleaned_by_yarn() {
+        let tree = Tree::new(HOME).file(".cache/yarn/v6/x", 10);
+        let item = cache_item(&tree, &yarn::DETECTOR, &host_with("yarn"));
+        assert_eq!(item.path, PathBuf::from("/home/ana/.cache/yarn"));
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(
+            item.clean.display(),
+            "yarn cache clean --cache-folder /home/ana/.cache/yarn"
+        );
+    }
+
+    #[test]
+    fn the_yarn_cache_is_claimed_by_yarn_not_the_remainder_or_a_cache_tag() {
+        let tree = Tree::new(HOME)
+            .file_with(".cache/yarn/CACHEDIR.TAG", &tag())
+            .file(".cache/yarn/v6/x", 10)
+            .file(".cache/foo/blob", 20);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &host_with("yarn"),
+        );
+        assert_eq!(by_path(&items), [("/home/ana/.cache/yarn".into(), "yarn")]);
+        let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &items);
+        assert_eq!(
+            rest.iter().map(|i| i.clean.display()).collect::<Vec<_>>(),
+            ["rm -rf --one-file-system -- /home/ana/.cache/foo"]
+        );
+    }
+
+    #[test]
+    fn the_bun_cache_is_cleaned_by_bun() {
+        let tree = Tree::new(HOME).file(".bun/install/cache/x", 10);
+        let item = cache_item(&tree, &bun::DETECTOR, &host_with("bun"));
+        assert_eq!(item.path, PathBuf::from("/home/ana/.bun/install/cache"));
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(item.clean.display(), "bun pm cache rm");
+    }
+
+    #[test]
+    fn a_probe_resolved_store_is_claimed_and_shown_instead_of_the_default() {
+        let cases: [(&Detector, &str, Tree, &str, &str, &str); 2] = [
+            (
+                &pnpm::DETECTOR,
+                PNPM_STORE,
+                Tree::new(HOME).file(".local/share/pnpm/store/v10/files/x", 10),
+                "/home/ana/.local/share/pnpm/store/v10",
+                "/home/ana/.local/share/pnpm/store",
+                "pnpm store prune --store-dir /home/ana/.local/share/pnpm/store",
+            ),
+            (
+                &yarn::DETECTOR,
+                YARN_CACHE,
+                Tree::new(HOME).file(".cache/yarn/v6/x", 10),
+                "/home/ana/.cache/yarn/v6",
+                "/home/ana/.cache/yarn",
+                "yarn cache clean --cache-folder /home/ana/.cache/yarn",
+            ),
+        ];
+        for (detector, key, tree, resolved, default, display) in cases {
+            let host = HostContext {
+                tool_paths: BTreeMap::from([(key.to_string(), PathBuf::from(resolved))]),
+                ..host_with(detector.id)
+            };
+            let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+            let item = cache_item(&tree, detector, &host);
+            assert_eq!(item.path, PathBuf::from(resolved), "{}", detector.id);
+            assert_eq!(item.clean.display(), display, "{}", detector.id);
+            assert!(
+                items.iter().all(|i| i.path != Path::new(default)),
+                "{}: {:?}",
+                detector.id,
+                by_path(&items)
+            );
+            let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &items);
+            assert!(rest.is_empty(), "{}: {rest:?}", detector.id);
+        }
+    }
+
+    #[test]
+    fn a_package_cache_without_its_tool_is_removed_as_the_shown_tree() {
+        let cases: [(&Detector, Tree, &str); 4] = [
+            (
+                &npm::DETECTOR,
+                Tree::new(HOME).file(".npm/_cacache/index-v5/x", 10),
+                "/home/ana/.npm/_cacache",
+            ),
+            (
+                &pnpm::DETECTOR,
+                Tree::new(HOME).file(".local/share/pnpm/store/v10/files/x", 10),
+                "/home/ana/.local/share/pnpm/store",
+            ),
+            (
+                &yarn::DETECTOR,
+                Tree::new(HOME).file(".cache/yarn/v6/x", 10),
+                "/home/ana/.cache/yarn",
+            ),
+            (
+                &bun::DETECTOR,
+                Tree::new(HOME).file(".bun/install/cache/x", 10),
+                "/home/ana/.bun/install/cache",
+            ),
+        ];
+        for (detector, tree, path) in cases {
+            let item = cache_item(&tree, detector, &HostContext::default());
+            assert_eq!(item.path, PathBuf::from(path), "{}", detector.id);
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                },
+                "{}",
+                detector.id
+            );
+            assert_eq!(
+                item.clean.display(),
+                format!("rm -rf --one-file-system -- {path}"),
+                "{}",
+                detector.id
+            );
         }
     }
 }

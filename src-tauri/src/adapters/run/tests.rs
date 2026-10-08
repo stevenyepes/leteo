@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::domain::{
-    Category, CategoryResult, CleanMethod, Item, NotRunReason, OutputStream, PlanError,
+    Category, CategoryResult, CleanMethod, Item, NotRunReason, OutputStream, PinIndex, PlanError,
     PreflightResult, PrivilegedOp, Protected, Safety, ScanItem, ScanReport, ScanResult,
     SelectionError, Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
 };
@@ -53,6 +53,7 @@ fn item(path: &Path, size_bytes: u64) -> Item {
         recurrence_tip: None,
         note: None,
         owner: None,
+        project: None,
     }
 }
 
@@ -116,7 +117,9 @@ fn last_scan(root: &Path, categories: Vec<CategoryResult>) -> LastScan {
             denied: Vec::new(),
             unclaimed_bytes: 0,
             duration_ms: 0,
+            scanned_at: 0,
             snapper_configured: false,
+            pins: PinIndex::default(),
         },
         volume,
         roots: vec![root.to_path_buf()],
@@ -1589,6 +1592,7 @@ fn a_step_command_runs_in_root_with_the_system_path_and_without_the_removed_vari
     assert_eq!(
         envs,
         BTreeMap::from([
+            ("BUN_INSTALL_CACHE_DIR".as_ref(), None),
             ("CARGO_BUILD_BUILD_DIR".as_ref(), None),
             ("PATH".as_ref(), Some("/usr/bin".as_ref())),
             ("UV_CACHE_DIR".as_ref(), None),
@@ -1632,7 +1636,12 @@ const STEP_ENV_CHILD: &str = "LETEO_STEP_ENV_CHILD";
 /// The variables a Step must not inherit. Set on a re-exec of the test
 /// binary, never with `set_var` here: tests run in parallel and other tests
 /// spawn children.
-const REMOVED_VARS: [&str; 3] = ["CARGO_BUILD_BUILD_DIR", "UV_CACHE_DIR", "UV_CONFIG_FILE"];
+const REMOVED_VARS: [&str; 4] = [
+    "BUN_INSTALL_CACHE_DIR",
+    "CARGO_BUILD_BUILD_DIR",
+    "UV_CACHE_DIR",
+    "UV_CONFIG_FILE",
+];
 
 #[test]
 fn a_spawned_step_sees_the_system_path_and_none_of_the_removed_variables() {

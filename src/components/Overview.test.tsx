@@ -1,10 +1,10 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
 import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
-import { resetScan } from '../state/scan';
+import { loadCached, resetScan } from '../state/scan';
 import { getSelection, resetSelection } from '../state/selection';
 import { Overview } from './Overview';
 import overviewTsx from './Overview.tsx?raw';
@@ -37,6 +37,7 @@ function scanItem(
     sizeBytes,
     staleness: { kind: 'unknown' },
     orphaned: false,
+    project: null,
     detector: 'cargo-target',
     label: path,
     recurrenceTip: null,
@@ -112,7 +113,9 @@ const scanReport: ScanReport = {
   ],
   unclaimedBytes: 0,
   durationMs: 1200,
+  scannedAt: 1_700_000_000,
   snapperConfigured: true,
+  pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
 
 interface Pending {
@@ -130,6 +133,20 @@ function mockScan(): Pending[] {
     return defaultInvoke?.(cmd, args);
   });
   return pending;
+}
+
+// A fixed "now" for the Scan age tests, in whole seconds since the epoch.
+const NOW_SECS = 1_800_000_000;
+const HOUR_SECS = 3_600;
+
+// Serves `report` as the selected Volume's cached Scan, then loads it into the store.
+async function loadCachedReport(report: ScanReport) {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'load_cached_scan') return { report, staleAfterSecs: 24 * HOUR_SECS };
+    if (cmd === 'start_scan') return new Promise(() => {});
+    return defaultInvoke?.(cmd, args);
+  });
+  await act(async () => loadCached(volume.id));
 }
 
 function startCalls() {
@@ -638,6 +655,148 @@ describe('Overview', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  describe('with a cached Scan', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('shows the age of a fresh cached Scan in mono, without a stale banner', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByText('Scanned 3 hours ago')).toHaveClass('mono');
+      expect(screen.getByRole('region', { name: 'Capacity' })).toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Rescan' })).toHaveLength(1);
+    });
+
+    it('shows a stale banner over the cached data and rescans from it', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 25 * HOUR_SECS });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByText('Scanned 1 day ago')).toHaveClass('mono');
+      const banner = screen.getByRole('status');
+      expect(banner).toHaveTextContent('This is the last Scan of /data');
+      expect(banner).toHaveTextContent('may be out of date');
+      expect(screen.getByRole('region', { name: 'Capacity' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open Build output' })).toBeInTheDocument();
+      const rescan = within(banner).getByRole('button', { name: 'Rescan' });
+      expect(rescan).toBeEnabled();
+      fireEvent.click(rescan);
+      expect(invoke).toHaveBeenCalledWith('start_scan', {
+        volumeId: volume.id,
+        onProgress: expect.any(Channel),
+      });
+    });
+
+    it('is not stale at exactly the threshold', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 24 * HOUR_SECS });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByText('Scanned 1 day ago')).toHaveClass('mono');
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it("disables the banner's Rescan with the header's reason while another Volume scans", async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 25 * HOUR_SECS });
+      const { rerender } = render(
+        <Overview
+          volume={{ ...volume, id: 'other', mountPoint: '/other' }}
+          onNavigate={navigate}
+        />,
+      );
+      await screen.findByText('v0.0.0-test');
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Scan /other' }));
+      });
+      rerender(<Overview volume={volume} onNavigate={navigate} />);
+      const rescan = within(screen.getByRole('status')).getByRole('button', { name: 'Rescan' });
+      expect(rescan).toBeDisabled();
+      expect(rescan).toHaveAccessibleDescription('A Scan is already running.');
+    });
+
+    it('ages the Scan and shows the stale banner while the Overview sits idle', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 23 * HOUR_SECS });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByText('Scanned 23 hours ago')).toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+      act(() => vi.advanceTimersByTime(2 * HOUR_SECS * 1_000));
+
+      // 25 hours reads as a day.
+      expect(screen.getByText('Scanned 1 day ago')).toBeInTheDocument();
+      const banner = screen.getByRole('status');
+      expect(banner).toHaveTextContent('This is the last Scan of /data');
+      expect(within(banner).getByRole('button', { name: 'Rescan' })).toBeEnabled();
+    });
+
+    it('refreshes the Scan age when the window regains focus', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      vi.setSystemTime((NOW_SECS + 2 * HOUR_SECS) * 1_000);
+      expect(screen.getByText('Scanned 3 hours ago')).toBeInTheDocument();
+      fireEvent.focus(window);
+      expect(screen.getByText('Scanned 5 hours ago')).toBeInTheDocument();
+    });
+
+    it('stops its clock on unmount', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
+      const { unmount } = render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(vi.getTimerCount()).toBe(1);
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('keeps the first-run state when there is no cached Scan', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW_SECS * 1_000);
+      await act(async () => loadCached(volume.id));
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Scan /data' })).toBeEnabled();
+      expect(screen.queryByText(/^Scanned /)).not.toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it('keeps the first-run state when the cached Scan has an unexpected shape', async () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+          if (cmd === 'load_cached_scan') return { report: {} };
+          return defaultInvoke?.(cmd, args);
+        });
+        await act(async () => loadCached(volume.id));
+        render(<Overview volume={volume} onNavigate={navigate} />);
+        await screen.findByText('v0.0.0-test');
+        expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Scan /data' })).toBeEnabled();
+        expect(consoleError).toHaveBeenCalledWith(
+          '[leteo] discarding a cached Scan of an unexpected shape',
+        );
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
   });
 
   it('holds no sample data: no numbers in its source', () => {

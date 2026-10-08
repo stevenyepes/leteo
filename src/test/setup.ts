@@ -65,6 +65,9 @@ vi.mock('@tauri-apps/api/core', () => ({
         return { steps: [], deletedBytes: 0, availBeforeBytes: null, availAfterBytes: null };
       case 'stop_run':
         return false;
+      case 'load_cached_scan':
+        // No cached Scan by default.
+        return null;
       default:
         throw new Error(`unmocked Tauri command: ${cmd}`);
     }

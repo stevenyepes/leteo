@@ -1,11 +1,14 @@
-use leteo_core::domain::{RescanOutcome, ScanOutcome, ScanProgress};
+use leteo_core::domain::{RescanOutcome, ScanOutcome, ScanProgress, Settings};
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::adapters::scan::{self, ScanSession};
+use crate::adapters::scan_cache;
 
 /// Scans the Volume whose UUID is `volume_id`, sending its progress on
-/// `on_progress`. A completed report is kept for `rescan_category`.
+/// `on_progress`. A completed report is kept for `rescan_category` and
+/// written to the scan cache under `app_cache_dir()`. A cache that cannot be
+/// written is logged and skipped: it never fails the Scan.
 ///
 /// The busy slot is taken before the walk moves to a blocking thread, so a
 /// `cancel_scan` sent in between stops it, and a second start is refused at
@@ -16,16 +19,54 @@ pub async fn start_scan(
     volume_id: String,
     on_progress: Channel<ScanProgress>,
     session: State<'_, ScanSession>,
+    app: AppHandle,
 ) -> Result<ScanOutcome, String> {
     let session = session.inner().clone();
     let run = session.begin().map_err(|e| e.to_string())?;
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .inspect_err(|e| eprintln!("[leteo] scan cache not written: {e}"))
+        .ok();
     tauri::async_runtime::spawn_blocking(move || {
         scan::run_scan(&session, run, &volume_id, &mut |p| {
             let _ = on_progress.send(p);
         })
+        .inspect(|outcome| {
+            let Some(dir) = cache_dir else { return };
+            if let Err(e) = scan_cache::store(&dir, outcome) {
+                eprintln!("[leteo] scan cache not written: {e}");
+            }
+        })
     })
     .await
     .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Reads the cached last Scan of the Volume whose UUID is `volume_id`, as
+/// `{ report, staleAfterSecs }`. A missing or unreadable cache is `None`: the
+/// Overview then opens empty, as before any Scan.
+///
+/// The read and parse run on a blocking thread, so a large report does not
+/// hold up the event loop at startup.
+///
+/// Returns an error only when the cache dir cannot be resolved.
+#[tauri::command]
+pub async fn load_cached_scan(
+    volume_id: String,
+    app: AppHandle,
+) -> Result<Option<serde_json::Value>, String> {
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_cache::load(
+            &dir,
+            &volume_id,
+            Settings::default().scan_stale_after_secs(),
+        )
+        .map(serde_json::Value::from)
+    })
+    .await
     .map_err(|e| e.to_string())
 }
 

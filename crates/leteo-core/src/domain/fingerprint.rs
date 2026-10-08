@@ -147,6 +147,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            project: None,
         };
         let scan = ScanResult::new(
             PathBuf::from("/home/ana"),

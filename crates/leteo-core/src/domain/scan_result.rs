@@ -121,6 +121,7 @@ mod tests {
             size_bytes: 1024,
             staleness: Staleness::Unknown,
             orphaned: false,
+            project: None,
             detector: "test",
             label: "Test",
             recurrence_tip: None,

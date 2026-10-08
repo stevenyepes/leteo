@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{Category, CleanMethod, Owner, Safety, Staleness};
+use super::{Category, CleanMethod, Owner, ProjectGroup, Safety, Staleness};
 
 /// A hint for keeping a kind of space from growing back, with a snippet the
 /// user can copy.
@@ -31,6 +31,8 @@ pub struct Item {
     pub staleness: Staleness,
     /// Whether whatever owned it is gone.
     pub orphaned: bool,
+    /// The checkout it sits in, if any: what Items are grouped by.
+    pub project: Option<ProjectGroup>,
     /// The id of the detector that found it.
     pub detector: &'static str,
     /// The detector's label: the finer kind within the Category.
@@ -67,6 +69,7 @@ mod tests {
             size_bytes: 1024,
             staleness: Staleness::Unknown,
             orphaned: false,
+            project: None,
             detector: "test",
             label: "Test",
             recurrence_tip: None,
@@ -111,6 +114,23 @@ mod tests {
         assert_eq!(
             json["owner"],
             serde_json::json!({"kind": "repo", "group": "/r", "worktree": null})
+        );
+    }
+
+    #[test]
+    fn serialises_no_project_as_null() {
+        let mut it = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/x"),
+        });
+        let json = serde_json::to_string(&it).unwrap();
+        assert!(json.contains(r#""project":null"#), "{json}");
+        it.project = Some(ProjectGroup::Repo {
+            repo_root: PathBuf::from("/p/main"),
+        });
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(
+            json["project"],
+            serde_json::json!({"kind": "repo", "repoRoot": "/p/main"})
         );
     }
 }

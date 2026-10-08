@@ -3,7 +3,12 @@
 //!
 //! These types serialise only: [`Item`] and [`Volume`] hold `&'static str`.
 
-use super::{Category, Item, Volume};
+use super::{Category, Item, PinIndex, Volume};
+
+/// The version of the on-disk scan cache: the serialised [`ScanReport`] and
+/// the envelope that wraps it. Bump it whenever the serialised shape of either
+/// changes. A cache file with any other version is discarded, never migrated.
+pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 1;
 
 /// How a Scan of one Volume ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -15,8 +20,8 @@ use super::{Category, Item, Volume};
 pub enum ScanOutcome {
     /// The walk finished; here is what it found.
     Completed {
-        /// The full report.
-        report: ScanReport,
+        /// The full report, boxed so the enum stays small beside `Cancelled`.
+        report: Box<ScanReport>,
     },
     /// The user stopped the Scan; nothing is reported.
     Cancelled,
@@ -54,9 +59,15 @@ pub struct ScanReport {
     pub unclaimed_bytes: u64,
     /// How long the Scan took, in milliseconds.
     pub duration_ms: u64,
+    /// When the Scan started, in Unix seconds: the `now` the Scan was given,
+    /// taken before the walk.
+    pub scanned_at: i64,
     /// Whether snapper has at least one config on this machine. Core always
     /// sets `false`; the app's snapper adapter fills it in after the walk.
     pub snapper_configured: bool,
+    /// The pin index of this Scan's walk; covers only the scanned Volume; a
+    /// rescan leaves it as the Scan built it.
+    pub pins: PinIndex,
 }
 
 /// What one detector found in a Scan.
@@ -179,12 +190,12 @@ impl ProgressThrottle {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{CleanMethod, Safety, Staleness, VolumeMount};
+    use crate::domain::{CleanMethod, Pin, Safety, Staleness, VolumeMount};
 
     fn item() -> Item {
         Item {
@@ -197,6 +208,7 @@ mod tests {
             size_bytes: 2048,
             staleness: Staleness::Unknown,
             orphaned: false,
+            project: None,
             detector: "cargo-target",
             label: "Cargo target",
             recurrence_tip: None,
@@ -230,6 +242,24 @@ mod tests {
         }
     }
 
+    fn pins() -> PinIndex {
+        let mut pins = PinIndex::default();
+        pins.insert(
+            Path::new("/home/u/p"),
+            [
+                Pin::Version {
+                    tool: "node".into(),
+                    version: "20.11.1".into(),
+                },
+                Pin::Unknown {
+                    tool: Some("python".into()),
+                },
+            ],
+        );
+        pins.insert(Path::new("/home/u/q"), [Pin::Unknown { tool: None }]);
+        pins
+    }
+
     fn report() -> ScanReport {
         ScanReport {
             volume: Volume {
@@ -256,18 +286,32 @@ mod tests {
             }],
             unclaimed_bytes: 3,
             duration_ms: 42,
+            scanned_at: 1_800_000_000,
             snapper_configured: true,
+            pins: pins(),
         }
     }
 
     #[test]
     fn scan_outcome_is_tagged_by_outcome_with_camel_case_fields() {
-        let json = serde_json::to_value(ScanOutcome::Completed { report: report() }).unwrap();
+        let json = serde_json::to_value(ScanOutcome::Completed {
+            report: Box::new(report()),
+        })
+        .unwrap();
         assert_eq!(json["outcome"], "completed");
         let report = &json["report"];
         assert_eq!(report["unclaimedBytes"], 3);
         assert_eq!(report["durationMs"], 42);
+        assert_eq!(report["scannedAt"], 1_800_000_000);
         assert_eq!(report["snapperConfigured"], true);
+        assert_eq!(
+            report["pins"],
+            json!({
+                "pinned": { "node": { "20.11.1": ["/home/u/p"] } },
+                "unknown": { "python": ["/home/u/p"] },
+                "unknownAnyTool": ["/home/u/q"],
+            })
+        );
         assert_eq!(report["volume"]["fsType"], "btrfs");
         assert_eq!(report["volume"]["containsHome"], true);
         assert_eq!(report["categories"][0]["id"], "cargo-target");
