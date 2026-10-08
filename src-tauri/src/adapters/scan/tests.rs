@@ -1,6 +1,6 @@
-//! The engine on real trees under the temp dir. Fixtures are never deleted,
-//! so a `chmod 000` directory needs no cleanup. `home` is always a fixture
-//! subdirectory, never the real `$HOME`.
+//! The engine on real trees under `/dev/shm` or the temp dir. Fixtures are
+//! never deleted, so a `chmod 000` directory needs no cleanup. `home` is
+//! always a fixture subdirectory, never the real `$HOME`.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
@@ -59,7 +59,8 @@ fn walk_registry_is_the_registry_without_its_probes() {
     assert_eq!(walk, expected);
 }
 
-/// A new, empty directory under the temp dir.
+/// A new, empty directory under `/dev/shm` when it is a writable directory,
+/// else under the temp dir.
 fn fixture() -> PathBuf {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let nanos = SystemTime::now()
@@ -67,7 +68,14 @@ fn fixture() -> PathBuf {
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("leteo-scan-{}-{nanos}-{n}", std::process::id()));
+    let name = format!("leteo-scan-{}-{nanos}-{n}", std::process::id());
+    // Compressed or delayed-allocation filesystems such as ZFS report
+    // st_blocks lazily, and these tests compare on-disk bytes; tmpfs does not.
+    let shm = Path::new("/dev/shm");
+    if shm.is_dir() && fs::create_dir(shm.join(&name)).is_ok() {
+        return shm.join(name);
+    }
+    let dir = std::env::temp_dir().join(name);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -682,10 +690,17 @@ fn routed_run(argv: &'static [&'static str]) -> Option<String> {
 
 #[test]
 fn a_probe_that_exits_non_zero_reaches_read_as_exited_with_its_stderr() {
-    assert_eq!(
-        routed_run(&["/bin/sh", "-c", "printf 'probe-stderr' >&2; exit 1"]).as_deref(),
-        Some("exited:probe-stderr")
+    // `cat` of a missing file writes its complaint, naming the operand, to
+    // stderr and exits 1 — no shell needed.
+    let routed = routed_run(&["/usr/bin/cat", "/nonexistent/leteo-probe-stderr"]).unwrap();
+    let stderr = routed
+        .strip_prefix("exited:")
+        .unwrap_or_else(|| panic!("{routed}"));
+    assert!(
+        stderr.contains("/nonexistent/leteo-probe-stderr"),
+        "{stderr}"
     );
+    assert_eq!(stderr, stderr.trim(), "the stderr reaches read trimmed");
 }
 
 #[test]
@@ -699,7 +714,7 @@ fn a_probe_whose_program_does_not_exist_reaches_read_as_not_installed() {
 #[test]
 fn a_probe_that_prints_reaches_read_as_printed_with_its_stdout() {
     assert_eq!(
-        routed_run(&["/bin/sh", "-c", "printf 'x 5'"]).as_deref(),
+        routed_run(&["/usr/bin/printf", "x 5"]).as_deref(),
         Some("printed:x 5")
     );
 }
@@ -866,6 +881,64 @@ fn the_stored_scan_takes_a_rescanned_category() {
         session.replace_category(unknown),
         Err(ScanError::UnknownCategory(id)) if id == "nope"
     ));
+}
+
+#[test]
+fn the_stored_scan_records_each_items_device_and_refreshes_a_rescanned_categorys() {
+    let root = fixture();
+    let tagged = root.join("proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let mut report = run.report(WALK_REGISTRY);
+    let category = report
+        .categories
+        .iter_mut()
+        .find(|c| c.id == "cachedir-tag")
+        .unwrap();
+    // An Item whose path is gone by the time the Scan is stored.
+    let gone = root.join("gone");
+    let mut missing = category.items[0].clone();
+    missing.item.path = gone.clone();
+    category.items.push(missing);
+    let tagged_category = category.clone();
+    let dev = |path: &Path| fs::symlink_metadata(path).unwrap().dev();
+
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report));
+    assert_eq!(
+        session.last_scan().unwrap().item_devs,
+        BTreeMap::from([(tagged.clone(), dev(&tagged))]),
+    );
+
+    // The rescan found the Item moved: the old path's entry goes, the new
+    // path's comes from a fresh lstat.
+    let moved = root.join("moved/cache");
+    fs::create_dir_all(&moved).unwrap();
+    let mut rescanned = tagged_category.clone();
+    rescanned.items.truncate(1);
+    rescanned.items[0].item.path = moved.clone();
+    session.replace_category(rescanned).unwrap();
+    assert_eq!(
+        session.last_scan().unwrap().item_devs,
+        BTreeMap::from([(moved.clone(), dev(&moved))]),
+    );
+
+    // An unknown Category changes nothing.
+    let unknown = CategoryResult {
+        id: "nope",
+        ..tagged_category.clone()
+    };
+    assert!(session.replace_category(unknown).is_err());
+    assert_eq!(
+        session.last_scan().unwrap().item_devs,
+        BTreeMap::from([(moved.clone(), dev(&moved))]),
+    );
+
+    session.replace_category(tagged_category).unwrap();
+    assert_eq!(
+        session.last_scan().unwrap().item_devs,
+        BTreeMap::from([(tagged.clone(), dev(&tagged))]),
+    );
 }
 
 /// A fake engine clock a second apart per reading, so the throttle lets

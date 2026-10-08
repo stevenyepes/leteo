@@ -3,6 +3,8 @@
 //!
 //! - [`pairs`]: the tokenizer for util-linux `-P` output.
 //! - [`findmnt`]: the parser for `findmnt -P -b` output into mount rows.
+//! - [`mountinfo`]: the parser for `/proc/<pid>/mountinfo` into the live
+//!   mount points.
 //! - [`lsblk`]: the parser for `lsblk -P -b -s` output into block rows, and
 //!   the walk that tells whether a source device sits on LUKS.
 //! - [`volumes`]: the assembler that groups findmnt and lsblk rows into
@@ -30,6 +32,7 @@ pub mod docker;
 pub mod findmnt;
 pub mod git;
 pub mod lsblk;
+pub mod mountinfo;
 pub mod pacman;
 pub mod pairs;
 pub mod pins;

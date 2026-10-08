@@ -6,6 +6,8 @@
 //! passes its text on unparsed.
 //!
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
+//! - [`run`]: rebuilds the Plan of the selected Items from the stored Scan,
+//!   preflights its Steps and runs them.
 //! - [`scan`]: walks a Volume and gathers the evidence `leteo_core` classifies.
 //! - [`scan_cache`]: keeps the last completed Scan of each Volume on disk,
 //!   written atomically.
@@ -13,6 +15,7 @@
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod process;
+pub mod run;
 pub mod scan;
 pub mod scan_cache;
 pub mod snapper;
