@@ -288,3 +288,46 @@ give 110. D137 keeps that as specified.
 of these numbers: which wording it can defend for each case, and whether
 Question 1's used-based gained is worth departing from the brief. Whatever is
 chosen goes into DECISIONS.md, and this section is removed.
+
+## 12. Run history growth and concurrent appenders
+
+**For the History screen's later work.** Every finished Run appends one line to
+`<app_data_dir>/history/runs.jsonl` ([D148](DECISIONS.md), [D149](DECISIONS.md)),
+and nothing ever trims it ([D153](DECISIONS.md)).
+
+**Question 1: how should the history stop growing without bound?** A line holds
+every Step's result, and each `failed` Step carries its last 20 stderr lines, each
+up to 4 KiB, so one Run of many failing Steps can add hundreds of KiB.
+`list_runs` reads and parses the whole file each time History opens, and sends
+every record to the webview.
+
+**Options.**
+
+- Rotate like the helper's audit log: past a size, rename to `runs.jsonl.1`,
+  keeping one old copy, and decide whether History reads it.
+- Cap the number of Runs kept, rewriting the file when the cap is passed.
+- Trim the stderr tail before a record is written, keeping the full tail only in
+  the Run's own report.
+- Read the file from its end and return only the newest N Runs, with paging.
+
+**Question 2: two app instances appending at once.** No lock is taken. Each
+record is one `write_all` to a file opened with `O_APPEND`, which on local
+filesystems keeps a single write whole for typical sizes, but that is not
+guaranteed for every size or filesystem. A record that does interleave breaks
+two lines, which the reader skips.
+
+**Options.**
+
+- Keep it: a second instance running a Run at the same moment is rare, and the
+  cost is lost lines, not a corrupt history.
+- `flock` the file around the append, which needs `libc`, an AGENTS.md §6 Gate.
+  Approving `libc` would also let `run_history::append` open the file with
+  `openat` on a directory handle and `O_NOFOLLOW`, closing the two swaps its
+  module doc lists as not covered.
+- One app instance only, through a single-instance plugin, also a new dependency
+  and a §6 Gate.
+
+**What would decide it.** A measured history size from real use, and whether
+History's later work (the trend chart, a per-Volume view) needs every Run or
+only recent ones. Whatever is chosen goes into DECISIONS.md, and this section is
+removed.

@@ -1105,3 +1105,241 @@ svg {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* History: the recorded Runs in one table, newest first. */
+.history__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-8);
+}
+
+.history__loading {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.history__panel {
+  overflow: hidden;
+}
+
+/* The history could not be read: a ruby heading, the backend's message and Retry. */
+.history__failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-6);
+}
+
+.history__failure h2 {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-error);
+}
+
+.history__failure p {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.history__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.history__table th {
+  padding: var(--space-2-5) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--tone-label);
+}
+
+.history__table td {
+  padding: var(--space-2-5) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.history__table th:first-child,
+.history__table td:first-child {
+  padding-left: var(--space-5);
+}
+
+.history__table th:last-child,
+.history__table td:last-child {
+  padding-right: var(--space-5);
+}
+
+.history__row {
+  border-top: 1px solid var(--border-glass);
+}
+
+.history__volume {
+  color: var(--text-secondary);
+}
+
+.history__numeric,
+.history__table .history__steps,
+.history__table .history__size {
+  text-align: right;
+}
+
+.history__table .history__size {
+  font-size: var(--text-md);
+}
+
+/* Freed is emerald, space not yet returned amber; a missing reading is slate. */
+.history__freed {
+  color: var(--tone-safe-bright);
+}
+
+.history__not-yet {
+  color: var(--tone-decision-text);
+}
+
+.history__not-measured {
+  color: var(--tone-inert);
+}
+
+/* A Run's date is its toggle; the chevron turns down while its Steps are shown. */
+.history__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.history__chevron {
+  color: var(--text-secondary);
+  transition: transform var(--transition-fast);
+}
+
+.history__chevron--open {
+  transform: rotate(90deg);
+}
+
+.history__row--open,
+.history__detail {
+  background: var(--tone-card-selected);
+}
+
+/* The Steps line up under the date: the cell's inset, the 14px chevron and its gap. */
+.history__table .history__detail td {
+  padding: 0 var(--space-5) var(--space-3-5)
+    calc(var(--space-5) + var(--space-3-5) + var(--space-2));
+}
+
+/* One line per planned Step: glyph, title, the exact command in mono, and its result. */
+.history__step-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.history__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+}
+
+.history__glyph {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+}
+
+.history__glyph--done {
+  background: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.history__glyph--failed {
+  border-color: var(--tone-error);
+  background: var(--tone-error);
+  color: var(--tone-on-primary);
+}
+
+.history__glyph--stopped {
+  border-color: var(--tone-error);
+  color: var(--tone-error);
+}
+
+.history__glyph--held {
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.history__glyph--inert {
+  border-color: var(--tone-toggle-edge);
+  color: var(--tone-subtle);
+}
+
+.history__step-title {
+  width: 250px;
+  flex-shrink: 0;
+}
+
+.history__step-display {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history__step-result {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.history__step-result--done {
+  color: var(--tone-safe-bright);
+}
+
+.history__step-result--failed,
+.history__step-result--stopped {
+  color: var(--tone-error);
+}
+
+.history__step-result--held {
+  color: var(--tone-decision-text);
+}
+
+.history__step-result--inert {
+  color: var(--tone-subtle);
+}
+
+.history__hint {
+  margin-top: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .history__chevron {
+    transition: none;
+  }
+}

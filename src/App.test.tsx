@@ -368,6 +368,21 @@ describe('App', () => {
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
   });
 
+  it('opens the History screen from the rail', async () => {
+    render(<App />);
+    await screen.findByText(/0\.0\.0-test/);
+    await volumesDetected();
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const history = within(rail).getByRole('button', { name: 'History' });
+    fireEvent.click(history);
+
+    expect(history).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { name: 'History' })).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    expect(await screen.findByText('No Runs yet')).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith('list_runs');
+  });
+
   it('keeps the completed report and selection after leaving Overview and returning', async () => {
     mockCompletedScan();
     const rail = await completeScan();
@@ -449,5 +464,6 @@ describe('App', () => {
     fireEvent.click(within(rail).getByRole('button', { name: 'History' }));
     expect(settings).not.toHaveAttribute('aria-current');
     expect(screen.queryByRole('heading', { name: 'Protected paths' })).not.toBeInTheDocument();
+    expect(await screen.findByText('No Runs yet')).toBeInTheDocument();
   });
 });

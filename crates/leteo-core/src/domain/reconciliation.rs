@@ -4,7 +4,7 @@ use super::Volume;
 
 /// The Reconciliation of one Run: the space it deleted against the space the
 /// Volume actually gained, measured with df around the Run.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reconciliation {
     /// The scanned size of the Items in done Steps, saturating.

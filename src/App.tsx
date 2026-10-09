@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ComingSoon } from './components/ComingSoon';
+import { History } from './components/History';
 import { Overview } from './components/Overview';
 import { Rail } from './components/Rail';
 import { Settings } from './components/Settings';
@@ -78,6 +79,8 @@ function App() {
           />
         ) : active === 'settings' ? (
           <Settings />
+        ) : active === 'history' ? (
+          <History />
         ) : (
           <ComingSoon label={label} />
         )}

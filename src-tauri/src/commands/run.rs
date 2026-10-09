@@ -65,6 +65,10 @@ pub async fn preflight(
 /// The user's protected paths are read afresh from the settings in
 /// `app_config_dir()` on the blocking thread, never taken from the Scan;
 /// settings that cannot be read refuse the Run before any Step starts.
+///
+/// Every finished Run is recorded in the history under `app_data_dir()`.
+/// A data dir that cannot be resolved, or a line that cannot be written, is
+/// logged in one line: the Run goes on unrecorded, never refused.
 #[tauri::command]
 pub async fn start_run(
     selection: Vec<String>,
@@ -77,6 +81,13 @@ pub async fn start_run(
     let reviewed = parse_fingerprint(&reviewed_fingerprint)?;
     let selection: Vec<PathBuf> = selection.into_iter().map(PathBuf::from).collect();
     let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            eprintln!("[leteo] run history dir not resolved, the Run is not recorded: {e}");
+            None
+        }
+    };
     let run = runs.begin(&scans).map_err(|e| e.to_string())?;
     let scans = scans.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -87,6 +98,7 @@ pub async fn start_run(
             &selection,
             reviewed,
             &settings.protected_paths,
+            data_dir.as_deref(),
             &mut |event| {
                 let _ = on_event.send(event);
             },

@@ -19,6 +19,7 @@ pub fn run() {
         .manage(adapters::settings_store::SettingsLock::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info::get_app_info,
+            commands::history::list_runs,
             commands::run::build_plan,
             commands::run::preflight,
             commands::run::start_run,

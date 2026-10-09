@@ -63,6 +63,15 @@ impl serde::Serialize for Fingerprint {
     }
 }
 
+/// Reads back what [`Serialize`](serde::Serialize) writes, through
+/// [`FromStr`].
+impl<'de> serde::Deserialize<'de> for Fingerprint {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// FNV-1a 64 of `bytes`.
 pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     fold(FNV_OFFSET, bytes)
@@ -201,6 +210,25 @@ mod tests {
         for hash in [0, 1, 0xdead_beef_0123_abcd, u64::MAX] {
             let fingerprint = Fingerprint(hash);
             assert_eq!(fingerprint.to_string().parse(), Ok(fingerprint));
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_deserialises_from_its_own_serialisation() {
+        for hash in [0, 1, 0xdead_beef_0123_abcd, u64::MAX] {
+            let fingerprint = Fingerprint(hash);
+            let json = serde_json::to_string(&fingerprint).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Fingerprint>(&json).unwrap(),
+                fingerprint
+            );
+        }
+    }
+
+    #[test]
+    fn only_sixteen_lower_case_hex_chars_deserialise() {
+        for bad in ["\"xyz\"", "\"0123456789abcde\"", "1"] {
+            assert!(serde_json::from_str::<Fingerprint>(bad).is_err(), "{bad}");
         }
     }
 

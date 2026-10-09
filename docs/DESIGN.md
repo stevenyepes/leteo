@@ -339,9 +339,10 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts, Package caches, Containers, Snapshots, Large files & games,
-System & apps and History are not built yet, though all of them are drawn: Build
-artifacts on the canvas, the other categories below, and [History](#history). Selecting one shows its title in the header (with no
+Build artifacts, Package caches, Containers, Snapshots, Large files & games and
+System & apps are not built yet, though all of them are drawn: Build
+artifacts on the canvas and the other categories below. History is built (see
+[History](#history)). Selecting an unbuilt entry shows its title in the header (with no
 actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts is meant to list build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
@@ -557,6 +558,39 @@ On the right, **Privileged actions** lists the helper's audit log,
 `/var/log/leteo/audit.jsonl`, which History reads without root (D13): time, op with
 its arguments, result (ok in emerald, refused in ruby), uid and exit. A dismissed
 polkit dialog never starts the helper, so it leaves no entry; the panel says so.
+
+**Built: the Runs table** (`src/components/History.tsx`), reached from the
+History rail entry. It reads the recorded Runs with `listRuns()` each time it
+opens (D148). The screen shows the shared header ("History") and one glass panel:
+
+- **The table.** Columns `Date`, `Volume`, `Steps planned / ran`, `Deleted`,
+  `Freed` and `Not yet returned`, one row per Run, sorted by start time, newest
+  first, whatever order they arrive in. The date is the local start time as
+  `YYYY-MM-DD HH:MM` in mono. The Volume is `<mount point> · <fs type>`, or the
+  UUID's first 8 characters when the Volume had no mount point (D152). Steps is
+  planned over ran, where ran counts `done`, `failed` and `stopped` (D151,
+  D154). Deleted is the Reconciliation's deleted bytes. Freed is emerald,
+  prefixed `+`, or `−` when the Volume lost space during the Run; it is never clamped. Not yet
+  returned is amber when above 0.
+- **Not measured.** A Freed or Not yet returned reading that is `null` reads
+  "not measured" in slate, never `0` or `+0 B`.
+- **Expand.** A chevron button on each date, with `aria-expanded`, opens the Run
+  to its planned Steps in Plan order, several Runs at once if the user wants.
+  Each Step shows its state glyph in a disc (the Run screen's glyphs and tones),
+  its title, its exact command in mono on one line, cut with an ellipsis when it
+  does not fit, and a result: the deleted size for `done`, `failed · exit <code>`
+  or `failed · signal <n>`, `skipped`, `in use · <process>`, `not run` (or
+  `not run · gate`) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
+  hint under its Steps that the numbers may change while btrfs settles.
+- **Loading, empty and error.** "Loading Runs…" while the history is read. With
+  no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
+  it finishes." When the history cannot be read, a ruby heading, the backend's
+  message in mono and a **Retry** that reads it again.
+
+**Deferred:** the trend chart, the **Privileged actions** panel, the per-Run
+Reconciliation bar and its link to the full Reconciliation, and the header's
+summary ("9 Runs since … · … freed"). No screen calls `startRun()` yet, so in the
+app History stays empty until the Run screen is built.
 
 ### Settings
 
