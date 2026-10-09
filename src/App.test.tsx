@@ -111,10 +111,47 @@ const scanReport: ScanReport = {
   pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
 
-function mockCompletedScan() {
+const [buildOutput, games] = scanReport.categories;
+const buildItem = buildOutput.items[0];
+
+// The same Scan with two more Build artifacts Items, one in a git repository.
+const buildArtifactsReport: ScanReport = {
+  ...scanReport,
+  categories: [
+    {
+      ...buildOutput,
+      items: [
+        buildItem,
+        {
+          ...buildItem,
+          path: '/data/src/app/target',
+          clean: { kind: 'remove-tree', path: '/data/src/app/target' },
+          sizeBytes: 7_000_000,
+          detector: 'cargo-target',
+          label: 'Cargo target',
+          owner: { kind: 'repo', group: '/data/src/app', worktree: null },
+          command: 'rm -- /data/src/app/target',
+        },
+        {
+          ...buildItem,
+          path: '/data/src/web/node_modules',
+          clean: { kind: 'remove-tree', path: '/data/src/web/node_modules' },
+          sizeBytes: 3_000_000,
+          detector: 'node-modules',
+          label: 'node_modules',
+          command: 'rm -- /data/src/web/node_modules',
+        },
+      ],
+      totalBytes: 50_000_000,
+    },
+    games,
+  ],
+};
+
+function mockCompletedScan(report: ScanReport = scanReport) {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
     if (cmd === 'list_volumes') return [scannedVolume];
-    if (cmd === 'start_scan') return { outcome: 'completed', report: scanReport };
+    if (cmd === 'start_scan') return { outcome: 'completed', report };
     return defaultInvoke?.(cmd, args);
   });
 }
@@ -353,13 +390,13 @@ describe('App', () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    const artifacts = screen.getByRole('button', { name: 'Build artifacts' });
-    fireEvent.click(artifacts);
+    const caches = screen.getByRole('button', { name: 'Package caches' });
+    fireEvent.click(caches);
 
-    expect(screen.getByRole('heading', { name: 'Build artifacts' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Package caches' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Overview' })).not.toBeInTheDocument();
-    expect(artifacts).toHaveAttribute('aria-current', 'page');
+    expect(caches).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Overview' })).not.toHaveAttribute('aria-current');
 
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
@@ -936,20 +973,68 @@ describe('App', () => {
     expect(selectedToReclaim()).toHaveTextContent(formatBytes(40_000_000));
   });
 
-  it.each([
-    ['Open Build output', 'Build artifacts'],
-    ['Choose items in Games', 'Large files & games'],
-  ])('opens the matching rail screen from %s', async (button, label) => {
-    mockCompletedScan();
+  it('opens the Build artifacts table from Open Build output', async () => {
+    mockCompletedScan(buildArtifactsReport);
     const rail = await completeScan();
-    fireEvent.click(screen.getByRole('button', { name: button }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Build output' }));
 
-    expect(within(rail).getByRole('button', { name: label })).toHaveAttribute(
+    expect(within(rail).getByRole('button', { name: 'Build artifacts' })).toHaveAttribute(
       'aria-current',
       'page',
     );
-    expect(screen.getByRole('heading', { name: label })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Build artifacts' })).toBeInTheDocument();
+    const table = await screen.findByRole('region', { name: 'Build artifacts' });
+    for (const item of buildArtifactsReport.categories[0].items) {
+      const row = within(table).getByText(item.path).closest('li');
+      expect(row).not.toBeNull();
+      expect(row).toHaveTextContent(formatBytes(item.sizeBytes));
+    }
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+  });
+
+  it('opens the matching rail screen from Choose items in Games', async () => {
+    mockCompletedScan();
+    const rail = await completeScan();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose items in Games' }));
+
+    expect(within(rail).getByRole('button', { name: 'Large files & games' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.getByRole('heading', { name: 'Large files & games' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+  });
+
+  it('lists every Build artifacts Item of the Scan with its size', async () => {
+    mockCompletedScan(buildArtifactsReport);
+    const rail = await completeScan();
+    fireEvent.click(within(rail).getByRole('button', { name: 'Build artifacts' }));
+
+    const table = await screen.findByRole('region', { name: 'Build artifacts' });
+    for (const item of buildArtifactsReport.categories[0].items) {
+      const row = within(table).getByText(item.path).closest('li');
+      expect(row).not.toBeNull();
+      expect(row).toHaveTextContent(formatBytes(item.sizeBytes));
+    }
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+  });
+
+  it('shares the selection made on Build artifacts with the Overview', async () => {
+    mockCompletedScan(buildArtifactsReport);
+    const rail = await completeScan();
+    expect(selectedToReclaim()).toHaveTextContent(formatBytes(0));
+    fireEvent.click(within(rail).getByRole('button', { name: 'Build artifacts' }));
+
+    const path = '/data/src/app/target';
+    fireEvent.click(await screen.findByRole('button', { name: `Include ${path}` }));
+    expect(screen.getByRole('button', { name: `Exclude ${path}` })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(within(rail).getByRole('button', { name: 'Overview' }));
+    await screen.findByText(/0\.0\.0-test/);
+
+    expect(selectedToReclaim()).toHaveTextContent(formatBytes(7_000_000));
   });
 
   it('opens Snapshots from the btrfs snapshot note', async () => {

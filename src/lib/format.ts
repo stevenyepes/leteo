@@ -1,5 +1,8 @@
 const UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'] as const;
 
+/** Seconds in one day, the unit Item ages are counted in. */
+export const SECS_PER_DAY = 86_400;
+
 /**
  * A byte count in SI units (base 1000), as the canvas shows sizes: one decimal
  * below 10, an integer otherwise, and bytes always as an integer.
@@ -41,4 +44,21 @@ export function formatScanAge(ageSecs: number): string {
  */
 export function scanAgeSecs(scannedAt: number, nowMs: number = Date.now()): number {
   return Math.max(0, Math.floor(nowMs / 1000) - scannedAt);
+}
+
+/**
+ * Whole days from `atSecs` to `nowSecs`, both Unix seconds, floored.
+ * A time in the future (the clock moved back) clamps to 0.
+ */
+export function daysSince(atSecs: number, nowSecs: number): number {
+  return Math.max(0, Math.floor((nowSecs - atSecs) / SECS_PER_DAY));
+}
+
+/**
+ * An age in whole days after `verb`: `built today`, `built 1 day ago`, `built 5 days ago`.
+ * A negative count clamps to today.
+ */
+export function formatDaysAgo(verb: string, days: number): string {
+  if (days <= 0) return `${verb} today`;
+  return `${verb} ${days} day${days === 1 ? '' : 's'} ago`;
 }

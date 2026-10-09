@@ -6,6 +6,7 @@ import {
   cancelScan,
   isCachedScan,
   loadCachedScan,
+  type Owner,
   type RescanOutcome,
   rescanCategory,
   type ScanOutcome,
@@ -215,6 +216,24 @@ describe('isCachedScan', () => {
 
   it('accepts a well-formed cached Scan', () => {
     expect(isCachedScan(cached)).toBe(true);
+  });
+
+  it('accepts an Item without an owner, as a cache from an older build holds', () => {
+    expect('owner' in item).toBe(false);
+    expect(isCachedScan(cached)).toBe(true);
+  });
+
+  it('accepts an Item with an owner', () => {
+    const owner: Owner = {
+      kind: 'worktree',
+      group: '/home/u/p',
+      worktree: { gitdirMissing: false, lastCommitAt: 1_699_000_000 },
+    };
+    const value: CachedScan = {
+      ...cached,
+      report: { ...report, categories: [{ ...category, items: [{ ...item, owner }] }] },
+    };
+    expect(isCachedScan(value)).toBe(true);
   });
 
   it.each([

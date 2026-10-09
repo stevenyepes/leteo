@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { BuildArtifacts } from './components/BuildArtifacts';
 import { ComingSoon } from './components/ComingSoon';
 import { History } from './components/History';
 import { Overview } from './components/Overview';
@@ -145,6 +146,11 @@ function App() {
           <Settings />
         ) : active === 'history' ? (
           <History />
+        ) : active === 'build-artifacts' ? (
+          <BuildArtifacts
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
         ) : (
           <ComingSoon label={label} />
         )}
