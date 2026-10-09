@@ -27,11 +27,19 @@ interface OverviewProps {
   onNavigate: (id: NavId) => void;
   onStartRun?: () => void;
   onReviewOpenChange?: (open: boolean) => void;
+  /** Paths to open the review sheet for, such as a Step's Items after an in-use Retry. */
+  reviewRequest?: readonly string[];
+  /** Called once per request, whether it opened the review sheet or was dropped. */
+  onReviewRequestHandled?: () => void;
 }
 
 const NO_VOLUME_REASON = 'No Volume detected yet, so there is nothing to scan.';
 const SCANNING_REASON = 'A Scan is already running.';
 const RUNNING_REASON = 'A Run is already running.';
+const NO_SCAN_REASON = 'There is no Scan of this Volume yet.';
+
+/** Why a review request was consumed without opening the review sheet. */
+type ReviewNotice = { kind: 'gone'; mountPoint: string } | { kind: 'unavailable'; reason: string };
 
 function Stat({ stat, tone }: { stat: OverviewStat; tone?: string }) {
   return (
@@ -236,7 +244,14 @@ function CategoryCards({
   );
 }
 
-export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }: OverviewProps) {
+export function Overview({
+  volume,
+  onNavigate,
+  onStartRun,
+  onReviewOpenChange,
+  reviewRequest,
+  onReviewRequestHandled,
+}: OverviewProps) {
   const [version, setVersion] = useState<string>();
   const [review, setReview] = useState<{
     volumeId: string;
@@ -245,6 +260,8 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
   } | null>(null);
   const reviewPlanRef = useRef<HTMLButtonElement>(null);
   const reviewWasOpen = useRef(false);
+  const handledRequest = useRef<readonly string[]>(undefined);
+  const [reviewNotice, setReviewNotice] = useState<ReviewNotice | null>(null);
   const { run, report, staleAfterSecs } = useScan();
   const activeRun = useRun();
   const selection = useSelection();
@@ -306,6 +323,46 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
     reportItemPaths && [...reportItemPaths].some((path) => selection.has(path)),
   );
   const age = report ? scanAgeSecs(report.scannedAt, now) : null;
+  const canReview = Boolean(
+    volume && data && run.phase !== 'scanning' && activeRun.phase !== 'running',
+  );
+
+  const openReview = (paths: string[]) => {
+    if (!volume) return;
+    setReview({ volumeId: volume.id, mountPoint: volume.mountPoint, paths });
+    setReviewNotice(null);
+    onReviewOpenChange?.(true);
+  };
+
+  // Declared before the request effect, so a request handled in the same commit keeps its notice.
+  useEffect(() => {
+    if (run.phase === 'scanning') setReviewNotice(null);
+  }, [run.phase]);
+
+  // A request is consumed once: it opens the review sheet for its paths still in this Scan, or is
+  // dropped with a notice saying why. Either way the user still has to press Start run.
+  useEffect(() => {
+    if (!reviewRequest || handledRequest.current === reviewRequest) return;
+    handledRequest.current = reviewRequest;
+    const paths = reviewRequest.filter((path) => reportItemPaths?.has(path));
+    if (canReview && paths.length) {
+      openReview(paths);
+    } else if (volume && reportItemPaths && !paths.length) {
+      setReviewNotice({ kind: 'gone', mountPoint: volume.mountPoint });
+    } else {
+      setReviewNotice({
+        kind: 'unavailable',
+        reason: !volume
+          ? NO_VOLUME_REASON
+          : run.phase === 'scanning'
+            ? SCANNING_REASON
+            : activeRun.phase === 'running'
+              ? RUNNING_REASON
+              : NO_SCAN_REASON,
+      });
+    }
+    onReviewRequestHandled?.();
+  });
 
   return (
     <div className="overview">
@@ -323,19 +380,9 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
               rescanDisabledReason={disabledReason}
               reviewPlanDisabledReason={activeRun.phase === 'running' ? RUNNING_REASON : undefined}
               onReviewPlan={
-                volume &&
-                data &&
-                hasSelectedItem &&
-                run.phase !== 'scanning' &&
-                activeRun.phase !== 'running'
-                  ? () => {
-                      setReview({
-                        volumeId: volume.id,
-                        mountPoint: volume.mountPoint,
-                        paths: Array.from(selection).filter((path) => reportItemPaths?.has(path)),
-                      });
-                      onReviewOpenChange?.(true);
-                    }
+                canReview && hasSelectedItem
+                  ? () =>
+                      openReview(Array.from(selection).filter((path) => reportItemPaths?.has(path)))
                   : undefined
               }
               reviewPlanExpanded={activeReview !== null}
@@ -344,6 +391,19 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
           }
         />
         <div className="overview__body">
+          {reviewNotice ? (
+            <section className="overview__panel glass-panel" role="status">
+              {reviewNotice.kind === 'gone' ? (
+                <p>
+                  Those paths are no longer in this Scan of{' '}
+                  <span className="mono">{reviewNotice.mountPoint}</span>, so there is nothing to
+                  review again.
+                </p>
+              ) : (
+                <p>{reviewNotice.reason} Review is not available right now.</p>
+              )}
+            </section>
+          ) : null}
           {scanning ? (
             <section className="overview__panel glass-panel scan-progress">
               <div role="status">
@@ -460,9 +520,9 @@ export function Overview({ volume, onNavigate, onStartRun, onReviewOpenChange }:
             setReview(null);
             onReviewOpenChange?.(false);
           }}
-          onStartRun={(paths, fingerprint) => {
+          onStartRun={(paths, plan) => {
             if (volume?.id !== activeReview.volumeId) return;
-            beginRun(paths, fingerprint);
+            beginRun(paths, plan);
             setReview(null);
             onReviewOpenChange?.(false);
             onStartRun?.();

@@ -187,6 +187,25 @@ function volumesDetected() {
   return within(rail).findByRole('button', { name: /^Volume \/ · btrfs\b/ });
 }
 
+/** The reviewed Plan for `/data/build` that tests starting a Run directly hand to beginRun. */
+const buildPlan: Plan = {
+  fingerprint: 'a1b2c3d4e5f60718',
+  steps: [
+    {
+      id: 1,
+      title: 'Build output',
+      category: 'build-artifacts',
+      itemIds: [1],
+      itemPaths: ['/data/build'],
+      display: 'rm -- /data/build',
+      kind: { kind: 'user-command', argv: ['rm', '--', '/data/build'] },
+      needsRoot: false,
+      expectedBytes: 40_000_000,
+      dependsOn: [],
+    },
+  ],
+};
+
 describe('App', () => {
   afterEach(() => {
     act(() => {
@@ -481,7 +500,7 @@ describe('App', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start run' }));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Run' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cleaning run' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Running');
     expect(screen.getByRole('status')).toHaveFocus();
     act(() =>
@@ -493,8 +512,8 @@ describe('App', () => {
         sendEvent?.({ kind: 'line', step: 1, stream: 'stdout', line: `recent line ${index}` });
       }
     });
-    const output = screen.getByRole('list', { name: 'Step output' });
-    expect(within(output).getAllByRole('listitem')).toHaveLength(RUN_OUTPUT_LIMIT);
+    const output = screen.getByRole('region', { name: 'Output' });
+    expect(output.querySelectorAll('.run-output__line')).toHaveLength(RUN_OUTPUT_LIMIT);
     expect(screen.queryByText('Removed build output')).not.toBeInTheDocument();
     expect(screen.getByText(`recent line ${RUN_OUTPUT_LIMIT + 24}`)).toBeInTheDocument();
     expect(
@@ -520,22 +539,24 @@ describe('App', () => {
     );
     const result = screen.getByRole('region', { name: 'Reconciliation' });
     expect(within(result).getByText('40 MB')).toBeInTheDocument();
-    expect(within(result).getByText('10 MB')).toBeInTheDocument();
-    expect(screen.getByText(/30 MB.*not yet returned/i)).toBeInTheDocument();
+    expect(within(result).getByText('+10 MB')).toBeInTheDocument();
+    expect(within(result).getByText('30 MB')).toBeInTheDocument();
     expect(
-      within(screen.getByRole('list', { name: 'Step results' })).getByText(/Step 1: Done/),
+      within(screen.getByRole('list', { name: 'Steps' })).getByRole('listitem', {
+        name: 'Step 1: Build output, Done',
+      }),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Build artifacts' }));
     expect(screen.getByRole('heading', { name: 'Build artifacts' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'View Run' }));
-    expect(screen.getByRole('heading', { name: 'Run' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Cleaning run' })).toBeInTheDocument();
     expect(
-      within(screen.getByRole('region', { name: 'Reconciliation' })).getByText('10 MB'),
+      within(screen.getByRole('region', { name: 'Reconciliation' })).getByText('+10 MB'),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
   });
 
   it('blocks a second review while a Run is active', async () => {
@@ -592,7 +613,132 @@ describe('App', () => {
     expect(startCalls()).toHaveLength(1);
   });
 
-  it('shows a failed Step and explains an unavailable freed-space reading', async () => {
+  it('marks History as current in the rail while the Run screen is shown', async () => {
+    const plan: Plan = {
+      fingerprint: 'a1b2c3d4e5f60718',
+      steps: [
+        {
+          id: 1,
+          title: 'Build output',
+          category: 'build-artifacts',
+          itemIds: [1],
+          itemPaths: ['/data/build'],
+          display: 'rm -- /data/build',
+          kind: { kind: 'user-command', argv: ['rm', '--', '/data/build'] },
+          needsRoot: false,
+          expectedBytes: 40_000_000,
+          dependsOn: [],
+        },
+      ],
+    };
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [scannedVolume];
+      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'build_plan') return plan;
+      if (cmd === 'start_run') return new Promise<RunReport>(() => {});
+      return defaultInvoke?.(cmd, args);
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: 'Open Build output' });
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start run' }));
+    expect(await screen.findByRole('heading', { name: 'Cleaning run' })).toBeInTheDocument();
+
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const history = within(rail).getByRole('button', { name: 'History' });
+    expect(history).toHaveAttribute('aria-current', 'page');
+    const current = within(rail)
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-current'));
+    expect(current).toEqual([history]);
+    expect(within(rail).getByRole('button', { name: 'Overview' })).not.toHaveAttribute(
+      'aria-current',
+    );
+    expect(within(rail).queryByRole('button', { name: 'Run' })).not.toBeInTheDocument();
+
+    fireEvent.click(history);
+    expect(screen.getByRole('heading', { name: 'History' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Run status' })).not.toBeInTheDocument();
+    expect(history).toHaveAttribute('aria-current', 'page');
+    expect(await screen.findByText('No Runs yet')).toBeInTheDocument();
+  });
+
+  it('reopens review on the Overview for an in-use Step on Retry, without starting a Run', async () => {
+    let finishRun: ((report: RunReport) => void) | undefined;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [scannedVolume];
+      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'build_plan') return buildPlan;
+      if (cmd === 'start_run')
+        return new Promise<RunReport>((resolve) => {
+          finishRun = resolve;
+        });
+      return defaultInvoke?.(cmd, args);
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: 'Open Build output' });
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start run' }));
+    const startCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_run');
+    const buildCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan');
+    expect(startCalls()).toHaveLength(1);
+    expect(buildCalls()).toHaveLength(1);
+
+    await act(async () =>
+      finishRun?.({
+        steps: [
+          {
+            step: 1,
+            outcome: { outcome: 'in-use', pid: 42, comm: 'cargo', cwd: '/data/build' },
+            deletedBytes: 0,
+          },
+        ],
+        reconciliation: {
+          deletedBytes: 0,
+          availBeforeBytes: 100_000_000,
+          availAfterBytes: 100_000_000,
+          gainedBytes: 0,
+          notYetReturnedBytes: 0,
+          measuredAt: 0,
+          mayStillBeSettling: false,
+        },
+      }),
+    );
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const step = screen.getByRole('listitem', { name: /^Step 1: Build output, / });
+    fireEvent.click(within(step).getByRole('button', { name: 'Retry' }));
+
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
+    expect(await within(dialog).findByText('rm -- /data/build')).toBeInTheDocument();
+    expect(buildCalls()).toHaveLength(2);
+    expect(buildCalls()[1]?.[1]).toEqual({ selection: ['/data/build'] });
+    expect(startCalls()).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: 'Overview' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'View Run' }));
+    expect(screen.getByRole('heading', { name: 'Cleaning run' })).toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: 'History' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(startCalls()).toHaveLength(1);
+  });
+
+  it('shows a failed Step and reads unmeasured free space as not measured', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'start_run')
         return {
@@ -622,15 +768,19 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], 'a1b2c3d4e5f60718'));
+    act(() => beginRun(['/data/build'], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(
       await screen.findByText('Failed', { selector: '.run-view__status' }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Step 1: Failed \(exit 1\)/)).toBeInTheDocument();
-    expect(screen.getByText('permission denied')).toBeInTheDocument();
-    expect(screen.getByText('Unavailable')).toBeInTheDocument();
-    expect(screen.getByText(/space actually freed is unknown/i)).toBeInTheDocument();
+    const failed = screen.getByRole('listitem', { name: 'Step 1: Build output, Failed' });
+    expect(within(failed).getByText('exit 1')).toBeInTheDocument();
+    expect(within(failed).getByText('permission denied')).toBeInTheDocument();
+    const reconciliation = screen.getByRole('region', { name: 'Reconciliation' });
+    expect(within(reconciliation).getAllByText('not measured')).toHaveLength(2);
+    expect(within(reconciliation).getByRole('img')).toHaveAccessibleName(
+      /free space gained not measured; not yet returned not measured/,
+    );
   });
 
   it('shows a stopped Run with its partial Reconciliation', async () => {
@@ -652,12 +802,14 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], 'a1b2c3d4e5f60718'));
+    act(() => beginRun(['/data/build'], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(
       await screen.findByText('Stopped', { selector: '.run-view__status' }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Step 1: Stopped/)).toBeInTheDocument();
+    expect(
+      screen.getByRole('listitem', { name: 'Step 1: Build output, Stopped' }),
+    ).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Reconciliation' })).toBeInTheDocument();
   });
 
@@ -665,66 +817,100 @@ describe('App', () => {
     {
       name: 'a missing path',
       outcome: { outcome: 'skipped', preflight: { kind: 'missing', path: '/data/missing' } },
-      reason: 'Skipped: missing · /data/missing',
+      label: 'Skipped',
+      detail: 'missing · /data/missing',
     },
     {
       name: 'an in-use path',
       outcome: { outcome: 'in-use', pid: 42, comm: 'builder', cwd: '/data/build' },
-      reason: 'In use by builder (PID 42) at /data/build',
+      label: 'In use',
+      detail: 'builder (PID 42) in /data/build',
     },
     {
       name: 'an unavailable Gate',
       outcome: { outcome: 'not-run', reason: { kind: 'gate-not-available-yet' } },
-      reason: 'Not run: Gate not available yet',
+      label: 'Not available yet',
+      detail: 'Needs administrator rights; arrives in a later release.',
     },
     {
       name: 'a Step blocked by a dependency',
       outcome: { outcome: 'not-run', reason: { kind: 'depends-on', step: 1 } },
-      reason: 'Not run: depends on Step 1',
+      label: 'Not run',
+      detail: 'depends on Step 1',
     },
     {
       name: 'a Step left after a stop request',
       outcome: { outcome: 'not-run', reason: { kind: 'stopped' } },
-      reason: 'Not run: Run stopped',
+      label: 'Not run',
+      detail: 'Run stopped',
     },
     {
       name: 'a Step skipped by a changed path',
       outcome: { outcome: 'skipped', preflight: { kind: 'symlink', path: '/data/changed' } },
-      reason: 'Skipped: changed since the Scan · /data/changed',
+      label: 'Skipped',
+      detail: 'changed since the Scan · /data/changed',
     },
-  ] as const)('shows an incomplete Run and the reason for $name', async ({ outcome, reason }) => {
-    const report: RunReport = {
-      steps: [
-        { step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 },
-        { step: 2, outcome, deletedBytes: 0 },
-      ],
-      reconciliation: {
-        deletedBytes: 40_000_000,
-        availBeforeBytes: 100_000_000,
-        availAfterBytes: 110_000_000,
-        gainedBytes: 10_000_000,
-        notYetReturnedBytes: 30_000_000,
-        measuredAt: 0,
-        mayStillBeSettling: false,
-      },
-    };
-    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-      if (cmd === 'start_run') return report;
-      return defaultInvoke?.(cmd, args);
-    });
-    render(<App />);
-    await volumesDetected();
-    act(() => beginRun(['/data/build'], 'a1b2c3d4e5f60718'));
-    fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
+  ] as const)(
+    'shows an incomplete Run and the reason for $name',
+    async ({ outcome, label, detail }) => {
+      const twoStepPlan: Plan = {
+        ...buildPlan,
+        steps: [
+          ...buildPlan.steps,
+          {
+            id: 2,
+            title: 'Old build output',
+            category: 'build-artifacts',
+            itemIds: [2],
+            itemPaths: ['/data/old'],
+            display: 'rm -- /data/old',
+            kind: { kind: 'user-command', argv: ['rm', '--', '/data/old'] },
+            needsRoot: false,
+            expectedBytes: 10_000_000,
+            dependsOn: [],
+          },
+        ],
+      };
+      const report: RunReport = {
+        steps: [
+          { step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 },
+          { step: 2, outcome, deletedBytes: 0 },
+        ],
+        reconciliation: {
+          deletedBytes: 40_000_000,
+          availBeforeBytes: 100_000_000,
+          availAfterBytes: 110_000_000,
+          gainedBytes: 10_000_000,
+          notYetReturnedBytes: 30_000_000,
+          measuredAt: 0,
+          mayStillBeSettling: false,
+        },
+      };
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'start_run') return report;
+        return defaultInvoke?.(cmd, args);
+      });
+      render(<App />);
+      await volumesDetected();
+      act(() => beginRun(['/data/build', '/data/old'], twoStepPlan));
+      fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
 
-    expect(await screen.findByText('Incomplete', { selector: '.run-view__status' })).toBeVisible();
-    const steps = screen.getByRole('list', { name: 'Step results' });
-    expect(within(steps).getByText(/Step 1: Done/)).toBeVisible();
-    expect(within(steps).getByText(`Step 2: ${reason}`, { exact: false })).toBeVisible();
-    const reconciliation = screen.getByRole('region', { name: 'Reconciliation' });
-    expect(within(reconciliation).getByText('40 MB')).toBeVisible();
-    expect(within(reconciliation).getByText('10 MB')).toBeVisible();
-  });
+      expect(
+        await screen.findByText('Incomplete', { selector: '.run-view__status' }),
+      ).toBeVisible();
+      const steps = screen.getByRole('list', { name: 'Steps' });
+      expect(
+        within(steps).getByRole('listitem', { name: 'Step 1: Build output, Done' }),
+      ).toBeVisible();
+      const step2 = within(steps).getByRole('listitem', {
+        name: `Step 2: Old build output, ${label}`,
+      });
+      expect(within(step2).getByText(detail)).toBeVisible();
+      const reconciliation = screen.getByRole('region', { name: 'Reconciliation' });
+      expect(within(reconciliation).getByText('40 MB')).toBeVisible();
+      expect(within(reconciliation).getByText('+10 MB')).toBeVisible();
+    },
+  );
 
   it('shows a backend Run error and retains it after navigation', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
@@ -733,7 +919,7 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], 'a1b2c3d4e5f60718'));
+    act(() => beginRun(['/data/build'], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('fingerprint changed');
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));

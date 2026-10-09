@@ -1,12 +1,34 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunEvent, RunReport } from '../lib/run';
-import { beginRun, getRun, RUN_OUTPUT_LIMIT, resetRun, useRun } from './run';
+import type { Plan, RunEvent, RunReport, Step } from '../lib/run';
+import { beginRun, getRun, RUN_OUTPUT_LIMIT, resetRun, type StepState, useRun } from './run';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const selection = ['/home/ana/.cache/uv', '/home/ana/project/target'];
 const fingerprint = 'a1b2c3d4e5f60718';
+const startedAt = 1_790_000_000_000;
+
+function step(id: number, path: string, dependsOn: number[] = []): Step {
+  return {
+    id,
+    title: path,
+    category: 'build-artifacts',
+    itemIds: [id],
+    itemPaths: [path],
+    display: `rm -rf -- ${path}`,
+    kind: { kind: 'user-command', argv: ['rm', '-rf', '--', path] },
+    needsRoot: false,
+    expectedBytes: 1024,
+    dependsOn,
+  };
+}
+
+const plan: Plan = {
+  fingerprint,
+  steps: [step(1, '/home/ana/.cache/uv'), step(2, '/home/ana/project/target', [1])],
+};
+const queued: StepState[] = [{ state: 'queued' }, { state: 'queued' }];
 const report: RunReport = {
   steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 1024 }],
   reconciliation: {
@@ -52,36 +74,51 @@ function runCalls(): number {
   return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_run').length;
 }
 
+function running(): Extract<ReturnType<typeof getRun>, { phase: 'running' }> {
+  const current = getRun();
+  if (current.phase !== 'running') throw new Error(`expected running, got ${current.phase}`);
+  return current;
+}
+
 beforeEach(() => {
   vi.mocked(invoke).mockClear();
+  vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 });
 
 afterEach(() => {
   act(() => resetRun());
+  vi.mocked(Date.now).mockRestore();
   if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
 });
 
 describe('beginRun', () => {
-  it('passes the selection and reviewed fingerprint, and publishes running to useRun', () => {
+  it('passes the selection and the Plan fingerprint, and publishes running to useRun', () => {
     mockRun();
     const { result } = renderHook(useRun);
     expect(result.current).toEqual({ phase: 'idle' });
 
-    act(() => beginRun(selection, fingerprint));
+    act(() => beginRun(selection, plan));
 
     expect(invoke).toHaveBeenCalledWith('start_run', {
       selection,
       reviewedFingerprint: fingerprint,
       onEvent: expect.any(Channel),
     });
-    expect(result.current).toEqual({ phase: 'running', events: [] });
+    expect(result.current).toEqual({
+      phase: 'running',
+      plan,
+      startedAt,
+      steps: queued,
+      events: [],
+      dropped: 0,
+    });
     expect(getRun()).toBe(result.current);
   });
 
   it('appends channel events in arrival order, publishing a new snapshot each time', () => {
     mockRun();
     const { result } = renderHook(useRun);
-    act(() => beginRun(selection, fingerprint));
+    act(() => beginRun(selection, plan));
     const first: RunEvent = { kind: 'step-started', step: 1 };
     const second: RunEvent = { kind: 'line', step: 1, stream: 'stdout', line: 'done' };
     const before = getRun();
@@ -89,28 +126,36 @@ describe('beginRun', () => {
     act(() => sentChannel().onmessage(first));
     const afterFirst = getRun();
     expect(afterFirst).not.toBe(before);
-    expect(result.current).toEqual({ phase: 'running', events: [first] });
+    expect(result.current).toMatchObject({ phase: 'running', events: [first] });
 
     act(() => sentChannel().onmessage(second));
     expect(getRun()).not.toBe(afterFirst);
-    expect(result.current).toEqual({ phase: 'running', events: [first, second] });
+    expect(result.current).toMatchObject({ phase: 'running', events: [first, second] });
   });
 
   it('publishes done with the report and events when start_run resolves', async () => {
     const pending = mockRun();
     const { result } = renderHook(useRun);
-    act(() => beginRun(selection, fingerprint));
+    act(() => beginRun(selection, plan));
     const event: RunEvent = { kind: 'step-started', step: 1 };
     act(() => sentChannel().onmessage(event));
 
     await act(async () => pending[0]?.resolve(report));
 
-    expect(result.current).toEqual({ phase: 'done', events: [event], report });
+    expect(result.current).toEqual({
+      phase: 'done',
+      plan,
+      startedAt,
+      steps: [{ state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 }, queued[1]],
+      events: [event],
+      dropped: 0,
+      report,
+    });
   });
 
   it('retains only recent events across many Steps without losing the final report', async () => {
     const pending = mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     const channel = sentChannel();
     const total = RUN_OUTPUT_LIMIT * 3;
     let atLimit: readonly RunEvent[] | undefined;
@@ -147,9 +192,39 @@ describe('beginRun', () => {
     expect(done.report.reconciliation.gainedBytes).toBe(1024);
   });
 
+  it('counts evicted events, resetting on a new Run and keeping the count when it ends', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    const send = (count: number) => {
+      for (let index = 0; index < count; index += 1) {
+        channel.onmessage({ kind: 'line', step: 1, stream: 'stdout', line: `line ${index}` });
+      }
+    };
+
+    send(RUN_OUTPUT_LIMIT);
+    expect(running().dropped).toBe(0);
+    send(50);
+    expect(running().dropped).toBe(50);
+    expect(running().events[0]).toMatchObject({ line: 'line 50' });
+
+    await act(async () => pending[0]?.resolve(report));
+    expect(getRun()).toMatchObject({ phase: 'done', dropped: 50 });
+
+    vi.mocked(invoke).mockClear();
+    beginRun(selection, plan);
+    expect(running().dropped).toBe(0);
+    const second = sentChannel();
+    for (let index = 0; index < RUN_OUTPUT_LIMIT + 7; index += 1) {
+      second.onmessage({ kind: 'line', step: 1, stream: 'stderr', line: `again ${index}` });
+    }
+    await act(async () => pending[1]?.reject('Run refused'));
+    expect(getRun()).toMatchObject({ phase: 'error', dropped: 7 });
+  });
+
   it('keeps an error message after earlier output is evicted', async () => {
     const pending = mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     const channel = sentChannel();
     for (let index = 0; index <= RUN_OUTPUT_LIMIT; index += 1) {
       channel.onmessage({ kind: 'line', step: 1, stream: 'stderr', line: `line ${index}` });
@@ -165,7 +240,7 @@ describe('beginRun', () => {
 
   it('publishes error with the rejection message and prior events', async () => {
     const pending = mockRun();
-    act(() => beginRun(selection, fingerprint));
+    act(() => beginRun(selection, plan));
     const event: RunEvent = { kind: 'step-started', step: 1 };
     act(() => sentChannel().onmessage(event));
 
@@ -173,21 +248,25 @@ describe('beginRun', () => {
 
     expect(getRun()).toEqual({
       phase: 'error',
+      plan,
+      startedAt,
+      steps: [{ state: 'running' }, queued[1]],
       events: [event],
+      dropped: 0,
       message: 'the Plan changed since it was reviewed',
     });
   });
 
   it('stringifies a non-string rejection', async () => {
     const pending = mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     await act(async () => pending[0]?.reject(new Error('busy')));
-    expect(getRun()).toEqual({ phase: 'error', events: [], message: 'Error: busy' });
+    expect(getRun()).toMatchObject({ phase: 'error', events: [], message: 'Error: busy' });
   });
 
   it('drops events and settlement from an attempt superseded by resetRun', async () => {
     const pending = mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     const stale = sentChannel();
     resetRun();
     const idle = getRun();
@@ -201,31 +280,207 @@ describe('beginRun', () => {
 
   it('keeps a new Run when a reset attempt later rejects or emits events', async () => {
     const pending = mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     const stale = sentChannel();
     resetRun();
 
-    beginRun(['/new/item'], 'fedcba9876543210');
+    const newPlan: Plan = { fingerprint: 'fedcba9876543210', steps: [step(1, '/new/item')] };
+    beginRun(['/new/item'], newPlan);
     const active = getRun();
     act(() => stale.onmessage({ kind: 'step-started', step: 1 }));
     await act(async () => pending[0]?.reject('old Run failed'));
 
     expect(getRun()).toBe(active);
-    expect(getRun()).toEqual({ phase: 'running', events: [] });
+    expect(getRun()).toEqual({
+      phase: 'running',
+      plan: newPlan,
+      startedAt,
+      steps: [{ state: 'queued' }],
+      events: [],
+      dropped: 0,
+    });
     expect(runCalls()).toBe(2);
 
     await act(async () => pending[1]?.resolve(report));
-    expect(getRun()).toEqual({ phase: 'done', events: [], report });
+    expect(getRun()).toMatchObject({ phase: 'done', plan: newPlan, events: [], report });
   });
 
   it('does not start a second Run while running', () => {
     mockRun();
-    beginRun(selection, fingerprint);
+    beginRun(selection, plan);
     const running = getRun();
 
-    beginRun(['/different'], 'different-fingerprint');
+    beginRun(['/different'], { fingerprint: 'different-fingerprint', steps: [] });
 
     expect(runCalls()).toBe(1);
     expect(getRun()).toBe(running);
+  });
+});
+
+describe('Run Step states', () => {
+  it('moves a Step from queued to running to finished', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    expect(running().steps).toEqual(queued);
+
+    act(() => channel.onmessage({ kind: 'step-started', step: 1 }));
+    expect(running().steps).toEqual([{ state: 'running' }, { state: 'queued' }]);
+
+    act(() =>
+      channel.onmessage({
+        kind: 'step-finished',
+        step: 1,
+        outcome: { outcome: 'done' },
+        deletedBytes: 1024,
+      }),
+    );
+    expect(running().steps).toEqual([
+      { state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 },
+      { state: 'queued' },
+    ]);
+  });
+
+  it('finishes a Step that was never spawned straight from queued', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const outcome = { outcome: 'not-run', reason: { kind: 'depends-on', step: 1 } } as const;
+
+    act(() =>
+      sentChannel().onmessage({ kind: 'step-finished', step: 2, outcome, deletedBytes: 0 }),
+    );
+
+    expect(running().steps).toEqual([
+      { state: 'queued' },
+      { state: 'finished', outcome, deletedBytes: 0 },
+    ]);
+  });
+
+  it('keeps Step states while more than the window of line events evicts old events', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    channel.onmessage({ kind: 'step-started', step: 1 });
+    channel.onmessage({
+      kind: 'step-finished',
+      step: 1,
+      outcome: { outcome: 'done' },
+      deletedBytes: 1024,
+    });
+    channel.onmessage({ kind: 'step-started', step: 2 });
+    const total = RUN_OUTPUT_LIMIT + 50;
+    for (let index = 0; index < total; index += 1) {
+      channel.onmessage({ kind: 'line', step: 2, stream: 'stdout', line: `line ${index}` });
+    }
+
+    const current = running();
+    expect(current.events).toHaveLength(RUN_OUTPUT_LIMIT);
+    expect(current.events.some((event) => event.kind !== 'line')).toBe(false);
+    expect(current.steps).toEqual([
+      { state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 },
+      { state: 'running' },
+    ]);
+  });
+
+  it('keeps line events in arrival order', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    const lines = ['first', 'second', 'third', 'fourth'];
+    lines.forEach((line, index) => {
+      channel.onmessage({
+        kind: 'line',
+        step: (index % 2) + 1,
+        stream: index % 2 ? 'stderr' : 'stdout',
+        line,
+      });
+    });
+
+    expect(running().events.map((event) => (event.kind === 'line' ? event.line : null))).toEqual(
+      lines,
+    );
+  });
+
+  it('puts events for an unknown Step in the window without touching Step states', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const before = running().steps;
+    const event: RunEvent = { kind: 'step-started', step: 9 };
+
+    act(() => sentChannel().onmessage(event));
+
+    expect(running().steps).toBe(before);
+    expect(running().events).toEqual([event]);
+  });
+
+  it('rebuilds Step states from report.steps when the Run ends', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    channel.onmessage({ kind: 'step-started', step: 1 });
+    channel.onmessage({
+      kind: 'step-finished',
+      step: 1,
+      outcome: { outcome: 'done' },
+      deletedBytes: 1,
+    });
+    channel.onmessage({ kind: 'step-started', step: 2 });
+    const stopped: RunReport = {
+      ...report,
+      steps: [
+        { step: 1, outcome: { outcome: 'done' }, deletedBytes: 1024 },
+        { step: 2, outcome: { outcome: 'stopped' }, deletedBytes: 0 },
+      ],
+    };
+
+    await act(async () => pending[0]?.resolve(stopped));
+
+    const done = getRun();
+    expect(done.phase).toBe('done');
+    if (done.phase !== 'done') return;
+    expect(done.steps).toEqual([
+      { state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 },
+      { state: 'finished', outcome: { outcome: 'stopped' }, deletedBytes: 0 },
+    ]);
+  });
+
+  it('keeps the Plan, start time and Step states when start_run rejects', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    sentChannel().onmessage({ kind: 'step-started', step: 1 });
+    const steps = running().steps;
+
+    await act(async () => pending[0]?.reject('Run refused'));
+
+    const failed = getRun();
+    expect(failed.phase).toBe('error');
+    if (failed.phase !== 'error') return;
+    expect(failed.plan).toBe(plan);
+    expect(failed.startedAt).toBe(startedAt);
+    expect(failed.steps).toBe(steps);
+    expect(failed.steps).toEqual([{ state: 'running' }, { state: 'queued' }]);
+  });
+
+  it('ignores Step events and settlement from a superseded attempt', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    const stale = sentChannel();
+    resetRun();
+    beginRun(selection, plan);
+    const active = running();
+
+    act(() => {
+      stale.onmessage({ kind: 'step-started', step: 1 });
+      stale.onmessage({
+        kind: 'step-finished',
+        step: 2,
+        outcome: { outcome: 'done' },
+        deletedBytes: 1024,
+      });
+    });
+    await act(async () => pending[0]?.resolve(report));
+
+    expect(getRun()).toBe(active);
+    expect(active.steps).toEqual(queued);
   });
 });

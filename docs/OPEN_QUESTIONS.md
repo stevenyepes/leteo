@@ -335,7 +335,7 @@ removed.
 ## 13. Build leftover never appears on a real Scan
 
 **For the Build artifacts screen.** The screen renders a **Build leftover** badge
-([D162](DECISIONS.md)), and core's `Owner::of` gives that owner when
+([D167](DECISIONS.md)), and core's `Owner::of` gives that owner when
 `ProjectContext.pkgbuild_dir` is set ([D86](DECISIONS.md)). Nothing in
 `src-tauri/src/adapters/scan/` sets it: `child_context` and `project_at` build
 every context with `pkgbuild_dir` left at its default, `None`. The badge is
@@ -359,7 +359,7 @@ removed.
 ## 14. Copy in the WebKitGTK webview
 
 **Unverified in the real app.** The recurrence tip's Copy calls
-`navigator.clipboard.writeText` ([D166](DECISIONS.md)). The tests run in jsdom
+`navigator.clipboard.writeText` ([D171](DECISIONS.md)). The tests run in jsdom
 with the API stubbed. Tauri creates the window without
 `enable_clipboard_access()`, so wry leaves WebKit's
 `javascript-can-access-clipboard` off, and `writeText` may reject in the app

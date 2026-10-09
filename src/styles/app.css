@@ -901,6 +901,15 @@ svg {
   color: var(--text-control);
 }
 
+/* Ruby, for an action that stops work. No transition, so it never pulses. */
+.button--danger {
+  padding: 0 var(--space-3-5);
+  background-color: var(--tone-error-fill);
+  border: 1px solid var(--tone-error);
+  color: var(--tone-error);
+  transition: none;
+}
+
 /* Disabled: dimmed and without the halo, so an inert action does not glow. */
 .button:disabled {
   cursor: not-allowed;
@@ -1365,11 +1374,25 @@ svg {
   color: var(--tone-hint);
 }
 
+/* A main column beside the 440px Output aside, as on the run-results canvas. */
 .run-view__body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) 440px;
+  align-items: start;
   gap: var(--space-5);
-  max-width: 900px;
   padding: var(--space-6);
+}
+
+.run-view__main {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .run-view__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .run-view__panel {
@@ -1379,56 +1402,349 @@ svg {
 }
 
 .run-view__status {
-  font-family: var(--font-heading);
-  font-size: var(--text-xl);
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--tone-hint-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--tone-hint-fill);
   color: var(--tone-hint);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .run-view__status--finished {
-  color: var(--tone-safe);
+  border-color: var(--tone-safe-edge);
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
 }
 .run-view__status--incomplete {
-  color: var(--tone-decision);
+  border-color: var(--tone-note-edge);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
 }
-.run-view__status--failed,
-.run-view__status--stopped {
+.run-view__status--failed {
+  border-color: var(--tone-error);
+  background-color: var(--tone-error-fill);
   color: var(--tone-error);
 }
-.run-view__events,
-.run-view__steps {
-  display: grid;
-  gap: var(--space-2);
+/* Stopped is a ruby outline, as on the run-states board; failed is filled. */
+.run-view__status--stopped {
+  border-color: var(--tone-error);
+  background-color: transparent;
+  color: var(--tone-error);
 }
 
-.run-view__events {
-  max-height: 320px;
-  overflow: auto;
-  padding: var(--space-3);
-  background: var(--tone-surface);
+/* The Output aside: a dark well of live Step output, cyan and mono, with no motion. */
+.run-view__aside {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--tone-surface-edge);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-panel);
+  background-color: var(--bg-well);
 }
 
-.run-view__output {
-  overflow-wrap: anywhere;
+.run-output__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.run-output__title {
+  flex-grow: 1;
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.run-output__live {
+  font-size: var(--text-xs);
   color: var(--tone-hint);
 }
 
-.run-view__figures {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-8);
+.run-output__hint {
+  padding: var(--space-2) var(--space-4) 0;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
 }
 
-.run-view__figures div {
-  display: grid;
+.run-output {
+  /* Lines measure offsetTop from the well; OutputWell holds the reader's place by hand. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-1);
+  max-height: 560px;
+  overflow: auto;
+  overflow-anchor: none;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  scroll-behavior: auto;
 }
-.run-view__figures dt {
+
+.run-output--live {
+  color: var(--tone-hint);
+}
+
+.run-output__line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.run-output__line--command {
+  margin-top: var(--space-2);
+  color: var(--tone-text);
+}
+.run-output__line--command:first-child {
+  margin-top: 0;
+}
+
+.run-output__prompt {
+  color: var(--tone-primary);
+}
+
+.run-output__note {
+  color: var(--tone-subtle);
+  font-style: italic;
+}
+
+/*
+ * The Reconciliation: three figures over a bar that splits Deleted into free space gained
+ * (emerald) and space not yet returned (amber hatch), as on the run-results canvas.
+ */
+.run-reconciliation__figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.run-reconciliation__figures div {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.run-reconciliation__figures dt {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--tone-subtle);
 }
-.run-view__figures dd {
-  font-size: var(--text-xl);
+.run-reconciliation__figures dd {
+  font-size: var(--text-2xl);
+}
+.run-reconciliation__value--gained {
+  color: var(--tone-safe);
+}
+.run-reconciliation__value--pending {
+  color: var(--tone-decision);
+}
+
+.run-reconciliation__bar {
+  --reconciliation-gap: calc(var(--space-1) / 2);
+
+  display: flex;
+  gap: var(--reconciliation-gap);
+  height: var(--space-3);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-tag-fill);
+}
+
+/* Widths come from `--share`, set by the component; the same pattern as `.capacity__segment`. */
+.run-reconciliation__segment {
+  flex-shrink: 0;
+  width: calc(var(--share, 0) * (100% - var(--reconciliation-gap)));
+  transition: width var(--transition-smooth);
+}
+
+.run-reconciliation__segment--gained {
+  background-color: var(--tone-safe);
+}
+
+.run-reconciliation__segment--pending {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--tone-decision) 0 var(--space-1-5),
+    transparent var(--space-1-5) var(--space-3)
+  );
+}
+
+.run-reconciliation__pending,
+.run-reconciliation__note {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+/*
+ * The Plan's Steps, one row each: a 24px glyph disc, the title over the exact command, then
+ * the state badge and the size. Every state has its own glyph and label, never colour alone.
+ */
+.run-view__steps {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1-5) 0;
+}
+
+.run-step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3-5);
+  padding: var(--space-2) var(--space-5);
+  --run-step-tone: var(--tone-inert);
+  --run-step-fill: var(--tone-tag-fill);
+}
+
+.run-step--tone-live {
+  --run-step-tone: var(--tone-hint);
+  --run-step-fill: var(--tone-hint-fill);
+}
+.run-step--tone-safe {
+  --run-step-tone: var(--tone-safe);
+  --run-step-fill: var(--tone-safe-fill);
+}
+.run-step--tone-error {
+  --run-step-tone: var(--tone-error);
+  --run-step-fill: var(--tone-error-icon-fill);
+}
+.run-step--tone-decision {
+  --run-step-tone: var(--tone-decision);
+  --run-step-fill: var(--tone-decision-fill);
+}
+
+.run-step__disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--run-step-fill);
+  color: var(--run-step-tone);
+}
+
+/* Slate rings for Steps that did not run; the queued ring is dashed. */
+.run-step--tone-inert .run-step__disc {
+  border: 1.5px solid var(--tone-toggle-edge);
+  background: transparent;
+}
+.run-step__disc--ring-dashed {
+  border-style: dashed;
+}
+
+.run-step__disc--ring-spin {
+  border: 2px solid var(--tone-hint-edge);
+  border-top-color: var(--tone-hint);
+  background: transparent;
+  animation: run-step-spin 1s linear infinite;
+}
+
+@keyframes run-step-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Failed is a ruby fill; stopped is a ruby outline. */
+.run-step--stopped .run-step__disc {
+  border: 1.5px solid var(--tone-error);
+  background: transparent;
+}
+
+.run-step__body {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: calc(var(--space-1) / 2);
+  min-width: 0;
+}
+
+.run-step__command {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+  overflow-wrap: anywhere;
+}
+
+.run-step__detail {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+.run-step__stderr {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) var(--space-2-5);
+  border-left: 2px solid var(--tone-error);
+  border-radius: var(--radius-item);
+  background: var(--tone-error-fill);
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The in-use row's Retry sits under its detail, drawn like the canvas's smaller Retry. */
+.run-step__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.run-step__retry {
+  height: 30px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-item);
+  font-size: var(--text-md);
+}
+
+.run-step__hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.run-step__badge {
+  flex: none;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--run-step-fill);
+  color: var(--run-step-tone);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.run-step--tone-inert .run-step__badge {
+  background: var(--tone-tag-fill);
+}
+.run-step--stopped .run-step__badge {
+  border: 1px solid var(--tone-error);
+  background: transparent;
+}
+
+.run-step__size {
+  flex: none;
+  min-width: 70px;
+  text-align: right;
+  font-size: var(--text-md);
+  color: var(--run-step-tone);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-step__disc--ring-spin {
+    animation: none;
+  }
+  .run-reconciliation__segment {
+    transition: none;
+  }
 }
 
 /* Settings: two columns of panels under the header. */

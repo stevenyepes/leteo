@@ -3764,7 +3764,91 @@ run, `src/App.tsx` renders `src/components/RunView.tsx`. RunView reads the Run
 store through `useRun()` and owns the visible Run status, live output, Step
 results and Reconciliation. App owns navigation to that view.
 
-## 2026-10-09 — D161: the Stale worktree flag is computed in TypeScript
+## 2026-10-09 — D161: the Run store holds the reviewed Plan
+
+Amends D158. The review sheet hands its displayed Plan to `onStartRun(paths,
+plan)`, and Overview passes it to `beginRun(selection, plan)`, which sends
+`plan.fingerprint` to `start_run` as before. The `running`, `done` and `error`
+states keep that `plan`, the time the Run started and one Step state per Plan
+Step. The Run screen lists the Steps from this Plan.
+
+The Run screen must show each Step's exact command or path before it runs, and
+the Plan the user reviewed is the one the backend checks by fingerprint (D129,
+D157). Calling `build_plan` again from the Run screen could show a different Plan
+from the one that runs, so it is never rebuilt. The events alone cannot list the
+Steps either: a Step appears in them only once it starts.
+
+## 2026-10-09 — D162: Step state is kept apart from the output window
+
+`RunState.steps` holds each Step's state, index-aligned with `plan.steps`:
+`queued`, `running` or `finished` with its outcome and deleted bytes.
+`step-started` moves a queued Step to running; `step-finished` finishes it from
+queued or running, since a Step that never spawns sends only `step-finished`.
+Events for a Step id outside the Plan change no state. When `start_run`
+resolves, `report.steps` replaces the state of every Step it names; it is
+authoritative. `events` stays the 200-event output window (`RUN_OUTPUT_LIMIT`).
+
+Deriving states from the window would lose them: a long Run's output evicts the
+`step-finished` of its early Steps, which would then read as queued. Keeping
+them apart costs one small array per Run and leaves the window bounded. The
+state mapping to labels, tones and glyphs lives in the pure
+`src/state/runSteps.ts`, beside the Reconciliation bar and scroll helpers.
+
+## 2026-10-09 — D163: one throttled announcer reads the Run's output
+
+The output well is not a live region. A visually hidden `aria-live="polite"`
+sibling announces `Step <n>: <latest line>`, at most once per
+`RUN_ANNOUNCE_INTERVAL_MS` (1500 ms). The first line after a quiet spell starts
+the interval, and the announcement at its end is the latest line by then; the
+lines in between are not read. Step separators and omitted-line notes are not
+announced.
+
+A live well would queue every line of a chatty tool such as `cargo clean`, and
+the screen reader would fall minutes behind the Run. 1.5 s keeps the reader
+close to the Run without interrupting the user constantly. The full output
+stays readable in the well, which is a keyboard stop. Rejected: **a count
+summary** ("Step 3: 42 new lines"), which says the Run is busy but not what it
+is doing.
+
+## 2026-10-09 — D164: Retry on an in-use Step re-opens review on the Overview
+
+Follows up D136. An in-use Step's row has **Retry** once the Run has ended;
+while the Run runs it is disabled and says why, since the Run holds the Scan
+slot. Retry calls `onRetry(step.itemPaths)`. App leaves the Run screen for the
+Overview and passes a fresh copy of the paths as `reviewRequest`. Overview
+keeps the paths still in the current Scan, then opens the review sheet for
+them. It does so only when a review could open (no Run or Scan running and the
+Volume's report shown) and at least one path remains. Otherwise it drops the
+request. It handles each request once.
+
+Retry never starts a Run. The new Plan is built and reviewed like any other,
+and the user presses Start run again, so nothing is deleted that was not shown
+first. Rejected: **RunView rendering its own review sheet**, which would need
+App's focus trap and inert rail duplicated for a second sheet host; and a
+**Skip** beside Retry, since the Run does not pause on an in-use Step
+(Departure 25).
+
+## 2026-10-09 — D165: A Step outcome outranks Settling in the Run status pill
+
+Amends the pill's precedence in the Run screen. `runOutcome` in
+`src/state/runSteps.ts` gives the pill for a done Run: any Step `failed` reads
+Failed; else any `stopped` reads Stopped; else any `skipped`, `in-use` or
+`not-run` reads Incomplete. Only when every Step ended `done` does
+`mayStillBeSettling` matter: it reads Settling, otherwise Finished. Running,
+error and idle read Running, Failed and No Run yet.
+
+`mayStillBeSettling` is per filesystem: it is true for every Run on btrfs, a
+common Arch layout (D146). With Settling checked first, the pill could never
+read Failed, Stopped or Incomplete on those machines. The pill is the
+`role="status"` element that takes focus when the screen opens, so a
+screen-reader user would hear "Settling" for a Run whose Steps failed. Settling
+is a caveat on the measurement, not the Run's outcome. The Reconciliation panel
+keeps its "may still be settling" line whenever the flag is set, whatever the
+pill says. Rejected: **dropping Settling from the pill altogether**, which would
+lose the cue on a clean btrfs Run, where Finished would overstate a reading that
+may still change.
+
+## 2026-10-09 — D166: the Stale worktree flag is computed in TypeScript
 
 `isStaleWorktree(item, nowSecs, staleAfterDays)` in `src/state/categoryTable.ts`
 mirrors core's `stale_worktree` (D87): no worktree, not stale; a missing gitdir,
@@ -3778,7 +3862,7 @@ Rejected: **serialising `staleWorktree` on each Item**, which needs a
 the flag at the threshold in force when the Scan ran. The cost is the rule in
 two places, `owner.rs` and `categoryTable.ts`, which must change together.
 
-## 2026-10-09 — D162: one owner badge per row, and Orphan wins
+## 2026-10-09 — D167: one owner badge per row, and Orphan wins
 
 A Build artifacts row shows one badge. An orphaned Item shows **Orphan**;
 otherwise its owner kind gives **Repo**, **Agent checkout**, **Worktree** or
@@ -3793,7 +3877,7 @@ Rejected:
 - **An `orphan` owner kind**, which would change the core type and the cache
   for a display rule.
 
-## 2026-10-09 — D163: Select all acts on the listed rows, emerald only
+## 2026-10-09 — D168: Select all acts on the listed rows, emerald only
 
 Select all applies to the rows the search leaves listed. On, it ticks every
 listed emerald Item that is not protected; off, it clears every listed emerald
@@ -3809,7 +3893,7 @@ Rejected:
 - **Clearing amber Items on off**, which would undo the user's opt-ins one by
   one through a control that never made them.
 
-## 2026-10-09 — D164: the age buckets and their edges
+## 2026-10-09 — D169: the age buckets and their edges
 
 Age is whole days since the Item's staleness time, rounded down and never below
 0. Group by Age uses Under a week (under 7 days), 1–4 weeks (7 to 29), 1–3
@@ -3820,7 +3904,7 @@ unknown.
 
 Rejected: **calendar months**, which make a bucket's edge depend on the date.
 
-## 2026-10-09 — D165: Update plan returns to the Overview
+## 2026-10-09 — D170: Update plan returns to the Overview
 
 The Category table's **Update plan** navigates to the Overview, as the
 artboard's link does. The selection is already shared, so there is nothing to
@@ -3830,7 +3914,7 @@ Rejected: **opening the review sheet from the Category screen**, a second
 launch point whose Scan, Volume and disabled reasons would have to match the
 Overview's.
 
-## 2026-10-09 — D166: Copy uses the DOM clipboard, with selectable text as fallback
+## 2026-10-09 — D171: Copy uses the DOM clipboard, with selectable text as fallback
 
 The recurrence tip's Copy calls `copyText` in `src/lib/clipboard.ts`, a wrapper
 over `navigator.clipboard.writeText` that returns false when the API is absent

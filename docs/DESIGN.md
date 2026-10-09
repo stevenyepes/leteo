@@ -354,13 +354,13 @@ verb and the project grouping; the template names no Category. A toolbar sorts
 by Size (largest first), Path or Age (oldest first, unknown last), groups by
 None, Project or Age, and searches paths. Project groups by the owner's group,
 then the repo root, then "No project", last. Age groups are Under a week,
-1–4 weeks, 1–3 months, Over 3 months and Unknown age (D164). Each row has a
+1–4 weeks, 1–3 months, Over 3 months and Unknown age (D169). Each row has a
 toggle, the path in mono with "built N days ago" under it, the badge, a
 share-of-total bar and the size. An amber row has an amber edge. **Select all**
 ticks the listed emerald Items only, and an amber note says how many amber
-Items it left out, to tick one by one (D163). Beside the table, the Selected
+Items it left out, to tick one by one (D168). Beside the table, the Selected
 panel gives this screen's selected size and count and an **Update plan** that
-returns to the Overview, where Review plan is (D165). Below it, **Will run**
+returns to the Overview, where Review plan is (D170). Below it, **Will run**
 lists each selected Item's command verbatim, or "Nothing selected". Arrow
 keys, Home and End move between rows; Enter and Space toggle one.
 
@@ -368,9 +368,9 @@ The Build artifacts instance shows one badge per row, under the heading
 "Owner": **Orphan** (emerald) when the Item is orphaned, which wins over its
 owner kind, else **Repo** (slate), **Agent checkout** (cyan), **Worktree**
 (cyan) or **Build leftover** (emerald); an Item without an owner shows its
-kind in slate (D162). A worktree that is stale by D87's rule carries an amber
-**Stale worktree** flag beside its age (D161). The flag only labels; which
-rows start ticked is the Scan's alone (Departure 26). The header has no
+kind in slate (D167). A worktree that is stale by D87's rule carries an amber
+**Stale worktree** flag beside its age (D166). The flag only labels; which
+rows start ticked is the Scan's alone (Departure 33). The header has no
 actions.
 
 Each Build artifacts Item carries an owner, shown as its badge, and Items are
@@ -386,7 +386,7 @@ tip shows only in a group with at least two `target/` Items, one of them in a
 Worktree or an Agent checkout, so a lone repo never sees it (D90). On screen it
 sits between Selected and Will run, under "Stop this from coming back", once per
 snippet, with a **Copy** button and the snippet as selectable mono text
-(Departure 25, D166).
+(Departure 32, D171).
 
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
@@ -523,13 +523,70 @@ produce a run-it-yourself command or Copy control (Departure 21).
 
 The Run screen is not in the rail. It is reached from the review sheet's
 **Start run**; on the canvas's Run artboard the highlighted rail entry is History.
-The current app routes there to a minimal Run view. It shows live Step output,
-Stop, failed and stopped outcomes, backend errors, and the final Reconciliation.
-The Run store retains this result across navigation, and a View Run control
-reopens it from other screens (D158). The fuller artboard remains future work. The
-drawn Run screen shows the exact command or path of each Step before it runs,
+The drawn Run screen shows the exact command or path of each Step before it runs,
 streams live output (cyan), flags polkit-gated Steps (amber) and errors (ruby), marks queued
 Steps inert, and reports what was deleted separately from the space actually freed.
+
+**Built: the Run screen** (`src/components/RunView.tsx`), shown after Start run.
+While it is shown, the rail marks History as the current entry; any rail entry
+leaves it. The Run store keeps the Run across navigation, and a View Run control
+reopens it from other screens (D158). The screen shows the Plan the user reviewed,
+never a rebuilt one (D161):
+
+- **Header.** The title "Cleaning run" and a mono status pill: Running or
+  Settling (cyan), Stopped (ruby outline), Failed (ruby fill), Incomplete (amber)
+  or Finished (emerald). A Step outcome always wins: Failed, then Stopped, then
+  Incomplete. Settling is shown only when every Step ended Done and the Run may
+  still be settling, in place of Finished (D165). The pill takes focus when the
+  screen opens and does not pulse. While the Run is running, a ruby **Stop run**
+  (`button--danger`) sits beside it, disabled while the stop request is pending.
+  A stop request's message (accepted, refused or failed) is shown under the Steps
+  only while the Run is running, the failure as a `role="alert"`; once the Run
+  ends, the pill and the Step rows carry the outcome.
+- **Steps.** Every Plan Step, in Plan order, with its glyph in a 24px disc, its
+  title, its `display` verbatim in mono, a mono state badge, a detail line and a
+  size: the expected size until it finishes, then the deleted size. Each row is a
+  keyboard stop named "Step N: title, state". The badge reads one of nine labels,
+  so no state relies on colour:
+
+  | Label | Tone and glyph | Detail |
+  |---|---|---|
+  | Queued | Slate, dashed ring | None |
+  | Running | Cyan, spinning ring | None |
+  | Done | Emerald, check | None |
+  | Failed | Ruby fill, ✕ | `exit <n>`, `signal <n>` or "could not start", then the stderr tail in mono |
+  | Skipped | Slate, skip; never ruby | The preflight result, as the dry run labels it |
+  | In use | Amber, pause | `<comm> (PID <pid>) in <cwd>`, and **Retry** |
+  | Not run | Slate, dash | "depends on Step N", "Run stopped" or "Run ended before this Step" |
+  | Stopped | Ruby outline, square | "Stopped by you"; no size |
+  | Not available yet | Slate, lock | A gated Step, queued or not run: it needs administrator rights, which arrive in a later release |
+
+  After a Run that failed to start, unfinished Steps read Not run, with no size.
+
+  **Retry** is enabled once the Run has ended, and says why while it runs. It
+  returns to the Overview and opens the review sheet for that Step's Items; the
+  user still presses Start run (D164). When it cannot, because those paths are no
+  longer in the Scan or review is not available right now, the Overview says why in
+  a status panel instead of opening the sheet.
+- **Reconciliation.** While the Run is running, a line says the figures arrive
+  when it ends. Then three figures: Deleted, Free space gained (emerald, signed,
+  never clamped) and Not yet returned (amber). A reading that was not taken reads
+  "not measured", without the tone, never `0`. Under them, the split bar: an emerald gained
+  segment and an amber hatched pending one, as a `role="img"` whose label gives
+  all three figures. A Run whose space may still be settling adds a line saying so.
+- **Output.** A cyan mono well beside the Steps holds the Run's latest 200 output
+  events (D162). Each Step opens with `$ <display>`, stderr lines are marked for
+  screen readers, and omitted lines leave a note with their count. The well
+  follows new lines until the user scrolls up, and follows again once they
+  scroll back to the bottom. While they are scrolled up, the line they are reading
+  stays put as older events leave the window. This is done in code, not with CSS
+  `overflow-anchor`, which WebKitGTK does not reliably support. A hint about the
+  window appears only after the first event has been evicted. It is a keyboard stop but not a live region; a
+  hidden polite announcer reads the latest line at most every 1.5 s (D163).
+
+Motion is limited to the running ring and the bar's segment widths, and both stop
+under `prefers-reduced-motion: reduce`. Departures 25 to 31 list what the artboards
+draw that this screen leaves out.
 
 [run-states.dc.html](design/run-states.dc.html) builds on the canvas's
 [run-results.dc.html](design/run-results.dc.html) and draws every Step state, one
@@ -632,8 +689,8 @@ opens (D148). The screen shows the shared header ("History") and one glass panel
 
 **Deferred:** the trend chart, the **Privileged actions** panel, the per-Run
 Reconciliation bar and its link to the full Reconciliation, and the header's
-summary ("9 Runs since … · … freed"). No screen calls `startRun()` yet, so in the
-app History stays empty until the Run screen is built.
+summary ("9 Runs since … · … freed"). A Run started from the review sheet is
+recorded when it finishes, so it appears here the next time History opens.
 
 ### Settings
 
@@ -691,7 +748,7 @@ the stale banner with its own Rescan, a "Not measured" list for a detector
 denied permission, a "Detector errors" list, "No build output found" when the
 Scan has none, and "No Scan yet" before the first Scan of the Volume. Its rows
 implement two of the artboard's Category row states: "built N days ago" on an
-emerald row left unticked because it is not stale (D16, Departure 26), and
+emerald row left unticked because it is not stale (D16, Departure 33), and
 protected, a toggle that is disabled and not focusable, whose reason is read
 out, drawn as a slate dashed lock in place of the box. The Overview card shows
 a slate lock and "N protected" (Departure 24). The per-Item permission-denied
@@ -810,16 +867,49 @@ Where the app knowingly differs from the canvas:
     marks Items protected when it runs, so removing a path does not unlock them
     until the next Scan (D143). Once a remove succeeds, the panel says so in a cyan
     line under the list. The line has no action; Rescan stays on the Overview.
-25. **The recurrence tip has no "Add to ~/.zshenv" button.** The Build artifacts
+25. **An in-use Step has Retry but no Skip.** The run-states board draws both. The
+    Run does not pause on an in-use Step; it ends it held and goes on (D136), so
+    there is nothing to skip. Retry re-opens review rather than retrying in place
+    (D164).
+26. **No Authenticate and no "Root will run" well until M3.** Gated Steps do not
+    run yet (D134), so the Run screen draws neither Gate state. A gated Step reads
+    "Not available yet" in slate with a lock, keeps its `display` and offers no
+    action. Nothing on the screen can start privileged work, and it never builds
+    a `pkexec` line (Departure 22).
+27. **A stopped Step shows no "removed before the stop" figure.** The board's
+    caption names what was removed before the stop. The backend counts deleted
+    bytes only for a `done` Step, so it reports 0 for a stopped one; the row reads
+    "Stopped by you" and leaves the size blank rather than show a false 0. Space
+    the Step did free before the stop still shows in Free space gained, which is a
+    `df` reading.
+28. **No "Waiting on you" pill.** The Run never waits on the user: in-use Steps are
+    held and gated Steps are not run (25, 26). The pill uses Running, Settling,
+    Stopped, Failed, Incomplete and Finished instead. Failed and Incomplete are not
+    on the board: they say that some Step failed, or was skipped, held or not run.
+29. **No countdown and no second `df` reading while settling.** The Reconciliation
+    is one reading pair taken when the Run ends (D146), so there is no final
+    reading to count down to. A Run flagged `mayStillBeSettling` shows its figures
+    with a line saying free space may still be settling. The pill reads Settling
+    only when every Step ended Done; a Step outcome always wins, so a failed,
+    stopped or incomplete Run keeps that pill on btrfs too (D165).
+30. **No snapshot-pinning panel.** The Reconciliation board lists snapper snapshots
+    that may pin the space not yet returned, with **Prune selected**. Listing and
+    deleting snapshots are gated helper ops, which do not run yet (26), so the
+    panel waits for M3.
+31. **No header eyebrow.** The canvas's Run header carries a `history / run <date>`
+    eyebrow over the title. The shared Header has no eyebrow slot, and the screen
+    shows only its title; an optional eyebrow can be added to Header later without
+    changing the other screens.
+32. **The recurrence tip has no "Add to ~/.zshenv" button.** The Build artifacts
     artboard draws it beside Copy. Leteo never edits shell config (D21), so the
     tip offers **Copy** only. The snippet is always selectable mono text: when
     the clipboard is unavailable, a status line says so and asks the user to
-    select it and copy it by hand (D166).
-26. **Not every row starts ticked.** The artboard draws all its emerald rows
+    select it and copy it by hand (D171).
+33. **Not every row starts ticked.** The artboard draws all its emerald rows
     ticked. Only an orphaned or stale emerald Item starts ticked, as core's
     `preselected` says (D16); the screen never ticks a row itself. A recent
     build is emerald but unticked, with "built N days ago" under its path. A
-    Stale worktree flag does not tick its row either (D87, D161).
+    Stale worktree flag does not tick its row either (D87, D166).
 
 ## Fonts
 
