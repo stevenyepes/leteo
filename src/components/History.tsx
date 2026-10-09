@@ -1,0 +1,267 @@
+import { Fragment, type JSX, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { formatBytes } from '../lib/format';
+import { listRuns, type PlannedStep, type RunRecord, stepsRan } from '../lib/history';
+import type { StepResult } from '../lib/run';
+import { Header } from './Header';
+import {
+  CheckIcon,
+  ChevronIcon,
+  CrossIcon,
+  DashIcon,
+  type IconProps,
+  LockIcon,
+  PauseIcon,
+  SkipIcon,
+  StopIcon,
+} from './icons';
+
+/* An IPC rejection as a sentence: the backend's lower-case error, capitalised. */
+function messageOf(reason: unknown): string {
+  const text =
+    typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : String(reason);
+  return /^\p{Ll}/u.test(text) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/* A Run's start as local `YYYY-MM-DD HH:MM`, from Unix seconds. */
+function formatDate(secs: number): string {
+  const d = new Date(secs * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/* The Volume as the picker names it, or its short UUID when it had no mount point. */
+function volumeName({ volume }: RunRecord): string {
+  return volume.mountPoint === null
+    ? volume.uuid.slice(0, 8)
+    : `${volume.mountPoint} · ${volume.fsType}`;
+}
+
+/*
+ * A missing reading says so, never `0`. Freed space is signed and never clamped: a
+ * Volume that lost space during the Run shows a minus.
+ */
+function FreedCell({ bytes }: { bytes: number | null }) {
+  if (bytes === null) return <td className="history__size history__not-measured">not measured</td>;
+  const sign = bytes >= 0 ? '+' : '−';
+  return (
+    <td className="history__size history__freed">{`${sign}${formatBytes(Math.abs(bytes))}`}</td>
+  );
+}
+
+function NotYetReturnedCell({ bytes }: { bytes: number | null }) {
+  if (bytes === null) return <td className="history__size history__not-measured">not measured</td>;
+  return (
+    <td className={bytes > 0 ? 'history__size history__not-yet' : 'history__size'}>
+      {formatBytes(bytes)}
+    </td>
+  );
+}
+
+/*
+ * How a Step ended, as a glyph, a result text and the tone both take. A planned Step
+ * with no result reads as not run.
+ */
+function stepState(result: StepResult | undefined): {
+  Glyph: (props: IconProps) => JSX.Element;
+  text: string;
+  tone: string;
+} {
+  if (result === undefined) return { Glyph: DashIcon, text: 'not run', tone: 'inert' };
+  const { outcome } = result;
+  switch (outcome.outcome) {
+    case 'done':
+      return { Glyph: CheckIcon, text: formatBytes(result.deletedBytes), tone: 'done' };
+    case 'failed': {
+      const why =
+        outcome.exitCode !== null
+          ? ` · exit ${outcome.exitCode}`
+          : outcome.signal !== null
+            ? ` · signal ${outcome.signal}`
+            : '';
+      return { Glyph: CrossIcon, text: `failed${why}`, tone: 'failed' };
+    }
+    case 'skipped':
+      return { Glyph: SkipIcon, text: 'skipped', tone: 'inert' };
+    case 'in-use':
+      return { Glyph: PauseIcon, text: `in use · ${outcome.comm}`, tone: 'held' };
+    case 'not-run':
+      return outcome.reason.kind === 'gate-not-available-yet'
+        ? { Glyph: LockIcon, text: 'not run · gate', tone: 'held' }
+        : { Glyph: DashIcon, text: 'not run', tone: 'inert' };
+    case 'stopped':
+      return { Glyph: StopIcon, text: 'stopped', tone: 'stopped' };
+  }
+}
+
+/* One planned Step of a Run: its state glyph, title, exact command and result. */
+function StepItem({ planned, result }: { planned: PlannedStep; result: StepResult | undefined }) {
+  const { Glyph, text, tone } = stepState(result);
+  return (
+    <li className="history__step">
+      <span className={`history__glyph history__glyph--${tone}`} aria-hidden="true">
+        <Glyph size={12} />
+      </span>
+      <span className="history__step-title">{planned.title}</span>
+      <code className="history__step-display">{planned.display}</code>
+      <span className={`history__step-result history__step-result--${tone}`}>{text}</span>
+    </li>
+  );
+}
+
+/* A Run's planned Steps in Plan order, each with the result of the same Step id. */
+function RunSteps({ run, id, date }: { run: RunRecord; id: string; date: string }) {
+  return (
+    <tr className="history__detail">
+      <td colSpan={6}>
+        <ol id={id} className="history__step-list" aria-label={`Steps of the Run on ${date}`}>
+          {run.plannedSteps.map((planned) => (
+            <StepItem
+              key={planned.step}
+              planned={planned}
+              result={run.steps.find(({ step }) => step === planned.step)}
+            />
+          ))}
+        </ol>
+        {run.reconciliation.mayStillBeSettling && (
+          <p className="history__hint">
+            The space may still have been settling on btrfs when this was measured: it returns freed
+            space at its next commit.
+          </p>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/* History: the recorded Runs, newest first, whatever order they arrive in. */
+export function History() {
+  const [runs, setRuns] = useState<RunRecord[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const mounted = useRef(true);
+  const stepsId = useId();
+
+  /* Several Runs may be open at once; each toggle flips only its own. */
+  const toggle = (key: string) =>
+    setOpen((was) => {
+      const now = new Set(was);
+      if (!now.delete(key)) now.add(key);
+      return now;
+    });
+
+  /* Retry is offered only after a failure, so one read is in flight at a time. */
+  const load = useCallback(() => {
+    setFailure(null);
+    setRuns(null);
+    listRuns().then(
+      (records) => {
+        if (mounted.current) setRuns([...records].sort((a, b) => b.startedAt - a.startedAt));
+      },
+      (reason: unknown) => {
+        if (mounted.current) setFailure(messageOf(reason));
+      },
+    );
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    load();
+    return () => {
+      mounted.current = false;
+    };
+  }, [load]);
+
+  return (
+    <div className="history">
+      <Header title="History" />
+      <div className="history__body">
+        {failure !== null ? (
+          <section className="history__panel history__failure glass-panel" role="alert">
+            <h2>Couldn't read the history</h2>
+            <p className="mono">{failure}</p>
+            <button type="button" className="button button--primary" onClick={load}>
+              Retry
+            </button>
+          </section>
+        ) : runs === null ? (
+          <p className="history__loading" role="status">
+            Loading Runs…
+          </p>
+        ) : runs.length === 0 ? (
+          <section className="history__panel glass-panel" aria-label="Runs">
+            <div className="empty-state">
+              <h2 className="empty-state__title">No Runs yet</h2>
+              <p className="empty-state__hint">A Run is recorded here when it finishes.</p>
+            </div>
+          </section>
+        ) : (
+          <section className="history__panel glass-panel" aria-label="Runs">
+            <table className="history__table">
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Volume</th>
+                  <th scope="col" className="history__numeric">
+                    Steps planned / ran
+                  </th>
+                  <th scope="col" className="history__numeric">
+                    Deleted
+                  </th>
+                  <th scope="col" className="history__numeric">
+                    Freed
+                  </th>
+                  <th scope="col" className="history__numeric">
+                    Not yet returned
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run, i) => {
+                  const date = formatDate(run.startedAt);
+                  /* Ids can repeat on disk (a line restored by hand), so the row's place keys it too. */
+                  const key = `${run.id}:${i}`;
+                  const expanded = open.has(key);
+                  const listId = `${stepsId}-${i}`;
+                  return (
+                    <Fragment key={key}>
+                      <tr className={expanded ? 'history__row history__row--open' : 'history__row'}>
+                        <td className="history__date">
+                          <button
+                            type="button"
+                            className="history__toggle"
+                            aria-expanded={expanded}
+                            aria-controls={expanded ? listId : undefined}
+                            aria-label={`Steps of the Run on ${date}`}
+                            onClick={() => toggle(key)}
+                          >
+                            <ChevronIcon
+                              size={14}
+                              className={
+                                expanded
+                                  ? 'history__chevron history__chevron--open'
+                                  : 'history__chevron'
+                              }
+                            />
+                            {date}
+                          </button>
+                        </td>
+                        <td className="history__volume">{volumeName(run)}</td>
+                        <td className="history__steps">{`${run.plannedSteps.length} / ${stepsRan(run)}`}</td>
+                        <td className="history__size">
+                          {formatBytes(run.reconciliation.deletedBytes)}
+                        </td>
+                        <FreedCell bytes={run.reconciliation.gainedBytes} />
+                        <NotYetReturnedCell bytes={run.reconciliation.notYetReturnedBytes} />
+                      </tr>
+                      {expanded && <RunSteps run={run} id={listId} date={date} />}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

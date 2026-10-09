@@ -219,6 +219,18 @@ export function CrossIcon(props: IconProps): JSX.Element {
   );
 }
 
+/**
+ * Expands a History row: a chevron pointing right, turned down by its open class.
+ * The history artboard draws it pointing down, open; this is that path turned a quarter.
+ */
+export function ChevronIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="m9 18 6-6-6-6" />
+    </Svg>
+  );
+}
+
 /** Review and dry-run hints. */
 export function InfoIcon(props: IconProps): JSX.Element {
   return (
@@ -230,7 +242,17 @@ export function InfoIcon(props: IconProps): JSX.Element {
   );
 }
 
-/** Missing Step: a dash. */
+/** Skipped Step: skip forward. Drawn in the in-repo run-states artboard. */
+export function SkipIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="m5 5 10 7-10 7z" />
+      <path d="M19 5v14" />
+    </Svg>
+  );
+}
+
+/** Step that never started, or a missing Step: a dash. Drawn in the in-repo run-states artboard. */
 export function DashIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
@@ -239,7 +261,7 @@ export function DashIcon(props: IconProps): JSX.Element {
   );
 }
 
-/** In-use Step: a pause mark. */
+/** Step held because a process is in its path (in use): pause. Drawn in the in-repo run-states artboard. */
 export function PauseIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
@@ -254,6 +276,15 @@ export function ShieldIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
       <path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" />
+    </Svg>
+  );
+}
+
+/** Step the user stopped: a stop square. Drawn in the in-repo run-states artboard. */
+export function StopIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <rect x="6" y="6" width="12" height="12" rx="1" />
     </Svg>
   );
 }

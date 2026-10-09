@@ -11,6 +11,7 @@
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
 //! - [`run`]: rebuilds the Plan of the selected Items from the stored Scan,
 //!   preflights its Steps and runs them.
+//! - [`run_history`]: keeps one JSON line per finished Run, appended and synced.
 //! - [`scan`]: walks a Volume and gathers the evidence `leteo_core` classifies.
 //! - [`scan_cache`]: keeps the last completed Scan of each Volume on disk,
 //!   written atomically.
@@ -23,6 +24,7 @@ pub mod atomic_file;
 pub mod df;
 pub mod process;
 pub mod run;
+pub mod run_history;
 pub mod scan;
 pub mod scan_cache;
 pub mod settings_store;

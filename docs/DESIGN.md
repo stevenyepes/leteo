@@ -340,9 +340,10 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts, Package caches, Containers, Snapshots, Large files & games,
-System & apps and History are not built yet, though all of them are drawn: Build
-artifacts on the canvas, the other categories below, and [History](#history). Selecting one shows its title in the header (with no
+Build artifacts, Package caches, Containers, Snapshots, Large files & games and
+System & apps are not built yet, though all of them are drawn: Build
+artifacts on the canvas and the other categories below. History is built (see
+[History](#history)). Selecting an unbuilt entry shows its title in the header (with no
 actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts is meant to list build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
@@ -463,7 +464,7 @@ The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that ord
 - The selected Item paths are copied when the sheet opens. Plan building, dry
   run and Start run use those same paths; the latter two also use the displayed
   Plan's fingerprint. Start run hands the Run to the store, which keeps events,
-  the report and errors after navigation (D140, D141).
+  the report and errors after navigation (D157, D158).
 
 ### Dry run
 
@@ -497,7 +498,7 @@ The Run screen is not in the rail. It is reached from the review sheet's
 The current app routes there to a minimal Run view. It shows live Step output,
 Stop, failed and stopped outcomes, backend errors, and the final Reconciliation.
 The Run store retains this result across navigation, and a View Run control
-reopens it from other screens (D141). The fuller artboard remains future work. The
+reopens it from other screens (D158). The fuller artboard remains future work. The
 drawn Run screen shows the exact command or path of each Step before it runs,
 streams live output (cyan), flags polkit-gated Steps (amber) and errors (ruby), marks queued
 Steps inert, and reports what was deleted separately from the space actually freed.
@@ -572,6 +573,39 @@ On the right, **Privileged actions** lists the helper's audit log,
 `/var/log/leteo/audit.jsonl`, which History reads without root (D13): time, op with
 its arguments, result (ok in emerald, refused in ruby), uid and exit. A dismissed
 polkit dialog never starts the helper, so it leaves no entry; the panel says so.
+
+**Built: the Runs table** (`src/components/History.tsx`), reached from the
+History rail entry. It reads the recorded Runs with `listRuns()` each time it
+opens (D148). The screen shows the shared header ("History") and one glass panel:
+
+- **The table.** Columns `Date`, `Volume`, `Steps planned / ran`, `Deleted`,
+  `Freed` and `Not yet returned`, one row per Run, sorted by start time, newest
+  first, whatever order they arrive in. The date is the local start time as
+  `YYYY-MM-DD HH:MM` in mono. The Volume is `<mount point> · <fs type>`, or the
+  UUID's first 8 characters when the Volume had no mount point (D152). Steps is
+  planned over ran, where ran counts `done`, `failed` and `stopped` (D151,
+  D154). Deleted is the Reconciliation's deleted bytes. Freed is emerald,
+  prefixed `+`, or `−` when the Volume lost space during the Run; it is never clamped. Not yet
+  returned is amber when above 0.
+- **Not measured.** A Freed or Not yet returned reading that is `null` reads
+  "not measured" in slate, never `0` or `+0 B`.
+- **Expand.** A chevron button on each date, with `aria-expanded`, opens the Run
+  to its planned Steps in Plan order, several Runs at once if the user wants.
+  Each Step shows its state glyph in a disc (the Run screen's glyphs and tones),
+  its title, its exact command in mono on one line, cut with an ellipsis when it
+  does not fit, and a result: the deleted size for `done`, `failed · exit <code>`
+  or `failed · signal <n>`, `skipped`, `in use · <process>`, `not run` (or
+  `not run · gate`) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
+  hint under its Steps that the numbers may change while btrfs settles.
+- **Loading, empty and error.** "Loading Runs…" while the history is read. With
+  no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
+  it finishes." When the history cannot be read, a ruby heading, the backend's
+  message in mono and a **Retry** that reads it again.
+
+**Deferred:** the trend chart, the **Privileged actions** panel, the per-Run
+Reconciliation bar and its link to the full Reconciliation, and the header's
+summary ("9 Runs since … · … freed"). No screen calls `startRun()` yet, so in the
+app History stays empty until the Run screen is built.
 
 ### Settings
 
@@ -717,10 +751,10 @@ Where the app knowingly differs from the canvas:
     artboard's generic "permission denied". `symlink`, `resolves-elsewhere`,
     `device-changed` and `device-unknown` are "changed since the Scan" in ruby,
     with the affected path (and resolved path when supplied).
-    `gate-not-available-yet` is "not available yet" in slate (D134, D139).
+    `gate-not-available-yet` is "not available yet" in slate (D134, D156).
 21. **No "run it yourself" command or Copy control appears in the dry run.** The
     artboard draws them for a permission-denied result, but the backend does not
-    produce that command. The sheet does not invent one (D139).
+    produce that command. The sheet does not invent one (D156).
 22. **Review-sheet gated rows show the backend's `display` and helper op.** They
     carry the amber "gated · admin" badge, but omit the artboard's hard-coded
     `pkexec` line and commands derived from the op. This follows Departure 14:
@@ -729,7 +763,7 @@ Where the app knowingly differs from the canvas:
     a ruby note that the backend will refuse the Run, while Start run stays
     enabled. The backend performs the refusal (D132), rather than silently
     leaving out the protected Step as the artboard depicts. The resulting error
-    is held by the Run store (D141).
+    is held by the Run store (D158).
 24. **Protected paths are absolute and must exist, and the lock is on the Overview
     card for now.** Settings draws `~/…` entries and an amber "not found · kept"
     state. M2 accepts neither: an entry must be absolute and something must be at

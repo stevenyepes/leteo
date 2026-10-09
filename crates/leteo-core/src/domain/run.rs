@@ -7,10 +7,18 @@ use super::{protecting_entry, unsafe_remove_path, Reconciliation, StepId, Unsafe
 /// relative to home: the user's keys and keyrings.
 pub const FLOOR_DIRS: [&str; 3] = [".ssh", ".gnupg", ".local/share/keyrings"];
 
+/// Serialises `path` as a string, lossily when it is not UTF-8: each invalid
+/// sequence becomes U+FFFD. A Run holds paths it did not choose — a process's
+/// working directory — and every Run must still reach the UI and the
+/// history; such a path reads back as its lossy form.
+fn lossy_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
 /// Why a path may not be removed: one of the Plan's refusals, re-run on the
 /// path the Run is about to act on, a [`FLOOR_DIRS`] entry, or a
 /// user-protected path.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -25,11 +33,13 @@ pub enum Protected {
     /// The path is, is under or holds a floor directory.
     Floor {
         /// The floor directory, joined to home.
+        #[serde(serialize_with = "lossy_path")]
         floor: PathBuf,
     },
     /// The path is, is under, or holds a user-protected path.
     User {
         /// The protected entry, as listed in the Settings.
+        #[serde(serialize_with = "lossy_path")]
         protected_path: PathBuf,
     },
 }
@@ -67,7 +77,7 @@ pub fn protected_reason(
 
 /// What one Step's preflight found. [`PreflightResult::Ok`] is the only
 /// result that lets the Step start.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -79,16 +89,19 @@ pub enum PreflightResult {
     /// The path is gone.
     Missing {
         /// The path.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
     },
     /// The path is now a symlink; the Run never follows one.
     Symlink {
         /// The path.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
     },
     /// The path is on another filesystem than when it was scanned.
     DeviceChanged {
         /// The path.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// Its device id at Scan time.
         recorded: u64,
@@ -99,11 +112,13 @@ pub enum PreflightResult {
     /// shown to be the same filesystem; the Step does not run.
     DeviceUnknown {
         /// The path.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
     },
     /// The path could not be read.
     Unreadable {
         /// The path.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// What went wrong.
         error: String,
@@ -111,8 +126,10 @@ pub enum PreflightResult {
     /// The path, or what it resolves to, is protected.
     Protected {
         /// The path as the Step names it.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// The path with symlinks resolved.
+        #[serde(serialize_with = "lossy_path")]
         resolved: PathBuf,
         /// Why it is protected.
         protected: Protected,
@@ -121,8 +138,10 @@ pub enum PreflightResult {
     /// somewhere the user was not shown; the Run never follows one.
     ResolvesElsewhere {
         /// The path as the Step names it.
+        #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// Where it resolves to now.
+        #[serde(serialize_with = "lossy_path")]
         resolved: PathBuf,
     },
     /// A process is working inside the path.
@@ -132,6 +151,7 @@ pub enum PreflightResult {
         /// The process name.
         comm: String,
         /// Its working directory.
+        #[serde(serialize_with = "lossy_path")]
         cwd: PathBuf,
     },
     /// The Step is a Gate, and Gates cannot run yet.
@@ -139,7 +159,7 @@ pub enum PreflightResult {
 }
 
 /// Why a Step did not run.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -159,7 +179,7 @@ pub enum NotRunReason {
 }
 
 /// How one Step of a Run ended.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(
     tag = "outcome",
     rename_all = "kebab-case",
@@ -190,6 +210,7 @@ pub enum StepOutcome {
         /// The process name.
         comm: String,
         /// Its working directory.
+        #[serde(serialize_with = "lossy_path")]
         cwd: PathBuf,
     },
     /// The Step never started.
@@ -212,7 +233,7 @@ pub struct StepPreflight {
 }
 
 /// How one Step of a Run ended, and what it deleted.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepResult {
     /// The Step.

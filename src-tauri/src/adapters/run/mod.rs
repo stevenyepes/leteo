@@ -19,19 +19,19 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use leteo_core::domain::{
     may_still_be_settling, reconcile, touched_mounts, Fingerprint, ParseFingerprintError, Plan,
-    PlanError, PreflightResult, Protected, RunEvent, RunReport, ScanResult, SelectionError, Step,
-    StepId, StepKind, StepPreflight, Volume,
+    PlanError, PreflightResult, Protected, RunEvent, RunRecord, RunReport, ScanResult,
+    SelectionError, Step, StepId, StepKind, StepPreflight, Volume,
 };
 
 use self::exec::{execute, StopHandle};
 use self::preflight::{homes, in_use, preflight_paths, read_mountinfo, MountPoints, ProcCwds};
-use super::df;
 use super::scan::{lock, unix_now, LastScan, RunGuard as ScanGuard, ScanSession};
+use super::{df, run_history};
 
 /// Why a Plan could not be built or a Run could not start.
 #[derive(Debug)]
@@ -268,10 +268,18 @@ fn preflight_selection_reading(
 ///
 /// The available bytes on each mount point of the scanned Volume that a
 /// runnable Step touches are read just before the first Step and just after
-/// the last, through [`df::avail`], and the clock once after that; the
-/// report's Reconciliation compares them with the space deleted. A mount
+/// the last, through [`df::avail`], and the clock once before the first
+/// reading, when the Run starts, and once after the last; the report's
+/// Reconciliation compares the readings with the space deleted. A mount
 /// point no longer on the scanned Volume is not read. A reading that fails
 /// or is not taken is `None` in the report and never fails the Run.
+///
+/// Every finished Run, a stopped one included, is appended to the history
+/// under `history_dir` through [`run_history::append`] before its busy
+/// slots are freed. With no `history_dir` the Run is not recorded and
+/// nothing is logged here, because the caller logs why; a line that cannot
+/// be written is logged in one line. Either way the Run still returns its
+/// report.
 ///
 /// # Errors
 ///
@@ -285,6 +293,7 @@ pub fn start(
     selection: &[PathBuf],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
+    history_dir: Option<&Path>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
     start_reading(
@@ -296,15 +305,29 @@ pub fn start(
         &mut df::avail,
         &mut unix_now,
         &mut read_mountinfo,
+        &mut |record| record_in(history_dir, record),
         on_event,
     )
 }
 
+/// Appends `record` to the history under `history_dir` through
+/// [`run_history::append`]. With no `history_dir` nothing is written and
+/// nothing is logged: the caller already logged why there is none.
+fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
+    match history_dir {
+        Some(dir) => run_history::append(dir, record),
+        None => Ok(()),
+    }
+}
+
 /// [`start`], reading the available bytes on the mount targets it is given
 /// through `read_avail`, one reading per target in order, `None` for each it
-/// cannot read; the time the Reconciliation was measured at through `now`, in
-/// Unix seconds; and the live mount table through `read_mountinfo`, once for
-/// the whole-Run check and once for each Step's own preflight.
+/// cannot read; the time, in Unix seconds, through `now`, twice on a finished
+/// Run: when it starts and when its Reconciliation is measured, which is also
+/// when it ends; and the live mount table through `read_mountinfo`, once for
+/// the whole-Run check and once for each Step's own preflight. The finished
+/// Run's [`RunRecord`] goes to `record` while the Run still holds its busy
+/// slots; an error from it is logged in one line and never fails the Run.
 ///
 /// The targets are the scanned Volume's mounts that own a covered Item path
 /// or a removed operand of a Step that is not a Gate, or, when no such Step
@@ -312,7 +335,7 @@ pub fn start(
 /// are taken from the Plan once, so the before and after readings line up
 /// target by target. Each reading passes only the targets still on the
 /// scanned Volume to `read_avail`; see [`read_on_volume`]. A refused Run reads
-/// neither the available bytes nor the clock.
+/// neither the available bytes nor the clock, and records nothing.
 #[allow(
     clippy::too_many_arguments,
     reason = "each reader is its own seam, so tests inject them one by one"
@@ -326,6 +349,7 @@ fn start_reading(
     read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
     now: &mut dyn FnMut() -> i64,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    record: &mut dyn FnMut(&RunRecord) -> io::Result<()>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
     let (plan, ctx, volume) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
@@ -351,6 +375,7 @@ fn start_reading(
     {
         return Err(refused);
     }
+    let started_at = now();
     // Gates never run, so only the other Steps can free space. With none of
     // them, the Volume's first mount stands in: every mount of a Volume
     // reports the same avail, so it measures the same filesystem.
@@ -370,11 +395,10 @@ fn start_reading(
     let results = execute(&steps, &ctx, run.stop_handle(), read_mountinfo, on_event);
     let avail_after = read_on_volume(&targets, &devs, read_avail);
     let measured_at = now();
-    drop(run);
     let deleted_bytes = results
         .iter()
         .fold(0u64, |sum, r| sum.saturating_add(r.deleted_bytes));
-    Ok(RunReport {
+    let report = RunReport {
         steps: results,
         reconciliation: reconcile(
             deleted_bytes,
@@ -383,7 +407,18 @@ fn start_reading(
             measured_at,
             may_still_be_settling(&volume),
         ),
-    })
+    };
+    let ended_at = measured_at;
+    let id = run_history::run_id(started_at);
+    // Recorded while the Run still holds its slots, so no other Run's line
+    // can come between it and its report.
+    if let Err(e) = record(&RunRecord::new(
+        id, started_at, ended_at, &volume, &plan, &report,
+    )) {
+        eprintln!("[leteo] run history not written: {e}");
+    }
+    drop(run);
+    Ok(report)
 }
 
 /// The available bytes on each of `targets`, in order, read through

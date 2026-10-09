@@ -9,7 +9,9 @@ use super::{
 };
 
 /// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(transparent)]
 pub struct StepId(pub(crate) u32);
 
@@ -165,7 +167,7 @@ pub struct Plan {
 }
 
 /// Why a remove path in [`PlanError::UnsafeRemovePath`] was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UnsafePath {
     /// The path is `/`.

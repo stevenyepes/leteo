@@ -76,6 +76,8 @@ vi.mock('@tauri-apps/api/core', () => ({
         };
       case 'stop_run':
         return false;
+      case 'list_runs':
+        return [];
       case 'get_settings':
         return {
           staleAfterDays: 14,

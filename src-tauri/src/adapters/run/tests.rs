@@ -21,6 +21,7 @@ use leteo_core::domain::{
 use super::exec::{execute, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
 use super::preflight::{preflight_step, read_mountinfo, MountPoints, MOUNTINFO};
 use super::*;
+use crate::adapters::run_history;
 use crate::adapters::scan::{item_devs, LastScan, ScanError};
 
 /// A new, empty directory under the temp dir.
@@ -883,6 +884,7 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         &mut |_| unreachable!("a refused Run reads no available bytes"),
         &mut || unreachable!("a refused Run reads no clock"),
         &mut || Ok(table.clone()),
+        &mut |_| unreachable!("a refused Run writes no history"),
         &mut |event| events.push(event),
     );
 
@@ -1028,6 +1030,7 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut counted,
+        &mut |_| Ok(()),
         &mut |_| {},
     )
     .unwrap();
@@ -1798,6 +1801,7 @@ fn a_plan_whose_fingerprint_differs_from_the_reviewed_one_is_refused_and_deletes
         std::slice::from_ref(&path),
         other,
         &[],
+        None,
         &mut |event| events.push(event),
     );
 
@@ -1850,6 +1854,7 @@ fn a_run_with_a_protected_path_is_refused_whole_before_any_step_starts() {
         &selection,
         plan.fingerprint(),
         &[],
+        None,
         &mut |event| events.push(event),
     );
 
@@ -2038,6 +2043,7 @@ fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
         &selection,
         plan.fingerprint(),
         std::slice::from_ref(&entry),
+        None,
         &mut |event| events.push(event),
     );
 
@@ -2082,6 +2088,7 @@ fn start_selection(
         read_avail,
         &mut || NOW,
         &mut read_mountinfo,
+        &mut |_| Ok(()),
         &mut |event| events.push(event),
     )
     .unwrap();
@@ -2220,6 +2227,7 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
+        &mut |_| Ok(()),
         &mut |_| {},
     )
     .unwrap();
@@ -2816,6 +2824,7 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
     // there.
     let mut readings = Vec::new();
     let mut avail = [1000, 1010].into_iter();
+    let mut recorded = Vec::new();
 
     let report = start_reading(
         runs.begin(&session).unwrap(),
@@ -2829,6 +2838,10 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
         },
         &mut || NOW,
         &mut read_mountinfo,
+        &mut |record| {
+            recorded.push(record.clone());
+            Ok(())
+        },
         &mut |event| {
             if matches!(event, RunEvent::StepFinished { .. }) {
                 runs.stop();
@@ -2860,7 +2873,264 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
     assert_eq!(reconciliation.gained_bytes, Some(10));
     assert_eq!(reconciliation.not_yet_returned_bytes, Some(10));
     assert_eq!(reconciliation.measured_at, NOW);
+    // A stopped Run is recorded as it ended.
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].steps, report.steps);
+    assert_eq!(recorded[0].reconciliation, report.reconciliation);
     assert!(!runs.stop(), "the Run freed its slot once it returned");
     assert!(!big.exists());
     assert!(small.join("keep").exists());
+}
+
+/// A new session holding a Scan of `root` with one Item per name in
+/// `names`, each a tree under `root/home`, the `n`th Item `n` KiB.
+fn session_of(root: &Path, names: &[&str]) -> (ScanSession, Vec<PathBuf>) {
+    let paths: Vec<PathBuf> = names
+        .iter()
+        .map(|name| root.join("home").join(name))
+        .collect();
+    for path in &paths {
+        tree(path);
+    }
+    let session = ScanSession::default();
+    session.store(last_scan(
+        root,
+        vec![category(
+            "test",
+            paths
+                .iter()
+                .zip(1..)
+                .map(|(path, n)| item(path, n * 1024))
+                .collect(),
+        )],
+    ));
+    (session, paths)
+}
+
+/// Runs the reviewed Plan for `selection` in `session`, recording the
+/// finished Run in the history under `data_dir`, with a clock that reads
+/// `clock` in turn.
+fn start_recording(
+    session: &ScanSession,
+    selection: &[PathBuf],
+    data_dir: &Path,
+    clock: [i64; 2],
+) -> RunReport {
+    let fingerprint = reviewed(session, selection);
+    let mut clock = clock.into_iter();
+    start_reading(
+        RunSession::default().begin(session).unwrap(),
+        session,
+        selection,
+        fingerprint,
+        &[],
+        &mut |_| vec![Some(1000)],
+        &mut || clock.next().unwrap(),
+        &mut read_mountinfo,
+        &mut |record| record_in(Some(data_dir), record),
+        &mut |_| {},
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_finished_run_appends_one_history_line() {
+    let root = fixture();
+    let data_dir = fixture();
+    let (session, paths) = session_of(&root, &["a/target", "b/target"]);
+    let (_, plan) = plan_for_selection(&session, &paths).unwrap();
+    let runs = RunSession::default();
+    let mut clock = [100, 200].into_iter();
+    let mut avail = [1000, 4072].into_iter();
+
+    let report = start_reading(
+        runs.begin(&session).unwrap(),
+        &session,
+        &paths,
+        plan.fingerprint(),
+        &[],
+        &mut |_| vec![avail.next()],
+        &mut || clock.next().unwrap(),
+        &mut read_mountinfo,
+        &mut |record| {
+            assert!(
+                matches!(runs.begin(&session), Err(RunError::Busy)),
+                "recorded while the Run still holds its slot"
+            );
+            run_history::append(&data_dir, record)
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(
+        outcomes(&report.steps),
+        [StepOutcome::Done, StepOutcome::Done]
+    );
+    let bytes = fs::read(run_history::history_path(&data_dir)).unwrap();
+    assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 1);
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let record: RunRecord = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record.schema_version, 1);
+    assert_eq!(record.fingerprint, plan.fingerprint());
+    assert_eq!(record.volume.uuid, volume(&[&root]).uuid);
+    let planned: Vec<(StepId, &str, u64)> = record
+        .planned_steps
+        .iter()
+        .map(|s| (s.step, s.display.as_str(), s.expected_bytes))
+        .collect();
+    let steps: Vec<(StepId, &str, u64)> = plan
+        .steps()
+        .iter()
+        .map(|s| (s.id(), s.display(), s.expected_bytes()))
+        .collect();
+    assert_eq!(planned, steps);
+    assert_eq!(record.steps, report.steps);
+    assert_eq!(record.reconciliation, report.reconciliation);
+    assert_eq!(record.reconciliation.deleted_bytes, 3072);
+    assert_eq!(record.reconciliation.gained_bytes, Some(3072));
+    assert_eq!(record.reconciliation.not_yet_returned_bytes, Some(0));
+    assert_eq!(record.started_at, 100);
+    assert_eq!(record.ended_at, 200);
+    assert_eq!(record.reconciliation.measured_at, 200);
+}
+
+#[test]
+fn a_second_run_appends_a_second_history_line() {
+    let root = fixture();
+    let data_dir = fixture();
+    let (session, paths) = session_of(&root, &["a/target", "b/target"]);
+    let path = run_history::history_path(&data_dir);
+
+    let first = start_recording(&session, &paths[..1], &data_dir, [100, 200]);
+    let first_bytes = fs::read(&path).unwrap();
+    let second = start_recording(&session, &paths[1..], &data_dir, [300, 400]);
+    let bytes = fs::read(&path).unwrap();
+
+    assert!(
+        bytes.starts_with(&first_bytes),
+        "the first line is unchanged"
+    );
+    let lines: Vec<&[u8]> = bytes.split_inclusive(|&b| b == b'\n').collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], first_bytes.as_slice());
+    let records: Vec<RunRecord> = lines
+        .iter()
+        .map(|line| {
+            assert_eq!(line.last(), Some(&b'\n'));
+            serde_json::from_slice(line).unwrap()
+        })
+        .collect();
+    assert_eq!(records[0].steps, first.steps);
+    assert_eq!(records[0].started_at, 100);
+    assert_eq!(records[1].steps, second.steps);
+    assert_eq!(records[1].started_at, 300);
+    assert_ne!(records[0].id, records[1].id);
+}
+
+#[test]
+fn a_refused_run_appends_no_history_line() {
+    let root = fixture();
+    let (session, paths) = session_of(&root, &["a/target", "work/target"]);
+    let protected = root.join("home/work");
+    let fingerprint = reviewed(&session, &paths);
+
+    let refused = start_reading(
+        RunSession::default().begin(&session).unwrap(),
+        &session,
+        &paths,
+        fingerprint,
+        std::slice::from_ref(&protected),
+        &mut |_| unreachable!("a refused Run reads no available bytes"),
+        &mut || unreachable!("a refused Run reads no clock"),
+        &mut read_mountinfo,
+        &mut |_| unreachable!("a refused Run writes no history"),
+        &mut |_| unreachable!("a refused Run sends no event"),
+    );
+
+    assert!(
+        matches!(refused, Err(RunError::Protected { .. })),
+        "{refused:?}"
+    );
+    assert!(paths.iter().all(|path| path.join("keep").exists()));
+}
+
+#[test]
+fn a_history_write_failure_never_fails_the_run() {
+    let root = fixture();
+    let (session, paths) = session_of(&root, &["a/target"]);
+    let fingerprint = reviewed(&session, &paths);
+    let mut recorded = Vec::new();
+
+    let report = start_reading(
+        RunSession::default().begin(&session).unwrap(),
+        &session,
+        &paths,
+        fingerprint,
+        &[],
+        &mut |_| Vec::new(),
+        &mut || NOW,
+        &mut read_mountinfo,
+        &mut |record| {
+            recorded.push(record.steps.clone());
+            Err(std::io::Error::other("disk full"))
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    assert_eq!(recorded, [report.steps]);
+    assert!(!paths[0].exists());
+}
+
+#[test]
+fn with_no_history_dir_a_finished_run_still_returns_its_report() {
+    let root = fixture();
+    let (session, paths) = session_of(&root, &["a/target"]);
+    let fingerprint = reviewed(&session, &paths);
+
+    let report = start_reading(
+        RunSession::default().begin(&session).unwrap(),
+        &session,
+        &paths,
+        fingerprint,
+        &[],
+        &mut |_| Vec::new(),
+        &mut || NOW,
+        &mut read_mountinfo,
+        &mut |record| record_in(None, record),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    assert!(!paths[0].exists());
+}
+
+#[test]
+fn with_no_history_dir_a_record_is_dropped_without_error() {
+    let root = fixture();
+    let (session, paths) = session_of(&root, &["a/target"]);
+    let fingerprint = reviewed(&session, &paths);
+    let mut recorded = Vec::new();
+    start_reading(
+        RunSession::default().begin(&session).unwrap(),
+        &session,
+        &paths,
+        fingerprint,
+        &[],
+        &mut |_| Vec::new(),
+        &mut || NOW,
+        &mut read_mountinfo,
+        &mut |record| {
+            recorded.push(record.clone());
+            Ok(())
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(recorded.len(), 1);
+    assert!(record_in(None, &recorded[0]).is_ok());
 }

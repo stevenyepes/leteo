@@ -3354,7 +3354,7 @@ Rejected: **defaults on a parse error**, which loses the protected list in silen
 **Failing only the Run**, which would show a Scan with no protected marks from
 settings the Run then refuses to read.
 
-## 2026-10-08 — D140: a protected path must be absolute and exist; `~/` is not accepted
+## 2026-10-08 — D157: a protected path must be absolute and exist; `~/` is not accepted
 
 An entry is trimmed and normalised by its components (a trailing `/`, repeated `/`
 and `.` dropped), then refused when it is empty, relative, holds `..` or is already
@@ -3374,7 +3374,7 @@ later if they are wanted.
 Rejected: **expanding `~` in core**, which needs `$HOME`, an I/O read core may not
 make. **Accepting a missing path**, which hides a typo.
 
-## 2026-10-08 — D141: unknown settings fields are not preserved on rewrite
+## 2026-10-08 — D158: unknown settings fields are not preserved on rewrite
 
 `Settings` deserialises with `#[serde(default)]`, so a file missing a field loads,
 and serde ignores a field it does not know. When an add or remove rewrites the
@@ -3389,7 +3389,7 @@ Rejected: **a passthrough map now**, which adds a field to the domain type with 
 reader. **Refusing a file with unknown fields**, which would fail closed (D139) on a
 harmless addition.
 
-## 2026-10-08 — D142: `is_protected` means equal, under or holds
+## 2026-10-08 — D159: `is_protected` means equal, under or holds
 
 `is_protected(path, list)` is now `protecting_entry(path, list).is_some()`: true
 when `path` equals an entry, lies under one, or holds one. It used to answer only
@@ -3403,7 +3403,7 @@ Rejected: **keeping the narrower meaning and documenting it as "not a deletion
 guard"**, which leaves the obviously named function the wrong one to call.
 **Removing `is_protected`**, which the protected-paths feature asked for by name.
 
-## 2026-10-08 — D143: the webview applies the current protected paths on top of the Scan's marks
+## 2026-10-08 — D160: the webview applies the current protected paths on top of the Scan's marks
 
 This amends D138. The selection store holds the current protected paths: the
 Overview fetches them with `get_settings` on mount, and the Settings panel hands
@@ -3460,7 +3460,7 @@ gain in safety.
 
 ## 2026-10-08 — D145: a protected-paths fetch older than the last applied list is dropped
 
-This amends D143. Every list applied to the selection store bumps a generation. A
+This amends D160. Every list applied to the selection store bumps a generation. A
 `get_settings` fetch records the generation when it starts, and when it answers, applies
 its list only if no other list was applied in the meantime. Two fetches follow this
 rule: the Overview's `refreshProtectedPaths` and the Settings panel's mount load. The
@@ -3560,7 +3560,152 @@ reports with the Volume's. The Volume captured at Scan time carries no source
 device to compare with, and the Items' recorded `st_dev` already names the
 filesystem the Scan measured.
 
-## 2026-10-08 — D139: dry-run labels follow the backend's preflight results
+## 2026-10-08 — D148: every finished Run is one versioned JSON line in the history
+
+Every Run that returns a `RunReport`, a stopped one included, is recorded as one
+line of `<app_data_dir>/history/runs.jsonl`. The line is `leteo_core::domain::RunRecord`,
+pure and in `domain/history.rs`, serialised as compact camelCase JSON:
+`schemaVersion`, `id`, `startedAt`, `endedAt`, `volume`, `fingerprint`,
+`plannedSteps`, `steps` and `reconciliation`. A refused Run is not recorded: no
+Step started, and the refusal is already the command's error.
+
+**Schema version 1.** `RUN_HISTORY_SCHEMA_VERSION` is a `pub const` in
+`leteo-core`. It must be bumped whenever the serialised shape of `RunRecord` or a
+type inside it changes. A line of any other version is skipped on read, as a
+corrupt one is (D149); it is never migrated.
+
+**What it holds.** `steps` and `reconciliation` are the report's, unchanged, so
+the file is the same JSON the IPC sends and `src/lib/run.ts` already types.
+`plannedSteps` lists every Plan Step in Plan order with its title, its exact
+`display`, its expected bytes and whether it is a Gate, so History can show what
+the user was shown, even for a Step that never started. `startedAt` is read just
+after the whole-Run check, before the first `df` reading; `endedAt` is the
+Reconciliation's `measuredAt`. A refused Run still reads no clock. `id` is
+`{startedAt}-{pid}-{n}`, with `n` from a process-wide counter, unique per process.
+
+**`Deserialize` on the Run types.** `StepOutcome`, `PreflightResult`, `Protected`,
+`NotRunReason`, `StepResult`, `Reconciliation`, `StepId` and `UnsafePath` derive it
+with their existing serde attributes, so a record reads back as written.
+`Fingerprint` deserialises through its own `FromStr`, so only 16 lower-case hex
+digits are accepted. These values are only displayed: nothing read from the
+history is fed into a Plan, a preflight or a Run.
+
+Rejected: **recording a refused Run**, which has no Steps' outcomes and no
+Reconciliation to show. **A separate history wire format**, which would make the
+file the one place the shape differs from the IPC. **Storing only the report**,
+which loses the commands the user approved.
+
+## 2026-10-08 — D149: the history is appended and synced, never replaced
+
+`run_history::append` opens the file with `O_APPEND` and writes the line with one
+`write_all`, then `sync_all`. `history/` is created with mode 0700 and the file
+with mode 0600, since a line holds paths and stderr. A `history/` that is not a
+directory, or a history path that is not a regular file, a symlink included, is
+refused and nothing is written.
+
+**The torn-tail guard.** A crash mid-write can leave a last line with no `\n`.
+Before appending, the last byte is read; when it is not `\n`, the record is
+written after a `\n` of its own, so the torn line stays one bad line and the new
+record stays whole. A failed write or sync cuts the file back to its old length,
+best effort, and returns the original error.
+
+**Corrupt lines are skipped.** `run_history::list` reads line by line. A blank
+line is passed over. A line that is not UTF-8 or JSON, is torn, lacks a field or
+is of another schema version is skipped, never an error. The number skipped is
+logged once, with the file's path and never a line's content. One bad line never
+hides the rest of the history. Records come back newest appended first, then
+stable-sorted by `startedAt`, newest first. A missing file is an empty history,
+and reading it creates nothing.
+
+Rejected: **`atomic_file::replace`** (D127, D139), which rewrites the whole file
+to add one line: its cost grows with the history, and a Run would rewrite every
+earlier Run's record. **Failing `list_runs` on the first bad line**, which turns
+one torn line into an empty History screen.
+
+## 2026-10-08 — D150: a history failure never fails a Run, and an unresolved data dir runs unrecorded
+
+The history is a record of what happened, not a condition for it. In
+`start_reading`, an error from the recorder is logged as one line,
+`[leteo] run history not written: <error>`, and the Run still returns `Ok` with
+its report. `start_run` resolves `app_data_dir()` before the Run; when it cannot,
+it logs one line and the Run goes on with no history dir, unrecorded, as the Scan
+cache goes on without its file (D127).
+
+The record is appended while the Run still holds its busy slots, so the next Run
+cannot start, or append, before it, in this process.
+
+Rejected: **refusing a Run whose data dir cannot be resolved**, which would make
+"every Run is recorded" strict at the cost of refusing a cleanup the user
+approved for a bookkeeping reason. If that is wanted, it changes `start_run`
+and needs a new entry. **Failing the Run's report on a write error**, after its
+Steps have already deleted: the user would see an error for a Run that worked.
+
+## 2026-10-08 — D151: a Step "ran" when it started a process
+
+History's "Steps planned / ran" counts as ran the Steps whose outcome is `done`,
+`failed` or `stopped`: each of them spawned its program. `skipped`, `in-use` and
+`not-run` never did. `stepsRan` in `src/lib/history.ts` is the one place this is
+counted. Planned is `plannedSteps.length`, every Step of the Plan, Gates included.
+
+Rejected: **counting only `done`**, which hides a Step that ran and failed.
+**Counting every result**, which makes ran always equal planned.
+
+## 2026-10-08 — D152: the record keeps the Volume as it was, by UUID
+
+`RunRecord.volume` is a snapshot of the scanned Volume at Run time: its UUID, its
+filesystem type and its first mount target, `null` when it had none. History
+shows `<mountPoint> · <fsType>`, or the UUID's first 8 characters without a mount
+point. The UUID is what a later screen matches Runs of one Volume on; a mount
+point can change, and the Volume can be gone when History is opened.
+
+Rejected: **storing only the UUID and looking the Volume up on read**, which
+leaves a Run on an unplugged disk with no name. **Storing the whole `Volume`**,
+which records every mount and device for one label.
+
+## 2026-10-08 — D153: no history rotation and no lock yet
+
+The history has no rotation, size cap or stderr trimming. Each `failed` Step
+carries up to 20 stderr lines of up to 4 KiB, and `list_runs` reads the whole file
+each time History opens. No file lock is taken either: two app instances
+appending at once rely on `O_APPEND` keeping each single write whole, and the
+reader skips any line that breaks. Both are open in OPEN_QUESTIONS §12.
+
+Rejected for now: **`flock`**, which needs `libc`, a new dependency and an
+AGENTS.md §6 Gate. **Rotating like the audit log**, before there is a measured
+need or a decision on what History shows of a rotated copy.
+
+## 2026-10-08 — D154: a Step "ran" when it was attempted
+
+Supersedes D151's stated reason, not its rule. Ran still counts the Steps whose
+outcome is `done`, `failed` or `stopped`, because each of them was attempted. A
+`failed` Step includes a command that could not start, a spawn failure, and it
+still counts as ran. `skipped`, `in-use` and `not-run` were never attempted.
+`stepsRan` in `src/lib/history.ts` is still the one place this is counted.
+
+Rejected: **counting only Steps that spawned their program**, which hides a
+command that could not start.
+
+## 2026-10-08 — D155: a Run's non-UTF-8 paths are sent and stored lossily
+
+The fields marked `#[serde(serialize_with = "lossy_path")]` in
+`crates/leteo-core/src/domain/run.rs` serialise a non-UTF-8 path with each
+invalid sequence as U+FFFD. They are `Protected::Floor` and `Protected::User`,
+every `PreflightResult` path, and `StepOutcome::InUse`'s `cwd`. A Run's results
+can hold a path it did not choose, such as a process's working directory, and
+that Run must still reach the UI and the history instead of failing to
+serialise. Two distinct such paths can read back the same.
+
+It is for display only. The lossy string is never fed back into a Plan, a
+preflight or a deletion. Plan paths are already UTF-8 only: `from_selection`
+refuses a non-UTF-8 Item path with `NonUtf8ItemPath`. So every path Leteo acts
+on is still shown exactly, and this is a bounded exception to "Leteo shows exact
+paths, never lossy ones" (D41).
+
+Rejected: **failing the whole report or record**, which loses the Run's history
+line. **Serialising the raw bytes**, a new shape the webview would have to
+decode.
+
+## 2026-10-08 — D156: dry-run labels follow the backend's preflight results
 
 The review sheet maps every `PreflightResult` to a label, tone, glyph and any
 detail in `src/state/review.ts`. `ok` is emerald with a check; `missing` is slate
@@ -3576,7 +3721,7 @@ These names describe what preflight actually knows. The UI does not infer
 "permission denied" from an `unreadable` error, or invent the artboard's "run it
 yourself" command and Copy control when the backend supplies no such command.
 
-## 2026-10-08 — D140: the review sheet keeps one selection snapshot
+## 2026-10-08 — D157: the review sheet keeps one selection snapshot
 
 Opening Review plan copies the selected Item paths once. The sheet sends that
 same snapshot to `build_plan`, `preflight` and `start_run`; the latter two also
@@ -3589,7 +3734,7 @@ Review plan is available only when the current Volume's report is shown, the
 selection is non-empty and no Scan is running. That keeps the snapshot tied to
 the Scan visible when the user opens the sheet.
 
-## 2026-10-08 — D141: Start run hands execution to the Run store
+## 2026-10-08 — D158: Start run hands execution to the Run store
 
 The review sheet passes its snapshot paths and the displayed Plan's fingerprint
 to `beginRun` in `src/state/run.ts` through Overview. `beginRun` is the sole
@@ -3602,7 +3747,7 @@ A protected dry-run result shows a ruby note that the backend will refuse the
 Run, but leaves Start run enabled. The backend remains the authority for the
 whole-Run protected-path refusal (D132), and the store holds its error.
 
-## 2026-10-08 — D142: gated review rows show backend display and the typed op
+## 2026-10-08 — D159: gated review rows show backend display and the typed op
 
 Each gated Step in the review sheet shows its backend `display` verbatim and
 `op` followed by the serialized helper op, along with an amber Gate badge. The
@@ -3612,9 +3757,9 @@ artboard contains those lines, but the current Run does not launch the helper
 aligned with what this release can actually attempt and what the backend will
 check again.
 
-## 2026-10-08 — D143: App routes Start run to RunView
+## 2026-10-08 — D160: App routes Start run to RunView
 
-Supersedes D141's statement that App routes to a Run placeholder. After Start
+Supersedes D158's statement that App routes to a Run placeholder. After Start
 run, `src/App.tsx` renders `src/components/RunView.tsx`. RunView reads the Run
 store through `useRun()` and owns the visible Run status, live output, Step
 results and Reconciliation. App owns navigation to that view.

@@ -37,10 +37,11 @@ through a port.
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today five paths run through it: `get_app_info`, `list_volumes`, the
+`ports/`. Today six paths run through it: `get_app_info`, `list_volumes`, the
 Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
-commands (`build_plan`, `preflight`, `start_run` and `stop_run`) and the settings
-commands (`get_settings`, `add_protected_path` and `remove_protected_path`).
+commands (`build_plan`, `preflight`, `start_run` and `stop_run`), the settings
+commands (`get_settings`, `add_protected_path` and `remove_protected_path`) and
+the history command (`list_runs`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. The Scan commands call the engine in
@@ -53,7 +54,9 @@ the findings to the pure `leteo_core::detectors::scan::report` (see
 `protected_reason` and spawns them (see [Runs](#runs)). The settings commands
 call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 `settings.json` and has the pure `Settings::add_protected_path` validate each
-entry (see [Settings](#settings)). These adapters call pure
+entry (see [Settings](#settings)). `list_runs` calls
+`src-tauri/src/adapters/run_history.rs`, which reads back the pure
+`domain::RunRecord`s a Run appended (see [Runs](#runs)). These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
 a port only when a domain rule needs one.
 
@@ -139,7 +142,8 @@ the app side.
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
-│           │   └── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
+│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
+│           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -209,6 +213,7 @@ the app side.
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
+│       │   ├── run_history.rs append(), list(): one JSON line per finished Run, appended and synced (D149)
 │       │   ├── scan/          the Scan engine
 │       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -223,6 +228,7 @@ the app side.
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
+│           ├── history.rs     list_runs
 │           ├── run.rs         build_plan, preflight, start_run, stop_run
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, add_protected_path, remove_protected_path
@@ -233,7 +239,7 @@ the app side.
 │   ├── App.test.tsx
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
-│   ├── components/            Rail, Header, Overview, Settings, ComingSoon, VolumePicker, icons (+ tests)
+│   ├── components/            Rail, Header, Overview, Settings, History, ComingSoon, VolumePicker, icons (+ tests)
 │   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
 │   │   └── RunView.tsx       active Run output, Step results and Reconciliation
@@ -248,6 +254,8 @@ the app side.
 │   │   ├── run.test.ts
 │   │   ├── settings.ts        Settings, validateProtectedPath() and the typed wrappers for get_settings, add_protected_path, remove_protected_path
 │   │   ├── settings.test.ts
+│   │   ├── history.ts         RunRecord types, stepsRan() and the typed wrapper for list_runs
+│   │   ├── history.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
@@ -301,7 +309,7 @@ targets it.
 | Crate | Path | Owns |
 |---|---|---|
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
-| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127) and the settings store use. |
+| `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127), the settings store and the Run history use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
@@ -846,6 +854,8 @@ the review changes the Plan, so its fingerprint catches it.
 - `start_run(selection, reviewedFingerprint, onEvent)` runs the Plan and returns a
   `RunReport`, streaming `RunEvent`s over a `Channel`.
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
+- `list_runs()`, in `src-tauri/src/commands/history.rs`, returns the recorded Runs,
+  newest first (see the history below). Read-only.
 
 **The user's protected paths are read fresh** (D138). `preflight` and `start_run`
 load `settings.json` with `settings_store::load` on every call, on the blocking
@@ -977,6 +987,50 @@ is flagged `mayStillBeSettling`; it does not wait for the space to settle. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
 
+**The history** (D148–D153). Every finished Run, a stopped one included, appends
+exactly one JSON line to `<app_data_dir>/history/runs.jsonl`
+(`$XDG_DATA_HOME/com.stvcloud.leteo/history/runs.jsonl`). A refused Run, one that
+returned an error before any Step, writes nothing and still reads no clock. The
+line is the pure `leteo_core::domain::RunRecord`, built by `RunRecord::new`: schema
+version 1, an id `{startedAt}-{pid}-{n}`, `startedAt` (the clock read just after
+the whole-Run check, before the first `df` reading), `endedAt` (the
+Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type and
+first mount target), the reviewed Plan's fingerprint, every Plan Step in Plan order
+with its title, exact `display`, expected bytes and whether it is a Gate, and the
+report's Step results and Reconciliation unchanged. It is camelCase JSON, the same
+shape the IPC sends. A non-UTF-8 path in a Step result is written with U+FFFD in
+place of each invalid sequence (D155); it is for display only and never read back
+as a path.
+
+- **Written.** `start_reading` builds the record after the last reading and hands
+  it to `run_history::append` while the Run still holds its busy slots, so no
+  other Run's line comes between it and its report. `append` creates `history/`
+  with mode 0700 and refuses it if it is not a directory, refuses a history path
+  that is anything but a regular file, a symlink included, and writes nothing
+  then. It opens the file with `O_APPEND`, creating it with mode 0600, and writes
+  the line with one `write_all`, then `sync_all`. When the file's last byte is not
+  `\n`, a torn line from an earlier crash, the record is written after a `\n` of
+  its own. A failed write or sync cuts the file back to its old length, best
+  effort. The file is never replaced: `atomic_file::replace` would rewrite every
+  line to add one.
+- **Never in the Run's way.** `start_run` resolves `app_data_dir()` before the
+  Run. If it cannot, it logs one line and the Run goes on unrecorded, never
+  refused. An append that fails is logged as one line,
+  `[leteo] run history not written: <error>`, and the Run still returns its
+  report.
+- **Read.** `list_runs` resolves `app_data_dir()` and calls `run_history::list` on
+  a blocking thread. A missing file is an empty list, and nothing is created. The
+  file is read line by line. A blank line is passed over. A line that is not
+  UTF-8 or JSON, is torn, lacks a field or has a `schemaVersion` other than 1 is
+  skipped, never an error. Any skipped line is counted and logged once as
+  `[leteo] run history <path>: <n> unreadable line(s) skipped`. No log line holds a
+  line's content: paths, commands and stderr stay in the file. The records come
+  back newest appended first, then stable-sorted by `startedAt`, newest first. An
+  unresolved data dir or a file that cannot be opened or read is the command's
+  error.
+- **Display only.** A `RunRecord`, or any type read back from the file, is never
+  fed into a Plan, a preflight or a Run.
+
 **What the tests cannot show.** `src-tauri/src/adapters/run/tests.rs` runs real
 programs (`/usr/bin/sleep`, `/usr/bin/false`, `/usr/bin/rm`, `/usr/bin/pwd`,
 `/usr/bin/find`) on fixtures under the temp directory, with a test home and mount
@@ -987,7 +1041,11 @@ unique argument in `/proc/<pid>/cmdline`. SIGKILL after the 5 s grace is tested
 with a shortened grace. A Run on a real Volume, the in-use check against
 processes in other mount namespaces (flatpak, containers), and a `cargo` or `uv`
 config file that moves the removed tree (OPEN_QUESTIONS §7) are checked by hand, not
-by `npm run checks`.
+by `npm run checks`. The history is tested through `start_reading` with a recorder
+that appends to a scratch data dir, and `run_history`'s own tests write scratch
+files: torn tails, corrupt lines, a symlink at the history path, the 0700 and 0600
+modes. That `sync_all` reaches the disk, and the modes on the real data dir, are
+not shown by them.
 
 ## Settings
 
@@ -1063,8 +1121,9 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
-`stopRun()`, and `src/lib/settings.ts`, exporting `getSettings()`,
-`addProtectedPath()` and `removeProtectedPath()`), and the UI imports that. A command that streams, as the Scan's progress
+`stopRun()`, `src/lib/settings.ts`, exporting `getSettings()`,
+`addProtectedPath()` and `removeProtectedPath()`, and `src/lib/history.ts`,
+exporting `listRuns()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 
