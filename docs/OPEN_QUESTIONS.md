@@ -331,3 +331,53 @@ two lines, which the reader skips.
 History's later work (the trend chart, a per-Volume view) needs every Run or
 only recent ones. Whatever is chosen goes into DECISIONS.md, and this section is
 removed.
+
+## 13. Build leftover never appears on a real Scan
+
+**For the Build artifacts screen.** The screen renders a **Build leftover** badge
+([D162](DECISIONS.md)), and core's `Owner::of` gives that owner when
+`ProjectContext.pkgbuild_dir` is set ([D86](DECISIONS.md)). Nothing in
+`src-tauri/src/adapters/scan/` sets it: `child_context` and `project_at` build
+every context with `pkgbuild_dir` left at its default, `None`. The badge is
+tested against a mocked Scan only, so on a real Scan, output under a PKGBUILD's
+`src/` shows as a Repo or with no owner at all.
+
+**Question.** Should the scan adapter find the PKGBUILD directory, and how?
+
+**Options.**
+
+- Set `pkgbuild_dir` to the nearest ancestor holding a regular file named
+  `PKGBUILD`, read from the evidence the walk already gathers, with a test
+  beside `src-tauri/src/adapters/scan/tests.rs`. Scans stay read-only.
+- Leave it, and stop offering the badge until the adapter sets it.
+
+**What would decide it.** Whether makepkg leftovers are common enough on the
+machines Leteo targets to deserve their own owner rather than falling under
+Repo or none. Whatever is chosen goes into DECISIONS.md, and this section is
+removed.
+
+## 14. Copy in the WebKitGTK webview
+
+**Unverified in the real app.** The recurrence tip's Copy calls
+`navigator.clipboard.writeText` ([D166](DECISIONS.md)). The tests run in jsdom
+with the API stubbed. Tauri creates the window without
+`enable_clipboard_access()`, so wry leaves WebKit's
+`javascript-can-access-clipboard` off, and `writeText` may reject in the app
+even on a click.
+
+**What is settled.** If it rejects, the tip says copying is unavailable, and the
+snippet stays selectable, so the user can still copy it by hand.
+
+**Question.** Does Copy work in `npm run tauri dev` on WebKitGTK as shipped?
+
+**Options.**
+
+- It works: record it in DECISIONS.md and remove this section.
+- It fails, and the fallback is enough: record that Copy is expected to report
+  unavailable, or drop the button.
+- It fails, and Copy must work: call `enable_clipboard_access()` on the
+  webview, which widens what page script may do. That is a security-surface
+  change for the user to approve, as AGENTS.md §6 Gates are.
+
+**What would decide it.** A manual check of Copy in `npm run tauri dev`, on the
+WebKitGTK version Leteo targets.

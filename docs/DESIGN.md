@@ -340,13 +340,38 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts, Package caches, Containers, Snapshots, Large files & games and
-System & apps are not built yet, though all of them are drawn: Build
-artifacts on the canvas and the other categories below. History is built (see
+Build artifacts is built, on the Category table below. Package caches,
+Containers, Snapshots, Large files & games and System & apps are not built yet,
+though all of them are drawn below. History is built (see
 [History](#history)). Selecting an unbuilt entry shows its title in the header (with no
-actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts is meant to list build output that regenerates on its own
+actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts lists build output that regenerates on its own
 (emerald) apart from anything that needs the user's judgement (amber), which is
 never pre-selected.
+
+**The Category table** (`CategoryTable`) is the template every Category screen
+is an instance of. The instance supplies the badge, an optional flag, the age
+verb and the project grouping; the template names no Category. A toolbar sorts
+by Size (largest first), Path or Age (oldest first, unknown last), groups by
+None, Project or Age, and searches paths. Project groups by the owner's group,
+then the repo root, then "No project", last. Age groups are Under a week,
+1–4 weeks, 1–3 months, Over 3 months and Unknown age (D164). Each row has a
+toggle, the path in mono with "built N days ago" under it, the badge, a
+share-of-total bar and the size. An amber row has an amber edge. **Select all**
+ticks the listed emerald Items only, and an amber note says how many amber
+Items it left out, to tick one by one (D163). Beside the table, the Selected
+panel gives this screen's selected size and count and an **Update plan** that
+returns to the Overview, where Review plan is (D165). Below it, **Will run**
+lists each selected Item's command verbatim, or "Nothing selected". Arrow
+keys, Home and End move between rows; Enter and Space toggle one.
+
+The Build artifacts instance shows one badge per row, under the heading
+"Owner": **Orphan** (emerald) when the Item is orphaned, which wins over its
+owner kind, else **Repo** (slate), **Agent checkout** (cyan), **Worktree**
+(cyan) or **Build leftover** (emerald); an Item without an owner shows its
+kind in slate (D162). A worktree that is stale by D87's rule carries an amber
+**Stale worktree** flag beside its age (D161). The flag only labels; which
+rows start ticked is the Scan's alone (Departure 26). The header has no
+actions.
 
 Each Build artifacts Item carries an owner, shown as its badge, and Items are
 grouped by it (D86). The owner kinds are **Repo**, **Worktree**, **Agent
@@ -358,7 +383,10 @@ the recurrence tip (cyan), a snippet to copy,
 `export CARGO_TARGET_DIR="$HOME/.cache/cargo-target"`, which works in bash, zsh
 and fish; nothing writes shell config (D21, D95). The
 tip shows only in a group with at least two `target/` Items, one of them in a
-Worktree or an Agent checkout, so a lone repo never sees it (D90).
+Worktree or an Agent checkout, so a lone repo never sees it (D90). On screen it
+sits between Selected and Will run, under "Stop this from coming back", once per
+snippet, with a **Copy** button and the snippet as selectable mono text
+(Departure 25, D166).
 
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
@@ -656,13 +684,19 @@ The `docs/design/states.dc.html` artboard draws shared states on the Package
 caches screen. Overview implements first run, scanning, empty, error and
 permission denied as described above. It also implements the artboard's stale
 data: the Scan's age, and a cyan hint with a Rescan once it is stale. The rows
-are not dimmed (Departure 19). Its future
-Category row states include permission denied (the Item, a command for the user
-to run and Copy only), protected (a slate lock, not selectable, with the reason)
-and "built N days ago" on an emerald row left unticked because it is not stale
-(D16). Those Category row states are not built yet. Until they are, a protected
-Item shows only on its Overview card, as a slate lock and "N protected"
-(Departure 24).
+are not dimmed (Departure 19).
+
+Build artifacts implements the same ladder: scanning, an error with Try again,
+the stale banner with its own Rescan, a "Not measured" list for a detector
+denied permission, a "Detector errors" list, "No build output found" when the
+Scan has none, and "No Scan yet" before the first Scan of the Volume. Its rows
+implement two of the artboard's Category row states: "built N days ago" on an
+emerald row left unticked because it is not stale (D16, Departure 26), and
+protected, a toggle that is disabled and not focusable, whose reason is read
+out, drawn as a slate dashed lock in place of the box. The Overview card shows
+a slate lock and "N protected" (Departure 24). The per-Item permission-denied
+row, with a command to run and Copy only, is not built: a denied detector is
+listed as not measured instead.
 
 ## Departures from the canvas
 
@@ -769,13 +803,23 @@ Where the app knowingly differs from the canvas:
     state. M2 accepts neither: an entry must be absolute and something must be at
     it when it is added, or **Add** reports the ruby error (D140). There is no
     emerald "exists" hint, since the check runs on **Add**, not as the user
-    types. The per-row slate lock of the Category screens waits for those screens.
-    Until then, an Overview card with protected Items shows a slate lock and "N
+    types. Build artifacts draws the per-row slate lock (see States); the other
+    Category screens wait for theirs. An Overview card with protected Items shows a slate lock and "N
     protected" in mono in its footer, after the badges, and its emerald toggle
     leaves those Items out. The artboard has no line for a removed path. A Scan
     marks Items protected when it runs, so removing a path does not unlock them
     until the next Scan (D143). Once a remove succeeds, the panel says so in a cyan
     line under the list. The line has no action; Rescan stays on the Overview.
+25. **The recurrence tip has no "Add to ~/.zshenv" button.** The Build artifacts
+    artboard draws it beside Copy. Leteo never edits shell config (D21), so the
+    tip offers **Copy** only. The snippet is always selectable mono text: when
+    the clipboard is unavailable, a status line says so and asks the user to
+    select it and copy it by hand (D166).
+26. **Not every row starts ticked.** The artboard draws all its emerald rows
+    ticked. Only an orphaned or stale emerald Item starts ticked, as core's
+    `preselected` says (D16); the screen never ticks a row itself. A recent
+    build is emerald but unticked, with "built N days ago" under its path. A
+    Stale worktree flag does not tick its row either (D87, D161).
 
 ## Fonts
 

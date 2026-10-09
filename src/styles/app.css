@@ -979,6 +979,17 @@ svg {
   color: var(--tone-hint);
 }
 
+/* Build artifacts: the Category table, or why there is none, under the header. */
+.build-artifacts__body {
+  display: grid;
+  gap: var(--space-3-5);
+  padding: var(--space-6) var(--space-8);
+}
+
+.build-artifacts__panel {
+  padding: var(--space-6);
+}
+
 /* Review Plan: modal sheet above the current Overview. */
 .review-sheet-layer {
   position: fixed;
@@ -1781,6 +1792,494 @@ svg {
 
 @media (prefers-reduced-motion: reduce) {
   .history__chevron {
+    transition: none;
+  }
+}
+
+/*
+ * Category table: the template every Category screen is an instance of. Column widths
+ * from docs/design/build-artifacts.dc.html: toggle, path, badge, share, size.
+ */
+.category-table {
+  --category-table-columns: var(--control-height) minmax(0, 1fr) 150px 170px 80px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.category-table__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-3-5) var(--space-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-table__control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Floated, a legend stops sitting in the fieldset's border and lays out as a flex item. */
+.category-table__control > legend {
+  float: left;
+  padding: 0;
+}
+
+/* A row of pressed buttons, one of them on: the canvas's "Group by" control. */
+.pressed-group {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-input);
+}
+
+.pressed-group__option {
+  height: calc(var(--control-height) - var(--space-2));
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-item);
+  font-size: var(--text-md);
+  color: var(--tone-subtle);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.pressed-group__option:hover {
+  color: var(--tone-text);
+}
+
+.pressed-group__option[aria-pressed="true"] {
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-table__search {
+  flex-grow: 1;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--tone-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+}
+
+.category-table__head,
+.category-table__row {
+  display: grid;
+  grid-template-columns: var(--category-table-columns);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+}
+
+.category-table__head {
+  border-bottom: 1px solid var(--tone-surface-edge);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.category-table__no-match {
+  padding: var(--space-6) var(--space-5);
+  color: var(--tone-subtle);
+}
+
+.category-table__group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) var(--space-1-5);
+}
+
+.category-table__group-label {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--tone-label);
+  overflow-wrap: anywhere;
+}
+
+.category-table__group-size {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.category-table__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.category-table__row {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+/* Amber: the user's decision, marked on the row's leading edge. */
+.category-table__row--decision {
+  box-shadow: inset 2px 0 0 var(--tone-decision);
+}
+
+.category-table__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-on-primary);
+}
+
+.category-table__toggle[aria-pressed="true"] {
+  border-color: var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+/* Amber: an amber-bordered box until the user opts in. */
+.category-table__row--decision .category-table__toggle[aria-pressed="false"] {
+  border-color: var(--tone-decision);
+}
+
+/* Protected: a slate dashed lock in place of the box. */
+.category-table__toggle:disabled {
+  border-style: dashed;
+  border-color: var(--tone-inert);
+  background-color: transparent;
+  color: var(--tone-inert);
+  cursor: not-allowed;
+}
+
+.category-table__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.category-table__path {
+  overflow: hidden;
+  font-size: var(--text-md);
+  color: var(--tone-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2-5);
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.category-table__flag {
+  color: var(--tone-decision-text);
+}
+
+.category-table__badge {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px var(--space-1-5);
+  border-radius: var(--radius-item);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.category-table__badge--emerald {
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.category-table__badge--amber {
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.category-table__badge--violet {
+  background-color: var(--tone-selected);
+  color: var(--tone-brand);
+}
+
+.category-table__badge--cyan {
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-table__badge--ruby {
+  background-color: var(--tone-error-fill);
+  color: var(--tone-error);
+}
+
+.category-table__badge--slate {
+  background-color: var(--tone-tag-fill);
+  color: var(--tone-tag-text);
+}
+
+/* The width comes from --share, set from a ref: the CSP allows no inline style. */
+.category-table__share {
+  display: block;
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: 3px;
+  background-color: var(--tone-tag-fill);
+}
+
+.category-table__share-fill {
+  display: block;
+  width: calc(var(--share, 0) * 100%);
+  height: 100%;
+  border-radius: 3px;
+  background-color: var(--tone-toggle-edge);
+  transition: width var(--transition-smooth);
+}
+
+.category-table__share-fill--selected {
+  background-color: var(--tone-primary);
+}
+
+.category-table__size {
+  font-size: var(--text-md);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Select all: the listed emerald Items only. Amber stays out, and the note says so. */
+.category-table__select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2-5) var(--space-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-table__select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  font-size: var(--text-md);
+  color: var(--tone-control);
+}
+
+.category-table__select-all:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.category-table__select-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-on-primary);
+}
+
+.category-table__select-all[aria-pressed="true"] .category-table__select-box {
+  border-color: var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+.category-table__amber-note {
+  font-size: var(--text-sm);
+  color: var(--tone-decision-text);
+}
+
+/* The table and, beside it, this screen's selection and the lines it will run. */
+.category-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.category-view > .category-table {
+  flex: 1 1 560px;
+}
+
+.category-view__side {
+  display: flex;
+  flex: 0 1 380px;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.category-view__selected {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+}
+
+.category-view__figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2-5);
+}
+
+.category-view__bytes {
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  color: var(--tone-selected-text);
+}
+
+.category-view__count {
+  font-size: var(--text-md);
+  color: var(--tone-subtle);
+}
+
+.category-view__selected > .button {
+  justify-content: center;
+  margin-top: var(--space-2);
+}
+
+/* The recurrence tip: a cyan hint with its snippet, which Copy or a hand selection takes. */
+.category-view__tips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid color-mix(in srgb, var(--tone-hint) 25%, transparent);
+  border-radius: var(--radius-panel);
+  background-color: color-mix(in srgb, var(--tone-hint) 6%, transparent);
+}
+
+.category-view__tips-head {
+  font-weight: 500;
+  color: var(--tone-hint);
+}
+
+.category-view__tip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.category-view__tip-text {
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--text-control);
+}
+
+.category-view__snippet {
+  display: block;
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-well);
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.category-view__tip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2-5);
+}
+
+.category-view__copy {
+  padding: 0 var(--space-3);
+  border: 1px solid var(--tone-hint-edge);
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-view__copy-status {
+  font-size: var(--text-sm);
+}
+
+.category-view__copy-status--copied {
+  color: var(--tone-hint);
+}
+
+.category-view__copy-status--unavailable {
+  color: var(--tone-subtle);
+}
+
+/* Will run: the Scan's commands verbatim, as a terminal would show them. */
+.category-view__will-run {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--bg-well);
+}
+
+.category-view__will-run-head {
+  padding: var(--space-2-5) var(--space-3-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-view__commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: var(--space-3) var(--space-3-5);
+  list-style: none;
+}
+
+.category-view__command {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.category-view__command code {
+  overflow-wrap: anywhere;
+}
+
+.category-view__prompt {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  color: var(--tone-primary);
+}
+
+.category-view__nothing {
+  padding: var(--space-3) var(--space-3-5);
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .category-table__share-fill {
     transition: none;
   }
 }

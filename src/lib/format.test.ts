@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatScanAge, scanAgeSecs } from './format';
+import { daysSince, formatBytes, formatDaysAgo, formatScanAge, scanAgeSecs } from './format';
 
 describe('formatBytes', () => {
   it('shows bytes as an integer, with no decimal even below 10', () => {
@@ -70,5 +70,38 @@ describe('scanAgeSecs', () => {
 
   it('clamps a Scan stamped in the future, from a clock moved back, to zero', () => {
     expect(scanAgeSecs(1_700_000_100, 1_700_000_000_000)).toBe(0);
+  });
+});
+
+describe('daysSince', () => {
+  it('counts a whole day at exactly one day', () => {
+    expect(daysSince(1_700_000_000, 1_700_086_400)).toBe(1);
+  });
+
+  it('floors a partial day', () => {
+    expect(daysSince(1_700_000_000, 1_700_086_399)).toBe(0);
+    expect(daysSince(1_700_000_000, 1_700_259_199)).toBe(2);
+  });
+
+  it('clamps a time in the future, from a clock moved back, to zero', () => {
+    expect(daysSince(1_700_100_000, 1_700_000_000)).toBe(0);
+  });
+});
+
+describe('formatDaysAgo', () => {
+  it('says today at zero days', () => {
+    expect(formatDaysAgo('built', 0)).toBe('built today');
+  });
+
+  it('is singular at one day', () => {
+    expect(formatDaysAgo('built', 1)).toBe('built 1 day ago');
+  });
+
+  it('is plural from two days', () => {
+    expect(formatDaysAgo('built', 5)).toBe('built 5 days ago');
+  });
+
+  it('clamps a negative count to today', () => {
+    expect(formatDaysAgo('built', -3)).toBe('built today');
   });
 });

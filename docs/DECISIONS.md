@@ -3763,3 +3763,84 @@ Supersedes D158's statement that App routes to a Run placeholder. After Start
 run, `src/App.tsx` renders `src/components/RunView.tsx`. RunView reads the Run
 store through `useRun()` and owns the visible Run status, live output, Step
 results and Reconciliation. App owns navigation to that view.
+
+## 2026-10-09 — D161: the Stale worktree flag is computed in TypeScript
+
+`isStaleWorktree(item, nowSecs, staleAfterDays)` in `src/state/categoryTable.ts`
+mirrors core's `stale_worktree` (D87): no worktree, not stale; a missing gitdir,
+stale; otherwise the later of the last commit and the Item's staleness time,
+when either is known, must be strictly older than `staleAfterDays` days. The
+threshold comes from `getSettings()`; until it loads, or if it fails, nothing
+is flagged. The flag only labels the row; it never ticks one (D16, D87).
+
+Rejected: **serialising `staleWorktree` on each Item**, which needs a
+`SCAN_CACHE_SCHEMA_VERSION` bump and drops every cached Scan, and would freeze
+the flag at the threshold in force when the Scan ran. The cost is the rule in
+two places, `owner.rs` and `categoryTable.ts`, which must change together.
+
+## 2026-10-09 — D162: one owner badge per row, and Orphan wins
+
+A Build artifacts row shows one badge. An orphaned Item shows **Orphan**;
+otherwise its owner kind gives **Repo**, **Agent checkout**, **Worktree** or
+**Build leftover**; an Item without an owner, as in an older cached Scan,
+shows its detector's label in slate. Orphan is not added to `OwnerKind`: it
+stays a flag on the Item, as D86 keeps it.
+
+Rejected:
+
+- **Two badges, owner and Orphan**, which crowd the column for the one fact the
+  user needs: nothing owns this output any more.
+- **An `orphan` owner kind**, which would change the core type and the cache
+  for a display rule.
+
+## 2026-10-09 — D163: Select all acts on the listed rows, emerald only
+
+Select all applies to the rows the search leaves listed. On, it ticks every
+listed emerald Item that is not protected; off, it clears every listed emerald
+Item. It never touches an amber Item either way, and a note beside it counts
+the amber Items left out. It reads as on when at least one listed emerald Item
+is selectable and all of them are selected, and is disabled when there is none.
+`setItemsSelected` in `src/state/selection.ts` does the work in one publish.
+
+Rejected:
+
+- **Every row of the Category, listed or not**, which would tick rows the user
+  has searched out of view.
+- **Clearing amber Items on off**, which would undo the user's opt-ins one by
+  one through a control that never made them.
+
+## 2026-10-09 — D164: the age buckets and their edges
+
+Age is whole days since the Item's staleness time, rounded down and never below
+0. Group by Age uses Under a week (under 7 days), 1–4 weeks (7 to 29), 1–3
+months (30 to 89) and Over 3 months (90 or more), then Unknown age, always
+last. Sort by Age puts the oldest first and unknown last. A row says "built N
+days ago", "built 1 day ago" or "built today", and nothing when its age is
+unknown.
+
+Rejected: **calendar months**, which make a bucket's edge depend on the date.
+
+## 2026-10-09 — D165: Update plan returns to the Overview
+
+The Category table's **Update plan** navigates to the Overview, as the
+artboard's link does. The selection is already shared, so there is nothing to
+send; the review sheet stays launched only from the Overview's Review plan.
+
+Rejected: **opening the review sheet from the Category screen**, a second
+launch point whose Scan, Volume and disabled reasons would have to match the
+Overview's.
+
+## 2026-10-09 — D166: Copy uses the DOM clipboard, with selectable text as fallback
+
+The recurrence tip's Copy calls `copyText` in `src/lib/clipboard.ts`, a wrapper
+over `navigator.clipboard.writeText` that returns false when the API is absent
+or rejects. Success shows a cyan "Copied"; failure says copying is unavailable
+and asks the user to select the snippet by hand. The snippet is always rendered
+as selectable mono text.
+
+Rejected:
+
+- **The Tauri clipboard plugin**, a new dependency and capability, both
+  AGENTS.md §6 Gates, for one button.
+- **Calling `enable_clipboard_access()` on the webview**, which widens what page
+  script may do. Whether it is needed is OPEN_QUESTIONS §14.

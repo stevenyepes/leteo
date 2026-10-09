@@ -23,7 +23,8 @@ function publish(next: ReadonlySet<string>): void {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls `listener` after every publish; returns the unsubscribe. */
+export function subscribeSelection(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -47,7 +48,7 @@ export function getSelection(): ReadonlySet<string> {
 }
 
 export function useSelection(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribe, getSelection, getSelection);
+  return useSyncExternalStore(subscribeSelection, getSelection, getSelection);
 }
 
 export function getProtectedPaths(): readonly string[] {
@@ -55,7 +56,7 @@ export function getProtectedPaths(): readonly string[] {
 }
 
 export function useProtectedPaths(): readonly string[] {
-  return useSyncExternalStore(subscribe, getProtectedPaths, getProtectedPaths);
+  return useSyncExternalStore(subscribeSelection, getProtectedPaths, getProtectedPaths);
 }
 
 /**
@@ -107,8 +108,16 @@ export function seedSelection(report: ScanReport): void {
  * and protected ones are cleared but never selected.
  */
 export function setCategorySelected(result: CategoryResult, on: boolean): void {
+  setItemsSelected(result.items, on);
+}
+
+/**
+ * Selects (on) or clears (off) the emerald Items among `items`, which may span several
+ * results; amber Items are untouched, and protected ones are cleared but never selected.
+ */
+export function setItemsSelected(items: readonly ScanItem[], on: boolean): void {
   const next = new Set(selection);
-  for (const item of result.items) {
+  for (const item of items) {
     if (!isEmerald(item)) continue;
     if (!on) next.delete(item.path);
     else if (isSelectable(item)) next.add(item.path);

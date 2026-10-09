@@ -10,7 +10,9 @@ import {
   seedSelection,
   setCategorySelected,
   setItemSelected,
+  setItemsSelected,
   setProtectedPaths,
+  subscribeSelection,
   useProtectedPaths,
   useSelection,
 } from './selection';
@@ -143,6 +145,54 @@ describe('setCategorySelected', () => {
     setItemSelected({ ...protectedPre, protected: false }, true);
     setCategorySelected(guarded, false);
     expect(getSelection().has(protectedPre.path)).toBe(false);
+  });
+});
+
+describe('setItemsSelected', () => {
+  // Items from several results, as one screen lists them.
+  const listed = [safePre, safeNotPre, amberPre, amber, otherSafe, protectedPre];
+
+  it('selects only the emerald selectable Items', () => {
+    setItemsSelected(listed, true);
+    expect([...getSelection()].sort()).toEqual(
+      [otherSafe.path, safeNotPre.path, safePre.path].sort(),
+    );
+  });
+
+  it('skips an Item under a path protected since', () => {
+    const work = item('/home/u/work/target', 'regenerates', true);
+    setProtectedPaths(['/home/u/work']);
+    setItemsSelected([work, safeNotPre], true);
+    expect([...getSelection()]).toEqual([safeNotPre.path]);
+  });
+
+  it('clears the emerald Items and leaves an amber opt-in selected', () => {
+    seedSelection(report([mixed, other]));
+    setItemSelected(amber, true);
+    setItemsSelected(listed, false);
+    expect([...getSelection()]).toEqual([amber.path]);
+  });
+
+  it('notifies subscribers once per call', () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeSelection(listener);
+    setItemsSelected(listed, true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    setItemsSelected(listed, false);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it('publishes a new Set and leaves the previous one as it was', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    setItemsSelected(listed, true);
+    expect(getSelection()).not.toBe(before);
+    expect([...before]).toEqual([otherSafe.path]);
+    const ticked = getSelection();
+    setItemsSelected(listed, false);
+    expect(getSelection()).not.toBe(ticked);
+    expect(ticked.size).toBe(3);
   });
 });
 

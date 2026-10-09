@@ -38,6 +38,28 @@ export type ProjectGroup =
   | { kind: 'worktree'; repoRoot: string; worktreeOf: string }
   | { kind: 'repo'; repoRoot: string };
 
+/** The kind of Owner an Item has. */
+export type OwnerKind = 'repo' | 'worktree' | 'agent-checkout' | 'build-leftover';
+
+/** What the Scan knows about a linked worktree's recent use. */
+export interface WorktreeActivity {
+  gitdirMissing: boolean;
+  /** Unix seconds. */
+  lastCommitAt: number | null;
+}
+
+/** Who a Build artifacts Item belongs to, for grouping. */
+export interface Owner {
+  kind: OwnerKind;
+  /**
+   * The path Items are grouped under: the PKGBUILD dir for a Build leftover,
+   * else the main repository of a worktree, else the repository root.
+   */
+  group: string | null;
+  /** Set when the Item lies in a linked git worktree. */
+  worktree: WorktreeActivity | null;
+}
+
 /** A hint for keeping a kind of space from growing back. */
 export interface RecurrenceTip {
   text: string;
@@ -64,6 +86,8 @@ export interface Item {
   recurrenceTip: RecurrenceTip | null;
   /** A caution shown beside the Item, such as "Close Firefox first.". */
   note: string | null;
+  /** Set by Build artifacts only. Optional: Scans cached by older builds lack it. */
+  owner?: Owner | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */
