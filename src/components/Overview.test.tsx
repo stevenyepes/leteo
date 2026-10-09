@@ -5,7 +5,7 @@ import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
 import type { Plan } from '../lib/run';
 import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
-import { resetRun } from '../state/run';
+import { beginRun, resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
 import { getSelection, resetSelection, setItemSelected } from '../state/selection';
 import { Overview } from './Overview';
@@ -1011,6 +1011,158 @@ describe('Overview', () => {
       rerender(<Overview volume={{ ...volume, mountPoint: '/renamed' }} onNavigate={navigate} />);
       expect(screen.getByRole('dialog')).toHaveAccessibleName(/Steps on \/data/);
       expect(screen.queryByRole('dialog', { name: /Steps on \/renamed/ })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('review request', () => {
+    function buildCalls() {
+      return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan');
+    }
+
+    // The cached report is stale, so its banner is a status too: find the notice by its text.
+    async function findNotice(text: RegExp) {
+      const notice = (await screen.findByText(text)).closest('[role="status"]');
+      expect(notice).not.toBeNull();
+      return notice as HTMLElement;
+    }
+
+    it('opens the review sheet for only the requested paths in the Scan, once', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      const onReviewOpenChange = vi.fn();
+      const onReviewRequestHandled = vi.fn();
+      const reviewRequest = ['/elsewhere/orphan', '/data/build/second'];
+      const { rerender } = render(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          reviewRequest={reviewRequest}
+          onReviewRequestHandled={onReviewRequestHandled}
+        />,
+      );
+      const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
+      expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(buildCalls()).toEqual([['build_plan', { selection: ['/data/build/second'] }]]);
+      expect(onReviewOpenChange).toHaveBeenCalledExactlyOnceWith(true);
+      expect(onReviewRequestHandled).toHaveBeenCalledOnce();
+      expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Review is not available/)).not.toBeInTheDocument();
+      const button = screen.getByRole('button', { name: 'Review plan', hidden: true });
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+      expect(button.closest('.overview__content')).toHaveAttribute('inert');
+      expect(runCalls()).toHaveLength(0);
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      rerender(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          reviewRequest={reviewRequest}
+          onReviewRequestHandled={onReviewRequestHandled}
+        />,
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(onReviewRequestHandled).toHaveBeenCalledOnce();
+      expect(buildCalls()).toHaveLength(1);
+    });
+
+    it('drops a request while a Run is running', async () => {
+      await loadCachedReport(scanReport);
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'start_run') return new Promise(() => {});
+        if (cmd === 'build_plan') return reviewPlan;
+        return defaultInvoke?.(cmd, args);
+      });
+      act(() => beginRun(reviewPaths, reviewPlan));
+      const onReviewOpenChange = vi.fn();
+      const onReviewRequestHandled = vi.fn();
+      render(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          reviewRequest={['/data/build/second']}
+          onReviewRequestHandled={onReviewRequestHandled}
+        />,
+      );
+      await screen.findByText('v0.0.0-test');
+      expect(onReviewRequestHandled).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(await findNotice(/Review is not available/)).toHaveTextContent(
+        'A Run is already running. Review is not available right now.',
+      );
+      expect(onReviewOpenChange).not.toHaveBeenCalled();
+      expect(buildCalls()).toHaveLength(0);
+      expect(runCalls()).toHaveLength(1);
+    });
+
+    it('drops a request with no path in the current Scan', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      const onReviewOpenChange = vi.fn();
+      const onReviewRequestHandled = vi.fn();
+      render(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          reviewRequest={['/elsewhere/orphan']}
+          onReviewRequestHandled={onReviewRequestHandled}
+        />,
+      );
+      await screen.findByText('v0.0.0-test');
+      expect(onReviewRequestHandled).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      const notice = await findNotice(/no longer in this Scan/);
+      expect(notice).toBeVisible();
+      expect(notice).toHaveTextContent(
+        'Those paths are no longer in this Scan of /data, so there is nothing to review again.',
+      );
+      expect(within(notice).getByText('/data')).toHaveClass('mono');
+      expect(onReviewOpenChange).not.toHaveBeenCalled();
+      expect(buildCalls()).toHaveLength(0);
+    });
+
+    it('clears the dropped-request notice once the user opens a review', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      render(
+        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+      );
+      await findNotice(/no longer in this Scan/);
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
+      expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
+    });
+
+    it('clears the dropped-request notice when a Scan starts', async () => {
+      await loadCachedReport(scanReport);
+      render(
+        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+      );
+      await findNotice(/no longer in this Scan/);
+      const pending = mockScan();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Rescan' })[0]);
+      expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
+      await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
+    });
+
+    it('replaces the notice when a new request arrives', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      const { rerender } = render(
+        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+      );
+      await findNotice(/no longer in this Scan/);
+      rerender(
+        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/data/build/second']} />,
+      );
+      await screen.findByRole('dialog', { name: /Steps on \/data/ });
+      expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
     });
   });
 

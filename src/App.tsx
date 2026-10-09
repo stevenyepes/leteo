@@ -16,6 +16,8 @@ function App() {
   const [active, setActive] = useState<NavId | 'settings'>('overview');
   const [showRun, setShowRun] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // Paths a Run's Retry asked the Overview to review again; cleared once the Overview handles them.
+  const [reviewRequest, setReviewRequest] = useState<readonly string[]>();
   const run = useRun();
   const [volumes, setVolumes] = useState<readonly VolumeOption[]>([]);
   const [selectedVolumeId, setSelectedVolumeId] = useState<string>();
@@ -26,6 +28,15 @@ function App() {
     setShowRun(false);
     setActive(id);
   };
+
+  // Retry never starts a Run: it goes back to the Overview and re-opens review (D136). A fresh
+  // array each time, since the Overview handles a request once per identity. Stable for StepRow.
+  const retry = useCallback((paths: readonly string[]) => {
+    setShowRun(false);
+    setActive('overview');
+    setReviewRequest([...paths]);
+  }, []);
+  const clearReviewRequest = useCallback(() => setReviewRequest(undefined), []);
 
   // Bumped by every detection attempt and on unmount; only the latest attempt may land.
   const attempt = useRef(0);
@@ -93,7 +104,7 @@ function App() {
   return (
     <div className="app-shell">
       <Rail
-        active={active}
+        active={showRun ? 'history' : active}
         modalOpen={reviewOpen}
         onSelect={navigate}
         onOpenSettings={() => navigate('settings')}
@@ -120,13 +131,15 @@ function App() {
           </div>
         ) : null}
         {showRun ? (
-          <RunView />
+          <RunView onRetry={retry} />
         ) : active === 'overview' ? (
           <Overview
             volume={volumes.find((v) => v.id === selectedVolumeId)}
             onNavigate={navigate}
             onStartRun={() => setShowRun(true)}
             onReviewOpenChange={setReviewOpen}
+            reviewRequest={reviewRequest}
+            onReviewRequestHandled={clearReviewRequest}
           />
         ) : active === 'settings' ? (
           <Settings />

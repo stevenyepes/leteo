@@ -1,0 +1,235 @@
+import { formatBytes } from '../lib/format';
+import type { NotRunReason, Reconciliation, Step, StepOutcome } from '../lib/run';
+import { describeResult } from './review';
+import type { RunState, StepState } from './run';
+
+/** The polite announcer on the Run screen changes its text at most once per this interval. */
+export const RUN_ANNOUNCE_INTERVAL_MS = 1500;
+
+/** The semantic tone a Step row is drawn in; `live` is cyan. */
+export type StepTone = 'live' | 'safe' | 'error' | 'decision' | 'inert';
+
+/** Which glyph sits in the Step row's disc. */
+export type StepGlyph =
+  | 'ring-dashed'
+  | 'ring-spin'
+  | 'check'
+  | 'cross'
+  | 'skip'
+  | 'pause'
+  | 'dash'
+  | 'stop'
+  | 'lock';
+
+/** One key per distinct label on the Run screen. */
+export type StepStateKey =
+  | 'queued'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'skipped'
+  | 'in-use'
+  | 'not-run'
+  | 'stopped'
+  | 'gate';
+
+export interface StepView {
+  key: StepStateKey;
+  label: string;
+  tone: StepTone;
+  glyph: StepGlyph;
+  detail?: string;
+}
+
+const GATE: StepView = {
+  key: 'gate',
+  label: 'Not available yet',
+  tone: 'inert',
+  glyph: 'lock',
+  detail: 'Needs administrator rights; arrives in a later release.',
+};
+
+function failedDetail(exitCode: number | null, signal: number | null): string {
+  if (exitCode !== null) return `exit ${exitCode}`;
+  if (signal !== null) return `signal ${signal}`;
+  return 'could not start';
+}
+
+function describeNotRun(reason: NotRunReason): StepView {
+  switch (reason.kind) {
+    case 'depends-on':
+      return {
+        key: 'not-run',
+        label: 'Not run',
+        tone: 'inert',
+        glyph: 'dash',
+        detail: `depends on Step ${reason.step}`,
+      };
+    case 'stopped':
+      return {
+        key: 'not-run',
+        label: 'Not run',
+        tone: 'inert',
+        glyph: 'dash',
+        detail: 'Run stopped',
+      };
+    case 'gate-not-available-yet':
+      return GATE;
+    default: {
+      const exhaustive: never = reason;
+      return exhaustive;
+    }
+  }
+}
+
+function describeOutcome(outcome: StepOutcome): StepView {
+  switch (outcome.outcome) {
+    case 'done':
+      return { key: 'done', label: 'Done', tone: 'safe', glyph: 'check' };
+    case 'failed':
+      return {
+        key: 'failed',
+        label: 'Failed',
+        tone: 'error',
+        glyph: 'cross',
+        detail: failedDetail(outcome.exitCode, outcome.signal),
+      };
+    case 'skipped': {
+      // Never the preflight's own tone: a skipped Step is inert even when the reason is an error.
+      const result = describeResult(outcome.preflight);
+      return {
+        key: 'skipped',
+        label: 'Skipped',
+        tone: 'inert',
+        glyph: 'skip',
+        detail: result.detail ? `${result.label} · ${result.detail}` : result.label,
+      };
+    }
+    case 'in-use':
+      return {
+        key: 'in-use',
+        label: 'In use',
+        tone: 'decision',
+        glyph: 'pause',
+        detail: `${outcome.comm} (PID ${outcome.pid}) in ${outcome.cwd}`,
+      };
+    case 'not-run':
+      return describeNotRun(outcome.reason);
+    case 'stopped':
+      return {
+        key: 'stopped',
+        label: 'Stopped',
+        tone: 'error',
+        glyph: 'stop',
+        detail: 'Stopped by you',
+      };
+    default: {
+      const exhaustive: never = outcome;
+      return exhaustive;
+    }
+  }
+}
+
+const RUN_ENDED: StepView = {
+  key: 'not-run',
+  label: 'Not run',
+  tone: 'inert',
+  glyph: 'dash',
+  detail: 'Run ended before this Step',
+};
+
+/**
+ * Maps a Step and its state on the Run screen to its label, tone, glyph and detail. Once
+ * `runEnded` is set, a Step still queued or running never ran: the Run failed before it.
+ */
+export function describeStep(step: Step, state: StepState, runEnded = false): StepView {
+  switch (state.state) {
+    case 'queued':
+      if (step.needsRoot) return GATE;
+      return runEnded
+        ? RUN_ENDED
+        : { key: 'queued', label: 'Queued', tone: 'inert', glyph: 'ring-dashed' };
+    case 'running':
+      return runEnded
+        ? RUN_ENDED
+        : { key: 'running', label: 'Running', tone: 'live', glyph: 'ring-spin' };
+    case 'finished':
+      return describeOutcome(state.outcome);
+    default: {
+      const exhaustive: never = state;
+      return exhaustive;
+    }
+  }
+}
+
+/**
+ * The Reconciliation bar's segment widths as fractions of
+ * `max(deletedBytes, gained + pending)`. Negative and null readings draw at width 0; when
+ * nothing was deleted both are 0, never `NaN`.
+ */
+export function reconciliationShares(r: Reconciliation): { gained: number; pending: number } {
+  if (r.deletedBytes <= 0) return { gained: 0, pending: 0 };
+  const gained = Math.max(0, r.gainedBytes ?? 0);
+  const pending = Math.max(0, r.notYetReturnedBytes ?? 0);
+  const whole = Math.max(r.deletedBytes, gained + pending);
+  return { gained: gained / whole, pending: pending / whole };
+}
+
+/**
+ * A missing reading says so, never `0`. Gained space is signed and never clamped: a Volume
+ * that lost space during the Run shows a minus.
+ */
+export function signedBytes(bytes: number | null): string {
+  if (bytes === null) return 'not measured';
+  return `${bytes >= 0 ? '+' : '−'}${formatBytes(Math.abs(bytes))}`;
+}
+
+/** The Reconciliation bar's `aria-label`: all three readings, as the panel shows them. */
+export function reconciliationLabel(r: Reconciliation): string {
+  const pending =
+    r.notYetReturnedBytes === null ? 'not measured' : formatBytes(r.notYetReturnedBytes);
+  const label = `Deleted ${formatBytes(r.deletedBytes)}; free space gained ${signedBytes(r.gainedBytes)}; not yet returned ${pending}`;
+  return r.mayStillBeSettling ? `${label}; may still be settling` : label;
+}
+
+/** The Run screen's status pill text. */
+export type RunOutcome =
+  | 'No Run yet'
+  | 'Running'
+  | 'Failed'
+  | 'Stopped'
+  | 'Incomplete'
+  | 'Settling'
+  | 'Finished';
+
+/**
+ * A Step outcome always wins (Failed > Stopped > Incomplete): `mayStillBeSettling` is set for
+ * every btrfs Volume, so Settling only replaces Finished (D165).
+ */
+export function runOutcome(run: RunState): RunOutcome {
+  switch (run.phase) {
+    case 'idle':
+      return 'No Run yet';
+    case 'running':
+      return 'Running';
+    case 'error':
+      return 'Failed';
+    case 'done': {
+      const outcomes = run.report.steps.map((step) => step.outcome.outcome);
+      if (outcomes.includes('failed')) return 'Failed';
+      if (outcomes.includes('stopped')) return 'Stopped';
+      if (outcomes.some((outcome) => outcome !== 'done')) return 'Incomplete';
+      return run.report.reconciliation.mayStillBeSettling ? 'Settling' : 'Finished';
+    }
+  }
+}
+
+/** Whether a scrolled element sits at its bottom, give or take `slack` pixels. */
+export function isNearBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  slack = 8,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= slack;
+}

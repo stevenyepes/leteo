@@ -49,7 +49,7 @@ const plan: Plan = {
 };
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const onClose = vi.fn();
-const onStartRun = vi.fn();
+const onStartRun = vi.fn<(paths: readonly string[], plan: Plan) => void>();
 function setup() {
   return render(
     <ReviewSheet paths={paths} mountPoint="/data" onClose={onClose} onStartRun={onStartRun} />,
@@ -253,13 +253,18 @@ describe('ReviewSheet', () => {
     expectNoRun();
   });
 
-  it('passes the reviewed fingerprint only when Start run is clicked', async () => {
+  it('passes the reviewed Plan only when Start run is clicked', async () => {
     mockBuild(plan);
     setup();
     const start = screen.getByRole('button', { name: 'Start run' });
     await waitFor(() => expect(start).toBeEnabled());
+    expect(onStartRun).not.toHaveBeenCalled();
     fireEvent.click(start);
-    expect(onStartRun).toHaveBeenCalledWith(paths, 'a1b2c3d4e5f60718');
+    expect(onStartRun).toHaveBeenCalledTimes(1);
+    expect(onStartRun).toHaveBeenCalledWith(paths, plan);
+    const [, started] = onStartRun.mock.calls[0];
+    expect(started).toBe(plan);
+    expect(started.fingerprint).toBe('a1b2c3d4e5f60718');
     expectNoRun();
   });
 

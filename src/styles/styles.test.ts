@@ -470,6 +470,65 @@ describe('base stylesheet', () => {
     ).toBe(true);
   });
 
+  describe('Run screen motion', () => {
+    const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)';
+    const RUN_SCREEN = /\.(run-[\w-]*|button--danger)\b/;
+    const MOTION = /(?:^|;)\s*((?:animation|transition)(?:-[\w-]+)?)\s*:\s*([^;]+)/g;
+    // The only motion the Run screen is allowed: the running ring and the Reconciliation bar.
+    const ALLOWED = [
+      { selector: '.run-step__disc--ring-spin', property: 'animation' },
+      { selector: '.run-reconciliation__segment', property: 'transition' },
+    ];
+
+    function motionDeclarations() {
+      return stylesheetRules(appCss)
+        .filter((rule) => !rule.selector.startsWith('@') && RUN_SCREEN.test(rule.selector))
+        .flatMap((rule) =>
+          [...rule.body.matchAll(MOTION)].map(([, property, value]) => ({
+            selector: rule.selector,
+            mediaQuery: rule.mediaQuery,
+            property,
+            value: value.trim(),
+          })),
+        );
+    }
+
+    it('spins the running ring and grows the Reconciliation bar, both off under reduced motion', () => {
+      const declarations = motionDeclarations();
+      expect(declarations).toContainEqual({
+        selector: '.run-step__disc--ring-spin',
+        mediaQuery: null,
+        property: 'animation',
+        value: 'run-step-spin 1s linear infinite',
+      });
+      expect(declarations).toContainEqual({
+        selector: '.run-reconciliation__segment',
+        mediaQuery: null,
+        property: 'transition',
+        value: 'width var(--transition-smooth)',
+      });
+      for (const { selector, property } of ALLOWED) {
+        expect(declarations).toContainEqual({
+          selector,
+          mediaQuery: REDUCED_MOTION,
+          property,
+          value: 'none',
+        });
+      }
+    });
+
+    it('moves nothing else on the Run screen', () => {
+      const stray = motionDeclarations().filter(
+        ({ selector, property, value }) =>
+          value !== 'none' &&
+          !ALLOWED.some(
+            (allowed) => allowed.selector === selector && allowed.property === property,
+          ),
+      );
+      expect(stray).toEqual([]);
+    });
+  });
+
   it('reads every value through a token', () => {
     expect(appCss).toMatch(/background(-color)?:\s*var\(--bg-app\)/);
     expect(appCss).toMatch(/font-family:\s*var\(--font-sans\)/);
