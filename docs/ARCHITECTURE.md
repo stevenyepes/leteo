@@ -242,7 +242,8 @@ the app side.
 │   ├── components/            Rail, Header, Overview, Settings, History, ComingSoon, VolumePicker, icons (+ tests)
 │   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
-│   │   └── RunView.tsx       active Run output, Step results and Reconciliation
+│   │   ├── RunView.tsx        Run screen: status pill, Stop run, Step list, Reconciliation, output well
+│   │   └── RunView.test.tsx
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts
@@ -264,8 +265,10 @@ the app side.
 │   │   ├── overview.ts        pure cards, stats and Capacity values
 │   │   ├── review.ts          pure Plan summary and preflight-result display mapping
 │   │   ├── review.test.ts
-│   │   ├── run.ts             Run events, report and refusal across sheet navigation
-│   │   └── run.test.ts
+│   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation
+│   │   ├── run.test.ts
+│   │   ├── runSteps.ts        pure Step state mapping, Reconciliation bar and output scroll helpers
+│   │   └── runSteps.test.ts
 │   ├── styles/
 │   │   ├── tokens.css         design tokens; the only place hex colours live
 │   │   ├── fonts.css          @font-face rules

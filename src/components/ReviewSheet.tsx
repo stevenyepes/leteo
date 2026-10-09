@@ -17,7 +17,7 @@ interface ReviewSheetProps {
   paths: readonly string[];
   mountPoint: string;
   onClose(): void;
-  onStartRun(paths: readonly string[], fingerprint: string): void;
+  onStartRun(paths: readonly string[], plan: Plan): void;
 }
 
 type Phase =
@@ -322,8 +322,7 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
             type="button"
             disabled={!canStart}
             onClick={() => {
-              if (canStart && 'plan' in phase)
-                onStartRun(selection.current, phase.plan.fingerprint);
+              if (canStart && 'plan' in phase) onStartRun(selection.current, phase.plan);
             }}
           >
             Start run
