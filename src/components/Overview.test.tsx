@@ -3,9 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
+import type { Plan } from '../lib/run';
 import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
+import { resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
-import { getSelection, resetSelection } from '../state/selection';
+import { getSelection, resetSelection, setItemSelected } from '../state/selection';
 import { Overview } from './Overview';
 import overviewTsx from './Overview.tsx?raw';
 import type { VolumeOption } from './VolumePicker';
@@ -150,6 +152,67 @@ async function loadCachedReport(report: ScanReport) {
   await act(async () => loadCached(volume.id));
 }
 
+const reviewPaths = ['/data/build/first', '/data/build/second', '/var/cache/pacman/pkg'];
+const reviewPlan: Plan = {
+  fingerprint: 'a1b2c3d4e5f60718',
+  steps: [
+    {
+      id: 1,
+      title: 'First',
+      category: 'build-artifacts',
+      itemIds: [1],
+      itemPaths: [reviewPaths[0]],
+      display: 'rm -- /data/build/first',
+      kind: { kind: 'user-command', argv: ['rm', '--', '/data/build/first'] },
+      needsRoot: false,
+      expectedBytes: 100_000_000,
+      dependsOn: [],
+    },
+    {
+      id: 2,
+      title: 'Second',
+      category: 'build-artifacts',
+      itemIds: [2],
+      itemPaths: [reviewPaths[1]],
+      display: 'rm -- /data/build/second',
+      kind: { kind: 'user-command', argv: ['rm', '--', '/data/build/second'] },
+      needsRoot: false,
+      expectedBytes: 50_000_000,
+      dependsOn: [],
+    },
+    {
+      id: 3,
+      title: 'Package cache',
+      category: 'package-caches',
+      itemIds: [3],
+      itemPaths: [reviewPaths[2]],
+      display: 'paccache -rk2 -ruk1',
+      kind: { kind: 'privileged', op: { op: 'paccache-trim', keep: 2, keepUninstalled: 1 } },
+      needsRoot: true,
+      expectedBytes: 10_000_000,
+      dependsOn: [],
+    },
+  ],
+};
+
+function mockReviewPlan() {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'build_plan') return reviewPlan;
+    return defaultInvoke?.(cmd, args);
+  });
+}
+
+function selectReviewItems() {
+  act(() => {
+    setItemSelected(scanReport.categories[0].items[1], true);
+    setItemSelected(scanReport.categories[3].items[0], true);
+  });
+}
+
+function runCalls() {
+  return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_run');
+}
+
 function startCalls() {
   return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_scan');
 }
@@ -176,6 +239,7 @@ describe('Overview', () => {
     act(() => {
       resetScan();
       resetSelection();
+      resetRun();
     });
     vi.mocked(getAppInfo)
       .mockReset()
@@ -745,6 +809,209 @@ describe('Overview', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  describe('Review plan', () => {
+    it('keeps its disabled reason with an empty selection', async () => {
+      await loadCachedReport({ ...scanReport, categories: [] });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      const button = screen.getByRole('button', { name: 'Review plan' });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-describedby');
+      expect(button).toHaveAccessibleDescription(
+        'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
+      );
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan')).toHaveLength(0);
+    });
+
+    it('is disabled when the cached report belongs to another Volume', async () => {
+      await loadCachedReport(scanReport);
+      expect(getSelection().size).toBeGreaterThan(0);
+      render(<Overview volume={{ ...volume, id: 'another-volume' }} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+    });
+
+    it('requires a selected Item in the shown Volume report', async () => {
+      await loadCachedReport(scanReport);
+      act(() => {
+        resetSelection();
+        setItemSelected(
+          scanItem('/elsewhere/orphan', 1, 'regenerates', false, 'rm -- /elsewhere/orphan'),
+          true,
+        );
+      });
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      const button = screen.getByRole('button', { name: 'Review plan' });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription(
+        'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
+      );
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan')).toHaveLength(0);
+    });
+
+    it('builds a Plan with only selected Items in the shown report', async () => {
+      await loadCachedReport(scanReport);
+      act(() => {
+        resetSelection();
+        setItemSelected(
+          scanItem('/elsewhere/orphan', 1, 'regenerates', false, 'rm -- /elsewhere/orphan'),
+          true,
+        );
+        setItemSelected(scanReport.categories[0].items[1], true);
+      });
+      mockReviewPlan();
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      expect(invoke).toHaveBeenCalledWith('build_plan', {
+        selection: ['/data/build/second'],
+      });
+    });
+
+    it('is disabled while a Scan is running over a cached report', async () => {
+      await loadCachedReport(scanReport);
+      const pending = mockScan();
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      await screen.findByText('v0.0.0-test');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Rescan' })[0]);
+      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+      await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
+    });
+
+    it('opens a modal Plan for exactly the selected paths', async () => {
+      await loadCachedReport(scanReport);
+      selectReviewItems();
+      mockReviewPlan();
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      const button = screen.getByRole('button', { name: 'Review plan' });
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-haspopup', 'dialog');
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+      expect(button.closest('.action-tooltip')).toBeNull();
+      fireEvent.click(button);
+      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths });
+      const dialog = await screen.findByRole('dialog', { name: /3 Steps on \/data/ });
+      expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(dialog).toHaveAccessibleName(/3 Steps on \/data/);
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+      expect(button.closest('.overview__content')).toHaveAttribute('inert');
+      expect(button.closest('.overview__content')).toHaveAttribute('aria-hidden', 'true');
+      expect(runCalls()).toHaveLength(0);
+    });
+
+    it.each(['Escape', 'Cancel'])(
+      'closes on %s and restores focus to Review plan',
+      async (close) => {
+        await loadCachedReport(scanReport);
+        mockReviewPlan();
+        render(<Overview volume={volume} onNavigate={navigate} />);
+        const button = screen.getByRole('button', { name: 'Review plan' });
+        fireEvent.click(button);
+        const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
+        if (close === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' });
+        else fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(button);
+        expect(runCalls()).toHaveLength(0);
+      },
+    );
+
+    it('keeps the sheet open when its backdrop is clicked', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      const backdrop = container.querySelector('.review-sheet__backdrop');
+      expect(backdrop).not.toBeNull();
+      if (backdrop) fireEvent.click(backdrop);
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(runCalls()).toHaveLength(0);
+    });
+
+    it('keeps the opening selection for Dry run and Start run after the store changes', async () => {
+      await loadCachedReport(scanReport);
+      selectReviewItems();
+      mockReviewPlan();
+      const onStartRun = vi.fn();
+      render(<Overview volume={volume} onNavigate={navigate} onStartRun={onStartRun} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths });
+      act(() => resetSelection());
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      await screen.findByRole('list', { name: 'Steps with preflight results' });
+      expect(invoke).toHaveBeenCalledWith('preflight', {
+        selection: reviewPaths,
+        reviewedFingerprint: reviewPlan.fingerprint,
+      });
+      expect(runCalls()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+      expect(runCalls()).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledWith('start_run', {
+        selection: reviewPaths,
+        reviewedFingerprint: 'a1b2c3d4e5f60718',
+        onEvent: expect.any(Channel),
+      });
+      expect(onStartRun).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('closes a review when the shown Volume changes before Start run', async () => {
+      await loadCachedReport(scanReport);
+      selectReviewItems();
+      mockReviewPlan();
+      const onReviewOpenChange = vi.fn();
+      const onStartRun = vi.fn();
+      const { rerender } = render(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          onStartRun={onStartRun}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      await screen.findByRole('dialog', { name: /3 Steps on \/data/ });
+
+      rerender(
+        <Overview
+          volume={{ ...volume, id: 'other-volume', mountPoint: '/other' }}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          onStartRun={onStartRun}
+        />,
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Steps on \/other/)).not.toBeInTheDocument();
+      expect(runCalls()).toHaveLength(0);
+      expect(onStartRun).not.toHaveBeenCalled();
+      expect(onReviewOpenChange).toHaveBeenLastCalledWith(false);
+
+      rerender(
+        <Overview
+          volume={volume}
+          onNavigate={navigate}
+          onReviewOpenChange={onReviewOpenChange}
+          onStartRun={onStartRun}
+        />,
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(runCalls()).toHaveLength(0);
+    });
+
+    it('keeps the opening mount point when the same Volume is renamed', async () => {
+      await loadCachedReport(scanReport);
+      mockReviewPlan();
+      const { rerender } = render(<Overview volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+      await screen.findByRole('dialog', { name: /Steps on \/data/ });
+
+      rerender(<Overview volume={{ ...volume, mountPoint: '/renamed' }} onNavigate={navigate} />);
+      expect(screen.getByRole('dialog')).toHaveAccessibleName(/Steps on \/data/);
+      expect(screen.queryByRole('dialog', { name: /Steps on \/renamed/ })).not.toBeInTheDocument();
+    });
   });
 
   describe('with a cached Scan', () => {

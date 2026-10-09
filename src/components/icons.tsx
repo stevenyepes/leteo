@@ -199,6 +199,16 @@ export function LockIcon(props: IconProps): JSX.Element {
   );
 }
 
+/** Closes the review sheet. */
+export function CloseIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </Svg>
+  );
+}
+
 /** Remove a list entry, or an error: a cross. */
 export function CrossIcon(props: IconProps): JSX.Element {
   return (
@@ -221,6 +231,17 @@ export function ChevronIcon(props: IconProps): JSX.Element {
   );
 }
 
+/** Review and dry-run hints. */
+export function InfoIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </Svg>
+  );
+}
+
 /** Skipped Step: skip forward. Drawn in the in-repo run-states artboard. */
 export function SkipIcon(props: IconProps): JSX.Element {
   return (
@@ -231,7 +252,16 @@ export function SkipIcon(props: IconProps): JSX.Element {
   );
 }
 
-/** Step held because a process is in its path: pause. Drawn in the in-repo run-states artboard. */
+/** Step that never started, or a missing Step: a dash. Drawn in the in-repo run-states artboard. */
+export function DashIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <path d="M6 12h12" />
+    </Svg>
+  );
+}
+
+/** Step held because a process is in its path (in use): pause. Drawn in the in-repo run-states artboard. */
 export function PauseIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
@@ -241,11 +271,11 @@ export function PauseIcon(props: IconProps): JSX.Element {
   );
 }
 
-/** Step that never started: a dash. Drawn in the in-repo run-states artboard. */
-export function DashIcon(props: IconProps): JSX.Element {
+/** Protected Step: a shield. */
+export function ShieldIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
-      <path d="M6 12h12" />
+      <path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z" />
     </Svg>
   );
 }
@@ -255,6 +285,17 @@ export function StopIcon(props: IconProps): JSX.Element {
   return (
     <Svg {...props}>
       <rect x="6" y="6" width="12" height="12" rx="1" />
+    </Svg>
+  );
+}
+
+/** Changed since the Scan: an alert in a circle. Original on the artboard grid. */
+export function ChangedIcon(props: IconProps): JSX.Element {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v4" />
+      <path d="M12 16h.01" />
     </Svg>
   );
 }

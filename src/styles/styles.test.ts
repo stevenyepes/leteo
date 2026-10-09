@@ -45,14 +45,20 @@ describe('tokens.css', () => {
     '--accent-violet-glow',
     '--accent-cyan',
     '--accent-cyan-glow',
+    '--accent-cyan-tint',
+    '--accent-cyan-edge',
     '--accent-emerald',
     '--accent-emerald-glow',
     '--accent-emerald-400',
     '--accent-emerald-tint',
     '--accent-emerald-wash',
     '--accent-emerald-legend',
+    '--accent-emerald-edge',
     '--accent-ruby',
     '--accent-ruby-glow',
+    '--accent-ruby-tint',
+    '--accent-ruby-wash',
+    '--accent-sheet-backdrop',
     '--accent-amber',
     '--accent-amber-glow',
     '--accent-amber-400',
@@ -90,12 +96,18 @@ describe('tokens.css', () => {
     '--tone-kept',
     '--tone-safe-bright',
     '--tone-safe-fill',
+    '--tone-safe-edge',
     '--tone-free-fill',
     '--tone-free-legend',
     '--tone-decision-fill',
     '--tone-note-fill',
     '--tone-note-edge',
     '--tone-note-title',
+    '--tone-hint-fill',
+    '--tone-hint-edge',
+    '--tone-error-fill',
+    '--tone-error-icon-fill',
+    '--tone-sheet-backdrop',
     '--tone-card-selected',
     '--tone-toggle-edge',
     '--tone-tag-fill',
@@ -209,11 +221,17 @@ describe('tokens.css', () => {
     ['--accent-violet-wash', 'rgba(139, 92, 246, 0.15)'],
     ['--accent-emerald-halo', 'rgba(16, 185, 129, 0.6)'],
     ['--accent-emerald-tint', 'rgba(16, 185, 129, 0.1)'],
+    ['--accent-emerald-edge', 'rgba(16, 185, 129, 0.3)'],
     ['--accent-emerald-wash', 'rgba(16, 185, 129, 0.18)'],
     ['--accent-emerald-legend', 'rgba(16, 185, 129, 0.45)'],
     ['--accent-amber-wash', 'rgba(245, 158, 11, 0.08)'],
     ['--accent-amber-edge', 'rgba(245, 158, 11, 0.25)'],
     ['--accent-violet-faint', 'rgba(139, 92, 246, 0.06)'],
+    ['--accent-cyan-tint', 'rgba(6, 182, 212, 0.1)'],
+    ['--accent-cyan-edge', 'rgba(6, 182, 212, 0.3)'],
+    ['--accent-ruby-tint', 'rgba(239, 68, 68, 0.1)'],
+    ['--accent-ruby-wash', 'rgba(239, 68, 68, 0.12)'],
+    ['--accent-sheet-backdrop', 'rgba(0, 0, 0, 0.6)'],
     ['--border-glass-focus', 'rgba(139, 92, 246, 0.4)'],
     ['--border-hairline', 'rgba(255, 255, 255, 0.06)'],
     ['--border-control', 'rgba(255, 255, 255, 0.1)'],
@@ -257,12 +275,18 @@ describe('tokens.css', () => {
     ['--tone-kept', '--accent-gray-700'],
     ['--tone-safe-bright', '--accent-emerald-400'],
     ['--tone-safe-fill', '--accent-emerald-tint'],
+    ['--tone-safe-edge', '--accent-emerald-edge'],
     ['--tone-free-fill', '--accent-emerald-wash'],
     ['--tone-free-legend', '--accent-emerald-legend'],
     ['--tone-decision-fill', '--accent-amber-glow'],
     ['--tone-note-fill', '--accent-amber-wash'],
     ['--tone-note-edge', '--accent-amber-edge'],
     ['--tone-note-title', '--accent-amber-200'],
+    ['--tone-hint-fill', '--accent-cyan-tint'],
+    ['--tone-hint-edge', '--accent-cyan-edge'],
+    ['--tone-error-fill', '--accent-ruby-tint'],
+    ['--tone-error-icon-fill', '--accent-ruby-wash'],
+    ['--tone-sheet-backdrop', '--accent-sheet-backdrop'],
     ['--tone-card-selected', '--accent-violet-faint'],
     ['--tone-toggle-edge', '--accent-gray-600'],
     ['--tone-tag-fill', '--border-glass'],
@@ -388,6 +412,28 @@ function stylesheetRules(cssSource: string) {
 }
 
 describe('base stylesheet', () => {
+  it('lets preflight result tones override a gated Step icon', () => {
+    const rules = stylesheetRules(appCss);
+    const gatedIndex = rules.findIndex(
+      (rule) =>
+        rule.selector.includes('.review-sheet__step-icon') &&
+        rule.selector.includes('.review-sheet__step--gated'),
+    );
+    expect(gatedIndex).toBeGreaterThanOrEqual(0);
+    const classSpecificity = (selector: string) =>
+      (selector.replace(/:where\([^)]*\)/g, '').match(/\.[\w-]+/g) ?? []).length;
+    const gatedSpecificity = classSpecificity(rules[gatedIndex].selector);
+    for (const tone of ['safe', 'inert', 'decision', 'error']) {
+      const toneIndex = rules.findIndex(
+        (rule) => rule.selector === `.review-sheet__step-icon--${tone}`,
+      );
+      expect(toneIndex).toBeGreaterThan(gatedIndex);
+      expect(classSpecificity(rules[toneIndex].selector)).toBeGreaterThanOrEqual(gatedSpecificity);
+      expect(rules[toneIndex].body).toMatch(/color:\s*var\(--tone-/);
+      expect(rules[toneIndex].body).toMatch(/background:\s*var\(--tone-/);
+    }
+  });
+
   it('fits the capacity gaps inside the bar width', () => {
     const rules = stylesheetRules(appCss);
     const barRule = rules.find(

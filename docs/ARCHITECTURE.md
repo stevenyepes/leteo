@@ -240,6 +240,9 @@ the app side.
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
 │   ├── components/            Rail, Header, Overview, Settings, History, ComingSoon, VolumePicker, icons (+ tests)
+│   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
+│   │   ├── ReviewSheet.test.tsx
+│   │   └── RunView.tsx       active Run output, Step results and Reconciliation
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts
@@ -255,10 +258,14 @@ the app side.
 │   │   ├── history.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
 │   │   └── format.test.ts
-│   ├── state/                Scan session, Item selection and Overview derivations; no invoke
+│   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
 │   │   ├── selection.ts       selected Item paths, reseeded on each new report
-│   │   └── overview.ts        pure cards, stats and Capacity values
+│   │   ├── overview.ts        pure cards, stats and Capacity values
+│   │   ├── review.ts          pure Plan summary and preflight-result display mapping
+│   │   ├── review.test.ts
+│   │   ├── run.ts             Run events, report and refusal across sheet navigation
+│   │   └── run.test.ts
 │   ├── styles/
 │   │   ├── tokens.css         design tokens; the only place hex colours live
 │   │   ├── fonts.css          @font-face rules
