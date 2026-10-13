@@ -243,7 +243,15 @@ the app side.
 │   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
 │   │   ├── RunView.tsx        Run screen: status pill, Stop run, Step list, Reconciliation, output well
-│   │   └── RunView.test.tsx
+│   │   ├── RunView.test.tsx
+│   │   ├── CategoryScreen.tsx Category screen state ladder: Header, no-Scan, scanning, stale, Not measured, empty state, table
+│   │   ├── CategoryScreen.test.tsx
+│   │   ├── PackageCaches.tsx  Package caches screen: grouped by Tool, rustup toolchains not selectable
+│   │   ├── PackageCaches.test.tsx
+│   │   ├── Containers.tsx     Containers screen: Docker readings, Docker error, gated prune, grouped by Kind
+│   │   ├── Containers.test.tsx
+│   │   ├── SystemApps.tsx     System & apps screen: app caches and Trash, grouped by Section
+│   │   └── SystemApps.test.tsx
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts

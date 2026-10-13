@@ -591,6 +591,80 @@ describe('Overview', () => {
     expect(getSelection().has('/data/mixed/choice')).toBe(false);
   });
 
+  describe('a path several Items share', () => {
+    const docker = (label: string, safety: ScanItem['safety'], preselected = false) =>
+      scanItem('/var/lib/docker', 10, safety, preselected, `docker ${label}`, {
+        category: 'containers',
+        detector: 'docker',
+        label,
+      });
+    const twice = (command: string) => scanItem('/data/twice', 5, 'regenerates', false, command);
+    const sharedReport: ScanReport = {
+      ...scanReport,
+      categories: [
+        category(
+          'docker',
+          'Docker',
+          [
+            docker('build cache', 'regenerates', true),
+            docker('dangling images', 'regenerates'),
+            docker('unused images', 'your-call'),
+            docker('stopped containers', 'your-call'),
+            docker('volumes', 'your-call'),
+          ],
+          { category: 'containers' },
+        ),
+        category('cargo-target', 'Build output', [
+          scanItem('/data/unique', 20, 'regenerates', false, 'rm -- /data/unique'),
+          twice('rm -- /data/twice'),
+          twice('rm -rf -- /data/twice'),
+        ]),
+      ],
+    };
+
+    async function renderShared() {
+      const pending = mockScan();
+      const view = render(<Overview volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+      await act(async () => pending[0]?.resolve({ outcome: 'completed', report: sharedReport }));
+      return view;
+    }
+
+    it('gives the Docker card no toggle and never selects its path', async () => {
+      const { container } = await renderShared();
+
+      const card = container.querySelector('.category-grid > .category-card');
+      expect(card).toHaveTextContent('Docker');
+      expect(card?.querySelector('[aria-pressed]')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Docker$/ })).toHaveAccessibleName('Open Docker');
+      for (const button of card?.querySelectorAll('button') ?? []) fireEvent.click(button);
+      expect(getSelection().size).toBe(0);
+    });
+
+    it('selects only the unique path when a card is switched on', async () => {
+      await renderShared();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+      expect([...getSelection()]).toEqual(['/data/unique']);
+      expect(screen.getByRole('button', { name: 'Exclude Build output' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('still clears an already selected shared path when a card is switched off', async () => {
+      await renderShared();
+      act(() => {
+        const [, build] = sharedReport.categories;
+        for (const entry of build?.items ?? []) setItemSelected(entry, true);
+      });
+      expect([...getSelection()].sort()).toEqual(['/data/twice', '/data/unique']);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Exclude Build output' }));
+      expect(getSelection().size).toBe(0);
+    });
+  });
+
   it('offers item choice instead of a toggle for an all-amber card', async () => {
     const pending = mockScan();
     const { container } = render(<Overview volume={volume} onNavigate={navigate} />);

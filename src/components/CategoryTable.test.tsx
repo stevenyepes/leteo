@@ -2,8 +2,8 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SECS_PER_DAY } from '../lib/format';
 import type { ScanItem } from '../lib/scan';
-import { projectKeyOf } from '../state/categoryTable';
-import { resetSelection, setItemSelected } from '../state/selection';
+import { AMBIGUOUS_PATH_REASON, projectKeyOf } from '../state/categoryTable';
+import { getSelection, resetSelection, setItemSelected } from '../state/selection';
 import { type CategoryBadge, CategoryTable } from './CategoryTable';
 
 const NOW = 1_800_000_000;
@@ -61,6 +61,12 @@ function renderTable(
   list: readonly ScanItem[] = items,
   protectedPaths: readonly string[] = [],
   onUpdatePlan: () => void = () => {},
+  extra: {
+    groupLabel?: string;
+    ungroupedLabel?: string;
+    unavailableReasonFor?: (item: ScanItem) => string | null;
+    ambiguousPaths?: ReadonlySet<string>;
+  } = {},
 ) {
   return render(
     <CategoryTable
@@ -73,6 +79,7 @@ function renderTable(
       nowSecs={NOW}
       protectedPaths={protectedPaths}
       onUpdatePlan={onUpdatePlan}
+      {...extra}
     />,
   );
 }
@@ -152,6 +159,34 @@ describe('CategoryTable', () => {
     expect(rowPaths(screen.getByRole('list', { name: 'No project' }))).toEqual([MID]);
   });
 
+  describe('group labels', () => {
+    function groupOptions(): string[] {
+      return within(screen.getByRole('group', { name: 'Group by' }))
+        .getAllByRole('button')
+        .map((option) => option.textContent ?? '');
+    }
+
+    it('offers Project and heads the fallback group No project by default', () => {
+      renderTable();
+      expect(groupOptions()).toEqual(['None', 'Project', 'Age']);
+      press('Group by', 'Project');
+      expect(groupHeadings()).toContain('No project');
+    });
+
+    it('uses the given labels in place of both defaults', () => {
+      renderTable(items, [], () => {}, { groupLabel: 'Section', ungroupedLabel: 'Your account' });
+      expect(groupOptions()).toEqual(['None', 'Section', 'Age']);
+      press('Group by', 'Section');
+      expect(groupHeadings()).toEqual([
+        '/home/ana/code/zeta',
+        '/home/ana/code/alpha',
+        'Your account',
+      ]);
+      expect(rowPaths(screen.getByRole('list', { name: 'Your account' }))).toEqual([MID]);
+      expect(screen.queryByText('No project')).toBeNull();
+    });
+  });
+
   it('groups by age bucket', () => {
     renderTable();
     expect(screen.queryAllByRole('heading', { level: 2 })).toEqual([]);
@@ -202,6 +237,177 @@ describe('CategoryTable', () => {
     expect(toggle).toBeDisabled();
     expect(toggle).toHaveAccessibleDescription(/protected/);
     expect(toggle.querySelector('svg')).not.toBeNull();
+  });
+
+  describe('unavailable rows', () => {
+    const NOT_YET = 'Leteo cannot clean this one yet.';
+    const notYetFor = (item: ScanItem): string | null => (item.path === MID ? NOT_YET : null);
+
+    it('disables a row the instance gives a reason for and says why', () => {
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      const toggle = toggleFor(MID);
+      expect(toggle).toBeDisabled();
+      expect(toggle).toHaveAccessibleDescription(NOT_YET);
+      expect(toggleFor(ZETA)).toBeEnabled();
+      expect(toggleFor(ZETA)).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('disables a row whose path is ambiguous and says why', () => {
+      renderTable(items, [], () => {}, { ambiguousPaths: new Set([ALPHA]) });
+      const toggle = toggleFor(ALPHA);
+      expect(toggle).toBeDisabled();
+      expect(toggle).toHaveAccessibleDescription(AMBIGUOUS_PATH_REASON);
+    });
+
+    it('gives the protected reason first when a row is both protected and unavailable', () => {
+      renderTable(items, ['/home/ana/code/zeta'], () => {}, {
+        ambiguousPaths: new Set([ZETA]),
+      });
+      expect(toggleFor(ZETA)).toHaveAccessibleDescription(/protected/);
+    });
+
+    it('skips an unavailable row with ArrowDown', () => {
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      // Size order: ZETA, MID, ALPHA, BETA; MID is unavailable.
+      const first = toggleFor(ZETA);
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(toggleFor(ALPHA));
+      expect(toggleFor(MID).tabIndex).toBe(-1);
+    });
+
+    it('leaves an unavailable row out of Select all and the selection', () => {
+      renderTable(items, [], () => {}, {
+        unavailableReasonFor: notYetFor,
+        ambiguousPaths: new Set([ALPHA]),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+      expect(toggleFor(ZETA)).toHaveAttribute('aria-pressed', 'true');
+      expect(toggleFor(MID)).toHaveAttribute('aria-pressed', 'false');
+      expect(toggleFor(ALPHA)).toHaveAttribute('aria-pressed', 'false');
+      expect([...getSelection()]).toEqual([ZETA]);
+      expect(screen.getByRole('button', { name: 'Select all' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('never ticks an unselected unavailable row, by click or by key', () => {
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      const toggle = toggleFor(MID);
+      fireEvent.click(toggle);
+      fireEvent.keyDown(toggle, { key: ' ' });
+      expect(toggleFor(MID)).toBeDisabled();
+      expect(toggleFor(MID)).toHaveAttribute('aria-pressed', 'false');
+      expect(getSelection().size).toBe(0);
+    });
+
+    it('lets an unavailable row that is already selected be cleared, and only cleared', () => {
+      setItemSelected(items[3], true);
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      const toggle = toggleFor(MID);
+      expect(toggle).toBeEnabled();
+      expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      expect(toggle).toHaveAccessibleDescription(NOT_YET);
+
+      fireEvent.click(toggle);
+      expect(getSelection().size).toBe(0);
+      expect(toggleFor(MID)).toBeDisabled();
+      expect(toggleFor(MID)).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(toggleFor(MID));
+      expect(getSelection().size).toBe(0);
+    });
+
+    it('clears a selected unavailable row with Enter, and reaches it with ArrowDown', () => {
+      setItemSelected(items[3], true);
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      // Size order: ZETA, MID, ALPHA, BETA; MID is unavailable but selected.
+      const first = toggleFor(ZETA);
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(toggleFor(MID));
+      fireEvent.keyDown(toggleFor(MID), { key: 'Enter' });
+      expect(getSelection().size).toBe(0);
+      expect(toggleFor(MID)).toBeDisabled();
+    });
+
+    it('clears selected unavailable emerald rows with Select all, and never ticks them', () => {
+      for (const item of items) setItemSelected(item, item.path !== BETA);
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      const selectAll = screen.getByRole('button', { name: 'Select all' });
+      expect(selectAll).toHaveAttribute('aria-pressed', 'true');
+      expect(new Set(getSelection())).toEqual(new Set([ZETA, MID, ALPHA]));
+
+      fireEvent.click(selectAll);
+      expect(getSelection().size).toBe(0);
+      expect(toggleFor(MID)).toBeDisabled();
+
+      fireEvent.click(selectAll);
+      expect(new Set(getSelection())).toEqual(new Set([ZETA, ALPHA]));
+    });
+
+    it('disables Select all when no listed emerald row is selectable', () => {
+      renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths' }), {
+        target: { value: 'mid' },
+      });
+      expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
+    });
+  });
+
+  it('renders two rows for two Items that share a path, without a duplicate key', () => {
+    const SHARED = '/var/lib/docker';
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderTable([
+        scanItem(SHARED, 500_000, { detector: 'docker', label: 'Images' }),
+        scanItem(SHARED, 400_000, { detector: 'docker', label: 'Build cache' }),
+      ]);
+      expect(rowPaths()).toEqual([SHARED, SHARED]);
+      const keyWarnings = error.mock.calls.filter((call) =>
+        call.some((arg) => String(arg).includes('same key')),
+      );
+      expect(keyWarnings).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("renders each row's command verbatim in mono", () => {
+    renderTable();
+    for (const item of items) {
+      const row = toggleFor(item.path).closest('li') as HTMLElement;
+      const command = within(row).getByText(item.command);
+      expect(command).toHaveClass('mono');
+      expect(command.textContent).toBe(item.command);
+    }
+  });
+
+  it('renders a note only on rows that carry one', () => {
+    const NOTE = 'Used by two toolchains.';
+    renderTable([{ ...items[0], note: NOTE }, ...items.slice(1)]);
+    const noted = toggleFor(ALPHA).closest('li') as HTMLElement;
+    expect(within(noted).getByText(NOTE)).toBeInTheDocument();
+    const plain = toggleFor(ZETA).closest('li') as HTMLElement;
+    expect(plain.querySelector('.category-table__note')).toBeNull();
+    expect(screen.getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("puts a lock and 'Gated' in a privileged row's badge only", () => {
+    const CORES = '/var/lib/systemd/coredump';
+    renderTable([
+      ...items,
+      scanItem(CORES, 80_000, {
+        clean: { kind: 'privileged', op: { op: 'coredump-clean' } },
+        command: 'coredumpctl --vacuum',
+      }),
+    ]);
+    const gated = toggleFor(CORES).closest('li')?.querySelector('.category-table__badge');
+    expect(gated?.querySelector('svg')).not.toBeNull();
+    expect(gated).toHaveTextContent(/Gated/);
+    const plain = toggleFor(ZETA).closest('li')?.querySelector('.category-table__badge');
+    expect(plain?.querySelector('svg')).toBeNull();
+    expect(plain).not.toHaveTextContent(/Gated/);
   });
 
   it('selects every listed emerald Item with Select all, never an amber or protected one', () => {
@@ -265,6 +471,64 @@ describe('CategoryTable', () => {
     const region = screen.getByRole('region', { name: 'Will run' });
     expect(within(region).queryAllByRole('listitem')).toEqual([]);
     expect(within(region).getByText('Nothing selected')).toBeInTheDocument();
+  });
+
+  describe('gated Will run lines', () => {
+    const CORES = '/var/lib/systemd/coredump';
+    const cores = scanItem(CORES, 80_000, {
+      clean: { kind: 'privileged', op: { op: 'coredump-clean' } },
+      command: 'coredumpctl --vacuum',
+    });
+
+    function willRunLine(command: string): HTMLElement {
+      const region = screen.getByRole('region', { name: 'Will run' });
+      const line = within(region)
+        .getAllByRole('listitem')
+        .find((li) => li.querySelector('code')?.textContent === command);
+      if (!line) throw new Error(`no Will run line for ${command}`);
+      return line;
+    }
+
+    it("shows a lock instead of the $ prompt on a selected privileged Item's line", () => {
+      setItemSelected(cores, true);
+      setItemSelected(items[1], true);
+      renderTable([...items, cores]);
+
+      const gated = willRunLine(cores.command);
+      expect(gated.querySelector('svg')).not.toBeNull();
+      expect(gated).not.toHaveTextContent('$');
+      expect(gated).toHaveTextContent(/Gated/);
+
+      const plain = willRunLine(items[1].command);
+      expect(plain.querySelector('svg')).toBeNull();
+      expect(plain).toHaveTextContent(/^\$/);
+    });
+
+    it('says gated Steps are not available yet only while a gated line is listed', () => {
+      renderTable([...items, cores]);
+      const region = screen.getByRole('region', { name: 'Will run' });
+      expect(within(region).queryByText(/not available yet/i)).toBeNull();
+
+      fireEvent.click(toggleFor(CORES));
+      expect(within(region).getByText(/not available yet/i)).toBeInTheDocument();
+
+      fireEvent.click(toggleFor(CORES));
+      expect(within(region).queryByText(/not available yet/i)).toBeNull();
+    });
+
+    it('shows $ and no notice for a selection with no gated line', () => {
+      setItemSelected(items[0], true);
+      setItemSelected(items[3], true);
+      renderTable([...items, cores]);
+      const region = screen.getByRole('region', { name: 'Will run' });
+      const lines = within(region).getAllByRole('listitem');
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(line.querySelector('svg')).toBeNull();
+        expect(line).toHaveTextContent(/^\$/);
+      }
+      expect(within(region).queryByText(/not available yet/i)).toBeNull();
+    });
   });
 
   it('counts and sums the selected Items, and Update plan hands off', () => {

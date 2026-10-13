@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { getSettings, protectingEntry } from '../lib/settings';
+import { ambiguousPaths } from './categoryTable';
 
 // The selected Items, keyed by `ScanItem.path`. Every change publishes a new Set, so
 // `useSyncExternalStore` sees it by identity; a published Set is never mutated.
@@ -92,12 +93,18 @@ export async function refreshProtectedPaths(): Promise<void> {
   }
 }
 
-/** Replaces the selection with the Items that are preselected AND emerald AND not protected. */
+/**
+ * Replaces the selection with the Items that are preselected AND emerald AND not protected,
+ * leaving out a path several Items share, which would opt every one of them in.
+ */
 export function seedSelection(report: ScanReport): void {
+  const shared = ambiguousPaths(report);
   const next = new Set<string>();
   for (const result of report.categories) {
     for (const item of result.items) {
-      if (item.preselected && isEmerald(item) && isSelectable(item)) next.add(item.path);
+      if (item.preselected && isEmerald(item) && isSelectable(item) && !shared.has(item.path)) {
+        next.add(item.path);
+      }
     }
   }
   publish(next);

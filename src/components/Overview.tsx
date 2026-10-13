@@ -14,6 +14,7 @@ import { beginScan, stopScan, useScan } from '../state/scan';
 import {
   refreshProtectedPaths,
   setCategorySelected,
+  setItemsSelected,
   useProtectedPaths,
   useSelection,
 } from '../state/selection';
@@ -166,7 +167,15 @@ function CategoryCards({
       <ul className="category-grid">
         {cards.map((card) => {
           const selected = card.result.items.some((item) => selection.has(item.path));
-          const toggle = () => setCategorySelected(card.result, card.pressed !== 'true');
+          // On selects only the card's toggle set, so a path other Items share is never
+          // pulled in; off clears every emerald Item, a shared one already selected too.
+          const toggle = () =>
+            card.pressed === 'true'
+              ? setCategorySelected(card.result, false)
+              : setItemsSelected(
+                  card.result.items.filter((item) => card.emeraldPaths.includes(item.path)),
+                  true,
+                );
           return (
             <li
               key={card.id}

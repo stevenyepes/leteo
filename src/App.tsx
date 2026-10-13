@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BuildArtifacts } from './components/BuildArtifacts';
 import { ComingSoon } from './components/ComingSoon';
+import { Containers } from './components/Containers';
 import { History } from './components/History';
 import { Overview } from './components/Overview';
+import { PackageCaches } from './components/PackageCaches';
 import { Rail } from './components/Rail';
 import { RunView } from './components/RunView';
 import { Settings } from './components/Settings';
+import { SystemApps } from './components/SystemApps';
 import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
@@ -148,6 +151,21 @@ function App() {
           <History />
         ) : active === 'build-artifacts' ? (
           <BuildArtifacts
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
+        ) : active === 'package-caches' ? (
+          <PackageCaches
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
+        ) : active === 'containers' ? (
+          <Containers
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
+        ) : active === 'system-apps' ? (
+          <SystemApps
             volume={volumes.find((v) => v.id === selectedVolumeId)}
             onNavigate={navigate}
           />
