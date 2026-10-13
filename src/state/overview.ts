@@ -1,6 +1,7 @@
 import { formatBytes } from '../lib/format';
 import type { Category, CategoryResult, ScanReport } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
+import { ambiguousPaths } from './categoryTable';
 
 export interface OverviewCard {
   id: string;
@@ -8,7 +9,10 @@ export interface OverviewCard {
   label: string;
   result: CategoryResult;
   tone: 'safe' | 'decision';
-  /** The emerald Items the card's toggle selects; protected ones are never among them. */
+  /**
+   * The emerald Items the card's toggle selects; protected ones, and ones whose path another
+   * Item of the Scan also has, are never among them.
+   */
   emeraldPaths: readonly string[];
   pressed: 'true' | 'false' | 'mixed';
   sizeBytes: number;
@@ -61,6 +65,7 @@ function percent(bytes: number, sizeBytes: number): number {
 /**
  * Derives every Overview display value from one completed Scan and its Item selection. An
  * Item is protected when the Scan marked it or one of the current `protectedPaths` covers it.
+ * A path several Items share is never toggled from a card, as on the Category screens.
  */
 export function deriveOverview(
   report: ScanReport,
@@ -73,6 +78,7 @@ export function deriveOverview(
   let amberBytes = 0;
   let amberCount = 0;
   let selectedCategories = 0;
+  const shared = ambiguousPaths(report);
 
   for (const result of report.categories) {
     const first = result.items[0];
@@ -98,7 +104,7 @@ export function deriveOverview(
       if (isProtected) protectedCount += 1;
       if (item.safety === 'regenerates') {
         emeraldInCard = true;
-        if (!isProtected) emeraldPaths.push(item.path);
+        if (!isProtected && !shared.has(item.path)) emeraldPaths.push(item.path);
       } else if (!isProtected) {
         // A protected amber Item is not the user's call: nothing they decide removes it.
         amberInCard += 1;

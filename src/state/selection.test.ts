@@ -119,6 +119,13 @@ describe('seedSelection', () => {
     expect(getSelection().has(protectedPre.path)).toBe(false);
     expect([...getSelection()]).toEqual([otherSafe.path]);
   });
+
+  it('never seeds a path several Items share, even a preselected emerald one', () => {
+    const sharedPre = item('/var/lib/docker', 'regenerates', true);
+    const sharedAmber = item('/var/lib/docker', 'your-call', false);
+    seedSelection(report([result('docker', [sharedPre, sharedAmber]), other]));
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
 });
 
 describe('setCategorySelected', () => {

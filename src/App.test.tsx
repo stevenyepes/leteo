@@ -390,13 +390,13 @@ describe('App', () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    const caches = screen.getByRole('button', { name: 'Package caches' });
-    fireEvent.click(caches);
+    const snapshots = screen.getByRole('button', { name: 'Snapshots' });
+    fireEvent.click(snapshots);
 
-    expect(screen.getByRole('heading', { name: 'Package caches' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Overview' })).not.toBeInTheDocument();
-    expect(caches).toHaveAttribute('aria-current', 'page');
+    expect(snapshots).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Overview' })).not.toHaveAttribute('aria-current');
 
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
@@ -927,15 +927,29 @@ describe('App', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('fingerprint changed');
   });
 
-  it('shows a coming-soon panel for System & apps', async () => {
+  it('shows a coming-soon panel for Large files & games', async () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    fireEvent.click(screen.getByRole('button', { name: 'System & apps' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Large files & games' }));
 
-    expect(screen.getByRole('heading', { name: 'System & apps' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Large files & games' })).toBeInTheDocument();
     expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
   });
+
+  it.each(['Package caches', 'Containers', 'System & apps'])(
+    'opens the %s screen from the rail',
+    async (name) => {
+      render(<App />);
+      await screen.findByText(/0\.0\.0-test/);
+      await volumesDetected();
+      const rail = screen.getByRole('navigation', { name: 'Primary' });
+      fireEvent.click(within(rail).getByRole('button', { name }));
+
+      expect(screen.getByRole('heading', { name })).toBeInTheDocument();
+      expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    },
+  );
 
   it('opens the History screen from the rail', async () => {
     render(<App />);

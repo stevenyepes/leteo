@@ -988,15 +988,80 @@ svg {
   color: var(--tone-hint);
 }
 
-/* Build artifacts: the Category table, or why there is none, under the header. */
-.build-artifacts__body {
+/* Category screen: the Category table, or why there is none, under the header. */
+.category-screen__body {
   display: grid;
   gap: var(--space-3-5);
   padding: var(--space-6) var(--space-8);
 }
 
-.build-artifacts__panel {
+.category-screen__panel {
   padding: var(--space-6);
+}
+
+/* A probe that failed: its title in ruby, the error message verbatim beneath. */
+.probe-error {
+  display: grid;
+  gap: var(--space-2);
+  border-color: var(--tone-error);
+}
+
+.probe-error__title {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--tone-error);
+}
+
+.probe-error__message {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--tone-error);
+  border-radius: var(--radius-field);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+/* Readings: what a probe measured but nothing removes; inert, so slate and no toggle. */
+.readings {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.readings__title {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-text);
+}
+
+.readings__hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.readings__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readings__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--tone-subtle);
+}
+
+.readings__label {
+  overflow-wrap: anywhere;
+}
+
+.readings__size {
+  flex-shrink: 0;
+  color: var(--tone-control);
 }
 
 /* Review Plan: modal sheet above the current Overview. */
@@ -2310,6 +2375,20 @@ svg {
   color: var(--tone-decision-text);
 }
 
+/* The Scan's command, verbatim: what this Item's Step would run. */
+.category-table__command {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__note {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
 .category-table__badge {
   justify-self: start;
   max-width: 100%;
@@ -2352,6 +2431,16 @@ svg {
 .category-table__badge--slate {
   background-color: var(--tone-tag-fill);
   color: var(--tone-tag-text);
+}
+
+/* A gated Item: its Step needs polkit, whatever tone the badge has. */
+.category-table__badge-lock {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  margin-right: var(--space-1);
+  color: var(--tone-decision-text);
+  vertical-align: -0.15em;
 }
 
 /* The width comes from --share, set from a ref: the CSP allows no inline style. */
@@ -2586,6 +2675,21 @@ svg {
   flex-shrink: 0;
   font-family: var(--font-mono);
   color: var(--tone-primary);
+}
+
+/* A gated line: its Step needs polkit, so a lock stands where the prompt would. */
+.category-view__lock {
+  flex-shrink: 0;
+  width: 1.1em;
+  height: 1.1em;
+  color: var(--tone-decision-text);
+}
+
+/* Gates cannot run in this release; said once, under the lines. */
+.category-view__gated-note {
+  padding: 0 var(--space-3-5) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--tone-decision-text);
 }
 
 .category-view__nothing {

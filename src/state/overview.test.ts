@@ -203,6 +203,34 @@ describe('deriveOverview cards', () => {
       protectedCount: 1,
     });
   });
+
+  it('leaves a path several Items share out of the toggle set, in any Category', () => {
+    const docker = '/var/lib/docker';
+    const shared = result('docker', [
+      item(docker, 'regenerates', 10),
+      item(docker, 'regenerates', 20),
+      item(docker, 'your-call', 30),
+      item(docker, 'your-call', 40),
+      item(docker, 'your-call', 50),
+    ]);
+    const mixed = result('mixed', [
+      item('/unique', 'regenerates', 5),
+      item('/twice', 'regenerates', 6),
+    ]);
+    const elsewhere = result('elsewhere', [item('/twice', 'regenerates', 7)]);
+    const [dockerCard, mixedCard] = deriveOverview(
+      report([shared, mixed, elsewhere]),
+      new Set([docker, '/twice']),
+    ).cards;
+
+    expect(dockerCard).toMatchObject({
+      tone: 'safe',
+      emeraldPaths: [],
+      pressed: 'false',
+      detail: '5 items · 3 need your call',
+    });
+    expect(mixedCard).toMatchObject({ emeraldPaths: ['/unique'], pressed: 'false' });
+  });
 });
 
 describe('deriveOverview totals and copy', () => {
