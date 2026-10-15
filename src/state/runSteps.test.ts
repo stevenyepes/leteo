@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { formatBytes } from '../lib/format';
-import type { PreflightResult, Reconciliation, Step, StepOutcome } from '../lib/run';
+import type {
+  GateSkipReason,
+  PreflightResult,
+  Reconciliation,
+  Step,
+  StepOutcome,
+} from '../lib/run';
 import { describeResult } from './review';
 import type { RunState, StepState } from './run';
 import {
@@ -33,13 +39,34 @@ function finished(outcome: StepOutcome): StepState {
   return { state: 'finished', outcome, deletedBytes: 0 };
 }
 
-const gate: StepView = {
+const queuedGate: StepView = {
+  key: 'queued',
+  label: 'Queued',
+  tone: 'inert',
+  glyph: 'lock',
+  detail: 'needs admin rights',
+};
+
+const legacyGate: StepView = {
   key: 'gate',
   label: 'Not available yet',
   tone: 'inert',
   glyph: 'lock',
   detail: 'Needs administrator rights; arrives in a later release.',
 };
+
+const waiting: StepState = {
+  state: 'waiting',
+  launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
+  commands: [['/usr/bin/coredumpctl', '--quiet', 'vacuum']],
+};
+
+const gateSkips: [GateSkipReason, string][] = [
+  ['by-you', 'by you'],
+  ['polkit-dismissed', 'you dismissed the polkit dialog'],
+  ['polkit-denied', 'polkit denied or could not ask'],
+  ['helper-missing', 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm'],
+];
 
 const cases: { name: string; step: Step; state: StepState; expected: StepView }[] = [
   {
@@ -126,12 +153,24 @@ const cases: { name: string; step: Step; state: StepState; expected: StepView }[
       detail: 'Stopped by you',
     },
   },
-  { name: 'gate, queued', step: step(3, true), state: { state: 'queued' }, expected: gate },
+  ...gateSkips.map(([reason, detail]) => ({
+    name: `gate-skipped, ${reason}`,
+    step: step(3, true),
+    state: finished({ outcome: 'gate-skipped', reason }),
+    expected: { key: 'skipped', label: 'Skipped', tone: 'inert', glyph: 'skip', detail } as const,
+  })),
+  { name: 'gate, queued', step: step(3, true), state: { state: 'queued' }, expected: queuedGate },
+  {
+    name: 'gate, waiting',
+    step: step(3, true),
+    state: waiting,
+    expected: { key: 'waiting', label: 'Waiting on you', tone: 'decision', glyph: 'lock' },
+  },
   {
     name: 'gate, not-run gate-not-available-yet',
     step: step(3, true),
     state: finished({ outcome: 'not-run', reason: { kind: 'gate-not-available-yet' } }),
-    expected: gate,
+    expected: legacyGate,
   },
 ];
 
@@ -157,14 +196,15 @@ describe('describeStep', () => {
       'running',
       'skipped',
       'stopped',
+      'waiting',
     ]);
-    expect(new Set(labels.values()).size).toBe(9);
+    expect(new Set(labels.values()).size).toBe(10);
   });
 
-  it('reads a Gate as not available yet both while queued and after it is not run', () => {
+  it('reads a queued Gate as queued and only a legacy not-run Gate as not available yet', () => {
     const gated = step(4, true);
 
-    expect(describeStep(gated, { state: 'queued' }).label).toBe('Not available yet');
+    expect(describeStep(gated, { state: 'queued' }).label).toBe('Queued');
     expect(
       describeStep(
         gated,
@@ -173,7 +213,7 @@ describe('describeStep', () => {
     ).toBe('Not available yet');
   });
 
-  it('reads a queued or running Step as not run once the Run has ended', () => {
+  it('reads a queued, waiting or running Step as not run once the Run has ended', () => {
     const notRun: StepView = {
       key: 'not-run',
       label: 'Not run',
@@ -184,7 +224,8 @@ describe('describeStep', () => {
 
     expect(describeStep(step(1), { state: 'queued' }, true)).toStrictEqual(notRun);
     expect(describeStep(step(1), { state: 'running' }, true)).toStrictEqual(notRun);
-    expect(describeStep(step(4, true), { state: 'queued' }, true)).toStrictEqual(gate);
+    expect(describeStep(step(4, true), { state: 'queued' }, true)).toStrictEqual(notRun);
+    expect(describeStep(step(4, true), waiting, true)).toStrictEqual(notRun);
   });
 
   it.each(cases.filter(({ state }) => state.state === 'finished'))(
@@ -228,6 +269,8 @@ describe('describeStep', () => {
     { kind: 'resolves-elsewhere', path: '/a/b', resolved: '/c/b' },
     { kind: 'in-use', pid: 42, comm: 'cargo', cwd: '/project' },
     { kind: 'gate-not-available-yet' },
+    { kind: 'gate-asks-polkit' },
+    { kind: 'gate-needs-package' },
   ];
 
   it.each(preflights)('keeps a skipped Step inert with the skip glyph for $kind', (preflight) => {
@@ -236,6 +279,14 @@ describe('describeStep', () => {
 
     expect(view).toMatchObject({ key: 'skipped', label: 'Skipped', tone: 'inert', glyph: 'skip' });
     expect(view.detail).toBe(result.detail ? `${result.label} · ${result.detail}` : result.label);
+  });
+
+  it.each(gateSkips)('never draws a gate-skipped %s Step as an error', (reason) => {
+    const view = describeStep(step(3, true), finished({ outcome: 'gate-skipped', reason }));
+
+    expect(view.tone).not.toBe('error');
+    expect(view.tone).toBe('inert');
+    expect(view.glyph).toBe('skip');
   });
 
   it('covers preflight kinds that describeResult draws as errors', () => {
@@ -402,6 +453,10 @@ describe('runOutcome', () => {
       outcome: { outcome: 'in-use', pid: 4242, comm: 'cargo', cwd: '/home/ana' },
     },
     { expected: 'Incomplete', outcome: { outcome: 'not-run', reason: { kind: 'stopped' } } },
+    ...gateSkips.map(([reason]) => ({
+      expected: 'Incomplete',
+      outcome: { outcome: 'gate-skipped', reason } as const,
+    })),
   ])('reads $expected for a $outcome.outcome Step, settling or not', ({ expected, outcome }) => {
     expect(runOutcome(doneRun([done, outcome], true))).toBe(expected);
     expect(runOutcome(doneRun([done, outcome], false))).toBe(expected);
@@ -418,6 +473,14 @@ describe('runOutcome', () => {
   it('reads Settling only when every Step is done and the Run may still be settling', () => {
     expect(runOutcome(doneRun([done, done], true))).toBe('Settling');
     expect(runOutcome(doneRun([done, done], false))).toBe('Finished');
+  });
+
+  it('reads Waiting on you while the running Run waits on a Step', () => {
+    const steps: StepState[] = [{ state: 'finished', outcome: done, deletedBytes: 0 }, waiting];
+    expect(runOutcome({ phase: 'running', ...live, steps })).toBe('Waiting on you');
+    expect(runOutcome({ phase: 'running', ...live, steps: [{ state: 'running' }] })).toBe(
+      'Running',
+    );
   });
 
   it('names the phase while the Run is not done', () => {

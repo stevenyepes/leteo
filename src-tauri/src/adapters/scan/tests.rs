@@ -304,7 +304,7 @@ fn a_cachedir_tag_directory_is_one_item() {
 }
 
 /// A tagged directory outside home, such as a Flatpak runtime's fontconfig
-/// cache, is the system's: no Item, and its bytes stay unclaimed (D179).
+/// cache, is the system's: no Item, and its bytes stay unclaimed (D195).
 #[test]
 fn a_cachedir_tag_directory_outside_home_is_not_an_item() {
     let root = fixture();

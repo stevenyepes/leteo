@@ -120,7 +120,7 @@ describe('ReviewSheet', () => {
     expectNoRun();
   });
 
-  it('explains unavailable Gates before a dry run, including a privileged Step', async () => {
+  it('says gated Steps ask for polkit approval before a dry run, including a privileged Step', async () => {
     mockBuild(plan);
     setup();
     const dialog = screen.getByRole('dialog');
@@ -131,13 +131,15 @@ describe('ReviewSheet', () => {
     expect(rows[2]).toHaveTextContent('gated · admin');
 
     const gateCount = screen.getByRole('status', {
-      name: /1 gated Step.*current engine leaves gated Steps not-run.*does not request polkit approval yet/i,
+      name: '1 gated Step. Gated Steps ask for your password through polkit when the Run reaches them.',
     });
-    expect(gateCount).toHaveTextContent('1 gated');
+    expect(gateCount).toHaveTextContent('1 gated · need admin rights');
     const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
     expect(hint).toHaveTextContent(
-      'The current engine leaves gated Steps not-run and does not request polkit approval yet.',
+      'Gated Steps ask for your password through polkit when the Run reaches them.',
     );
+    expect(dialog).not.toHaveTextContent(/not-run|no polkit request|not available yet/i);
+    expect(dialog.innerHTML).not.toMatch(/not-run|does not request polkit approval yet/i);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'preflight')).toHaveLength(0);
     expectNoRun();
   });
@@ -208,6 +210,50 @@ describe('ReviewSheet', () => {
     expect(screen.getByRole('list', { name: 'Steps, in Run order' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled();
     expectNoRun();
+  });
+
+  it('says gated Steps will be skipped when the dry run finds no installed helper', async () => {
+    mockBuild(plan, [
+      { step: 1, result: { kind: 'ok' } },
+      { step: 2, result: { kind: 'ok' } },
+      { step: 3, result: { kind: 'gate-needs-package' } },
+    ]);
+    setup();
+    const dialog = screen.getByRole('dialog');
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps with preflight results' }),
+    ).getAllByRole('listitem');
+
+    expect(rows[2]).toHaveTextContent(
+      'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+    );
+    const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
+    expect(hint).toHaveTextContent(
+      'This copy of Leteo has no installed helper, so gated Steps will be skipped. Install leteo-bin from the AUR, or the .deb or .rpm, to run them. Steps that run as you still run.',
+    );
+    expect(hint).not.toHaveTextContent(/polkit/i);
+    expectNoRun();
+  });
+
+  it('keeps the polkit hint after a dry run whose Gates can ask', async () => {
+    mockBuild(plan, [
+      { step: 1, result: { kind: 'ok' } },
+      { step: 2, result: { kind: 'ok' } },
+      { step: 3, result: { kind: 'gate-asks-polkit' } },
+    ]);
+    setup();
+    const dialog = screen.getByRole('dialog');
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    await screen.findByRole('list', { name: 'Steps with preflight results' });
+
+    const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
+    expect(hint).toHaveTextContent(
+      'Gated Steps ask for your password through polkit when the Run reaches them.',
+    );
+    expect(hint).not.toHaveTextContent(/no installed helper/);
   });
 
   it('ignores a late preflight result after the sheet closes', async () => {

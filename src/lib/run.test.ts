@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  answerGate,
   buildPlan,
   type Plan,
   preflight,
@@ -221,6 +222,25 @@ describe('stopRun', () => {
   });
 });
 
+describe('answerGate', () => {
+  it('calls answer_gate with only the Step id and the decision', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(true);
+    await answerGate(3, 'skip');
+    expect(invoke).toHaveBeenLastCalledWith('answer_gate', { step: 3, decision: 'skip' });
+  });
+
+  it('returns whether the answer was accepted', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(false);
+    await expect(answerGate(3, 'authenticate')).resolves.toBe(false);
+  });
+
+  it('propagates a rejection as a string', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce('no Run is waiting on a Gate');
+    const reason: unknown = await answerGate(3, 'skip').catch((e: unknown) => e);
+    expect(typeof reason === 'string' && reason).toBe('no Run is waiting on a Gate');
+  });
+});
+
 describe('the mocked Run commands', () => {
   it('answer without a per-test mock', async () => {
     await expect(buildPlan([])).resolves.toEqual({ steps: [], fingerprint: '0000000000000000' });
@@ -238,5 +258,6 @@ describe('the mocked Run commands', () => {
       },
     });
     await expect(stopRun()).resolves.toBe(false);
+    await expect(answerGate(1, 'skip')).resolves.toBe(true);
   });
 });

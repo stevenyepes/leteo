@@ -121,7 +121,7 @@ pub enum Signature {
     /// can drop or commit, so it never turns one of those into a cache; the
     /// walk descends into it instead (D35). Outside home a tagged directory
     /// belongs to the system, such as the fontconfig cache a Flatpak runtime
-    /// ships, which the user can neither remove nor regenerate (D179).
+    /// ships, which the user can neither remove nor regenerate (D195).
     CacheDirTag,
     /// A directory named `dir_name`, holding a valid `CACHEDIR.TAG` regular
     /// file whose text contains `tag_text`, and not a protected root (D35).

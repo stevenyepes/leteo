@@ -5,6 +5,7 @@ mod category;
 mod clean_method;
 mod evidence;
 mod fingerprint;
+mod gate;
 mod history;
 mod item;
 mod owner;
@@ -31,6 +32,10 @@ pub use evidence::{
     YARN_CACHE,
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
+pub use gate::{
+    gate_launch, gate_outcome, GateDecision, GateSkipReason, HELPER, PKEXEC, PKEXEC_ARGS,
+    POLKIT_ACTION, POLKIT_POLICY,
+};
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
 pub use item::{Item, RecurrenceTip};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};

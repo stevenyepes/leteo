@@ -314,6 +314,40 @@ describe('History', () => {
     expect(toggle).not.toHaveAttribute('aria-controls');
   });
 
+  it('labels a gate-skipped Step slate, never as an error, and does not count it as ran', async () => {
+    mockRuns([
+      runOf(localSecs(2026, 10, 5, 18, 40), [
+        {
+          title: 'uv cache',
+          display: 'uv cache clean',
+          outcome: { outcome: 'done' },
+          deletedBytes: 10_900_000_000,
+        },
+        {
+          title: 'Pacman package cache',
+          display: 'leteo-helper paccache-trim {"keep": 1, "keep_uninstalled": 0}',
+          outcome: { outcome: 'gate-skipped', reason: 'polkit-dismissed' },
+        },
+      ]),
+    ]);
+    render(<History />);
+    const [row] = await bodyRows();
+    expect(row?.[2]).toBe('2 / 1');
+    const toggle = screen.getByRole('button', { name: /^Steps of the Run on/ });
+    fireEvent.click(toggle);
+    expect(stepItems(toggle)[1]).toEqual([
+      'Pacman package cache',
+      'leteo-helper paccache-trim {"keep": 1, "keep_uninstalled": 0}',
+      'skipped · gate',
+    ]);
+    const result = screen.getByText('skipped · gate');
+    expect(result).toHaveClass('history__step-result--inert');
+    expect(result).not.toHaveClass('history__step-result--failed');
+    expect(result.parentElement?.querySelector('.history__glyph')).toHaveClass(
+      'history__glyph--inert',
+    );
+  });
+
   it("shows a failed Step's exit code or signal", async () => {
     const failed = (exitCode: number | null, signal: number | null): StepOutcome => ({
       outcome: 'failed',

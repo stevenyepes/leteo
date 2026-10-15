@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{protecting_entry, unsafe_remove_path, Reconciliation, StepId, UnsafePath};
+use super::{
+    protecting_entry, unsafe_remove_path, GateSkipReason, Reconciliation, StepId, UnsafePath,
+};
 
 /// The directories under home a Run never removes, holds or reaches into,
 /// relative to home: the user's keys and keyrings.
@@ -154,8 +156,16 @@ pub enum PreflightResult {
         #[serde(serialize_with = "lossy_path")]
         cwd: PathBuf,
     },
-    /// The Step is a Gate, and Gates cannot run yet.
+    /// No longer produced; kept so older Runs still read (D172).
     GateNotAvailableYet,
+    /// The Step is a Gate and the helper is installed: when the Run reaches
+    /// it, the user chooses Skip or Authenticate, and polkit asks (D11).
+    /// A Gate's Items are checked against the user's protected paths
+    /// only; the helper re-checks as root.
+    GateAsksPolkit,
+    /// The Step is a Gate and the helper is not installed: it can only be
+    /// skipped, as [`GateSkipReason::HelperMissing`].
+    GateNeedsPackage,
 }
 
 /// Why a Step did not run.
@@ -174,7 +184,7 @@ pub enum NotRunReason {
     },
     /// The user stopped the Run before the Step started.
     Stopped,
-    /// The Step is a Gate, and Gates cannot run yet.
+    /// No longer produced; kept so older Runs still read (D172).
     GateNotAvailableYet,
 }
 
@@ -220,6 +230,13 @@ pub enum StepOutcome {
     },
     /// The user stopped the Run while the Step was running.
     Stopped,
+    /// The Step is a Gate that did not run: the user skipped it, or polkit
+    /// was dismissed or refused (D11). Not a failure; see
+    /// [`gate_outcome`](super::gate_outcome).
+    GateSkipped {
+        /// Why.
+        reason: GateSkipReason,
+    },
 }
 
 /// One Step's preflight result.
@@ -292,6 +309,21 @@ pub enum RunEvent {
         outcome: StepOutcome,
         /// What it deleted; see [`StepResult::deleted_bytes`].
         deleted_bytes: u64,
+    },
+    /// The Run reached a Gate whose helper is installed and waits for the
+    /// user's [`GateDecision`](super::GateDecision). Root will run `launch`,
+    /// which runs `commands`; one launch per gated Step (D11). A Gate whose
+    /// helper is not installed never waits: it ends
+    /// [`GateSkipReason::HelperMissing`](super::GateSkipReason::HelperMissing)
+    /// at once (D187).
+    GateWaiting {
+        /// The Step.
+        step: StepId,
+        /// The launch argv: [`PKEXEC`](super::PKEXEC) then
+        /// [`HELPER`](super::HELPER).
+        launch: Vec<String>,
+        /// Each argv the helper runs for the Step's op.
+        commands: Vec<Vec<String>>,
     },
 }
 
@@ -689,6 +721,50 @@ mod tests {
             serde_json::to_value(&event).unwrap(),
             serde_json::json!({ "kind": "lines-omitted", "step": 2, "count": 99_000 })
         );
+    }
+
+    #[test]
+    fn a_gate_waiting_event_serializes_its_launch_and_commands() {
+        let event = RunEvent::GateWaiting {
+            step: StepId(3),
+            launch: vec![
+                "/usr/bin/pkexec".to_string(),
+                "--disable-internal-agent".to_string(),
+                "/usr/lib/leteo/leteo-helper".to_string(),
+            ],
+            commands: vec![vec!["/usr/bin/paccache".to_string(), "-rk2".to_string()]],
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "kind": "gate-waiting",
+                "step": 3,
+                "launch": [
+                    "/usr/bin/pkexec",
+                    "--disable-internal-agent",
+                    "/usr/lib/leteo/leteo-helper"
+                ],
+                "commands": [["/usr/bin/paccache", "-rk2"]],
+            })
+        );
+    }
+
+    #[test]
+    fn the_gate_preflights_serialize_as_bare_kinds() {
+        let cases = [
+            (PreflightResult::GateAsksPolkit, "gate-asks-polkit"),
+            (PreflightResult::GateNeedsPackage, "gate-needs-package"),
+        ];
+        for case in cases {
+            let (result, kind) = case.clone();
+            let json = serde_json::json!({ "kind": kind });
+            assert_eq!(serde_json::to_value(&result).unwrap(), json, "{case:?}");
+            assert_eq!(
+                serde_json::from_value::<PreflightResult>(json).unwrap(),
+                result,
+                "{case:?}"
+            );
+        }
     }
 
     #[test]

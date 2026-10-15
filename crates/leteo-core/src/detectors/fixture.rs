@@ -1248,7 +1248,7 @@ mod tests {
     }
 
     /// The Plan accepts the command every `cargo-target` Item carries, orphan
-    /// or not, so what the detector shows can be run (D178).
+    /// or not, so what the detector shows can be run (D194).
     #[test]
     fn every_target_item_is_plannable() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];

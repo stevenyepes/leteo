@@ -90,6 +90,8 @@ function stepState(result: StepResult | undefined): {
         : { Glyph: DashIcon, text: 'not run', tone: 'inert' };
     case 'stopped':
       return { Glyph: StopIcon, text: 'stopped', tone: 'stopped' };
+    case 'gate-skipped':
+      return { Glyph: SkipIcon, text: 'skipped · gate', tone: 'inert' };
   }
 }
 

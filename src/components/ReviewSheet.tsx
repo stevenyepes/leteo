@@ -129,6 +129,9 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
   const dryResults =
     phase.kind === 'dry-run' ? new Map(phase.results.map((r) => [r.step, r.result])) : null;
   const counts = phase.kind === 'dry-run' ? countResults(phase.results) : null;
+  const gatesNeedPackage =
+    phase.kind === 'dry-run' &&
+    phase.results.some(({ result }) => result.kind === 'gate-needs-package');
 
   return (
     <div className="review-sheet-layer">
@@ -204,9 +207,9 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
                   <span
                     className="review-sheet__gated-count mono"
                     role="status"
-                    aria-label={`${summary.gatedCount} gated Step${summary.gatedCount === 1 ? '' : 's'}. The current engine leaves gated Steps not-run and does not request polkit approval yet.`}
+                    aria-label={`${summary.gatedCount} gated Step${summary.gatedCount === 1 ? '' : 's'}. Gated Steps ask for your password through polkit when the Run reaches them.`}
                   >
-                    {summary.gatedCount} gated · not-run · no polkit request
+                    {summary.gatedCount} gated · need admin rights
                   </span>
                   <span className="review-sheet__total mono">
                     {summary.stepCount} Steps · {formatBytes(summary.totalBytes)} total
@@ -284,9 +287,12 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
         <p className="review-sheet__hint" id={hintId}>
           <InfoIcon size={15} />
           <span>
-            Nothing runs until you press Start run. The current engine leaves gated Steps not-run
-            and does not request polkit approval yet. On btrfs, snapshots can hold deleted data: the
-            Run reports what was deleted and what was really freed.
+            Nothing runs until you press Start run.{' '}
+            {gatesNeedPackage
+              ? 'This copy of Leteo has no installed helper, so gated Steps will be skipped. Install leteo-bin from the AUR, or the .deb or .rpm, to run them. Steps that run as you still run.'
+              : 'Gated Steps ask for your password through polkit when the Run reaches them.'}{' '}
+            On btrfs, snapshots can hold deleted data: the Run reports what was deleted and what was
+            really freed.
           </span>
         </p>
         <footer className="review-sheet__footer">

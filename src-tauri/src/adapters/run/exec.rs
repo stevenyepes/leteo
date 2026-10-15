@@ -1,6 +1,7 @@
 //! A Run's Steps, executed in order. Each is preflighted again just before
 //! it would start, then spawned as the exact argv the user was shown, never
-//! through a shell.
+//! through a shell. A Gate waits for the user's decision instead, and runs
+//! only through the helper's launch.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
@@ -12,15 +13,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use leteo_core::domain::{
-    blocking_dependency, NotRunReason, OutputStream, PreflightResult, RunEvent, StepId,
-    StepOutcome, StepResult,
+    blocking_dependency, gate_launch, GateDecision, GateSkipReason, NotRunReason, OutputStream,
+    PreflightResult, RunEvent, StepId, StepOutcome, StepResult,
 };
 
+use super::gate::{run_gate, GateWait};
 use super::preflight::preflight_step;
 use super::{PreflightContext, RunStep};
 
 /// How often a running Step is checked for exit, as `adapters::process` does.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How many of a failed Step's last stderr lines its outcome keeps.
 const STDERR_TAIL_LINES: usize = 20;
@@ -46,7 +48,7 @@ const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// The only `PATH` a Step sees, so a bare program name in its argv finds
 /// the system's program and nothing earlier on the user's `PATH`.
-const STEP_PATH: &str = "/usr/bin";
+pub(super) const STEP_PATH: &str = "/usr/bin";
 
 /// Variables that would move what a Step's command removes away from the
 /// path the user was shown; a Step runs without them.
@@ -105,19 +107,37 @@ impl StopHandle {
     }
 }
 
+/// What a Run's Gates go through: the wait the user answers, the probe
+/// that tells whether the helper is installed, and the launch command.
+pub struct Gates<'a> {
+    /// The wait [`super::RunSession::answer_gate`] answers.
+    pub wait: &'a GateWait,
+    /// Whether the helper is installed: [`super::gate::helper_installed`]
+    /// outside tests, which is false in an AppImage or when
+    /// [`PKEXEC`](leteo_core::domain::PKEXEC),
+    /// the helper or its polkit policy file is missing (D183).
+    pub helper_installed: &'a mut dyn FnMut() -> bool,
+    /// The command a Gate runs once the user authenticates:
+    /// [`super::gate::gate_command`] outside tests.
+    pub launch: &'a mut dyn FnMut() -> Command,
+}
+
 /// Runs `steps` in order and returns how each one ended, in the same order.
 ///
 /// A Step ends without starting when a Step it depends on did not end
-/// [`StepOutcome::Done`] ([`NotRunReason::DependsOn`]), when it is a Gate
-/// ([`NotRunReason::GateNotAvailableYet`]; a Gate is never spawned), or
-/// when its preflight against `ctx` and the live mount table, read through
+/// [`StepOutcome::Done`] ([`NotRunReason::DependsOn`]), or when its
+/// preflight against `ctx` and the live mount table, read through
 /// `read_mountinfo` for that Step alone, just before it would start is not
 /// [`PreflightResult::Ok`]: in use is [`StepOutcome::InUse`], anything else
-/// [`StepOutcome::Skipped`]. Otherwise it is spawned, see [`run_argv`].
+/// [`StepOutcome::Skipped`]. Otherwise it is spawned, see [`run_argv`]. A
+/// Gate is not preflighted here: it waits for the user's decision through
+/// `gates`, see [`run_gated`].
 ///
 /// Once `stop` is requested, the running Step is stopped (see
 /// [`run_argv`]) and every Step after it is [`NotRunReason::Stopped`]; so is
-/// every Step not yet started when the request comes between Steps.
+/// every Step not yet started when the request comes between Steps, and a
+/// Gate still waiting for its decision. A launched Gate is never stopped:
+/// its real outcome is kept, and only the Steps after it are Stopped.
 ///
 /// A Step that fails or does not start never stops the Steps after it. A
 /// Step's deleted bytes are its scanned size when it ends
@@ -127,17 +147,20 @@ impl StopHandle {
 /// was spawned, by [`RunEvent::StepStarted`], a [`RunEvent::Line`] per line
 /// of its output, cut to [`LINE_BYTES`], up to [`STEP_LINE_LIMIT`], and one
 /// [`RunEvent::LinesOmitted`] counting the lines past that limit, if any.
+/// A Gate that waited sends [`RunEvent::GateWaiting`] first; one whose
+/// helper is not installed never waits, see [`run_gated`].
 pub fn execute(
     steps: &[RunStep],
     ctx: &PreflightContext,
     stop: &StopHandle,
+    gates: &mut Gates<'_>,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Vec<StepResult> {
     let mut outcomes: BTreeMap<StepId, StepOutcome> = BTreeMap::new();
     let mut results = Vec::with_capacity(steps.len());
     for step in steps {
-        let outcome = outcome_of(step, ctx, &outcomes, stop, read_mountinfo, on_event);
+        let outcome = outcome_of(step, ctx, &outcomes, stop, gates, read_mountinfo, on_event);
         let deleted_bytes = if outcome == StepOutcome::Done {
             step.expected_bytes
         } else {
@@ -164,6 +187,7 @@ fn outcome_of(
     ctx: &PreflightContext,
     outcomes: &BTreeMap<StepId, StepOutcome>,
     stop: &StopHandle,
+    gates: &mut Gates<'_>,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> StepOutcome {
@@ -179,11 +203,12 @@ fn outcome_of(
         };
     }
     if step.gated {
-        return StepOutcome::NotRun {
-            reason: NotRunReason::GateNotAvailableYet,
-        };
+        // No preflight again here: a Gate's only path check is against the
+        // user's protected paths, which are fixed for the Run, and the
+        // whole-Run check already made it before any Step started.
+        return run_gated(step, stop, gates, on_event);
     }
-    match preflight_step(step, ctx, read_mountinfo) {
+    match preflight_step(step, ctx, read_mountinfo, gates.helper_installed) {
         PreflightResult::Ok => {}
         PreflightResult::InUse { pid, comm, cwd } => {
             return StepOutcome::InUse { pid, comm, cwd };
@@ -196,6 +221,82 @@ fn outcome_of(
     }
     on_event(RunEvent::StepStarted { step: step.id });
     run_argv(step.id, &step.argv, stop, on_event)
+}
+
+/// How `step`, a Gate whose dependencies all ended Done, ends once the user
+/// decides.
+///
+/// It asks `gates` whether the helper is installed. When it is not, the
+/// Gate ends [`GateSkipReason::HelperMissing`] at once: no wait is opened,
+/// no [`RunEvent::GateWaiting`] is sent and nothing is launched, so the
+/// Run goes on to the next Step unattended (D187). Otherwise it opens the
+/// wait on `step` and sends [`RunEvent::GateWaiting`], then polls the wait
+/// and `stop` every [`POLL_INTERVAL`] until one of them answers. Silence is
+/// never taken for an answer: with neither, it waits on. The wait is
+/// closed however it ends.
+///
+/// - A stop gives [`NotRunReason::Stopped`], and is seen before an answer
+///   that came in the same poll.
+/// - Skip gives [`GateSkipReason::ByYou`]; nothing is launched.
+/// - Authenticate launches the command `gates` builds, see [`run_gate`],
+///   unless a stop came after the answer was taken; then it is
+///   [`NotRunReason::Stopped`] too. It asks `gates` again first, and a
+///   helper gone since the wait began gives
+///   [`GateSkipReason::HelperMissing`] with nothing launched. A stop that
+///   comes once it runs never signals it.
+///
+/// A Gate with no operation fails before it waits.
+fn run_gated(
+    step: &RunStep,
+    stop: &StopHandle,
+    gates: &mut Gates<'_>,
+    on_event: &mut dyn FnMut(RunEvent),
+) -> StepOutcome {
+    let Some(op) = &step.op else {
+        return failed(VecDeque::new(), "the Gate has no operation".to_owned());
+    };
+    if !(gates.helper_installed)() {
+        return StepOutcome::GateSkipped {
+            reason: GateSkipReason::HelperMissing,
+        };
+    }
+    gates.wait.begin_wait(step.id);
+    on_event(RunEvent::GateWaiting {
+        step: step.id,
+        launch: gate_launch(),
+        commands: op.commands(),
+    });
+    let decision = loop {
+        if stop.is_requested() {
+            break None;
+        }
+        if let Some(decision) = gates.wait.take_decision() {
+            break Some(decision);
+        }
+        thread::sleep(POLL_INTERVAL);
+    };
+    gates.wait.end_wait();
+    match decision {
+        None => StepOutcome::NotRun {
+            reason: NotRunReason::Stopped,
+        },
+        Some(GateDecision::Skip) => StepOutcome::GateSkipped {
+            reason: GateSkipReason::ByYou,
+        },
+        // A Stop that lands after the wait took Authenticate, between that
+        // poll and the spawn, is seen here and launches nothing.
+        Some(GateDecision::Authenticate) if stop.is_requested() => StepOutcome::NotRun {
+            reason: NotRunReason::Stopped,
+        },
+        // The wait has no time limit, so the helper may have gone since it
+        // began; pkexec would then exit 127 and read as polkit's answer.
+        Some(GateDecision::Authenticate) if !(gates.helper_installed)() => {
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::HelperMissing,
+            }
+        }
+        Some(GateDecision::Authenticate) => run_gate(step.id, op, (gates.launch)(), on_event),
+    }
 }
 
 /// Runs `argv` as Step `step` to its end: [`StepOutcome::Done`] when it
@@ -244,12 +345,7 @@ fn run_argv(
     let (sender, lines) = mpsc::channel();
     drain(child.stdout.take(), OutputStream::Stdout, sender.clone());
     drain(child.stderr.take(), OutputStream::Stderr, sender);
-    let mut output = Output {
-        step,
-        tail: VecDeque::with_capacity(STDERR_TAIL_LINES),
-        lines: 0,
-        on_event,
-    };
+    let mut output = Output::new(step, on_event);
     // When SIGTERM, then SIGKILL, was sent once the stop was seen.
     let mut terminated: Option<Instant> = None;
     let mut killed: Option<Instant> = None;
@@ -342,7 +438,7 @@ fn signal_group(child: &Child, signal: &str) {
 }
 
 /// What a running Step has written so far.
-struct Output<'a> {
+pub(super) struct Output<'a> {
     /// The Step.
     step: StepId,
     /// Its last stderr lines; see [`keep`].
@@ -353,11 +449,21 @@ struct Output<'a> {
     on_event: &'a mut dyn FnMut(RunEvent),
 }
 
-impl Output<'_> {
+impl<'a> Output<'a> {
+    /// Nothing written yet by `step`, whose lines go to `on_event`.
+    pub(super) fn new(step: StepId, on_event: &'a mut dyn FnMut(RunEvent)) -> Self {
+        Self {
+            step,
+            tail: VecDeque::with_capacity(STDERR_TAIL_LINES),
+            lines: 0,
+            on_event,
+        }
+    }
+
     /// Sends `line` as a [`RunEvent::Line`] of the Step unless it is past
     /// [`STEP_LINE_LIMIT`], then keeps it in the tail if it is a stderr
     /// line.
-    fn take(&mut self, (stream, line): (OutputStream, String)) {
+    pub(super) fn take(&mut self, (stream, line): (OutputStream, String)) {
         self.lines += 1;
         if self.lines <= STEP_LINE_LIMIT {
             (self.on_event)(RunEvent::Line {
@@ -371,7 +477,7 @@ impl Output<'_> {
 
     /// Sends a [`RunEvent::LinesOmitted`] for the lines not sent, if any,
     /// and returns the tail.
-    fn finish(self) -> VecDeque<String> {
+    pub(super) fn finish(self) -> VecDeque<String> {
         let count = self.lines.saturating_sub(STEP_LINE_LIMIT);
         if count > 0 {
             (self.on_event)(RunEvent::LinesOmitted {
@@ -384,7 +490,7 @@ impl Output<'_> {
 }
 
 /// A Step that failed with no exit code: `error` after the stderr `tail`.
-fn failed(mut tail: VecDeque<String>, error: String) -> StepOutcome {
+pub(super) fn failed(mut tail: VecDeque<String>, error: String) -> StepOutcome {
     keep(&mut tail, (OutputStream::Stderr, error));
     StepOutcome::Failed {
         exit_code: None,
@@ -397,7 +503,7 @@ fn failed(mut tail: VecDeque<String>, error: String) -> StepOutcome {
 /// stripped and cut (see [`cut`]), to `sender` as from `stream`, until the
 /// pipe closes or nobody receives. No more than [`LINE_BYTES`] of a line
 /// is ever held: the rest of a longer one is read past.
-fn drain<R: Read + Send + 'static>(
+pub(super) fn drain<R: Read + Send + 'static>(
     pipe: Option<R>,
     stream: OutputStream,
     sender: Sender<(OutputStream, String)>,
@@ -461,7 +567,7 @@ fn cut(line: &mut String) {
 
 /// Takes what is left of an exited Step's output into `output`, until
 /// both pipes close or [`OUTPUT_GRACE`] passes.
-fn read_rest(lines: &Receiver<(OutputStream, String)>, output: &mut Output<'_>) {
+pub(super) fn read_rest(lines: &Receiver<(OutputStream, String)>, output: &mut Output<'_>) {
     let deadline = Instant::now() + OUTPUT_GRACE;
     while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         output.take(line);
@@ -470,7 +576,7 @@ fn read_rest(lines: &Receiver<(OutputStream, String)>, output: &mut Output<'_>) 
 
 /// Adds a stderr `line` to `tail`, cut to [`LINE_BYTES`] and dropping the
 /// oldest past [`STDERR_TAIL_LINES`]; a stdout line is not kept.
-fn keep(tail: &mut VecDeque<String>, (stream, mut line): (OutputStream, String)) {
+pub(super) fn keep(tail: &mut VecDeque<String>, (stream, mut line): (OutputStream, String)) {
     if stream != OutputStream::Stderr {
         return;
     }

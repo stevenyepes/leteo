@@ -107,8 +107,9 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        Category, CleanMethod, Item, ItemId, NotRunReason, PreflightResult, PrivilegedOp,
-        Protected, Safety, ScanResult, Staleness, StepOutcome, UnsafePath, VolumeMount,
+        Category, CleanMethod, GateSkipReason, Item, ItemId, NotRunReason, PreflightResult,
+        PrivilegedOp, Protected, Safety, ScanResult, Staleness, StepOutcome, UnsafePath,
+        VolumeMount,
     };
 
     const UV_CLEAN: &[&str] = &["uv", "cache", "clean", "--cache-dir", "/home/ana/.cache/uv"];
@@ -209,8 +210,8 @@ mod tests {
                 result(&ids[0], StepOutcome::Done, 3072),
                 result(
                     &ids[1],
-                    StepOutcome::NotRun {
-                        reason: NotRunReason::GateNotAvailableYet,
+                    StepOutcome::GateSkipped {
+                        reason: GateSkipReason::PolkitDismissed,
                     },
                     0,
                 ),
@@ -341,8 +342,31 @@ mod tests {
                 },
                 0,
             ),
+            result(
+                &step,
+                StepOutcome::NotRun {
+                    reason: NotRunReason::GateNotAvailableYet,
+                },
+                0,
+            ),
             result(&step, StepOutcome::Stopped, 0),
+            result(
+                &step,
+                StepOutcome::Skipped {
+                    preflight: PreflightResult::GateNeedsPackage,
+                },
+                0,
+            ),
         ];
+        record.steps.extend(
+            [
+                GateSkipReason::ByYou,
+                GateSkipReason::PolkitDismissed,
+                GateSkipReason::PolkitDenied,
+                GateSkipReason::HelperMissing,
+            ]
+            .map(|reason| result(&step, StepOutcome::GateSkipped { reason }, 0)),
+        );
         record.reconciliation = Reconciliation {
             avail_before_bytes: None,
             avail_after_bytes: None,
@@ -364,6 +388,38 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_line_with_an_unavailable_gate_still_reads() {
+        assert_eq!(RUN_HISTORY_SCHEMA_VERSION, 1);
+        // As a v1 app wrote it before Gates could run.
+        let line = concat!(
+            r#"{"schemaVersion":1,"id":"1-2-0","startedAt":1,"endedAt":2,"#,
+            r#""volume":{"uuid":"3f1c","fsType":"btrfs","mountPoint":"/"},"#,
+            r#""fingerprint":"00000000000000ff","plannedSteps":[],"steps":["#,
+            r#"{"step":1,"outcome":{"outcome":"not-run","#,
+            r#""reason":{"kind":"gate-not-available-yet"}},"deletedBytes":0},"#,
+            r#"{"step":2,"outcome":{"outcome":"skipped","#,
+            r#""preflight":{"kind":"gate-not-available-yet"}},"deletedBytes":0}],"#,
+            r#""reconciliation":{"deletedBytes":0,"availBeforeBytes":null,"#,
+            r#""availAfterBytes":null,"gainedBytes":null,"notYetReturnedBytes":null,"#,
+            r#""measuredAt":2,"mayStillBeSettling":false}}"#,
+        );
+        let record = serde_json::from_str::<RunRecord>(line).unwrap();
+        assert_eq!(record.schema_version, RUN_HISTORY_SCHEMA_VERSION);
+        assert_eq!(
+            record.steps[0].outcome,
+            StepOutcome::NotRun {
+                reason: NotRunReason::GateNotAvailableYet,
+            }
+        );
+        assert_eq!(
+            record.steps[1].outcome,
+            StepOutcome::Skipped {
+                preflight: PreflightResult::GateNotAvailableYet,
+            }
+        );
+    }
+
+    #[test]
     fn a_record_serialises_to_the_camel_case_shape() {
         let plan = plan();
         let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report(&plan));
@@ -378,6 +434,10 @@ mod tests {
         assert_eq!(value["plannedSteps"][0]["expectedBytes"], 3072);
         assert_eq!(value["plannedSteps"][1]["gated"], true);
         assert_eq!(value["steps"][0]["outcome"]["outcome"], "done");
+        assert_eq!(
+            value["steps"][1]["outcome"],
+            serde_json::json!({ "outcome": "gate-skipped", "reason": "polkit-dismissed" })
+        );
         assert_eq!(value["reconciliation"]["notYetReturnedBytes"], 110);
     }
 }

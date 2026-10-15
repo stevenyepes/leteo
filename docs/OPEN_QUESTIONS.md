@@ -200,14 +200,22 @@ or container process rarely works inside a build tree or cache on the host.
 on the machines Leteo targets, and whether reading another namespace's root is
 allowed for the user's own processes.
 
-## 10. The window between a Step's preflight and its tool's walk
+## 10. The window between a user-level Step's preflight and its tool's walk
 
-**For the privileged Steps of M3.** Each Step is preflighted again just before it
-is spawned ([D132](DECISIONS.md)), then runs as an argv whose tool resolves its
-operands by name ([D131](DECISIONS.md)).
+**For user-level Steps only.** Each user-level Step is preflighted again just
+before it is spawned ([D132](DECISIONS.md)), then runs as an argv whose tool
+resolves its operands by name ([D131](DECISIONS.md)).
 
-**Question.** How should a Step make sure the tree its tool walks is the one its
-preflight checked, when the tool resolves the path again after the preflight?
+**Answered for gated Steps** ([D178](DECISIONS.md)): the window does not reach
+root. A helper op carries no path ([D12](DECISIONS.md)); the helper hard-codes the
+locations it acts on and re-checks its operands as root, and the preflight looks at
+a Gate's paths only to refuse one the user protects ([D180](DECISIONS.md)). Nothing
+the user-side preflight resolved is handed to root, so a path swapped for a symlink
+cannot steer what root deletes. What follows is about user-level Steps alone.
+
+**Question.** How should a user-level Step make sure the tree its tool walks is the
+one its preflight checked, when the tool resolves the path again after the
+preflight?
 
 **What is settled.** Just before each spawn, the preflight re-checks the leaf for
 a symlink, the path's resolution through its ancestors
@@ -231,10 +239,13 @@ and a user-level Step can delete only what the user could delete anyway.
   each component with `O_NOFOLLOW` as it walks.
 - Keep the argv and accept the window, saying so in the Step's detail.
 
-**What would decide it.** The M3 ticket that runs Steps as root through `pkexec`
-must answer this before any Step runs as root: there, a path followed through a
-swapped ancestor can delete what the user could not. Whether a Step shown as an
-exact argv may become an in-process deletion is part of that answer.
+**What would decide it.** No longer the root path, which D178 settles. A
+user-level Step can delete only what the user could delete anyway, so this stays
+open until a user-level tool is added that walks a tree the user's own processes
+are likely to rewrite during a Run, or a report shows the race happening. Whether a
+Step shown as an exact argv may become an in-process deletion is part of that
+answer. A future privileged op that carries a path would reopen it for root, since
+D178 rests on ops naming none.
 
 ## 11. Reading the Reconciliation on screen
 
@@ -381,3 +392,34 @@ snippet stays selectable, so the user can still copy it by hand.
 
 **What would decide it.** A manual check of Copy in `npm run tauri dev`, on the
 WebKitGTK version Leteo targets.
+
+## 15. A Gate wait and a launched Gate have no time limit
+
+**Question.** Should a Run be able to leave a Gate that waits on the user, or a
+launched helper that never exits, without quitting the app?
+
+**What is settled.** A Gate whose helper is installed waits for **Skip** or
+**Authenticate** with no timeout and no default ([D176](DECISIONS.md)); Stop run
+ends that wait. A Gate whose helper is missing never waits
+([D187](DECISIONS.md)). Once Authenticate launches the helper, a Stop never
+signals it, since it runs as root ([D174](DECISIONS.md)): only dismissing the
+polkit dialog, or the helper exiting, ends it. Until then the Run holds the Run
+and Scan busy slots, so no other Run or Scan can start.
+
+**What is open.** A Run left at "Waiting on you" holds those slots for as long as
+the window stays open. A helper hung as root, after the dialog was answered,
+holds them until the app quits, with Stop unable to end it.
+
+**Options.**
+
+- Keep both untimed and say so on the screen, as the Stop copy already does for a
+  launched Gate.
+- Time the decision wait out after a long, fixed period and end the Gate
+  `gate-skipped`, which would need a new reason so it is not read as the user's
+  Skip.
+- Give the helper its own time limit for each op, enforced as root by the
+  helper, since the Run cannot signal it.
+
+**What would decide it.** Whether users leave a Run waiting long enough to be
+surprised that Scan is unavailable, and whether any helper op is seen to hang in
+practice.

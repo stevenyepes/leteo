@@ -11,7 +11,7 @@ use super::{Candidate, Detector, Signature, StalenessSignal, CACHEDIR_TAG};
 use crate::domain::{Category, CleanMethod, Safety};
 
 /// Claims any directory under home holding a valid `CACHEDIR.TAG` regular
-/// file. One outside home is the system's, not the user's to remove (D179).
+/// file. One outside home is the system's, not the user's to remove (D195).
 ///
 /// Its staleness is deliberately [`StalenessSignal::Unknown`]: the tag's own
 /// mtime records when the cache was created, not when it was last used, so it
@@ -221,7 +221,7 @@ mod tests {
 
     /// Home is matched component by component, and a tagged directory
     /// outside it is the system's, such as a Flatpak runtime's fontconfig
-    /// cache (D179). The walk descends into it unclaimed.
+    /// cache (D195). The walk descends into it unclaimed.
     #[test]
     fn refuses_a_dir_outside_home() {
         let project = ProjectContext::default();

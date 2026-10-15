@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatBytes } from '../lib/format';
-import type { Plan, RunEvent, RunReport, Step, StepOutcome } from '../lib/run';
+import type { GateSkipReason, Plan, RunEvent, RunReport, Step, StepOutcome } from '../lib/run';
 import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from '../state/run';
 import { RUN_ANNOUNCE_INTERVAL_MS } from '../state/runSteps';
 import { RunView } from './RunView';
@@ -286,10 +286,12 @@ describe('RunView Step list', () => {
       expect(row).toHaveTextContent(step.title);
       expect(row.querySelector('code')?.textContent).toBe(step.display);
       expect(row).toHaveTextContent(formatBytes(step.expectedBytes));
-      expect(badge(step.id)).toBe(step.needsRoot ? 'Not available yet' : 'Queued');
+      expect(badge(step.id)).toBe('Queued');
+      if (step.needsRoot) {
+        expect(row).toHaveTextContent('needs admin rights');
+        expect(row.querySelector('.run-step__disc')).toHaveClass('run-step__disc--lock');
+      }
     });
-    expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/waiting on you|root will run/i)).not.toBeInTheDocument();
   });
 
   it('moves Steps through every state from Channel events', () => {
@@ -320,7 +322,9 @@ describe('RunView Step list', () => {
     act(() => sendEvent({ kind: 'step-started', step: 7 }));
     finish(7, { outcome: 'stopped' });
     expect(record(7)).toBe('Stopped');
-    expect(record(8)).toBe('Not available yet');
+    expect(record(8)).toBe('Queued');
+    expect(stepRow(8)).toHaveClass('run-step--queued', 'run-step--tone-inert');
+    // Only a Run from before Gates could run reports this; its outcome still renders.
     finish(8, { outcome: 'not-run', reason: { kind: 'gate-not-available-yet' } });
     expect(record(8)).toBe('Not available yet');
 
@@ -442,10 +446,6 @@ describe('RunView Step list', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Run failed');
     for (const step of statesPlan.steps) {
       const row = stepRow(step.id);
-      if (step.needsRoot) {
-        expect(badge(step.id)).toBe('Not available yet');
-        continue;
-      }
       expect(badge(step.id)).toBe('Not run');
       expect(row).toHaveClass('run-step--not-run', 'run-step--tone-inert');
       expect(row.querySelector('.run-step__disc')).toHaveClass('run-step__disc--dash');
@@ -455,6 +455,348 @@ describe('RunView Step list', () => {
     expect(
       stepRows().map((row) => row.querySelector('.run-step__badge')?.textContent),
     ).not.toContain('Queued');
+  });
+});
+
+const LAUNCH = ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'];
+const COMMANDS = [
+  ['paccache', '-rk2'],
+  ['paccache', '-ruk1'],
+];
+
+function waitAtGate(): void {
+  act(() =>
+    sendEvent({
+      kind: 'gate-waiting',
+      step: 8,
+      launch: LAUNCH,
+      commands: COMMANDS,
+    }),
+  );
+}
+
+function gateCard(): HTMLElement {
+  return within(stepRow(8)).getByRole('region', { name: 'Gate: Pacman cache' });
+}
+
+function answerCalls(): unknown[] {
+  return vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === 'answer_gate')
+    .map(([, args]) => args);
+}
+
+/** Holds every `answer_gate` call open until the returned function answers it. */
+function holdAnswers(): (accepted: boolean) => void {
+  let answer: (accepted: boolean) => void = () => {};
+  const runMock = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'answer_gate') return new Promise((resolve) => (answer = resolve));
+    return runMock?.(cmd, args);
+  });
+  return (accepted) => answer(accepted);
+}
+
+const REASSURANCE = 'The system will ask for your password; Leteo never sees it.';
+
+describe('RunView Gate card', () => {
+  it('shows no Gate card or Gate buttons before the Run reaches the Gate', () => {
+    startRun(undefined, statesPlan);
+
+    expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/root will run/i)).not.toBeInTheDocument();
+  });
+
+  it('shows what root will run, verbatim from the event, with the polkit hint', () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    const card = gateCard();
+    expect(card.querySelector('.run-gate__title')?.textContent).toBe('Needs admin rights');
+    expect(within(card).getByText('Root will run')).toBeInTheDocument();
+    const lines = [...card.querySelectorAll('.run-gate__line')].map((line) => line.textContent);
+    expect(lines).toEqual([
+      '$ /usr/bin/pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper',
+      'op {"op":"paccache-trim","keep":2,"keepUninstalled":1}',
+      '→ paccache -rk2',
+      '→ paccache -ruk1',
+    ]);
+    expect(card).toHaveTextContent(
+      `${REASSURANCE} Authenticate opens the polkit dialog for com.stvcloud.leteo.helper. Dismissing or denying it skips this Step; it is not a failure.`,
+    );
+    expect(within(card).getByRole('button', { name: 'Skip' })).toHaveClass(
+      'button',
+      'button--secondary',
+    );
+    expect(within(card).getByRole('button', { name: 'Authenticate' })).toBeEnabled();
+  });
+
+  it.each([
+    ['Skip', 'skip'],
+    ['Authenticate', 'authenticate'],
+  ])('sends %s for this Step through answer_gate', async (name, decision) => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name })));
+
+    expect(answerCalls()).toEqual([{ step: 8, decision }]);
+  });
+
+  it('disables Skip and Authenticate while an answer is pending', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+    const answer = holdAnswers();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Authenticate' })));
+
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Authenticate' })).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Skip' })));
+    expect(answerCalls()).toEqual([{ step: 8, decision: 'authenticate' }]);
+
+    await act(async () => answer(false));
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Authenticate' })).toBeEnabled();
+    expect(within(gateCard()).getByRole('alert')).toHaveTextContent(
+      'The Run is no longer waiting on this Gate.',
+    );
+  });
+
+  it('heads the card without the title, so a plural title reads right', () => {
+    const steps = statesPlan.steps.map((step) =>
+      step.id === 8 ? { ...step, title: 'Journal logs' } : step,
+    );
+    startRun(undefined, { ...statesPlan, steps });
+    waitAtGate();
+
+    const card = within(stepRow(8)).getByRole('region', { name: 'Gate: Journal logs' });
+    expect(card.querySelector('.run-gate__title')?.textContent).toBe('Needs admin rights');
+    expect(card).not.toHaveTextContent(/journal logs needs/i);
+  });
+
+  it('says Leteo never sees the password beside the launch line, before Authenticate', () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    const card = gateCard();
+    const hint = card.querySelector('.run-gate__hint');
+    if (!hint) throw new Error('no hint on the card');
+    expect(hint.textContent?.startsWith(REASSURANCE)).toBe(true);
+    expect(card.querySelector('.run-gate__line')?.textContent).toBe(`$ ${LAUNCH.join(' ')}`);
+    expect(answerCalls()).toEqual([]);
+    // The hint comes before Authenticate in reading order.
+    const authenticate = within(card).getByRole('button', { name: 'Authenticate' });
+    expect(hint.compareDocumentPosition(authenticate) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it('holds both buttons once the answer is accepted, before the Gate starts', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Authenticate' })));
+
+    const card = gateCard();
+    expect(within(card).getByRole('button', { name: 'Skip' })).toBeDisabled();
+    expect(within(card).getByRole('button', { name: 'Authenticate' })).toBeDisabled();
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Skip' })));
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+    expect(answerCalls()).toEqual([{ step: 8, decision: 'authenticate' }]);
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('ends a Gate whose helper is missing Skipped without a card or a wait', () => {
+    startRun(undefined, statesPlan);
+
+    // The backend sends no gate-waiting for it: only its step-finished.
+    finish(8, { outcome: 'gate-skipped', reason: 'helper-missing' });
+
+    const row = stepRow(8);
+    expect(within(row).queryByRole('region')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
+    expect(badge(8)).toBe('Skipped');
+    expect(row.querySelector('.run-step__detail')?.textContent).toBe(
+      'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+    );
+    expect(screen.getByRole('status')).not.toHaveTextContent('Waiting on you');
+    expect(document.querySelector('[aria-live="polite"]')).not.toHaveTextContent('waiting on you');
+  });
+
+  it('removes the Gate card once the Gate Step starts', () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+
+    expect(within(stepRow(8)).queryByRole('region')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
+  });
+
+  it('moves focus to the Gate’s Step row when the user skips, not to the body', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+    const skip = within(gateCard()).getByRole('button', { name: 'Skip' });
+    skip.focus();
+
+    await act(async () => fireEvent.click(skip));
+    finish(8, { outcome: 'gate-skipped', reason: 'by-you' });
+
+    expect(within(stepRow(8)).queryByRole('region')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(stepRow(8));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('moves focus to the Gate’s Step row once Authenticate is accepted and the Gate starts', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+    const answer = holdAnswers();
+    const authenticate = within(gateCard()).getByRole('button', { name: 'Authenticate' });
+    authenticate.focus();
+
+    await act(async () => fireEvent.click(authenticate));
+    await act(async () => answer(true));
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+
+    expect(within(stepRow(8)).queryByRole('region')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(stepRow(8));
+  });
+
+  it('leaves focus where it is when a Gate starts waiting', () => {
+    startRun(undefined, statesPlan);
+    const pill = screen.getByRole('status');
+    expect(document.activeElement).toBe(pill);
+
+    waitAtGate();
+
+    expect(document.activeElement).toBe(pill);
+  });
+
+  it('announces a waiting Gate politely', () => {
+    const text = 'Pacman cache: waiting on you. Skip or Authenticate.';
+    startRun(undefined, statesPlan);
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live).not.toHaveTextContent(text);
+
+    waitAtGate();
+
+    expect(live).toHaveTextContent(text);
+  });
+
+  it('reads Waiting on you in the amber pill only while a Step waits', () => {
+    startRun(undefined, statesPlan);
+    const pill = screen.getByRole('status');
+    expect(pill).toHaveTextContent('Running');
+
+    waitAtGate();
+    expect(pill).toHaveTextContent('Waiting on you');
+    expect(pill).toHaveClass('run-view__status', 'run-view__status--waiting-on-you');
+
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+    expect(pill).toHaveTextContent('Running');
+    expect(pill).not.toHaveClass('run-view__status--waiting-on-you');
+  });
+
+  it.each<[GateSkipReason, string]>([
+    ['by-you', 'by you'],
+    ['polkit-dismissed', 'you dismissed the polkit dialog'],
+    ['polkit-denied', 'polkit denied or could not ask'],
+    ['helper-missing', 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm'],
+  ])('draws a %s gate skip slate with its copy once the Run ends', async (reason, copy) => {
+    const plan: Plan = { ...statesPlan, steps: statesPlan.steps.slice(7) };
+    const run = startRun(undefined, plan);
+    const outcome: StepOutcome = { outcome: 'gate-skipped', reason };
+    // A Gate whose helper is missing never waits.
+    if (reason !== 'helper-missing') waitAtGate();
+    finish(8, outcome);
+    await act(async () => run.resolve(finalReport([{ step: 8, outcome, deletedBytes: 0 }])));
+
+    expect(screen.getByRole('status')).toHaveTextContent('Incomplete');
+    const row = stepRows()[0];
+    expect(row?.querySelector('.run-step__badge')?.textContent).toBe('Skipped');
+    expect(row?.querySelector('.run-step__detail')?.textContent).toBe(copy);
+    expect(row).toHaveClass('run-step--skipped', 'run-step--tone-inert');
+    expect(row).not.toHaveClass('run-step--tone-error');
+    expect(row?.querySelector('.run-step__disc')).toHaveClass('run-step__disc--skip');
+  });
+});
+
+const STOP_REQUESTED = 'Stop requested. Waiting for the current Step to finish.';
+const STOP_REQUESTED_GATE =
+  'Stop requested. If the polkit dialog is still open, dismiss it to cancel this Step. Once you authenticate, it runs as root and the Run stops after it.';
+const GATE_RUNNING_NOTE =
+  'Complete or dismiss the polkit dialog if it is open. A Stop does not cancel this Step.';
+
+async function pressStop(): Promise<void> {
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop run' })));
+}
+
+describe('RunView Stop during a Gate', () => {
+  it('says to dismiss the polkit dialog when the running Step is a Gate', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+
+    await pressStop();
+
+    const panel = screen.getByRole('region', { name: 'Run status' });
+    expect(within(panel).getByRole('status')).toHaveTextContent(STOP_REQUESTED_GATE);
+    expect(screen.queryByText(STOP_REQUESTED)).not.toBeInTheDocument();
+    expect(panel).not.toHaveTextContent(/password/i);
+  });
+
+  it('keeps the existing message when the running Step is a user Step', async () => {
+    startRun(undefined, statesPlan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+
+    await pressStop();
+
+    expect(screen.getByText(STOP_REQUESTED)).toBeInTheDocument();
+    expect(screen.queryByText(STOP_REQUESTED_GATE)).not.toBeInTheDocument();
+  });
+
+  it('keeps the existing message while the Gate still waits for its answer', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+
+    await pressStop();
+
+    expect(screen.getByText(STOP_REQUESTED)).toBeInTheDocument();
+    expect(screen.queryByText(STOP_REQUESTED_GATE)).not.toBeInTheDocument();
+  });
+
+  it('switches to the Gate message when the Gate starts after the Stop was accepted', async () => {
+    startRun(undefined, statesPlan);
+    waitAtGate();
+    await pressStop();
+
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+
+    expect(screen.getByText(STOP_REQUESTED_GATE)).toBeInTheDocument();
+    expect(screen.queryByText(STOP_REQUESTED)).not.toBeInTheDocument();
+  });
+
+  it('notes the polkit dialog on a running Gate row only, as a hint in its description', () => {
+    startRun(undefined, statesPlan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    waitAtGate();
+    expect(screen.queryByText(GATE_RUNNING_NOTE)).not.toBeInTheDocument();
+
+    act(() => sendEvent({ kind: 'step-started', step: 8 }));
+
+    const note = within(stepRow(8)).getByText(GATE_RUNNING_NOTE);
+    expect(note).toHaveClass('run-step__note');
+    expect(stepRow(8)).toHaveAccessibleDescription(new RegExp(GATE_RUNNING_NOTE));
+    expect(badge(1)).toBe('Running');
+    expect(stepRow(1).querySelector('.run-step__note')).toBeNull();
+    expect(screen.getAllByText(GATE_RUNNING_NOTE)).toHaveLength(1);
+    expect(note).not.toHaveTextContent(/password/i);
+
+    finish(8, { outcome: 'done' }, 8_000_000);
+    expect(screen.queryByText(GATE_RUNNING_NOTE)).not.toBeInTheDocument();
   });
 });
 

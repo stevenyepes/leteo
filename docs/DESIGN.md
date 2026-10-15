@@ -88,6 +88,10 @@ element.
 | `--accent-amber-glow` | `rgba(245, 158, 11, 0.1)` | measured: `run-results`, amber badge fill |
 | `--accent-amber-wash` | `rgba(245, 158, 11, 0.08)` | measured: `overview`, snapshot note fill |
 | `--accent-amber-edge` | `rgba(245, 158, 11, 0.25)` | measured: `overview`, snapshot note border |
+| `--accent-amber-600` | `#d97706` | measured: `run-states`, Authenticate fill |
+| `--accent-amber-ink` | `#1c1206` | measured: `run-states`, Authenticate text |
+| `--accent-amber-line` | `rgba(245, 158, 11, 0.3)` | measured: `run-states`, Gate card border |
+| `--accent-amber-faint` | `rgba(245, 158, 11, 0.06)` | measured: `run-states`, Gate card fill |
 | `--accent-gray-700` | `#374151` | measured: `overview`, kept Capacity segment |
 | `--accent-gray-600` | `#4b5563` | measured: `overview`, unselected toggle edge |
 | `--slate-300` | `#cbd5e1` | added (Tailwind slate-300); matches the `sudo` badge text on `overview` |
@@ -119,6 +123,10 @@ element.
 | `--tone-note-fill` | `var(--accent-amber-wash)` | added; snapshot note fill |
 | `--tone-note-edge` | `var(--accent-amber-edge)` | added; snapshot note border |
 | `--tone-note-title` | `var(--accent-amber-200)` | added; snapshot note title |
+| `--tone-decision-strong` | `var(--accent-amber-600)` | added; Authenticate fill (D179) |
+| `--tone-on-decision` | `var(--accent-amber-ink)` | added; Authenticate text (D179) |
+| `--tone-decision-edge` | `var(--accent-amber-line)` | added; Gate card and Waiting on you pill border |
+| `--tone-decision-card` | `var(--accent-amber-faint)` | added; Gate card fill |
 | `--tone-card-selected` | `var(--accent-violet-faint)` | added; selected card fill |
 | `--tone-toggle-edge` | `var(--accent-gray-600)` | added; unselected toggle edge |
 | `--tone-tag-fill` | `var(--border-glass)` | added; `sudo` tag fill |
@@ -348,7 +356,7 @@ not built yet, though both are drawn below. History is built (see
 actions) and one inert panel reading "Coming soon" with a cyan hint. Every built
 Category screen lists what regenerates on its own (emerald) apart from anything
 that needs the user's judgement (amber), which is never pre-selected. Each shows
-only the Items the Scan found for its Category (Departure 34).
+only the Items the Scan found for its Category (Departure 40).
 
 **The Category table** (`CategoryTable`) is the template every Category screen
 is an instance of. The instance supplies the badge, an optional flag, the age
@@ -358,15 +366,15 @@ by Size (largest first), Path or Age (oldest first, unknown last), groups by
 None, the instance's grouping or Age, and searches paths. On Build artifacts the
 grouping is Project: it groups by the owner's group,
 then the repo root, then "No project", last; the other instances name the option
-and its fallback group themselves (Departure 38). Age groups are Under a week,
+and its fallback group themselves (Departure 44). Age groups are Under a week,
 1–4 weeks, 1–3 months, Over 3 months and Unknown age (D169). Each row has a
 toggle, the path in mono with its exact command in mono under it, the Item's note
 when it has one, and "built N days ago", then the badge, a
 share-of-total bar and the size. A size the Scan could only bound from below reads
 "≥ …". An amber row has an amber edge, and a gated row (a privileged clean) carries an
 amber lock on its badge. A row that cannot be selected, because it is protected,
-because another Item of the Scan has the same path (Departure 35) or because the
-instance gives a reason (Departure 36), has a disabled toggle whose reason is read
+because another Item of the Scan has the same path (Departure 41) or because the
+instance gives a reason (Departure 42), has a disabled toggle whose reason is read
 out; the arrow keys skip it. **Select all**
 ticks the listed, selectable emerald Items only, and an amber note says how many amber
 Items it left out, to tick one by one (D168). Beside the table, the Selected
@@ -416,7 +424,7 @@ cargo registry and cargo git, and each installed rustup toolchain. Each row show
 its own command, such as `npm cache clean --force --cache …`. The badge, under the
 heading "Tool", is the Item's label, emerald when the cache regenerates and amber
 when it is the user's call, and the toolbar groups by Tool (the same label) where
-Build artifacts groups by Project (Departure 38). The cargo registry
+Build artifacts groups by Project (Departure 44). The cargo registry
 (`~/.cargo/registry`) and cargo git (`~/.cargo/git`) rows regenerate (emerald), each
 one Item whose command is an `rm` of its cache subdirs only, with the note "Close
 running cargo builds first." (D85). The emerald caches are never stale, so none
@@ -425,15 +433,15 @@ starts ticked; Select all ticks them. Each installed rustup toolchain is its own
 pre-selected: a project that pins it would download it again (D91). A toolchain row
 is shown with its command but cannot be selected: its toggle is disabled, and the
 reason read out is that Leteo cannot run `rustup toolchain uninstall` yet
-(Departure 36).
+(Departure 42).
 
 The canvas also draws rows the Scan has no detector for, and the screen draws none
-of them (Departure 34): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
+of them (Departure 40): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
 caches, the pacman cache as a gated row through `paccache-trim`, shown as
 `paccache -rk1 && paccache -ruk0`, and the AUR caches (`~/.cache/paru/clone`,
 `~/.cache/yay`). It flags toolchains that no project pins "no project pins this"
 (D15); like the Maven repository, which can hold artifacts no remote has, they stay
-amber. The flag is not built (Departure 37). When it is, its tooltip says what the
+amber. The flag is not built (Departure 43). When it is, its tooltip says what the
 pin index does not cover: other Volumes (D121), directories the Scan could not list
 (D124), and third-party trees such as `node_modules` and toolchain install trees
 (D123); and a tool with an unknown pin, one the Scan could not read or could not
@@ -448,10 +456,10 @@ all images emerald; the detector makes unused images amber, a departure (D103). 
 canvas also writes each prune bare, such as `docker volume prune -f`; Leteo renders
 it as `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the
 shown command names the daemon it prunes (D107). The badge, under the heading
-"Kind", is the Item's label, and the toolbar groups by Kind (Departure 38). Every
+"Kind", is the Item's label, and the toolbar groups by Kind (Departure 44). Every
 one of these rows has the path `/var/lib/docker`, and selection is keyed by path
 (D97), so while they share it none can be selected: each toggle is disabled with its
-reason read out, and Select all is disabled (Departure 35).
+reason read out, and Select all is disabled (Departure 41).
 
 A system Docker daemon whose socket is root-only shows one gated row through
 `docker-prune` (D12), with an amber lock on its badge. The canvas writes it
@@ -478,17 +486,17 @@ apart (OPEN_QUESTIONS §8). The screen never sums Containers `totalBytes` with
 The canvas also draws Podman as a kind of its own, and libvirt VM images (amber; a
 root-owned one in `/var/lib/libvirt/images` as permission denied, with the
 `sudo virsh` command for the user to run). The Scan has a detector for neither, so
-the screen draws neither (Departure 34). Loose VM images that libvirt does not
+the screen draws neither (Departure 40). Loose VM images that libvirt does not
 manage belong to Large files & games.
 
 **System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
 rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
-as on the rail (Departure 39). It lists what the Scan found in the user's account:
+as on the rail (Departure 45). It lists what the Scan found in the user's account:
 thumbnails, JetBrains, VS Code, Firefox and Chromium caches, directories holding a
 `CACHEDIR.TAG`, and "Other cache entries", the small rest of `~/.cache` (emerald),
 plus Trash and each large `~/.cache` entry no detector claimed (amber). The badge,
 under the heading "Kind", is the Item's label. The toolbar groups by Section
-(Departure 38): "Needs admin rights" holds the Items whose clean is a privileged op,
+(Departure 44): "Needs admin rights" holds the Items whose clean is a privileged op,
 and "Your account" holds the rest; a Section with no Items has no heading. A row's
 note shows under its command, such as "Close Firefox first." on the Firefox row.
 
@@ -496,7 +504,7 @@ The canvas's "Needs admin rights" section holds the journal
 (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the `pacman -Qdtq`
 list as a `pacman -Rns` command) and unused Flatpak runtimes, each a gated Step
 through its helper op (amber). The Scan has a detector for none of them, so today
-that Section never appears (Departure 34). The canvas also draws a root-owned Item
+that Section never appears (Departure 40). The canvas also draws a root-owned Item
 under `$HOME` as permission denied, with the command and a Copy button (cyan); that
 row is not built, and a denied detector is listed as not measured instead (see
 [States](#states)).
@@ -552,7 +560,10 @@ The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that ord
 Drawn in [dry-run.dc.html](design/dry-run.dc.html). **Dry run** turns the sheet into
 its dry-run result: the same Steps, each with a preflight result, and a cyan banner
 saying nothing was run or deleted and polkit was not asked. A row of counts
-summarises the results.
+summarises the results. When any Gate's result is `gate-needs-package`, the
+sheet's hint says this copy has no installed helper, so gated Steps will be
+skipped, names leteo-bin from the AUR and the .deb and .rpm, and says Steps
+that run as you still run; otherwise it keeps the polkit sentence.
 
 | Backend result | Label | Tone and glyph | Detail |
 |---|---|---|---|
@@ -563,7 +574,9 @@ summarises the results.
 | `unreadable` | unreadable | Ruby, lock | Backend error verbatim |
 | `symlink`, `device-changed`, `device-unknown` | changed since the Scan | Ruby, changed | Path |
 | `resolves-elsewhere` | changed since the Scan | Ruby, changed | Path and resolved path |
-| `gate-not-available-yet` | not available yet | Slate, lock | None |
+| `gate-asks-polkit` | asks for your password through polkit | Amber, lock | None |
+| `gate-needs-package` | needs the installed package: leteo-bin from the AUR, or the .deb or .rpm | Slate, lock | None |
+| `gate-not-available-yet` | not available yet | Slate, lock | None; no longer produced (D172), still labelled |
 
 Focus moves to **Back to review**; Start run is still not default-focused, and
 Escape still closes the sheet. The artboard depicts protected and
@@ -587,32 +600,38 @@ reopens it from other screens (D158). The screen shows the Plan the user reviewe
 never a rebuilt one (D161):
 
 - **Header.** The title "Cleaning run" and a mono status pill: Running or
-  Settling (cyan), Stopped (ruby outline), Failed (ruby fill), Incomplete (amber)
-  or Finished (emerald). A Step outcome always wins: Failed, then Stopped, then
+  Settling (cyan), Waiting on you (amber), Stopped (ruby outline), Failed (ruby
+  fill), Incomplete (amber) or Finished (emerald). Waiting on you replaces Running
+  while a Gate waits for the user's answer. A Step outcome always wins: Failed, then Stopped, then
   Incomplete. Settling is shown only when every Step ended Done and the Run may
   still be settling, in place of Finished (D165). The pill takes focus when the
   screen opens and does not pulse. While the Run is running, a ruby **Stop run**
   (`button--danger`) sits beside it, disabled while the stop request is pending.
   A stop request's message (accepted, refused or failed) is shown under the Steps
   only while the Run is running, the failure as a `role="alert"`; once the Run
-  ends, the pill and the Step rows carry the outcome.
+  ends, the pill and the Step rows carry the outcome. An accepted stop reads "Stop
+  requested. Waiting for the current Step to finish." While a Gate is the running
+  Step it reads instead "Stop requested. The running Step is a Gate: dismiss the
+  polkit dialog to cancel it. If you authenticate, it still runs as root, and the
+  Run stops after it.", because a Stop never signals a launched Gate (D174).
 - **Steps.** Every Plan Step, in Plan order, with its glyph in a 24px disc, its
   title, its `display` verbatim in mono, a mono state badge, a detail line and a
   size: the expected size until it finishes, then the deleted size. Each row is a
-  keyboard stop named "Step N: title, state". The badge reads one of nine labels,
+  keyboard stop named "Step N: title, state". The badge reads one of ten labels,
   so no state relies on colour:
 
   | Label | Tone and glyph | Detail |
   |---|---|---|
-  | Queued | Slate, dashed ring | None |
-  | Running | Cyan, spinning ring | None |
+  | Queued | Slate, dashed ring; a gated Step has a lock | None; a gated Step reads "needs admin rights" |
+  | Waiting on you | Amber, lock | None; the Gate card opens under the title |
+  | Running | Cyan, spinning ring | None; a running Gate carries the cyan polkit note (see Gate) |
   | Done | Emerald, check | None |
   | Failed | Ruby fill, ✕ | `exit <n>`, `signal <n>` or "could not start", then the stderr tail in mono |
-  | Skipped | Slate, skip; never ruby | The preflight result, as the dry run labels it |
+  | Skipped | Slate, skip; never ruby | The preflight result, as the dry run labels it. A skipped Gate reads "by you", "you dismissed the polkit dialog", "polkit denied or could not ask" or "needs the installed package: leteo-bin from the AUR, or the .deb or .rpm" (D177, D182); the badge already says Skipped, so no detail repeats it |
   | In use | Amber, pause | `<comm> (PID <pid>) in <cwd>`, and **Retry** |
   | Not run | Slate, dash | "depends on Step N", "Run stopped" or "Run ended before this Step" |
   | Stopped | Ruby outline, square | "Stopped by you"; no size |
-  | Not available yet | Slate, lock | A gated Step, queued or not run: it needs administrator rights, which arrive in a later release |
+  | Not available yet | Slate, lock | "Needs administrator rights; arrives in a later release." Never drawn for a new Run; kept for a `not-run` outcome recorded before Gates could run (D172) |
 
   After a Run that failed to start, unfinished Steps read Not run, with no size.
 
@@ -621,6 +640,24 @@ never a rebuilt one (D161):
   user still presses Start run (D164). When it cannot, because those paths are no
   longer in the Scan or review is not available right now, the Overview says why in
   a status panel instead of opening the sheet.
+- **Gate.** When the Run reaches a gated Step it stops and waits for the user
+  (D172, D176). The Step's row reads Waiting on you and opens the Gate card under
+  its title: an amber-edged card headed "Needs admin rights" (Departure 35), then
+  "Root will run" over a dark mono well holding the `pkexec` line from the event's
+  `launch`, the helper op and each command the helper builds. A cyan hint says
+  "The system will ask for your password; Leteo never sees it" (Departure 38),
+  names `com.stvcloud.leteo.helper` and says a dismissed or denied dialog skips the
+  Step, which is not a failure. **Skip** (secondary) and **Authenticate** (amber
+  `--tone-decision-strong`, D179) sit at the bottom right. The card does not move
+  focus, and both buttons are disabled once an answer is sent. A refused or
+  failed answer shows as a ruby `role="alert"` line above them. When the helper
+  is missing, no card opens: the Gate never waits and its row goes straight to
+  Skipped with "needs the installed package: leteo-bin from the AUR, or the .deb or .rpm" (D187, Departure 39). Once Authenticate launches the Gate, the card
+  closes and the Running row carries a cyan note (`.run-step__note`,
+  `--tone-hint`), part of the row's description: "Complete or dismiss the polkit
+  dialog if it is open. A Stop does not cancel this Step." Stop run during a Gate
+  is described in D174; the stop request's message says the same once Stop is
+  pressed. No copy says Leteo asks for or handles the password.
 - **Reconciliation.** While the Run is running, a line says the figures arrive
   when it ends. Then three figures: Deleted, Free space gained (emerald, signed,
   never clamped) and Not yet returned (amber). A reading that was not taken reads
@@ -638,8 +675,9 @@ never a rebuilt one (D161):
   hidden polite announcer reads the latest line at most every 1.5 s (D163).
 
 Motion is limited to the running ring and the bar's segment widths, and both stop
-under `prefers-reduced-motion: reduce`. Departures 25 to 31 list what the artboards
-draw that this screen leaves out.
+under `prefers-reduced-motion: reduce`; the Waiting on you pill does not pulse
+(Departure 34). Departures 25, 27, 29 to 31 and 34 to 39 list what the artboards draw
+that this screen leaves out or draws differently.
 
 [run-states.dc.html](design/run-states.dc.html) builds on the canvas's
 [run-results.dc.html](design/run-results.dc.html) and draws every Step state, one
@@ -652,7 +690,7 @@ told apart by colour alone.
 | running | Cyan spinning ring; size so far in cyan | Live output streams to the Output well |
 | done | Emerald check; size in emerald | The tool's own summary line |
 | failed | Ruby fill, ✕ | Exit code and the error |
-| skipped | Slate ring, skip glyph; never ruby | "Skipped by you", "you dismissed the polkit dialog" or "polkit denied the request" |
+| skipped | Slate ring, skip glyph; never ruby | "Skipped by you", "you dismissed the polkit dialog" or "polkit denied the request"; the app reads "by you" for the first, beside the Skipped badge, and "polkit denied or could not ask" for the last (Departure 37) |
 | in use | Amber, pause; **Retry** and **Skip** | Held: the process (and PID) with its cwd inside the path |
 | not run | Slate ring, dash | "Depends on step N, which failed" |
 | stopped | Ruby outline, square | Stopped by the user, with what was removed before the stop |
@@ -661,16 +699,18 @@ told apart by colour alone.
 not to run the Step (D11), so it is drawn slate like any other skip, never ruby.
 Failed is a ruby fill; stopped is a ruby outline.
 
-The board also draws both Gate states:
+The board also draws both Gate states, which the Gate card builds (see the Gate
+bullet above and Departure 35):
 
 - **Before polkit.** The gated Step shows, in an output well under "Root will run",
   the `pkexec` line, the helper op and each command the helper builds, then a cyan
   hint naming the polkit action `com.stvcloud.leteo.helper` and saying a dismissed
   or denied dialog skips the Step. Actions: **Skip** and **Authenticate**.
 - **Needs the installed package.** In the AppImage, or when
-  `/usr/lib/leteo/leteo-helper` is missing, the gated Step keeps its op and
-  commands but has no Authenticate: it says why, names `leteo-bin` (or the .deb or
-  .rpm), and offers only **Skip** (D10). User-level Steps still run.
+  `/usr/lib/leteo/leteo-helper` is missing, the board draws the gated Step's card
+  with no Authenticate and only **Skip** (D10). The app opens no card: the Step
+  ends Skipped, "needs the installed package: leteo-bin from the AUR, or the
+  .deb or .rpm", without waiting, and the Run goes on (D187, Departure 39). User-level Steps still run.
 
 The header pill takes one of five states: Running (cyan), Waiting on you (amber),
 Settling (cyan), Stopped (ruby outline) and Finished (emerald).
@@ -732,8 +772,9 @@ opens (D148). The screen shows the shared header ("History") and one glass panel
   Each Step shows its state glyph in a disc (the Run screen's glyphs and tones),
   its title, its exact command in mono on one line, cut with an ellipsis when it
   does not fit, and a result: the deleted size for `done`, `failed · exit <code>`
-  or `failed · signal <n>`, `skipped`, `in use · <process>`, `not run` (or
-  `not run · gate`) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
+  or `failed · signal <n>`, `skipped` (or `skipped · gate` for a skipped Gate,
+  D177), `in use · <process>`, `not run` (or `not run · gate`, from a Run before
+  Gates could run) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
   hint under its Steps that the numbers may change while btrfs settles.
 - **Loading, empty and error.** "Loading Runs…" while the history is read. With
   no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
@@ -808,7 +849,7 @@ before the first Scan of the Volume. Its rows implement two of the artboard's Ca
 row states: "built N days ago" on an emerald row left unticked because it is not
 stale (D16, Departure 33), and protected, a toggle that is disabled and not
 focusable, whose reason is read out, drawn as a slate dashed lock in place of
-the box. A row that cannot be selected for another reason (Departures 35, 36) is
+the box. A row that cannot be selected for another reason (Departures 41, 42) is
 disabled the same way, with its own reason; on a protected row, the protected
 reason is the one read out. Either kind that is already selected, from the
 Overview or an earlier Scan, can still be cleared: its toggle stays enabled and
@@ -913,14 +954,17 @@ Where the app knowingly differs from the canvas:
     artboard's generic "permission denied". `symlink`, `resolves-elsewhere`,
     `device-changed` and `device-unknown` are "changed since the Scan" in ruby,
     with the affected path (and resolved path when supplied).
-    `gate-not-available-yet` is "not available yet" in slate (D134, D156).
+    A gated Step is "asks for your password through polkit" in amber, or "needs
+    the installed package" in slate when the helper is missing (D175).
 21. **No "run it yourself" command or Copy control appears in the dry run.** The
     artboard draws them for a permission-denied result, but the backend does not
     produce that command. The sheet does not invent one (D156).
 22. **Review-sheet gated rows show the backend's `display` and helper op.** They
     carry the amber "gated · admin" badge, but omit the artboard's hard-coded
     `pkexec` line and commands derived from the op. This follows Departure 14:
-    root execution is a typed helper op, and gated Steps do not run yet (D134).
+    root execution is a typed helper op. The Run screen's Gate card shows the
+    `pkexec` line and the commands the backend sends when the Step is reached
+    (D172).
 23. **A protected dry-run result warns of a whole-Run refusal.** The sheet shows
     a ruby note that the backend will refuse the Run, while Start run stays
     enabled. The backend performs the refusal (D132), rather than silently
@@ -942,21 +986,20 @@ Where the app knowingly differs from the canvas:
     Run does not pause on an in-use Step; it ends it held and goes on (D136), so
     there is nothing to skip. Retry re-opens review rather than retrying in place
     (D164).
-26. **No Authenticate and no "Root will run" well until M3.** Gated Steps do not
-    run yet (D134), so the Run screen draws neither Gate state. A gated Step reads
-    "Not available yet" in slate with a lock, keeps its `display` and offers no
-    action. Nothing on the screen can start privileged work, and it never builds
-    a `pkexec` line (Departure 22).
+26. **Retired.** It recorded that the Run screen had no Authenticate and no "Root
+    will run" well. Gated Steps now run through `pkexec` (D172), and the Gate card
+    draws both Gate states (see [Run](#run) and Departure 35).
 27. **A stopped Step shows no "removed before the stop" figure.** The board's
     caption names what was removed before the stop. The backend counts deleted
     bytes only for a `done` Step, so it reports 0 for a stopped one; the row reads
     "Stopped by you" and leaves the size blank rather than show a false 0. Space
     the Step did free before the stop still shows in Free space gained, which is a
     `df` reading.
-28. **No "Waiting on you" pill.** The Run never waits on the user: in-use Steps are
-    held and gated Steps are not run (25, 26). The pill uses Running, Settling,
-    Stopped, Failed, Incomplete and Finished instead. Failed and Incomplete are not
-    on the board: they say that some Step failed, or was skipped, held or not run.
+28. **Retired.** It recorded that the Run had no "Waiting on you" pill. A Run now
+    waits on the user at each Gate, and the pill reads Waiting on you in amber
+    while it does (D172); the pill has no pulsing dot (Departure 34). Failed and
+    Incomplete are still not on the board: they say that some Step failed, or was
+    skipped, held or not run.
 29. **No countdown and no second `df` reading while settling.** The Reconciliation
     is one reading pair taken when the Run ends (D146), so there is no final
     reading to count down to. A Run flagged `mayStillBeSettling` shows its figures
@@ -965,8 +1008,9 @@ Where the app knowingly differs from the canvas:
     stopped or incomplete Run keeps that pill on btrfs too (D165).
 30. **No snapshot-pinning panel.** The Reconciliation board lists snapper snapshots
     that may pin the space not yet returned, with **Prune selected**. Listing and
-    deleting snapshots are gated helper ops, which do not run yet (26), so the
-    panel waits for M3.
+    deleting snapshots are gated helper ops; Gates now run (D172), but the panel,
+    its `snapshot-list` and `qgroup-show` readings and **Prune selected** are not
+    built yet.
 31. **No header eyebrow.** The canvas's Run header carries a `history / run <date>`
     eyebrow over the title. The shared Header has no eyebrow slot, and the screen
     shows only its title; an optional eyebrow can be added to Header later without
@@ -981,7 +1025,57 @@ Where the app knowingly differs from the canvas:
     `preselected` says (D16); the screen never ticks a row itself. A recent
     build is emerald but unticked, with "built N days ago" under its path. A
     Stale worktree flag does not tick its row either (D87, D166).
-34. **No rows for detectors that do not exist.** The Package caches, Containers
+34. **Nothing pulses while a Gate waits.** The run-states board draws a pulsing
+    amber dot (`pulseglow`) in the Waiting on you pill. The pill is a static amber
+    pill with no dot, because the Run screen's motion is limited to the running
+    ring and the Reconciliation bar, and `src/styles/styles.test.ts` holds that allowlist
+    unchanged. The waiting Step's badge and lock glyph say that it waits, so
+    nothing relies on motion. Authenticate takes the board's own colours as tokens
+    (`--tone-decision-strong`, `--tone-on-decision`) rather than reusing
+    `--tone-decision*`, and the card's border and fill are
+    `--tone-decision-edge` and `--tone-decision-card` (D179).
+35. **The Gate card sits in its Step's row and shows what the backend sends.** The
+    board draws the Gate cards in a column of their own, with the Step's size in
+    the card heading. The app opens the card under the waiting Step's title, and
+    the row keeps the size. The well's first line is the event's `launch` verbatim
+    (`/usr/bin/pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper`,
+    D184), not the board's bare `pkexec`,
+    and the op line is the op's JSON as the backend sends it rather than the
+    board's `paccache-trim {"keep": 1, …}`. The heading reads "Needs admin
+    rights" with no title, where the board writes the Step's title before it and
+    agrees the verb with it ("Journal logs need", "Pacman package cache needs").
+    Titles come from the backend, so the card cannot inflect them; the title
+    already sits in the row above the card and names the card's region
+    (`Gate: <title>`). The app draws no helper-missing card (Departure 39).
+36. **A running Gate says a Stop does not cancel it.** The run-states board
+    draws no running Gate and no stop message. The app adds a cyan note to a
+    running Gate's row, and a Gate-specific message once Stop is pressed: a Stop
+    never signals a launched Gate (D174), so only the polkit dialog cancels it,
+    and without the copy nothing on the screen said so.
+37. **A Gate that polkit refused reads "polkit denied or could not ask".** The
+    run-states board captions it "Skipped · polkit denied the request". `pkexec`
+    exits 127 both when polkit refuses and when it could not ask at all, as with
+    no authentication agent running or a helper it cannot exec, and the two
+    cannot be told apart (D173). The row's detail names both, so a user who
+    never saw a dialog is not told they were denied (D182). The wire reason
+    stays `polkit-denied`, and History still reads "skipped · gate".
+38. **The Gate card says Leteo never sees the password.** The run-states board's
+    hint names only the polkit action. The brief for this feature requires the
+    gated Step to say "The system will ask for your password; Leteo never sees
+    it" beside what root will run, before Authenticate, so the installed card's
+    hint opens with that sentence. It agrees with AGENTS.md §2: polkit asks, and
+    nothing in Leteo reads the password (D184). The Stop message and the running
+    Gate's note still never mention a password.
+39. **A Gate whose helper is missing opens no card.** The run-states board draws
+    a "Needs the installed package" card with **Skip** only, which would stop the
+    Run at every such Gate until the user dismissed a Step that can never run.
+    The app ends the Gate Skipped at once, with "needs the installed package:
+    leteo-bin from the AUR, or the .deb or .rpm" as its detail, sends no
+    `gate-waiting`, shows no "Waiting on you" pill and announces nothing, and the
+    Run goes on to the next Step (D187). The Review sheet's dry run already labels
+    the Step the same way before the Run starts, and its hint says gated Steps
+    will be skipped.
+40. **No rows for detectors that do not exist.** The Package caches, Containers
     and System & apps artboards draw rows the Scan cannot produce: the pacman
     cache, journal, coredumps, orphan packages and Flatpak runtimes (gated), the
     AUR caches, uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt. Each
@@ -989,7 +1083,7 @@ Where the app knowingly differs from the canvas:
     or placeholder row for the rest. Each missing detector is a deletion path or
     a privileged op, so adding one is a Gate of its own. Until one exists, the
     "Needs admin rights" Section of System & apps does not appear.
-35. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
+41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
     artboard draws each prune with its own toggle. Every Docker Item has the same
     path, and selection is keyed by path (D97), so ticking one would tick all of
     them, amber volumes included, and the Plan would refuse the selection as
@@ -999,33 +1093,33 @@ Where the app knowingly differs from the canvas:
     one of them alone yet." is read out, and Select all leaves it out. The lone
     gated `docker-prune` row is the only Item at its path, so it can be opted in.
     The Overview card applies the same rule: a shared path is left out of its
-    toggle, so the Docker card has none, and seeding never selects one (D176).
+    toggle, so the Docker card has none, and seeding never selects one (D192).
     Selection stays keyed by path; giving each Docker Item its own identity needs
     a backend change.
-36. **rustup toolchain rows cannot be selected.** The artboard draws them as amber
+42. **rustup toolchain rows cannot be selected.** The artboard draws them as amber
     rows to opt in to. `rustup` is not yet a program a Plan may run (D59), so a
     ticked toolchain would make Review plan fail. Each toolchain row is shown with its
     `rustup toolchain uninstall <name>` command, stays amber, and has a disabled
     toggle whose reason, that Leteo cannot run `rustup toolchain uninstall` yet, is
     read out. Allowing it adds a deletion path, so it waits for approval.
-37. **No "no project pins this" flag yet.** The Package caches artboard flags
+43. **No "no project pins this" flag yet.** The Package caches artboard flags
     unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
     The flag needs its own ticket: mapping toolchain directory names to a tool and
     version, aliases, mise backend names and the Scan's denied directories (D118,
     D122–D125), with the pin index's status mirrored in TypeScript. Package
     caches passes no flag, so no toolchain is labelled unpinned and none is ticked
     because of it.
-38. **Group labels come from the screen.** The Build artifacts artboard groups by
+44. **Group labels come from the screen.** The Build artifacts artboard groups by
     Project, and the other artboards draw no grouping control. The Category table's
     middle Group by option and its fallback group take their labels from the
     instance: Project and "No project" on Build artifacts, **Tool** on Package
     caches and **Kind** on Containers (both the Item's label), and **Section** on
     System & apps ("Your account" and "Needs admin rights"). Build artifacts is
     unchanged.
-39. **The title is "System & apps".** The artboard titles the screen "System and
+45. **The title is "System & apps".** The artboard titles the screen "System and
     apps". The header and the table's label use "System & apps", the rail label
     D14 named, so the entry and its screen read the same.
-40. **The review sheet fills the main area.** The artboard draws the sheet 760px
+46. **The review sheet fills the main area.** The artboard draws the sheet 760px
     wide on a 1440px canvas. Real Steps carry long paths, and a `cargo clean`
     with its manifest, target dir and build-dir pin wrapped onto three or four
     lines at that width. The sheet now covers the main area beside the rail, at

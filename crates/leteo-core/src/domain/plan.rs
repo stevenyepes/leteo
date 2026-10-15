@@ -604,7 +604,7 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
 /// cache rm` names no tree and takes nothing after it. `cargo` must pin its
-/// build dir with `--config`, to its `--target-dir` (D93, D178).
+/// build dir with `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
 const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
@@ -743,7 +743,7 @@ fn is_listed(argv: &[String]) -> bool {
 /// Whether a `cargo` argv's `--config` pins `build.build-dir` to its
 /// `--target-dir`, written exactly as [`cargo_build_dir_config`] writes it.
 /// `cargo clean` removes the build dir too, so another key, another path or
-/// a config file could remove a tree nobody was shown (D93, D178). A
+/// a config file could remove a tree nobody was shown (D93, D194). A
 /// `--config` left without its value is refused. With no single
 /// `--target-dir` there is nothing to compare, and the remove-path rule
 /// refuses the argv as `MissingOperand`.
@@ -2155,7 +2155,7 @@ mod tests {
                 "--manifest-path=/home/ana/q/Cargo.toml",
             ],
             // Without its build dir pinned, `cargo clean` also removes the
-            // one a config file or the environment names (D93, D178).
+            // one a config file or the environment names (D93, D194).
             &[
                 "cargo",
                 "clean",
@@ -2610,7 +2610,7 @@ mod tests {
             unsafe_path("-x", UnsafePath::Relative)
         );
         // `cargo clean` removes its `--target-dir`, `uv` its `--cache-dir`.
-        // Each `cargo` pins its build dir to `build_dir` first (D178).
+        // Each `cargo` pins its build dir to `build_dir` first (D194).
         let manifest = "/home/ana/p/Cargo.toml";
         let cargo_argv = |build_dir: &str, rest: &[&str]| {
             let mut argv = vec![

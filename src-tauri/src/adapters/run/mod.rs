@@ -8,8 +8,11 @@
 //! - [`start`]: that Plan checked the same way, refused whole if any Step's
 //!   path is protected, then run Step by Step.
 //! - [`RunSession::stop`]: asks the running Run to stop; see [`StopHandle`].
+//! - [`RunSession::answer_gate`]: answers the Gate the running Run waits
+//!   on; see [`GateWait`].
 
 mod exec;
+mod gate;
 mod preflight;
 #[cfg(test)]
 mod tests;
@@ -20,15 +23,18 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use leteo_core::domain::{
-    may_still_be_settling, reconcile, touched_mounts, Fingerprint, ParseFingerprintError, Plan,
-    PlanError, PreflightResult, Protected, RunEvent, RunRecord, RunReport, ScanResult,
-    SelectionError, Step, StepId, StepKind, StepPreflight, Volume,
+    may_still_be_settling, reconcile, touched_mounts, Fingerprint, GateDecision,
+    ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected, RunEvent,
+    RunRecord, RunReport, ScanResult, SelectionError, Step, StepId, StepKind, StepPreflight,
+    Volume,
 };
 
-use self::exec::{execute, StopHandle};
+use self::exec::{execute, Gates, StopHandle};
+use self::gate::{gate_command, helper_installed, GateWait};
 use self::preflight::{homes, in_use, preflight_paths, read_mountinfo, MountPoints, ProcCwds};
 use super::scan::{lock, unix_now, LastScan, RunGuard as ScanGuard, ScanSession};
 use super::{df, run_history};
@@ -135,6 +141,9 @@ pub struct RunStep {
     pub argv: Vec<String>,
     /// Whether the Step is a Gate.
     pub gated: bool,
+    /// The operation a Gate asks the privileged helper to run; `Some`
+    /// exactly when [`gated`](Self::gated).
+    pub op: Option<PrivilegedOp>,
     /// The Steps that must end done before this one starts.
     pub depends_on: Vec<StepId>,
     /// The covered Items' paths.
@@ -151,14 +160,15 @@ pub struct RunStep {
 impl RunStep {
     /// The Run's view of `step`.
     pub fn of(step: &Step) -> Self {
-        let argv = match step.kind() {
-            StepKind::UserCommand { argv } => argv.clone(),
-            StepKind::Privileged { .. } => Vec::new(),
+        let (argv, op) = match step.kind() {
+            StepKind::UserCommand { argv } => (argv.clone(), None),
+            StepKind::Privileged { op } => (Vec::new(), Some(op.clone())),
         };
         Self {
             id: step.id(),
             argv,
             gated: step.needs_root(),
+            op,
             depends_on: step.depends_on().to_vec(),
             item_paths: step.item_paths().to_vec(),
             removed_operands: step.removed_operands(),
@@ -206,7 +216,8 @@ impl PreflightContext {
 /// `protected_paths` the user's protected paths as the Settings list them
 /// now.
 ///
-/// A dry run: it reads the disk, the live mount table and `/proc` and
+/// A dry run: it reads the disk, the live mount table, `/proc` and, for a
+/// Gate, whether the helper is installed ([`gate::helper_installed`]), and
 /// nothing else. It runs no Step and deletes nothing. The mount table and
 /// `/proc` are each read once and every Step checked against that one
 /// snapshot; see [`preflight_all`].
@@ -228,17 +239,20 @@ pub fn preflight_selection(
         reviewed,
         protected_paths,
         &mut read_mountinfo,
+        &mut helper_installed,
     )
 }
 
 /// [`preflight_selection`], reading the live mount table through
-/// `read_mountinfo`.
+/// `read_mountinfo` and whether the helper is installed through
+/// `helper_installed`.
 fn preflight_selection_reading(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    helper_installed: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<StepPreflight>, RunError> {
     let (plan, ctx, _) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let mounts = MountPoints::read(&ctx, read_mountinfo);
@@ -247,6 +261,7 @@ fn preflight_selection_reading(
         &ctx,
         &mounts,
         &ProcCwds::read(ctx.own_pid),
+        helper_installed,
     ))
 }
 
@@ -262,17 +277,20 @@ fn preflight_selection_reading(
 /// Nothing runs unless the rebuilt Plan's fingerprint is `reviewed`, and
 /// then only once no Step's [`preflight_paths`] is protected. That
 /// whole-Run check reads the live mount table once and no `/proc`: only a
-/// protected path refuses a Run.
-/// Each Step is preflighted in full again just before it starts; see
+/// protected path refuses a Run, and a Gate's paths are checked against
+/// the user's protected paths alone, so a Gate refuses one only by those.
+/// Each Step is preflighted in full again just before it starts, and each
+/// Gate waits for the user's answer through [`RunSession::answer_gate`]; see
 /// [`exec::execute`] for how each one ends.
 ///
-/// The available bytes on each mount point of the scanned Volume that a
-/// runnable Step touches are read just before the first Step and just after
-/// the last, through [`df::avail`], and the clock once before the first
-/// reading, when the Run starts, and once after the last; the report's
-/// Reconciliation compares the readings with the space deleted. A mount
-/// point no longer on the scanned Volume is not read. A reading that fails
-/// or is not taken is `None` in the report and never fails the Run.
+/// The available bytes on each mount point of the scanned Volume that any
+/// Step of the Plan touches, a Gate included, are read just before the
+/// first Step and just after the last, through [`df::avail`], and the
+/// clock once before the first reading, when the Run starts, and once
+/// after the last; the report's Reconciliation compares the readings with
+/// the space deleted. A mount point no longer on the scanned Volume is not
+/// read. A reading that fails or is not taken is `None` in the report and
+/// never fails the Run.
 ///
 /// Every finished Run, a stopped one included, is appended to the history
 /// under `history_dir` through [`run_history::append`] before its busy
@@ -305,6 +323,8 @@ pub fn start(
         &mut df::avail,
         &mut unix_now,
         &mut read_mountinfo,
+        &mut helper_installed,
+        &mut gate_command,
         &mut |record| record_in(history_dir, record),
         on_event,
     )
@@ -325,13 +345,16 @@ fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
 /// cannot read; the time, in Unix seconds, through `now`, twice on a finished
 /// Run: when it starts and when its Reconciliation is measured, which is also
 /// when it ends; and the live mount table through `read_mountinfo`, once for
-/// the whole-Run check and once for each Step's own preflight. The finished
+/// the whole-Run check and once for each Step's own preflight; whether
+/// the helper is installed through `helper_installed`, for each Gate in the
+/// whole-Run check and again as each Gate waits; and the command an
+/// authenticated Gate runs through `launch`. The finished
 /// Run's [`RunRecord`] goes to `record` while the Run still holds its busy
 /// slots; an error from it is logged in one line and never fails the Run.
 ///
 /// The targets are the scanned Volume's mounts that own a covered Item path
-/// or a removed operand of a Step that is not a Gate, or, when no such Step
-/// touches a mount (a Plan made only of Gates), the Volume's first mount. They
+/// or a removed operand of any Step, Gates included, or, when no Step
+/// touches a mount, the Volume's first mount. They
 /// are taken from the Plan once, so the before and after readings line up
 /// target by target. Each reading passes only the targets still on the
 /// scanned Volume to `read_avail`; see [`read_on_volume`]. A refused Run reads
@@ -349,6 +372,8 @@ fn start_reading(
     read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
     now: &mut dyn FnMut() -> i64,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    helper_installed: &mut dyn FnMut() -> bool,
+    launch: &mut dyn FnMut() -> Command,
     record: &mut dyn FnMut(&RunRecord) -> io::Result<()>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
@@ -356,34 +381,32 @@ fn start_reading(
     let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
     let homes = homes(&ctx.home);
     let mounts = MountPoints::read(&ctx, read_mountinfo);
-    if let Some(refused) =
-        steps
-            .iter()
-            .find_map(|step| match preflight_paths(step, &ctx, &homes, &mounts) {
-                PreflightResult::Protected {
-                    path,
-                    resolved,
-                    protected,
-                } => Some(RunError::Protected {
-                    step: step.id,
-                    path,
-                    resolved,
-                    protected,
-                }),
-                _ => None,
-            })
-    {
+    if let Some(refused) = steps.iter().find_map(|step| {
+        match preflight_paths(step, &ctx, &homes, &mounts, helper_installed) {
+            PreflightResult::Protected {
+                path,
+                resolved,
+                protected,
+            } => Some(RunError::Protected {
+                step: step.id,
+                path,
+                resolved,
+                protected,
+            }),
+            _ => None,
+        }
+    }) {
         return Err(refused);
     }
     let started_at = now();
-    // Gates never run, so only the other Steps can free space. With none of
-    // them, the Volume's first mount stands in: every mount of a Volume
-    // reports the same avail, so it measures the same filesystem.
+    // Every Step can free space, Gates included, so each one's Item paths
+    // and removed trees name the mounts df reads. When they touch none, the
+    // Volume's first mount stands in: every mount of a Volume reports the
+    // same avail, so it measures the same filesystem.
     let mut targets = touched_mounts(
         &volume,
         steps
             .iter()
-            .filter(|step| !step.gated)
             .flat_map(|step| step.item_paths.iter().chain(&step.removed_operands))
             .map(PathBuf::as_path),
     );
@@ -392,7 +415,19 @@ fn start_reading(
     }
     let devs: BTreeSet<u64> = ctx.item_devs.values().copied().collect();
     let avail_before = read_on_volume(&targets, &devs, read_avail);
-    let results = execute(&steps, &ctx, run.stop_handle(), read_mountinfo, on_event);
+    let mut gates = Gates {
+        wait: run.gate(),
+        helper_installed,
+        launch,
+    };
+    let results = execute(
+        &steps,
+        &ctx,
+        run.stop_handle(),
+        &mut gates,
+        read_mountinfo,
+        on_event,
+    );
     let avail_after = read_on_volume(&targets, &devs, read_avail);
     let measured_at = now();
     let deleted_bytes = results
@@ -487,19 +522,21 @@ fn reviewed_plan(
 /// [`preflight_paths`] against `mounts`, then, once those pass, whether a
 /// process in `procs` holds it. Home is resolved once for the pass, and
 /// every Step is checked against the one mount table snapshot `mounts` and
-/// the one `/proc` snapshot `procs`.
+/// the one `/proc` snapshot `procs`. A Gate's preflight is whether
+/// `helper_installed` says the helper is installed; see [`preflight_paths`].
 fn preflight_all(
     plan: &Plan,
     ctx: &PreflightContext,
     mounts: &MountPoints,
     procs: &ProcCwds,
+    helper_installed: &mut dyn FnMut() -> bool,
 ) -> Vec<StepPreflight> {
     let homes = homes(&ctx.home);
     plan.steps()
         .iter()
         .map(|step| {
             let step = RunStep::of(step);
-            let result = match preflight_paths(&step, ctx, &homes, mounts) {
+            let result = match preflight_paths(&step, ctx, &homes, mounts, helper_installed) {
                 PreflightResult::Ok => in_use(&step, procs),
                 held => held,
             };
@@ -519,8 +556,16 @@ fn preflight_all(
 /// [`ScanSession`]'s slot, so a Run and a Scan never run at once.
 #[derive(Debug, Default, Clone)]
 pub struct RunSession {
-    /// The running Run's stop handle, or `None` when nothing runs.
-    running: Arc<Mutex<Option<Arc<StopHandle>>>>,
+    /// The running Run's controls, or `None` when nothing runs.
+    running: Arc<Mutex<Option<Arc<RunControl>>>>,
+}
+
+/// What the app reaches a running Run through: its stop handle and the
+/// Gate it waits on. Each Run gets fresh ones.
+#[derive(Debug, Default)]
+struct RunControl {
+    stop: StopHandle,
+    gate: GateWait,
 }
 
 impl RunSession {
@@ -543,11 +588,11 @@ impl RunSession {
         }
         // `begin` fails only with `ScanError::Busy`.
         let scan = scans.begin().map_err(|_| RunError::ScanRunning)?;
-        let stop = Arc::new(StopHandle::default());
-        *running = Some(Arc::clone(&stop));
+        let control = Arc::new(RunControl::default());
+        *running = Some(Arc::clone(&control));
         Ok(RunGuard {
             slot: Arc::clone(&self.running),
-            stop,
+            control,
             _scan: scan,
         })
     }
@@ -558,12 +603,26 @@ impl RunSession {
     /// gets a fresh handle.
     pub fn stop(&self) -> bool {
         match lock(&self.running).as_ref() {
-            Some(stop) => {
-                stop.request();
+            Some(control) => {
+                control.stop.request();
                 true
             }
             None => false,
         }
+    }
+
+    /// Accepts `decision` for the Gate `step` and returns `true` only when
+    /// a Run is running, no Stop is pending for it, it is waiting on exactly
+    /// `step`, no answer was accepted for that wait yet, and `decision` is
+    /// not Authenticate while the helper is not installed. Returns `false`
+    /// otherwise, including once the Run has ended; an answer refused for a
+    /// pending Stop leaves the wait untouched. Returns at once: the Run
+    /// reads the answer.
+    pub fn answer_gate(&self, step: StepId, decision: GateDecision) -> bool {
+        let control = lock(&self.running).clone();
+        control.is_some_and(|control| {
+            !control.stop.is_requested() && control.gate.answer(step, decision)
+        })
     }
 }
 
@@ -572,8 +631,8 @@ impl RunSession {
 /// them too.
 #[derive(Debug)]
 pub struct RunGuard {
-    slot: Arc<Mutex<Option<Arc<StopHandle>>>>,
-    stop: Arc<StopHandle>,
+    slot: Arc<Mutex<Option<Arc<RunControl>>>>,
+    control: Arc<RunControl>,
     /// Held only to keep Scans out; its cancel flag is never read.
     _scan: ScanGuard,
 }
@@ -581,14 +640,22 @@ pub struct RunGuard {
 impl RunGuard {
     /// The handle [`RunSession::stop`] sets for this Run.
     pub fn stop_handle(&self) -> &StopHandle {
-        &self.stop
+        &self.control.stop
+    }
+
+    /// The Gate wait [`RunSession::answer_gate`] answers for this Run.
+    pub fn gate(&self) -> &GateWait {
+        &self.control.gate
     }
 }
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
         let mut running = lock(&self.slot);
-        if running.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.stop)) {
+        if running
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &self.control))
+        {
             *running = None;
         }
     }
