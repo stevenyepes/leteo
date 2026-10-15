@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { daysSince, formatBytes, formatDaysAgo, formatScanAge, scanAgeSecs } from './format';
+import {
+  daysSince,
+  formatBytes,
+  formatDate,
+  formatDaysAgo,
+  formatScanAge,
+  messageOf,
+  scanAgeSecs,
+} from './format';
 
 describe('formatBytes', () => {
   it('shows bytes as an integer, with no decimal even below 10', () => {
@@ -103,5 +111,39 @@ describe('formatDaysAgo', () => {
 
   it('clamps a negative count to today', () => {
     expect(formatDaysAgo('built', -3)).toBe('built today');
+  });
+});
+
+describe('formatDate', () => {
+  it('shows local time as a zero-padded YYYY-MM-DD HH:MM', () => {
+    const secs = new Date(2026, 0, 5, 7, 3, 59).getTime() / 1000;
+    expect(formatDate(secs)).toBe('2026-01-05 07:03');
+  });
+
+  it('keeps two-digit fields as they are', () => {
+    const secs = new Date(2025, 11, 31, 23, 45).getTime() / 1000;
+    expect(formatDate(secs)).toBe('2025-12-31 23:45');
+  });
+});
+
+describe('messageOf', () => {
+  it('capitalises a lower-case string', () => {
+    expect(messageOf('cannot read the audit log')).toBe('Cannot read the audit log');
+  });
+
+  it('leaves a string that does not start lower-case as it is', () => {
+    expect(messageOf('Already capitalised')).toBe('Already capitalised');
+    expect(messageOf('/var/log is unreadable')).toBe('/var/log is unreadable');
+  });
+
+  it("passes an Error's message through, capitalised", () => {
+    expect(messageOf(new Error('Permission denied'))).toBe('Permission denied');
+    expect(messageOf(new Error('permission denied'))).toBe('Permission denied');
+  });
+
+  it('stringifies any other value, capitalised like a string', () => {
+    expect(messageOf(42)).toBe('42');
+    expect(messageOf({ code: 1 })).toBe('[object Object]');
+    expect(messageOf(null)).toBe('Null');
   });
 });

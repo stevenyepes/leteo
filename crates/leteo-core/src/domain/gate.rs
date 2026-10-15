@@ -23,6 +23,12 @@ pub const POLKIT_POLICY: &str = "/usr/share/polkit-1/actions/com.stvcloud.leteo.
 /// helper itself gets no argument.
 pub const PKEXEC_ARGS: &[&str] = &["--disable-internal-agent", HELPER];
 
+/// The helper's audit log: root-owned, mode 0644, so readable without root.
+pub const AUDIT_LOG: &str = "/var/log/leteo/audit.jsonl";
+
+/// The one rotated copy of [`AUDIT_LOG`], kept when it reaches 5 MiB.
+pub const AUDIT_LOG_ROTATED: &str = "/var/log/leteo/audit.jsonl.1";
+
 /// A Gate's whole launch argv, [`PKEXEC`] then [`PKEXEC_ARGS`]: what is
 /// spawned and what the Gate card shows, from this one source.
 pub fn gate_launch() -> Vec<String> {

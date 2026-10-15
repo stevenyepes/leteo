@@ -80,6 +80,8 @@ vi.mock('@tauri-apps/api/core', () => ({
         return true;
       case 'list_runs':
         return [];
+      case 'list_privileged_actions':
+        return [];
       case 'get_settings':
         return {
           staleAfterDays: 14,

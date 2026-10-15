@@ -754,7 +754,8 @@ polkit dialog never starts the helper, so it leaves no entry; the panel says so.
 
 **Built: the Runs table** (`src/components/History.tsx`), reached from the
 History rail entry. It reads the recorded Runs with `listRuns()` each time it
-opens (D148). The screen shows the shared header ("History") and one glass panel:
+opens (D148). The screen shows the shared header ("History") and a glass panel
+for the Runs:
 
 - **The table.** Columns `Date`, `Volume`, `Steps planned / ran`, `Deleted`,
   `Freed` and `Not yet returned`, one row per Run, sorted by start time, newest
@@ -781,10 +782,36 @@ opens (D148). The screen shows the shared header ("History") and one glass panel
   it finishes." When the history cannot be read, a ruby heading, the backend's
   message in mono and a **Retry** that reads it again.
 
-**Deferred:** the trend chart, the **Privileged actions** panel, the per-Run
-Reconciliation bar and its link to the full Reconciliation, and the header's
-summary ("9 Runs since … · … freed"). A Run started from the review sheet is
-recorded when it finishes, so it appears here the next time History opens.
+**Built: the trend chart and the header summary** (`src/components/TrendChart.tsx`,
+geometry from the pure `src/state/trend.ts`). Once Runs load, a glass panel above
+the table holds the "Space freed per Run" label, the Freed and Not yet returned
+legend (swatches reuse the Reconciliation bar's fills) and an inline SVG with no
+chart library. It draws the newest 12 Runs (D212), oldest left to right: an
+emerald freed bar, the not-yet-returned part stacked on it in an amber hatch from
+a `<pattern>`, a `<title>` per bar, gridlines with mono tick labels and a direct
+label on the newest Run. The SVG is `role="img"`, labelled by its own `<title>`
+and a `<desc>` that names each drawn Run's date and freed amount, "not measured"
+for a missing reading, and ends with the total. The header's meta line becomes
+`N Runs since D Mon YYYY · ±X freed` (D211) while at least one Run is loaded, and
+keeps the version otherwise. No motion.
+
+**Built: Privileged actions** (`src/components/PrivilegedActions.tsx`). The main
+column (trend and table) sits beside a 380px aside, which drops below it at
+1100px or narrower. The aside, labelled by its "Privileged actions" heading,
+reads the log with `listPrivilegedActions()` independently of the Runs, with its
+own "Reading the audit log…" status, ruby failure with **Retry**, and empty
+state ("No privileged actions logged": a dismissed polkit dialog never starts
+the helper, and the log does not exist on an AppImage install or before any
+gated Step has run). Each entry, newest first, shows its local time and result
+badge, the op (or "unparsed input") with its args in mono, each argv as its own
+`<code>`, `uid N · exit N` and its statuses (`signal` for one killed by a
+signal), the reason when there is one, and either **Show the Run of
+<date>**, which opens that Run's row and moves focus to its toggle (D207), or
+"No matching Run". All of it is rendered as text.
+
+**Deferred:** the per-Run Reconciliation bar and its link to the full
+Reconciliation. A Run started from the review sheet is recorded when it
+finishes, so it appears here the next time History opens.
 
 ### Settings
 
@@ -1211,6 +1238,44 @@ Where the app knowingly differs from the canvas:
     lines at that width. The sheet now covers the main area beside the rail, at
     least 760px and at most 1200px, and never wider than the window. The rail
     stays visible, so the sheet still reads as a layer over the Overview.
+47. **Privileged actions show each argv.** The History artboard shows an entry's op
+    and args only. Each command the op built is shown under it, one `<code>` per
+    argv with its elements joined by a space (`/usr/bin/paccache -r -k 1`), so the
+    log shows exactly what ran as root. A refusal has no argv and shows none.
+48. **Args are camelCase compact JSON.** The artboard writes
+    `{"keep": 1, "keep_uninstalled": 0}`. The helper writes args camelCase, and
+    the panel shows them as compact JSON text (`{"keep":1,"keepUninstalled":0}`),
+    or verbatim when the helper cut a refusal's args to 1 KiB.
+49. **No bytes per entry.** The artboard ends some entries with a size
+    (`· 131 GB`). An audit line records no size, so the meta line is
+    `uid N · exit N` and its exit statuses; the Run the entry links to carries
+    the sizes.
+50. **No `snapshot-list` entries.** The artboard lists a `snapshot-list {}` op.
+    No such `PrivilegedOp` exists; the panel shows whatever ops the log holds.
+51. **A failed entry is ruby, like a refused one.** The artboard draws only ok
+    (emerald) and refused (ruby). A `failed` result is an error too, so its badge
+    takes the same ruby tone. A refused entry still shows `exit N`, and its reason
+    on its own line rather than in place of the exit.
+52. **Each entry links to its Run.** The artboard has no link. An entry inside a
+    Run's time window has a **Show the Run of <date>** button that opens that
+    Run's row and focuses its toggle; one outside every window reads "No matching
+    Run" (D207).
+53. **Not-measured and negative Runs.** The artboard has neither. A Run whose freed
+    reading is missing draws a short slate marker on the zero line, and its title
+    and the summary say "not measured", never `0`. A Run during which the Volume
+    lost space draws no freed bar; its not-yet-returned part, if any, rises from
+    the zero line, and its title, summary and direct label carry the `−` value.
+54. **The chart draws at most 12 Runs.** The artboard draws all nine of its Runs.
+    The chart draws the newest 12 and its summary says "last 12 of N Runs"; the
+    table below lists every Run (D212).
+55. **Tick labels choose their unit.** The artboard labels the panel "Space freed
+    per Run · GB" and its ticks in GB. The label drops "· GB", and each tick is
+    formatted like every other size (`formatBytes`), so a machine that freed
+    megabytes does not read "0 GB" on every gridline.
+56. **No new tokens for three artboard colours.** The artboard's 0.55-alpha amber
+    hatch stripe, `#fca5a5` refused text and `#e5e7eb` op text have no token. The
+    hatch stripe uses `--tone-decision` on a `--tone-note-edge` ground, the
+    refused and failed text `--tone-error`, and the op text `--tone-text`.
 
 ## Fonts
 

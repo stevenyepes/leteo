@@ -6,6 +6,8 @@
 //! passes its text on unparsed.
 //!
 //! - [`atomic_file`]: replaces a file through a synced temp file and a rename.
+//! - [`audit_log`]: reads the privileged helper's audit log and its rotated
+//!   copy, skipping lines it cannot read back.
 //! - [`df`]: runs `df` on each touched mount point to read the bytes
 //!   available there.
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
@@ -21,6 +23,7 @@
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod atomic_file;
+pub mod audit_log;
 pub mod df;
 pub mod process;
 pub mod run;

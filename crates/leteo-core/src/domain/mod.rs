@@ -1,6 +1,7 @@
 //! Domain types: plain data and the rules that apply to it.
 
 mod app_info;
+mod audit;
 mod category;
 mod clean_method;
 mod evidence;
@@ -24,6 +25,7 @@ mod staleness;
 mod volume;
 
 pub use app_info::AppInfo;
+pub use audit::{AuditEntry, AuditResult};
 pub use category::Category;
 pub use clean_method::CleanMethod;
 pub(crate) use clean_method::{cargo_build_dir_config, is_unsafe_display_char};
@@ -33,8 +35,8 @@ pub use evidence::{
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
 pub use gate::{
-    gate_launch, gate_outcome, GateDecision, GateSkipReason, HELPER, PKEXEC, PKEXEC_ARGS,
-    POLKIT_ACTION, POLKIT_POLICY,
+    gate_launch, gate_outcome, GateDecision, GateSkipReason, AUDIT_LOG, AUDIT_LOG_ROTATED, HELPER,
+    PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
 };
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
 pub use item::{Item, RecurrenceTip};

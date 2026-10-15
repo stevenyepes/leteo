@@ -62,3 +62,23 @@ export function formatDaysAgo(verb: string, days: number): string {
   if (days <= 0) return `${verb} today`;
   return `${verb} ${days} day${days === 1 ? '' : 's'} ago`;
 }
+
+/**
+ * A time as local `YYYY-MM-DD HH:MM`, zero-padded, from Unix seconds.
+ * Seconds are dropped, not rounded.
+ */
+export function formatDate(secs: number): string {
+  const d = new Date(secs * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * An IPC rejection as a sentence: the backend's lower-case error, capitalised.
+ * A string is used as is, an `Error` gives its message, anything else is stringified.
+ */
+export function messageOf(reason: unknown): string {
+  const text =
+    typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : String(reason);
+  return /^\p{Ll}/u.test(text) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}

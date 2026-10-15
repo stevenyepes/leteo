@@ -2326,12 +2326,29 @@ svg {
   }
 }
 
-/* History: the recorded Runs in one table, newest first. */
+/*
+ * History: the trend and the recorded Runs, newest first, beside the 380px Privileged
+ * actions aside, as on the history canvas. No motion.
+ */
 .history__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  align-items: start;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+}
+
+.history__main {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding: var(--space-6) var(--space-8);
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .history__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .history__loading {
@@ -2341,6 +2358,42 @@ svg {
 
 .history__panel {
   overflow: hidden;
+}
+
+/* The trend panel: a label and the legend over the chart. Swatches reuse the Reconciliation bar's fills. */
+.history__trend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5) var(--space-3);
+}
+
+.history__trend-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.history__trend-title {
+  flex-grow: 1;
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.history__legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.history__swatch {
+  width: var(--space-2-5);
+  height: var(--space-2-5);
+  border-radius: 3px;
 }
 
 /* The history could not be read: a ruby heading, the backend's message and Retry. */
@@ -2562,6 +2615,236 @@ svg {
   .history__chevron {
     transition: none;
   }
+}
+
+/*
+ * The trend chart (`TrendChart.tsx`), from docs/design/history.dc.html. Geometry is in
+ * the SVG's attributes; these rules give it only colour and type. No motion.
+ */
+.trend {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.trend__grid {
+  stroke: var(--tone-surface-edge);
+  stroke-width: 1;
+}
+
+.trend__grid--zero {
+  stroke: var(--tone-kept);
+}
+
+.trend__tick-label,
+.trend__latest {
+  font-family: var(--font-mono);
+}
+
+.trend__tick-label {
+  font-size: var(--text-2xs);
+  fill: var(--tone-muted);
+  text-anchor: end;
+}
+
+.trend__latest {
+  font-size: var(--text-xs);
+  fill: var(--tone-text);
+  text-anchor: middle;
+}
+
+.trend__bar--freed {
+  fill: var(--tone-safe);
+}
+
+/* The not-yet-returned segment fills from the `<pattern>`; its two rects carry the amber. */
+.trend__hatch-ground {
+  fill: var(--tone-note-edge);
+}
+
+.trend__hatch-stripe {
+  fill: var(--tone-decision);
+}
+
+.trend__bar--not-measured {
+  fill: var(--tone-inert);
+}
+
+/*
+ * Privileged actions (`PrivilegedActions.tsx`), from docs/design/history.dc.html: one
+ * line per helper run. Ok is emerald; failed and refused are ruby. No motion.
+ */
+.audit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.audit__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3-5) var(--space-4);
+}
+
+.audit__title {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.audit__source {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.audit__source code {
+  font-family: var(--font-mono);
+  color: var(--tone-control);
+}
+
+.audit__loading,
+.audit__no-run {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.audit__loading {
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.audit__failure,
+.audit__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--tone-surface-edge);
+}
+
+.audit__failure-title {
+  font-weight: 500;
+  color: var(--tone-error);
+}
+
+.audit__failure-message {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+.audit__empty-title {
+  font-weight: 500;
+  color: var(--tone-subtle);
+}
+
+.audit__empty-hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.audit__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit__entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-4);
+  border-top: 1px solid var(--tone-surface-edge);
+}
+
+.audit__head {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--space-2);
+}
+
+.audit__time {
+  flex-grow: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--tone-muted);
+}
+
+.audit__result {
+  padding: 3px 7px;
+  border-radius: var(--radius-item);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.audit__result--ok {
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.audit__result--failed,
+.audit__result--refused {
+  background-color: var(--tone-error-fill);
+  color: var(--tone-error);
+}
+
+.audit__op,
+.audit__command {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.audit__op {
+  color: var(--tone-text);
+}
+
+.audit__args {
+  color: var(--tone-control);
+}
+
+.audit__argv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.audit__command {
+  color: var(--tone-subtle);
+}
+
+.audit__meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.audit__reason {
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+/* The Run link is a quiet violet text button: it opens that Run's row in the table. */
+.audit__run-link {
+  padding: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-brand);
+}
+
+.audit__run-link:hover {
+  text-decoration: underline;
 }
 
 /*
