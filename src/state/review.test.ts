@@ -93,6 +93,18 @@ const cases: { result: PreflightResult; expected: ResultView }[] = [
     result: { kind: 'gate-not-available-yet' },
     expected: { label: 'not available yet', tone: 'inert', glyph: 'lock' },
   },
+  {
+    result: { kind: 'gate-asks-polkit' },
+    expected: { label: 'asks for your password through polkit', tone: 'decision', glyph: 'lock' },
+  },
+  {
+    result: { kind: 'gate-needs-package' },
+    expected: {
+      label: 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+      tone: 'inert',
+      glyph: 'lock',
+    },
+  },
 ];
 
 describe('describeResult', () => {

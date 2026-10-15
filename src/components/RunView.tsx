@@ -1,7 +1,13 @@
 import { type JSX, memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { formatBytes } from '../lib/format';
 import { type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
-import { RUN_OUTPUT_LIMIT, type StepState, useRun } from '../state/run';
+import {
+  answerGateDecision,
+  RUN_OUTPUT_LIMIT,
+  type StepState,
+  useGateAnswer,
+  useRun,
+} from '../state/run';
 import {
   describeStep,
   isNearBottom,
@@ -18,8 +24,10 @@ import {
   CrossIcon,
   DashIcon,
   type IconProps,
+  InfoIcon,
   LockIcon,
   PauseIcon,
+  ShieldIcon,
   SkipIcon,
   StopIcon,
 } from './icons';
@@ -40,7 +48,15 @@ const GLYPH_ICONS = {
 // The backend Run holds the Scan slot, so a new review cannot start until the Run has ended.
 const RETRY_RUNNING_REASON = 'Retry is available once the Run has ended.';
 
-/** One event of the output window as a line of the well; a finished Step adds no line. */
+const STOP_REQUESTED = 'Stop requested. Waiting for the current Step to finish.';
+// A Stop never signals a launched Gate (D174): only the polkit dialog cancels it.
+// It cannot tell whether the dialog is still open or the helper already runs, so it says both.
+const STOP_REQUESTED_GATE =
+  'Stop requested. If the polkit dialog is still open, dismiss it to cancel this Step. Once you authenticate, it runs as root and the Run stops after it.';
+const GATE_RUNNING_NOTE =
+  'Complete or dismiss the polkit dialog if it is open. A Stop does not cancel this Step.';
+
+/** One event of the output window as a line of the well; a finished or waiting Step adds none. */
 const OutputLine = memo(function OutputLine({
   event,
   steps,
@@ -69,6 +85,7 @@ const OutputLine = memo(function OutputLine({
         <div className="run-output__line run-output__note">{event.count} output lines omitted</div>
       );
     case 'step-finished':
+    case 'gate-waiting':
       return null;
   }
 });
@@ -78,6 +95,21 @@ function latestLine(events: readonly RunEvent[]): string | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
     if (event?.kind === 'line') return `Step ${event.step}: ${event.line}`;
+  }
+  return null;
+}
+
+/** What the announcer says when a Gate starts waiting, keyed by its sequence number in the Run. */
+function latestGate(
+  events: readonly RunEvent[],
+  dropped: number,
+  steps: readonly Step[],
+): { sequence: number; text: string } | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.kind !== 'gate-waiting') continue;
+    const title = steps.find((step) => step.id === event.step)?.title ?? `Step ${event.step}`;
+    return { sequence: dropped + index, text: `${title}: waiting on you. Skip or Authenticate.` };
   }
   return null;
 }
@@ -102,6 +134,7 @@ function findAnchor(well: HTMLElement): ScrollAnchor | null {
  * announces the latest line at most once per `RUN_ANNOUNCE_INTERVAL_MS`. New lines keep the
  * well at its bottom unless the user has scrolled up; then the line they were reading is held
  * in place by hand, because WebKitGTK does not reliably support CSS scroll anchoring.
+ * A Gate that starts waiting is announced at once, ahead of any line still pending.
  */
 function OutputWell({
   events,
@@ -121,6 +154,9 @@ function OutputWell({
   const latestRef = useRef(latest);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [announcement, setAnnouncement] = useState('');
+  const gate = latestGate(events, dropped, steps);
+  const gateSequence = gate?.sequence ?? null;
+  const gateText = gate?.text ?? null;
 
   useLayoutEffect(() => {
     const well = wellRef.current;
@@ -147,6 +183,15 @@ function OutputWell({
       setAnnouncement(latestRef.current ?? '');
     }, RUN_ANNOUNCE_INTERVAL_MS);
   }, [latest]);
+
+  // Each Gate that starts waiting is announced once, even when its text repeats an earlier one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: gateSequence identifies the gate-waiting event to announce
+  useEffect(() => {
+    if (gateText === null) return;
+    clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+    setAnnouncement(gateText);
+  }, [gateSequence, gateText]);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
@@ -191,6 +236,97 @@ function OutputWell({
   );
 }
 
+type WaitingState = Extract<StepState, { state: 'waiting' }>;
+
+/**
+ * The Gate a Run waits on: exactly what root will run, from the `gate-waiting` event and the
+ * Step's op as the backend sent them, and the user's Skip or Authenticate. A Gate whose helper is
+ * not installed never waits (D187), so it never shows this card. Nothing here builds a command;
+ * it only joins the argvs it was given.
+ */
+function GateCard({
+  step,
+  state,
+  onAnswer,
+}: {
+  step: Step;
+  state: WaitingState;
+  /** Called before the answer is sent: the buttons are about to be disabled and the card removed. */
+  onAnswer: () => void;
+}) {
+  const answer = useGateAnswer();
+  const mine = answer.status !== 'idle' && answer.step === step.id ? answer : null;
+  // An accepted answer holds the buttons until the Step starts or finishes.
+  const answered = mine?.status === 'pending' || mine?.status === 'accepted';
+  const op = step.kind.kind === 'privileged' ? step.kind.op : null;
+  return (
+    <section aria-label={`Gate: ${step.title}`} className="run-gate">
+      <div className="run-gate__head">
+        <span aria-hidden="true" className="run-gate__disc">
+          <LockIcon size={13} />
+        </span>
+        {/* The title sits in the row above; titles come from the backend, so the heading never inflects one. */}
+        <span className="run-gate__title">Needs admin rights</span>
+      </div>
+      <span className="run-gate__label mono">Root will run</span>
+      <div className="run-gate__well mono">
+        <div className="run-gate__line">
+          <span className="run-gate__prompt">$</span> {state.launch.join(' ')}
+        </div>
+        {op ? (
+          <div className="run-gate__line">
+            <span className="run-gate__mark">op</span> {JSON.stringify(op)}
+          </div>
+        ) : null}
+        {state.commands.map((argv, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
+          <div key={index} className="run-gate__line run-gate__line--command">
+            <span className="run-gate__mark">→</span> {argv.join(' ')}
+          </div>
+        ))}
+      </div>
+      <p className="run-gate__hint">
+        <InfoIcon size={14} />
+        <span>
+          The system will ask for your password; Leteo never sees it. Authenticate opens the polkit
+          dialog for <code className="mono">com.stvcloud.leteo.helper</code>. Dismissing or denying
+          it skips this Step; it is not a failure.
+        </span>
+      </p>
+      {mine?.status === 'failed' ? (
+        <p role="alert" className="run-gate__error">
+          {mine.message}
+        </p>
+      ) : null}
+      <div className="run-gate__actions">
+        <button
+          type="button"
+          className="button button--secondary"
+          disabled={answered}
+          onClick={() => {
+            onAnswer();
+            answerGateDecision(step.id, 'skip');
+          }}
+        >
+          Skip
+        </button>
+        <button
+          type="button"
+          className="button run-gate__authenticate"
+          disabled={answered}
+          onClick={() => {
+            onAnswer();
+            answerGateDecision(step.id, 'authenticate');
+          }}
+        >
+          <ShieldIcon size={14} />
+          Authenticate
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** One Step of the Plan; memoised so an output line re-renders no row. */
 const StepRow = memo(function StepRow({
   step,
@@ -211,14 +347,23 @@ const StepRow = memo(function StepRow({
   const commandId = useId();
   const detailId = useId();
   const stderrId = useId();
+  const gateNoteId = useId();
+  const rowRef = useRef<HTMLLIElement>(null);
   const Icon = GLYPH_ICONS[view.glyph];
   const finished = state.state === 'finished' ? state : null;
   const stderrTail =
     finished?.outcome.outcome === 'failed' && finished.outcome.stderrTail.length > 0
       ? finished.outcome.stderrTail
       : null;
+  // A launched Gate: its polkit dialog may still be open, and a Stop does not reach it (D174).
+  const gateRunning = view.key === 'running' && step.kind.kind === 'privileged';
   // The row's name stays short; its command and details are read as its description.
-  const describedBy = [commandId, view.detail ? detailId : null, stderrTail ? stderrId : null]
+  const describedBy = [
+    commandId,
+    view.detail ? detailId : null,
+    gateRunning ? gateNoteId : null,
+    stderrTail ? stderrId : null,
+  ]
     .filter((id) => id !== null)
     .join(' ');
   // A stopped Step shows no size: what it removed before the stop is not known per Step.
@@ -233,6 +378,7 @@ const StepRow = memo(function StepRow({
         : finished.deletedBytes;
   return (
     <li
+      ref={rowRef}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: each Step row is a keyboard stop so its state can be read in turn
       tabIndex={0}
       aria-label={`Step ${step.id}: ${step.title}, ${view.label}`}
@@ -250,6 +396,11 @@ const StepRow = memo(function StepRow({
         {view.detail ? (
           <span id={detailId} className="run-step__detail">
             {view.detail}
+          </span>
+        ) : null}
+        {gateRunning ? (
+          <span id={gateNoteId} className="run-step__note">
+            {GATE_RUNNING_NOTE}
           </span>
         ) : null}
         {stderrTail ? (
@@ -275,6 +426,10 @@ const StepRow = memo(function StepRow({
               </span>
             ) : null}
           </div>
+        ) : null}
+        {state.state === 'waiting' && view.key === 'waiting' ? (
+          // Focus moves to the row, so it never falls to the body when the card goes.
+          <GateCard step={step} state={state} onAnswer={() => rowRef.current?.focus()} />
         ) : null}
       </div>
       <span className="run-step__badge mono">{view.label}</span>
@@ -367,11 +522,7 @@ export function RunView({ onRetry }: RunViewProps = {}) {
     setStopMessage(undefined);
     try {
       const accepted = await stopRun();
-      setStopMessage(
-        accepted
-          ? 'Stop requested. Waiting for the current Step to finish.'
-          : 'There is no running Run to stop.',
-      );
+      setStopMessage(accepted ? STOP_REQUESTED : 'There is no running Run to stop.');
     } catch (reason: unknown) {
       setStopMessage(`Stop failed: ${typeof reason === 'string' ? reason : String(reason)}`);
     } finally {
@@ -381,8 +532,20 @@ export function RunView({ onRetry }: RunViewProps = {}) {
 
   const outcome = runOutcome(run);
   const reconciliation = run.phase === 'done' ? run.report.reconciliation : null;
-  // A stop request that answers after the Run ended has nothing left to say.
-  const shownStopMessage = run.phase === 'running' ? stopMessage : undefined;
+  const gateRunning =
+    run.phase === 'running' &&
+    run.steps.some(
+      (state, index) =>
+        state.state === 'running' && run.plan.steps[index]?.kind.kind === 'privileged',
+    );
+  // A stop request that answers after the Run ended has nothing left to say. The Gate's own
+  // message follows the Steps, so it also shows for a Gate that starts just after the Stop.
+  const shownStopMessage =
+    run.phase !== 'running'
+      ? undefined
+      : stopMessage === STOP_REQUESTED && gateRunning
+        ? STOP_REQUESTED_GATE
+        : stopMessage;
 
   return (
     <div className="run-view">

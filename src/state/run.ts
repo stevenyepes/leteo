@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
+  answerGate,
+  type GateDecision,
   type Plan,
   type RunEvent,
   type RunReport,
@@ -8,9 +10,13 @@ import {
   startRun,
 } from '../lib/run';
 
-/** A Step's state on the Run screen; queued and running are derived, not sent by the backend. */
+/**
+ * A Step's state on the Run screen; queued, waiting and running are derived from events, not
+ * sent by the backend. `waiting` is a Gate waiting on the user's decision.
+ */
 export type StepState =
   | { state: 'queued' }
+  | { state: 'waiting'; launch: string[]; commands: string[][] }
   | { state: 'running' }
   | { state: 'finished'; outcome: StepOutcome; deletedBytes: number };
 
@@ -47,6 +53,16 @@ export type RunState =
       message: string;
     };
 
+/** The user's answer to the waiting Gate: `failed` when the IPC rejects or refuses it. */
+export type GateAnswer =
+  | { status: 'idle' }
+  | { status: 'pending'; step: StepId; decision: GateDecision }
+  | { status: 'accepted'; step: StepId; decision: GateDecision }
+  | { status: 'failed'; step: StepId; decision: GateDecision; message: string };
+
+/** The failure message when `answer_gate` resolves `false`. */
+export const GATE_ANSWER_REFUSED = 'The Run is no longer waiting on this Gate.';
+
 /** Maximum recent Run events retained across all Steps. */
 export const RUN_OUTPUT_LIMIT = 200;
 
@@ -57,6 +73,8 @@ let eventBuffer: RunEvent[] = [];
 let nextEvent = 0;
 let dropped = 0;
 let stepIndex = new Map<StepId, number>();
+let gateAnswer: GateAnswer = { status: 'idle' };
+let answerAttempt = 0;
 
 function appendEvent(event: RunEvent): readonly RunEvent[] {
   if (eventBuffer.length < RUN_OUTPUT_LIMIT) {
@@ -80,10 +98,15 @@ function applyEvent(steps: readonly StepState[], event: RunEvent): readonly Step
   const current = index === undefined ? undefined : steps[index];
   if (index === undefined || current === undefined) return steps;
   let next: StepState;
-  if (event.kind === 'step-started' && current.state === 'queued') {
+  if (event.kind === 'gate-waiting' && current.state === 'queued') {
+    next = { state: 'waiting', launch: event.launch, commands: event.commands };
+  } else if (
+    event.kind === 'step-started' &&
+    (current.state === 'queued' || current.state === 'waiting')
+  ) {
     next = { state: 'running' };
   } else if (event.kind === 'step-finished' && current.state !== 'finished') {
-    // A Step that is never spawned sends step-finished without step-started.
+    // A Step that is never spawned, or a skipped Gate, sends step-finished without step-started.
     next = { state: 'finished', outcome: event.outcome, deletedBytes: event.deletedBytes };
   } else {
     return steps;
@@ -108,9 +131,24 @@ function finalSteps(steps: readonly StepState[], report: RunReport): readonly St
   return updated;
 }
 
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
 function publish(next: RunState): void {
   snapshot = next;
-  for (const listener of listeners) listener();
+  notify();
+}
+
+function publishGateAnswer(next: GateAnswer): void {
+  gateAnswer = next;
+  notify();
+}
+
+/** Returns to idle and supersedes any answer still in flight, without notifying. */
+function clearGateAnswer(): void {
+  answerAttempt += 1;
+  gateAnswer = { status: 'idle' };
 }
 
 function subscribe(listener: () => void): () => void {
@@ -128,6 +166,39 @@ export function useRun(): RunState {
   return useSyncExternalStore(subscribe, getRun, getRun);
 }
 
+export function getGateAnswer(): GateAnswer {
+  return gateAnswer;
+}
+
+export function useGateAnswer(): GateAnswer {
+  return useSyncExternalStore(subscribe, getGateAnswer, getGateAnswer);
+}
+
+/**
+ * Sends the user's `decision` for the Gate waiting at `step`. A reply that lands after a newer
+ * answer, a new waiting Gate or a new Run is ignored.
+ */
+export function answerGateDecision(step: StepId, decision: GateDecision): void {
+  answerAttempt += 1;
+  const mine = answerAttempt;
+  publishGateAnswer({ status: 'pending', step, decision });
+  answerGate(step, decision).then(
+    (accepted) => {
+      if (mine !== answerAttempt) return;
+      publishGateAnswer(
+        accepted
+          ? { status: 'accepted', step, decision }
+          : { status: 'failed', step, decision, message: GATE_ANSWER_REFUSED },
+      );
+    },
+    (reason: unknown) => {
+      if (mine !== answerAttempt) return;
+      const message = typeof reason === 'string' ? reason : String(reason);
+      publishGateAnswer({ status: 'failed', step, decision, message });
+    },
+  );
+}
+
 /** Starts the Run for the reviewed selection and Plan, checked against its fingerprint. */
 export function beginRun(selection: readonly string[], plan: Plan): void {
   if (snapshot.phase === 'running') return;
@@ -137,6 +208,7 @@ export function beginRun(selection: readonly string[], plan: Plan): void {
   nextEvent = 0;
   dropped = 0;
   stepIndex = new Map(plan.steps.map((step, index) => [step.id, index]));
+  clearGateAnswer();
   publish({
     phase: 'running',
     plan,
@@ -148,6 +220,7 @@ export function beginRun(selection: readonly string[], plan: Plan): void {
   startRun([...selection], plan.fingerprint, (event) => {
     if (mine !== attempt || snapshot.phase !== 'running') return;
     const events = appendEvent(event);
+    if (event.kind === 'gate-waiting') clearGateAnswer();
     publish({ ...snapshot, steps: applyEvent(snapshot.steps, event), events, dropped });
   }).then(
     (report) => {
@@ -174,5 +247,6 @@ export function resetRun(): void {
   nextEvent = 0;
   dropped = 0;
   stepIndex = new Map();
+  clearGateAnswer();
   publish({ phase: 'idle' });
 }

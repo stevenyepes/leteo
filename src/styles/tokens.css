@@ -74,6 +74,10 @@
   --accent-amber-glow: rgba(245, 158, 11, 0.1);
   --accent-amber-wash: rgba(245, 158, 11, 0.08);
   --accent-amber-edge: rgba(245, 158, 11, 0.25);
+  --accent-amber-600: #d97706; /* the Gate's Authenticate button */
+  --accent-amber-ink: #1c1206; /* text on that button */
+  --accent-amber-line: rgba(245, 158, 11, 0.3); /* the Gate card border */
+  --accent-amber-faint: rgba(245, 158, 11, 0.06); /* the Gate card fill */
   --accent-gray-700: #374151;
   --accent-gray-600: #4b5563;
   --slate-300: #cbd5e1;
@@ -112,6 +116,10 @@
   --tone-note-fill: var(--accent-amber-wash);
   --tone-note-edge: var(--accent-amber-edge);
   --tone-note-title: var(--accent-amber-200);
+  --tone-decision-strong: var(--accent-amber-600);
+  --tone-on-decision: var(--accent-amber-ink);
+  --tone-decision-edge: var(--accent-amber-line);
+  --tone-decision-card: var(--accent-amber-faint);
   --tone-card-selected: var(--accent-violet-faint);
   --tone-toggle-edge: var(--accent-gray-600);
   --tone-tag-fill: var(--border-glass); /* same white at 0.05 */

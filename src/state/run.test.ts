@@ -2,7 +2,18 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Plan, RunEvent, RunReport, Step } from '../lib/run';
-import { beginRun, getRun, RUN_OUTPUT_LIMIT, resetRun, type StepState, useRun } from './run';
+import {
+  answerGateDecision,
+  beginRun,
+  GATE_ANSWER_REFUSED,
+  getGateAnswer,
+  getRun,
+  RUN_OUTPUT_LIMIT,
+  resetRun,
+  type StepState,
+  useGateAnswer,
+  useRun,
+} from './run';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const selection = ['/home/ana/.cache/uv', '/home/ana/project/target'];
@@ -482,5 +493,234 @@ describe('Run Step states', () => {
 
     expect(getRun()).toBe(active);
     expect(active.steps).toEqual(queued);
+  });
+});
+
+describe('Gate waiting', () => {
+  const gated: Step = {
+    ...step(2, '/var/cache/pacman/pkg'),
+    category: 'package-caches',
+    display: 'paccache -rk2',
+    kind: { kind: 'privileged', op: { op: 'paccache-trim', keep: 2, keepUninstalled: 0 } },
+    needsRoot: true,
+    dependsOn: [],
+  };
+  const gatePlan: Plan = { fingerprint, steps: [step(1, '/home/ana/.cache/uv'), gated] };
+  const waiting: Extract<RunEvent, { kind: 'gate-waiting' }> = {
+    kind: 'gate-waiting',
+    step: 2,
+    launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
+    commands: [['/usr/bin/paccache', '-rk2']],
+  };
+
+  it('puts the Gate Step in waiting with its launch and commands', () => {
+    mockRun();
+    beginRun(selection, gatePlan);
+
+    act(() => sentChannel().onmessage(waiting));
+
+    expect(running().steps).toEqual([
+      { state: 'queued' },
+      {
+        state: 'waiting',
+        launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
+        commands: [['/usr/bin/paccache', '-rk2']],
+      },
+    ]);
+    expect(running().events).toEqual([waiting]);
+  });
+
+  it('moves a waiting Gate to running on step-started, then to finished', () => {
+    mockRun();
+    beginRun(selection, gatePlan);
+    const channel = sentChannel();
+    act(() => channel.onmessage(waiting));
+
+    act(() => channel.onmessage({ kind: 'step-started', step: 2 }));
+    expect(running().steps[1]).toEqual({ state: 'running' });
+
+    act(() =>
+      channel.onmessage({
+        kind: 'step-finished',
+        step: 2,
+        outcome: { outcome: 'done' },
+        deletedBytes: 1024,
+      }),
+    );
+    expect(running().steps[1]).toEqual({
+      state: 'finished',
+      outcome: { outcome: 'done' },
+      deletedBytes: 1024,
+    });
+  });
+
+  it('finishes a skipped Gate straight from waiting', () => {
+    mockRun();
+    beginRun(selection, gatePlan);
+    const channel = sentChannel();
+    const outcome = { outcome: 'gate-skipped', reason: 'by-you' } as const;
+    act(() => channel.onmessage(waiting));
+
+    act(() => channel.onmessage({ kind: 'step-finished', step: 2, outcome, deletedBytes: 0 }));
+
+    expect(running().steps[1]).toEqual({ state: 'finished', outcome, deletedBytes: 0 });
+  });
+
+  it('does not return a running or finished Step to waiting', () => {
+    mockRun();
+    beginRun(selection, gatePlan);
+    const channel = sentChannel();
+    act(() => channel.onmessage({ kind: 'step-started', step: 2 }));
+    const before = running().steps;
+
+    act(() => channel.onmessage(waiting));
+
+    expect(running().steps).toBe(before);
+    expect(running().steps[1]).toEqual({ state: 'running' });
+  });
+
+  it('ignores a gate-waiting event from a superseded attempt', () => {
+    mockRun();
+    beginRun(selection, gatePlan);
+    const stale = sentChannel();
+    resetRun();
+    beginRun(selection, gatePlan);
+    const active = running();
+
+    act(() => stale.onmessage(waiting));
+
+    expect(getRun()).toBe(active);
+    expect(active.steps).toEqual(queued);
+    expect(active.events).toEqual([]);
+  });
+
+  describe('answerGateDecision', () => {
+    interface Answer {
+      resolve: (accepted: boolean) => void;
+      reject: (reason: unknown) => void;
+    }
+
+    function mockAnswers(): { runs: Pending[]; answers: Answer[] } {
+      const runs = mockRun();
+      const startRun = vi.mocked(invoke).getMockImplementation();
+      const answers: Answer[] = [];
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'answer_gate') {
+          return new Promise((resolve, reject) => {
+            answers.push({ resolve, reject });
+          });
+        }
+        return startRun?.(cmd, args);
+      });
+      return { runs, answers };
+    }
+
+    function waitingRun(): void {
+      beginRun(selection, gatePlan);
+      act(() => sentChannel().onmessage(waiting));
+    }
+
+    it('sends the Step and the decision to answer_gate', async () => {
+      mockRun();
+      waitingRun();
+
+      await act(async () => answerGateDecision(2, 'authenticate'));
+
+      expect(invoke).toHaveBeenCalledWith('answer_gate', { step: 2, decision: 'authenticate' });
+    });
+
+    it('goes from idle to pending, then accepted, and publishes to useGateAnswer', async () => {
+      const { answers } = mockAnswers();
+      const { result } = renderHook(useGateAnswer);
+      waitingRun();
+      expect(result.current).toEqual({ status: 'idle' });
+
+      act(() => answerGateDecision(2, 'skip'));
+      expect(result.current).toEqual({ status: 'pending', step: 2, decision: 'skip' });
+
+      await act(async () => answers[0]?.resolve(true));
+      expect(result.current).toEqual({ status: 'accepted', step: 2, decision: 'skip' });
+      expect(getGateAnswer()).toBe(result.current);
+    });
+
+    it('fails with the rejection message', async () => {
+      const { answers } = mockAnswers();
+      waitingRun();
+
+      act(() => answerGateDecision(2, 'authenticate'));
+      await act(async () => answers[0]?.reject('step 9 is not in this Run'));
+
+      expect(getGateAnswer()).toEqual({
+        status: 'failed',
+        step: 2,
+        decision: 'authenticate',
+        message: 'step 9 is not in this Run',
+      });
+    });
+
+    it('stringifies a non-string rejection', async () => {
+      const { answers } = mockAnswers();
+      waitingRun();
+
+      act(() => answerGateDecision(2, 'skip'));
+      await act(async () => answers[0]?.reject(new Error('ipc closed')));
+
+      expect(getGateAnswer()).toMatchObject({ status: 'failed', message: 'Error: ipc closed' });
+    });
+
+    it('fails when the answer is refused', async () => {
+      const { answers } = mockAnswers();
+      waitingRun();
+
+      act(() => answerGateDecision(2, 'authenticate'));
+      await act(async () => answers[0]?.resolve(false));
+
+      expect(getGateAnswer()).toEqual({
+        status: 'failed',
+        step: 2,
+        decision: 'authenticate',
+        message: GATE_ANSWER_REFUSED,
+      });
+    });
+
+    it('ignores a reply that lands after a newer answer', async () => {
+      const { answers } = mockAnswers();
+      waitingRun();
+
+      act(() => answerGateDecision(2, 'authenticate'));
+      act(() => answerGateDecision(2, 'skip'));
+      await act(async () => answers[0]?.resolve(false));
+
+      expect(getGateAnswer()).toEqual({ status: 'pending', step: 2, decision: 'skip' });
+
+      await act(async () => answers[1]?.resolve(true));
+      expect(getGateAnswer()).toEqual({ status: 'accepted', step: 2, decision: 'skip' });
+    });
+
+    it('resets when the next Gate starts waiting', async () => {
+      const { answers } = mockAnswers();
+      beginRun(selection, { ...gatePlan, steps: [...gatePlan.steps, { ...gated, id: 3 }] });
+      const channel = sentChannel();
+      act(() => channel.onmessage(waiting));
+      act(() => answerGateDecision(2, 'skip'));
+      await act(async () => answers[0]?.resolve(true));
+      expect(getGateAnswer()).toMatchObject({ status: 'accepted', step: 2 });
+
+      act(() => channel.onmessage({ ...waiting, step: 3 }));
+      expect(getGateAnswer()).toEqual({ status: 'idle' });
+    });
+
+    it('resets when a new Run starts and ignores the earlier reply', async () => {
+      const { runs, answers } = mockAnswers();
+      waitingRun();
+      act(() => answerGateDecision(2, 'skip'));
+      await act(async () => runs[0]?.resolve(report));
+
+      act(() => beginRun(selection, gatePlan));
+      expect(getGateAnswer()).toEqual({ status: 'idle' });
+
+      await act(async () => answers[0]?.reject('no Run is waiting'));
+      expect(getGateAnswer()).toEqual({ status: 'idle' });
+    });
   });
 });

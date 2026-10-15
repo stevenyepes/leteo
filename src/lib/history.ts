@@ -55,7 +55,9 @@ export async function listRuns(): Promise<RunRecord[]> {
 
 /**
  * How many of the Run's Steps were attempted: those that ended `done`, `failed`
- * (including a command that could not start) or `stopped`.
+ * (including a command that could not start) or `stopped`. A `gate-skipped` Step
+ * never counts, whatever its reason, polkit dismissed or denied included: the helper
+ * never executed.
  */
 export function stepsRan(record: RunRecord): number {
   return record.steps.filter(

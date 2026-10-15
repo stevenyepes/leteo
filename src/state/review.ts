@@ -75,6 +75,14 @@ export function describeResult(result: PreflightResult): ResultView {
       };
     case 'gate-not-available-yet':
       return { label: 'not available yet', tone: 'inert', glyph: 'lock' };
+    case 'gate-asks-polkit':
+      return { label: 'asks for your password through polkit', tone: 'decision', glyph: 'lock' };
+    case 'gate-needs-package':
+      return {
+        label: 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+        tone: 'inert',
+        glyph: 'lock',
+      };
     default: {
       const exhaustive: never = result;
       return exhaustive;

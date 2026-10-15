@@ -73,6 +73,7 @@ describe('stepsRan', () => {
   const skipped: StepOutcome = { outcome: 'skipped', preflight: { kind: 'missing', path: '/x' } };
   const inUse: StepOutcome = { outcome: 'in-use', pid: 4242, comm: 'cargo', cwd: '/x' };
   const notRun: StepOutcome = { outcome: 'not-run', reason: { kind: 'stopped' } };
+  const gateSkipped: StepOutcome = { outcome: 'gate-skipped', reason: 'polkit-denied' };
 
   it.each([
     ['done', done, 1],
@@ -81,12 +82,22 @@ describe('stepsRan', () => {
     ['skipped', skipped, 0],
     ['in-use', inUse, 0],
     ['not-run', notRun, 0],
+    ['gate-skipped', gateSkipped, 0],
   ])('counts a %s Step as %i', (_name, outcome, expected) => {
     expect(stepsRan(withOutcomes([outcome]))).toBe(expected);
   });
 
+  it.each(['by-you', 'polkit-dismissed', 'polkit-denied', 'helper-missing'] as const)(
+    'never counts a Gate skipped with reason %s, as the helper never ran',
+    (reason) => {
+      expect(stepsRan(withOutcomes([{ outcome: 'gate-skipped', reason }]))).toBe(0);
+    },
+  );
+
   it('counts only the Steps that were attempted across a mixed Run', () => {
-    expect(stepsRan(withOutcomes([done, skipped, failed, inUse, stopped, notRun]))).toBe(3);
+    expect(
+      stepsRan(withOutcomes([done, skipped, failed, inUse, stopped, notRun, gateSkipped])),
+    ).toBe(3);
   });
 
   it('is 0 for a Run with no Steps', () => {

@@ -66,7 +66,10 @@ export type Protected =
   /** The path is, is under or holds `protectedPath`, an entry of the user's protected paths. */
   | { kind: 'user'; protectedPath: string };
 
-/** What one Step's preflight found. `ok` is the only result that lets the Step start. */
+/**
+ * What one Step's preflight found. Only `ok`, and `gate-asks-polkit` for a Gate, let the Step
+ * start.
+ */
 export type PreflightResult =
   | { kind: 'ok' }
   | { kind: 'missing'; path: string }
@@ -81,7 +84,12 @@ export type PreflightResult =
   | { kind: 'resolves-elsewhere'; path: string; resolved: string }
   /** A process is working inside the Step's path; `cwd` is its working directory. */
   | { kind: 'in-use'; pid: number; comm: string; cwd: string }
-  | { kind: 'gate-not-available-yet' };
+  /** No longer produced; kept so older Runs still read. */
+  | { kind: 'gate-not-available-yet' }
+  /** A Gate whose helper is installed: the Run asks polkit when it reaches the Step. */
+  | { kind: 'gate-asks-polkit' }
+  /** A Gate whose helper is not installed, so the Run can only skip it. */
+  | { kind: 'gate-needs-package' };
 
 /**
  * Why a Step never started. `depends-on` names a Step it depends on, directly or transitively,
@@ -91,6 +99,12 @@ export type NotRunReason =
   | { kind: 'depends-on'; step: StepId }
   | { kind: 'stopped' }
   | { kind: 'gate-not-available-yet' };
+
+/**
+ * Why a Gate did not run: the user chose Skip, dismissed or was denied the polkit dialog, or
+ * the helper is not installed.
+ */
+export type GateSkipReason = 'by-you' | 'polkit-dismissed' | 'polkit-denied' | 'helper-missing';
 
 /** How one Step of a Run ended. */
 export type StepOutcome =
@@ -102,7 +116,9 @@ export type StepOutcome =
   | { outcome: 'in-use'; pid: number; comm: string; cwd: string }
   | { outcome: 'not-run'; reason: NotRunReason }
   /** The user stopped the Run while the Step was running. */
-  | { outcome: 'stopped' };
+  | { outcome: 'stopped' }
+  /** A Gate that did not run; not a failure. */
+  | { outcome: 'gate-skipped'; reason: GateSkipReason };
 
 /** One Step's preflight result. */
 export interface StepPreflight {
@@ -159,7 +175,21 @@ export type RunEvent =
   | { kind: 'line'; step: StepId; stream: OutputStream; line: string }
   /** Lines a Step wrote past the per-Step limit, counted but not sent. */
   | { kind: 'lines-omitted'; step: StepId; count: number }
-  | { kind: 'step-finished'; step: StepId; outcome: StepOutcome; deletedBytes: number };
+  | { kind: 'step-finished'; step: StepId; outcome: StepOutcome; deletedBytes: number }
+  /**
+   * A Gate waits on the user's decision. `launch` is the argv that starts the helper as root;
+   * `commands` are the argvs the helper runs for the Step's op. Sent only when the helper is
+   * installed: without it the Gate finishes `gate-skipped` (`helper-missing`) without waiting.
+   */
+  | {
+      kind: 'gate-waiting';
+      step: StepId;
+      launch: string[];
+      commands: string[][];
+    };
+
+/** What the user chose for the Gate a Run waits on. */
+export type GateDecision = 'skip' | 'authenticate';
 
 /** Builds the Plan that removes the Items at the `selection` paths of the last Scan. */
 export async function buildPlan(selection: string[]): Promise<Plan> {
@@ -194,4 +224,14 @@ export async function startRun(
 /** Stops the running Run; resolves `false` when nothing runs. */
 export async function stopRun(): Promise<boolean> {
   return invoke<boolean>('stop_run');
+}
+
+/**
+ * Answers the Gate the running Run waits on at Step `step`. Carries only the Step id and the
+ * decision; what runs as root comes from the reviewed Plan. Resolves `false` when the answer
+ * is refused: no Run waits on that Step, a Stop is pending, it was already answered, or
+ * `authenticate` was sent while the helper is not installed. Rejects with a string when `step` is not a Step id.
+ */
+export async function answerGate(step: StepId, decision: GateDecision): Promise<boolean> {
+  return invoke<boolean>('answer_gate', { step, decision });
 }
