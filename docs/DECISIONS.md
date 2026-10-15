@@ -4041,3 +4041,26 @@ Rejected:
   stale selection the user cannot remove from the screen that shows it.
 - **Leaving unavailable rows out of Will run**, which hides what is selected
   instead of letting the user clear it.
+
+## 2026-10-15 — D178: the Plan's `cargo` row requires the build-dir pin (amends D64, D93)
+
+D93 added `--config build.build-dir="<path>"` to the `cargo-target` command,
+but the `cargo` row of D64's allowlist still admitted only `--manifest-path`
+and `--target-dir`. Every non-orphan Rust target was refused as an unlisted
+program, so selecting one refused the whole Plan. The detector and the Plan were
+each tested on their own; nothing ran a detector's command through the Plan.
+
+The row now admits `--config` once and requires it. Its value must be exactly
+`build.build-dir=` followed by the `--target-dir` value as a TOML basic string,
+written by the same function the detector uses, so the two cannot drift. Any
+other value, such as another path, another key or a config file, is refused, and
+so is a `cargo clean` without the pin, since cargo would also remove a build dir
+the user was never shown. A fixture test runs every `cargo-target` Item through
+`Plan::from_selection`.
+
+Rejected:
+
+- **Admitting `--config` with any value.** A config file or a
+  `build.build-dir` elsewhere would widen the removed tree past the path check,
+  which is what D64 closes.
+- **Dropping the pin from the detector.** It reopens the hole D93 closes.
