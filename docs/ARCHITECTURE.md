@@ -482,7 +482,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    claimed. A signature driven by a tag (`CacheDirTag`, `NamedTag`,
    `ConfiguredTargetDir`) never claims the scan root, a Volume root,
    the home directory or an ancestor of it, or a repository root; the walk descends
-   into them instead (D35).
+   into them instead (D35). `CacheDirTag` also claims only under the home
+   directory: a tagged directory elsewhere is the system's (D179).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and

@@ -39,9 +39,9 @@ pub struct KnownRoots {
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
 /// [`MarkerBeside`](Signature::MarkerBeside),
-/// [`DirNamed`](Signature::DirNamed),
-/// [`CacheDirTag`](Signature::CacheDirTag) and
-/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere, and
+/// [`DirNamed`](Signature::DirNamed) and
+/// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
+/// [`CacheDirTag`](Signature::CacheDirTag) anywhere under home, and
 /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
 /// the [`HostContext`] knows, so they give no roots. A
 /// [`Probe`](Signature::Probe) gives the path it

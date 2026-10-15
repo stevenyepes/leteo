@@ -4064,3 +4064,35 @@ Rejected:
   `build.build-dir` elsewhere would widen the removed tree past the path check,
   which is what D64 closes.
 - **Dropping the pin from the detector.** It reopens the hole D93 closes.
+
+## 2026-10-15 — D179: the generic CACHEDIR.TAG detector claims only under home (amends D35)
+
+`Signature::CacheDirTag` claimed a tagged directory anywhere on the Volume. A
+full Scan of `/` found the fontconfig caches that Flatpak runtimes ship, such
+as `/var/lib/flatpak/runtime/<id>/<arch>/<branch>/<hash>/files/lib/fontconfig/cache`,
+and `/var/lib/plocate`. Each became an emerald "Cache directory" Item with a
+user-level `rm -rf --one-file-system --`. The Run failed on every file with
+permission denied and freed nothing. Root would have been no better: a runtime
+is a read-only, hard-linked deployment that nothing on the host regenerates, so
+removing its cache damages it until `flatpak repair`. "Regenerates" was a false
+safety claim.
+
+`CacheDirTag` now matches only a directory under the home directory, compared
+component by component. Outside home, a tagged directory belongs to the system
+or to a package, and the system caches worth reclaiming have their own detectors
+and helper ops (pacman, the journal, Flatpak). The walk descends into a refused
+directory unclaimed, as D35 does for a protected root. `NamedTag` and
+`ConfiguredTargetDir` are unchanged: they need a cargo tag, and a Rust project
+on another Volume must still be claimed.
+
+The cost is that a user's own tagged cache on another Volume, such as
+`/mnt/data/cache`, is no longer offered. That stays the case until a Scan
+records ownership and a detector can refuse a directory the user does not own,
+whatever its path.
+
+Rejected:
+
+- **A gated Step that removes the path as root.** The helper never takes a
+  path (D10), and root would damage the runtime.
+- **Refusing only `/var/lib/flatpak`.** Every system path that ships a tag
+  would need its own entry, and the next one would be missed.
