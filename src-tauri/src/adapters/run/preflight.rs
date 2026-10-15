@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use leteo_core::adapters::mountinfo;
-use leteo_core::domain::{protected_reason, PreflightResult, Protected};
+use leteo_core::domain::{protected_reason, protecting_entry, PreflightResult, Protected};
 
 use super::{PreflightContext, RunStep};
 
@@ -24,16 +24,18 @@ pub fn read_mountinfo() -> io::Result<String> {
 /// What stops `step` from starting now, or [`PreflightResult::Ok`]: its
 /// [`preflight_paths`], then, once every path passes, whether a process
 /// holds it ([`in_use`]) as `/proc` reads now. Resolves home, reads the
-/// live mount table through `read_mountinfo` and reads `/proc` afresh, so
-/// it reflects the moment it is called; a pass over many Steps takes one
-/// [`MountPoints`] and one [`ProcCwds`] and resolves home once instead.
+/// live mount table through `read_mountinfo`, and `/proc` afresh, and
+/// asks `helper_installed` as [`preflight_paths`] does, so it reflects the
+/// moment it is called; a pass over many Steps takes one [`MountPoints`]
+/// and one [`ProcCwds`] and resolves home once instead.
 pub fn preflight_step(
     step: &RunStep,
     ctx: &PreflightContext,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    helper_installed: &mut dyn FnMut() -> bool,
 ) -> PreflightResult {
     let mounts = MountPoints::read(ctx, read_mountinfo);
-    match preflight_paths(step, ctx, &homes(&ctx.home), &mounts) {
+    match preflight_paths(step, ctx, &homes(&ctx.home), &mounts, helper_installed) {
         PreflightResult::Ok => in_use(step, &ProcCwds::read(ctx.own_pid)),
         held => held,
     }
@@ -92,11 +94,23 @@ pub fn homes(home: &Path) -> Vec<PathBuf> {
 /// `homes` from [`homes`] and `mounts` from [`MountPoints::read`]. Never
 /// reads `/proc` or the mount table.
 ///
-/// A gated Step is [`PreflightResult::GateNotAvailableYet`] without a look
-/// at the disk, and when the live mount table could not be read, any other
-/// Step is the [`PreflightResult::Unreadable`] `mounts` holds. Otherwise each Item path, then
-/// each removed operand, is checked in turn and the first that is not ok
-/// is the result:
+/// A Gate's paths are checked against the user's protected paths only: its
+/// helper acts on them as root, and the other checks below guard a removal
+/// made as the user, which would refuse system paths. When an Item path or
+/// a removed operand, as named or, when it resolves, as resolved, is, is
+/// under, or holds one of `ctx`'s protected paths, the Gate is
+/// [`PreflightResult::Protected`] with [`Protected::User`] naming the entry
+/// as stored, which refuses the whole Run as for any Step; `resolved` is
+/// the path as named when it cannot be resolved. Otherwise, whatever its
+/// paths and `mounts` are, it is [`PreflightResult::GateAsksPolkit`] when
+/// `helper_installed` says the helper is installed and
+/// [`PreflightResult::GateNeedsPackage`] when not; `helper_installed` is
+/// asked only for such a Gate.
+///
+/// When the live mount table could not be read, any other Step is the
+/// [`PreflightResult::Unreadable`] `mounts` holds. Otherwise each Item
+/// path, then each removed operand, is checked in turn and the first that
+/// is not ok is the result:
 ///
 /// - lstat finds nothing: [`PreflightResult::Missing`];
 /// - lstat finds a symlink: [`PreflightResult::Symlink`];
@@ -130,9 +144,15 @@ pub fn preflight_paths(
     ctx: &PreflightContext,
     homes: &[PathBuf],
     mounts: &MountPoints,
+    helper_installed: &mut dyn FnMut() -> bool,
 ) -> PreflightResult {
+    let user = UserEntries::now(&ctx.protected_paths);
     if step.gated {
-        return PreflightResult::GateNotAvailableYet;
+        return match gate_protected(step, &user) {
+            Some(protected) => protected,
+            None if helper_installed() => PreflightResult::GateAsksPolkit,
+            None => PreflightResult::GateNeedsPackage,
+        };
     }
     let mount_points = match &mounts.0 {
         Ok(points) => points,
@@ -143,7 +163,6 @@ pub fn preflight_paths(
         .iter()
         .map(|path| (path, Some(&ctx.item_devs)));
     let operands = step.removed_operands.iter().map(|path| (path, None));
-    let user = UserEntries::now(&ctx.protected_paths);
     items
         .chain(operands)
         .map(|(path, devs)| preflight_path(path, devs, homes, mount_points, &user))
@@ -276,6 +295,30 @@ impl<'a> UserEntries<'a> {
             other => other,
         }
     }
+}
+
+/// The first of a Gate's Item paths, then removed operands, that the user
+/// protects, as [`PreflightResult::Protected`]: see [`preflight_paths`]. A
+/// path that cannot be resolved, gone or unreadable, is checked as named
+/// alone.
+fn gate_protected(step: &RunStep, user: &UserEntries<'_>) -> Option<PreflightResult> {
+    step.item_paths
+        .iter()
+        .chain(&step.removed_operands)
+        .find_map(|path| {
+            let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let entry = [path, &resolved]
+                .into_iter()
+                .find_map(|candidate| protecting_entry(candidate, &user.forms))?;
+            let protected = user.as_stored(Protected::User {
+                protected_path: entry.clone(),
+            });
+            Some(PreflightResult::Protected {
+                path: path.clone(),
+                resolved,
+                protected,
+            })
+        })
 }
 
 /// The preflight of one path, an Item path when `devs` holds the devices

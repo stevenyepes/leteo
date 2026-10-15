@@ -1010,10 +1010,10 @@ describe('App', () => {
       detail: 'builder (PID 42) in /data/build',
     },
     {
-      name: 'an unavailable Gate',
-      outcome: { outcome: 'not-run', reason: { kind: 'gate-not-available-yet' } },
-      label: 'Not available yet',
-      detail: 'Needs administrator rights; arrives in a later release.',
+      name: 'a Gate whose polkit dialog was dismissed',
+      outcome: { outcome: 'gate-skipped', reason: 'polkit-dismissed' },
+      label: 'Skipped',
+      detail: 'you dismissed the polkit dialog',
     },
     {
       name: 'a Step blocked by a dependency',

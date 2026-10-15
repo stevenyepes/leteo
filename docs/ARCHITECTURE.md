@@ -29,7 +29,8 @@ through a port.
                         │ depends on                          crates/leteo-helper/src/system.rs
   ┌─────────── leteo-helper (root) ────────────┐
   │  a separate process, launched only as      │
-  │  pkexec /usr/lib/leteo/leteo-helper        │
+  │  pkexec --disable-internal-agent           │
+  │    /usr/lib/leteo/leteo-helper             │
   │  stdin:  one PrivilegedOp as JSON          │
   │  out:    streamed stdout/stderr, exit code │
   └────────────────────────────────────────────┘
@@ -39,8 +40,8 @@ Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/
 depend on nothing outside `leteo-core`, and adapters implement the traits in
 `ports/`. Today six paths run through it: `get_app_info`, `list_volumes`, the
 Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
-commands (`build_plan`, `preflight`, `start_run` and `stop_run`), the settings
-commands (`get_settings`, `list_detectors` and one per setting, see
+commands (`build_plan`, `preflight`, `start_run`, `stop_run` and `answer_gate`),
+the settings commands (`get_settings`, `list_detectors` and one per setting, see
 [Settings](#settings)) and the history command (`list_runs`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
@@ -51,7 +52,8 @@ the findings to the pure `leteo_core::detectors::scan::report` (see
 [The Scan engine](#the-scan-engine)). The Run commands call
 `src-tauri/src/adapters/run/`, which rebuilds the Plan with the pure
 `leteo_core::domain::Plan::from_selection`, preflights its Steps against the pure
-`protected_reason` and spawns them (see [Runs](#runs)). The settings commands
+`protected_reason` and spawns them, launching the helper for a Gate the user
+authenticates (see [Runs](#runs)). The settings commands
 call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 `settings.json` and has the pure `Settings` setters, such as
 `Settings::add_protected_path`, validate each change (see [Settings](#settings)). `list_runs` calls
@@ -62,12 +64,13 @@ a port only when a domain rule needs one.
 
 `leteo-helper` is not part of the app process. It is a separate binary that runs
 as root, and the app reaches it only by spawning
-`pkexec /usr/lib/leteo/leteo-helper`. The app writes one `PrivilegedOp` as JSON to
+`pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). The app writes one `PrivilegedOp` as JSON to
 its stdin. It reads back the op's stdout and stderr, streamed live, and the
 helper's own exit code. The helper depends on `leteo-core` for `PrivilegedOp`,
-its `validate()` and `commands()`, and the pure parsers. Nothing in `src-tauri`
-calls it yet: a Run reports each gated Step as not available yet, and M3 wires
-the app side.
+its `validate()` and `commands()`, and the pure parsers. The Run engine is the
+only caller: it launches the helper for a gated Step once the user authenticates
+its Gate (the Gate flow in [Runs](#runs), D172). `src-tauri` never depends on the
+crate.
 
 ## Directory layout
 
@@ -142,6 +145,7 @@ the app side.
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
+│           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
 │           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -223,13 +227,14 @@ the app side.
 │       │   └── run/           the Run engine: the first code path that deletes
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
 │       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use
-│       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop
+│       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait
+│       │       ├── gate.rs    gate_command(), run_gate(), helper_installed(), GateWait: the pkexec launch
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
 │           ├── history.rs     list_runs
-│           ├── run.rs         build_plan, preflight, start_run, stop_run
+│           ├── run.rs         build_plan, preflight, start_run, stop_run, answer_gate
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
 │           └── volumes.rs     list_volumes
@@ -259,7 +264,7 @@ the app side.
 │   │   ├── volumes.test.ts
 │   │   ├── scan.ts            Scan types and the typed wrappers for start_scan, cancel_scan, rescan_category
 │   │   ├── scan.test.ts
-│   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run
+│   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run, answer_gate
 │   │   ├── run.test.ts
 │   │   ├── settings.ts        Settings, DetectorInfo, the validate*() mirrors and the typed wrappers for every settings command
 │   │   ├── settings.test.ts
@@ -323,7 +328,7 @@ targets it.
 | `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127), the settings store and the Run history use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
-| `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec /usr/lib/leteo/leteo-helper`. It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
+| `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
 
 **Purity is enforced.** The compiler doesn't stop an import or a dependency, so the
 rust half of `scripts/checks.sh` runs `scripts/check-core-purity.mjs`, which fails the
@@ -483,7 +488,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    claimed. A signature driven by a tag (`CacheDirTag`, `NamedTag`,
    `ConfiguredTargetDir`) never claims the scan root, a Volume root,
    the home directory or an ancestor of it, or a repository root; the walk descends
-   into them instead (D35).
+   into them instead (D35). `CacheDirTag` also claims only under the home
+   directory: a tagged directory elsewhere is the system's (D195).
 4. The winner returns a `Claim`. The walker sizes the claimed directory as a whole
    and does not run detectors inside it, so one directory is never counted twice.
    `Claim::item(size_bytes)` then builds the `Item`: staleness, the clean method and
@@ -588,11 +594,11 @@ Every mount target of every detected Volume goes into the skip set: a child
 directory whose path is one of them is not entered, even on the same device,
 which catches a bind mount of the same filesystem. A root is never skipped
 itself, only reached from another root. Ignoring a Volume in Settings removes
-none of its mounts from the skip set (D180). Beside `skip`, the walker takes an
-`exclude` set built from `Settings::excluded_paths` (D178): a child whose path is
+none of its mounts from the skip set (D198). Beside `skip`, the walker takes an
+`exclude` set built from `Settings::excluded_paths` (D196): a child whose path is
 in it is neither counted nor queued, file or directory, with the same exact
 lookup, but stays listed in its parent's evidence so the parent is classified
-as without the exclusion (D185). The two sets stay apart because only `skip`, which holds
+as without the exclusion (D203). The two sets stay apart because only `skip`, which holds
 only mounts, becomes the Plan's mount points. Roots are not looked up in
 `exclude`; a root at or under an excluded path (`is_excluded`) is dropped before
 the walk instead.
@@ -631,7 +637,7 @@ follows the same rule. `docker` is the one Probe detector. Last,
 one `CategoryResult` per registry detector, keyed by its detector id and listed
 even when empty, then `cache-remainder` (D72).
 
-**Disabled detectors** (D179). Each directory goes through
+**Disabled detectors** (D197). Each directory goes through
 `walk::visit_enabled(REGISTRY, &settings.disabled_detectors, …)`, which classifies
 as if the disabled detectors were not in `REGISTRY`, so a lower-ranked one may win
 and enabled ones may claim inside. The walk takes no `~/.cache` entry as a
@@ -685,7 +691,7 @@ writes nothing, and a failed write is logged, never returned. `load_cached_scan`
 reads that file back, on a blocking thread, for one Volume: its report as stored,
 plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()` and
 `staleAfterDays`, which the webview re-applies to the report's pre-selection
-(D181), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
+(D199), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
 `SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
 version 2, since `ScanItem` gained `protected`; a version 1 file is discarded, not
 migrated, and the webview's `isScanItem` rejects an Item without `protected`. The engine
@@ -860,16 +866,21 @@ symlinks in the operand and in its ancestors — and re-run the remove-path refu
 path, against a resolved home too. Any hit refuses the whole Run before a Step
 starts. The Plan's checks are lexical (D62), so without this a symlinked ancestor
 of home lets `rm -rf --one-file-system` delete home. [Runs](#runs) describes how the
-preflight does it; the `pkexec` helper argv belongs to M3.
+preflight does it. A Gate's paths get none of these refusals: its op names no path,
+and the helper re-checks its operands as root (D178). They are resolved on the
+user's side only to compare them with the user's protected paths (D180).
 
 ## Runs
 
 A Run executes one reviewed Plan, Step by Step, as the user. It is the first code
 path in Leteo that deletes files, and it was written under the AGENTS.md §6 deletion
-Gate with the user's explicit approval. It runs nothing as root and never calls
-`pkexec`. The engine is the I/O adapter `src-tauri/src/adapters/run/`; its pure
-rules and types are in `leteo-core`'s `domain/run.rs`, and the four commands in
-`src-tauri/src/commands/run.rs` only parse, call it and map errors.
+Gate with the user's explicit approval. A gated Step runs as root only through
+`pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper`, once the user
+authenticates its Gate; that
+root path was written under the same §6 Gate, with its own approval (D172). The
+engine is the I/O adapter `src-tauri/src/adapters/run/`; its pure rules and types
+are in `leteo-core`'s `domain/run.rs` and `domain/gate.rs`, and the five commands
+in `src-tauri/src/commands/run.rs` only parse, call it and map errors.
 
 **The input is a selection and a reviewed fingerprint** (D129). The webview sends
 the selected Item paths, as its selection store holds them (D97), and the 16-hex
@@ -888,6 +899,9 @@ the review changes the Plan, so its fingerprint catches it.
 - `start_run(selection, reviewedFingerprint, onEvent)` runs the Plan and returns a
   `RunReport`, streaming `RunEvent`s over a `Channel`.
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
+- `answer_gate(step, decision)` answers the Gate the Run is waiting on with `skip`
+  or `authenticate`; `true` only when the answer was accepted (see
+  the Gate flow below, D176).
 - `list_runs()`, in `src-tauri/src/commands/history.rs`, returns the recorded Runs,
   newest first (see the history below). Read-only.
 
@@ -901,13 +915,32 @@ starts (D139).
 
 **Whole-Run refusal, then a check per Step** (D132). Before any Step starts, every
 Step is preflighted. If any result is `protected`, the whole Run is refused with
-`RunError::Protected`, no Step starts and no event is sent. Each Step is preflighted
-again immediately before it would start, so a path that changed between the two
-passes is caught (TOCTOU). At that second pass, anything but `ok` keeps the Step from
-starting.
+`RunError::Protected`, no Step starts and no event is sent. Each user-level Step is
+preflighted again immediately before it would start, so a path that changed between
+the two passes is caught (TOCTOU). At that second pass, anything but `ok` keeps the
+Step from starting. A Gate is `protected` only by one of the user's protected paths,
+which refuses the Run like any other (D180). It has no second pass: the protected
+paths are fixed for the Run, and it waits for the user instead (D178).
 
-**The preflight** (`preflight.rs`). A gated Step is `gate-not-available-yet` without
-a look at the disk. Otherwise each Item path, then each removed operand
+**The preflight** (`preflight.rs`). A gated Step's paths are checked against the
+user's protected paths only (D180). Each Item path, then each removed operand, as
+named and, when `canonicalize` resolves it, as resolved, is compared with each entry
+as stored and as resolved now: a path that equals, lies under or holds one is
+`protected` with `Protected::User`, naming the entry as stored, and `resolved` is
+the path as named when it cannot be resolved. None of the checks listed below
+applies to a Gate, and neither does the live mount table: `unsafe_remove_path`, the
+floor list and the device checks guard a removal made as the user and would refuse
+system paths, and a Gate's helper acts on its paths as root and re-checks them there
+(D178). A Gate no entry refuses is `gate-asks-polkit` when the helper probe finds
+the helper installed and `gate-needs-package` when not (D175). The probe,
+`helper_installed()` in `gate.rs`, is asked only for such a Gate. Any one of four
+signals makes it false (D183): the `APPIMAGE` variable is set, whatever its value,
+or `/usr/bin/pkexec`, `/usr/lib/leteo/leteo-helper` or
+`/usr/share/polkit-1/actions/com.stvcloud.leteo.helper.policy` is not a regular
+file owned by root, read without following a symlink. It reads `APPIMAGE` once and
+passes it to `helper_installed_in`, so tests inject it. Older Runs in the
+history may still hold `gate-not-available-yet`, which nothing produces any more
+(D172). Otherwise each Item path, then each removed operand
 (`Step::removed_operands`: the `rm` operands, `find` starting points, `--target-dir`,
 `--cache-dir` or `RemoveTree` path), is checked in turn, and the first result that
 is not `ok` is the Step's:
@@ -944,8 +977,8 @@ is not counted.
 - once a stop was requested, it is `not-run` (`stopped`);
 - a Step it depends on that did not end `done` makes it `not-run` (`depends-on`,
   naming the Step that started the chain; the pure `blocking_dependency`);
-- a gated Step is `not-run` (`gate-not-available-yet`) and is never spawned, until
-  M3 wires the `pkexec` helper (D134);
+- a gated Step waits for the user's decision instead of a preflight (see
+  the Gate flow below);
 - its preflight is `in-use` → the Step is `in-use`; any other result but `ok` →
   `skipped`, carrying the preflight result.
 
@@ -967,9 +1000,61 @@ each cut to 4 KiB. A program that cannot start is `failed`
 with no code. A Step that fails, or does not start, never stops the Steps after it,
 except those that depend on it.
 
+**A Gate** (`exec.rs`, `gate.rs`). A gated Step whose dependencies all ended
+`done`, with no Stop pending, runs through `run_gated` (D172):
+
+1. **Probe and wait.** The engine asks `helper_installed()` again. When it is
+   false the Gate ends `gate-skipped` (`helper-missing`) at once: no wait opens,
+   no `GateWaiting` is sent, nothing is launched, and the Run goes on to the next
+   Step unattended (D175, D177, D187). Otherwise it opens the Run's
+   `GateWait` on the Step, beside its stop handle, and sends
+   `RunEvent::GateWaiting` with the Step, the `launch`
+   `["/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/leteo/leteo-helper"]`
+   from core's `gate_launch()`, and the op's `commands`, so the Gate card shows
+   exactly what root will run (D184). A Gate whose `RunStep` holds
+   no op is `failed` before it waits.
+2. **The answer.** The engine polls the Stop flag, then the wait, every 25 ms. The
+   webview answers with `answer_gate(step, decision)`, which carries only a Step id
+   and `skip` or `authenticate`, never an argv, a path or an op.
+   `RunSession::answer_gate` accepts it, returning `true`, only when a Run is
+   running, no Stop is pending for it, it waits on exactly that Step, no answer
+   was accepted for that wait yet (D181). Anything else is `false`, never an error. There
+   is no timeout and no default: until the user answers or presses Stop, the Run
+   waits and holds its busy slots (D176). The wait is closed however it ends, so
+   a late answer reaches nothing.
+3. **Skip** launches nothing: the Step is `gate-skipped` with reason `by-you`
+   (D177).
+4. **Authenticate** spawns `gate_command()`: the core constant `PKEXEC` with the
+   arguments `PKEXEC_ARGS`, `--disable-internal-agent` then `HELPER`, nothing
+   else, the same argv as `launch` (D184). Without its internal agent `pkexec`
+   never asks for a password on a terminal, and with no polkit agent running it
+   exits 127 at once. A Stop that lands after the wait took Authenticate but
+   before the spawn is seen there, and the Gate ends `not-run` (`stopped`)
+   without launching. The launch runs with no shell, in its own process group,
+   in `/`, with `PATH=/usr/bin` and the rest of the environment kept, since
+   `pkexec` needs the session's to reach the polkit agent. `run_gate` in `gate.rs`
+   sends `StepStarted`, writes `serde_json::to_string` of the Plan's own
+   `PrivilegedOp`, taken from `RunStep::op`, to its stdin and closes it; a broken
+   pipe is left to the exit status. Its output goes through the same `line` and
+   `lines-omitted` path and limits as any Step's. The op comes from the Plan the
+   Run rebuilt and checked by fingerprint, never from the webview (D129, D172).
+5. **The outcome** is the pure `gate_outcome(exit_code, signal, stderr_tail)` in
+   `domain/gate.rs` (D173): 0 is `done`; 126 is `gate-skipped`
+   (`polkit-dismissed`); 127 is `gate-skipped` (`polkit-denied`), which also
+   covers polkit being unable to ask, as with no authentication agent, since the
+   launch disables `pkexec`'s internal agent (pkexec(1), RETURN VALUE; D184); 1–9, any
+   other code, a signal or no status is `failed` with its stderr tail. A launch
+   that cannot be spawned, or whose status cannot be read, is `failed` with no
+   code and the error as the tail's last line. A `done` Gate's deleted bytes are
+   its expected bytes (D135). For a Gate that figure is the scanned size of its
+   Items, an estimate: an op such as `paccache -r -k 2` or
+   `journalctl --vacuum-size=…` removes only part of what the Item measures, and
+   the Reconciliation's measured freed figure corrects it.
+
 **Outcomes.** These are DESIGN's Run states: `done`, `failed`, `skipped` (a path
 changed, vanished or turned protected since the whole-Run pass), `in-use` (held, not
-failed), `not-run` (with its reason) and `stopped`. An in-use Step is not retried in
+failed), `gate-skipped` (a Gate that did not run as root, with its reason, drawn
+slate and never counted as ran, D177), `not-run` (with its reason) and `stopped`. An in-use Step is not retried in
 place: a retry is a new Plan over that Step's Items (D136).
 
 **Stop** (D131). `stop_run` sets the Run's stop flag and returns at once. The Run's
@@ -984,6 +1069,18 @@ Step is `stopped` however it exits, and every Step after it is `not-run`
 finished its work: it is reported `stopped` with 0 deleted bytes, so for it the
 Reconciliation must rely on the Volume's available bytes before and after the Run,
 not on the deleted bytes.
+
+A Stop during a Gate (D174) depends on whether it was launched. While the Run waits
+on the user, a Stop ends the Gate `not-run` (`stopped`), launches nothing, and every
+Step after it is `not-run` (`stopped`); an answer that comes after the Stop is
+refused by `answer_gate` (D181), and one accepted just before it, in the same poll,
+still gives `stopped`, since the Stop is checked first. Once Authenticate has
+launched `pkexec`, a Stop never signals it: after `pkexec` switches to root a signal
+from the user's side fails, and the Run would report "stopped" for a helper still
+running. The Run waits for the launch to exit, records its real outcome by
+`gate_outcome`, and marks every later Step `not-run` (`stopped`). Until it is reaped
+the Run keeps its busy slots, so no Scan or other Run starts. `answer_gate` never
+stops a Run.
 
 **One Run, and no Scan beside it.** `RunSession`, managed by the Tauri `Builder`,
 holds one busy slot with a fresh stop handle per Run; a second Run is refused with
@@ -1000,10 +1097,10 @@ scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
 included (D135). It also holds the Run's Reconciliation (D20, D137, D138). Before
 the first Step and again after the last, Stop included, the Run reads the available
 bytes with `df -B1 --output=avail` (`src-tauri/src/adapters/df.rs`) on each mount
-point of the scanned Volume that the Plan's non-gated Steps touch: the deepest mount
-owning each of their Items and removed operands, compared component by component.
-When they touch none, as in a Plan made only of Gates, the Volume's first mount is
-read instead (D138). A Volume is one filesystem, so every mount point reports the
+point of the scanned Volume that the Plan's Steps touch, Gates included, since a
+`done` Gate frees space too (D172): the deepest mount owning each of their Items and
+removed operands, compared component by component. When they touch none, the
+Volume's first mount is read instead (D138). A Volume is one filesystem, so every mount point reports the
 same space: the readings are never summed, and the Reconciliation reports the first
 before reading and the first after reading that exist, whatever their mount point
 (D138). It carries `deletedBytes`, the sum of the Steps' deleted bytes; `gainedBytes`, after
@@ -1075,11 +1172,33 @@ unique argument in `/proc/<pid>/cmdline`. SIGKILL after the 5 s grace is tested
 with a shortened grace. A Run on a real Volume, the in-use check against
 processes in other mount namespaces (flatpak, containers), and a `cargo` or `uv`
 config file that moves the removed tree (OPEN_QUESTIONS §7) are checked by hand, not
-by `npm run checks`. The history is tested through `start_reading` with a recorder
-that appends to a scratch data dir, and `run_history`'s own tests write scratch
-files: torn tails, corrupt lines, a symlink at the history path, the 0700 and 0600
-modes. That `sync_all` reaches the disk, and the modes on the real data dir, are
-not shown by them.
+by `npm run checks`.
+
+A Gate's tests never run `pkexec` or the helper. `launch` is a seam: they run a fake
+launcher, the test binary itself, which records the stdin it read to EOF, its
+process group, working directory and `PATH`, prints lines and ends with the exit
+code or signal it is told to, so the op on stdin, the 0, 1, 126, 127, signal and
+cannot-start mappings, the Skip, Authenticate and Stop paths and `answer_gate`'s
+refusals are shown without root. The `helper_installed` probe is tested on scratch
+files and symlinks. These are checked by hand on an installed package, not by
+`npm run checks`:
+
+- a real polkit dialog appears when the user presses Authenticate;
+- `pkexec` exits 126 when the dialog is dismissed and 127 when polkit denies the
+  request or no authentication agent is running, including when Leteo was
+  started from a terminal, where `--disable-internal-agent` keeps `pkexec` from
+  asking on that terminal or stopping as a background job (D184);
+- after authentication `pkexec` runs as root, so the user's side cannot signal it,
+  which is why a Stop waits for it (D174);
+- the environment the launch keeps reaches the session's polkit agent;
+- the helper at `/usr/lib/leteo/leteo-helper` and its polkit `.policy` file are
+  installed, root-owned, by packaging, which this repository does not build yet.
+
+The history is tested through `start_reading` with a recorder that appends to a
+scratch data dir, and `run_history`'s own tests write scratch files: torn tails,
+corrupt lines, a symlink at the history path, the 0700 and 0600 modes. That
+`sync_all` reaches the disk, and the modes on the real data dir, are not shown by
+them.
 
 ## Settings
 
@@ -1090,13 +1209,13 @@ editable from the Settings screen. In JSON order:
 
 | Field (JSON) | Default | Holds |
 |---|---|---|
-| `staleAfterDays` | 14 | Pre-selection staleness, 1 to 3650 days (D16, D183) |
-| `agentCheckoutRoots` | `["~/Projects/Agentic/projects/*/repos/*"]` | Agent checkout globs (D22, D184) |
-| `scanStaleAfterHours` | 24 | When a cached Scan reads as stale, 1 to 8760 hours (D183) |
+| `staleAfterDays` | 14 | Pre-selection staleness, 1 to 3650 days (D16, D201) |
+| `agentCheckoutRoots` | `["~/Projects/Agentic/projects/*/repos/*"]` | Agent checkout globs (D22, D202) |
+| `scanStaleAfterHours` | 24 | When a cached Scan reads as stale, 1 to 8760 hours (D201) |
 | `protectedPaths` | `[]` | Paths never deleted (below) |
-| `excludedPaths` | `[]` | Paths no Scan measures (D178) |
-| `ignoredVolumes` | `[]` | Volume UUIDs not listed and not scanned (D180) |
-| `disabledDetectors` | `[]` | Detector ids that are off (D179) |
+| `excludedPaths` | `[]` | Paths no Scan measures (D196) |
+| `ignoredVolumes` | `[]` | Volume UUIDs not listed and not scanned (D198) |
+| `disabledDetectors` | `[]` | Detector ids that are off (D197) |
 
 There is no scheduled-scan or notification setting; that is post-1.0
 (OPEN_QUESTIONS §5).
@@ -1126,14 +1245,14 @@ The other setters are pure `Settings` methods too, each refusing with a lower-ca
 
 - `add_excluded_path` / `remove_excluded_path` (`ExcludedPathError`): normalised as
   above, refused when empty, relative, holding `..`, `/` itself or already listed.
-  A stored `/` fails the load as `Invalid`, like the other stored entries (D186).
+  A stored `/` fails the load as `Invalid`, like the other stored entries (D204).
   The path need not exist; there is no adapter check. Matching is
-  `is_excluded(path, list)`, equal or under only, never the "holds" arm (D178).
+  `is_excluded(path, list)`, equal or under only, never the "holds" arm (D196).
 - `add_agent_checkout_root` / `remove_agent_checkout_root` (`AgentRootError`): must
   start with `/` or `~/`, name a folder below `/` or `~` rather than either itself,
   no `..`, `*` only as a whole component, no duplicate. The default can be removed
-  and the list can be empty (D184). A stored `/` or `~` root loads but is skipped by
-  `is_agent_checkout` (D186).
+  and the list can be empty (D202). A stored `/` or `~` root loads but is skipped by
+  `is_agent_checkout` (D204).
 - `set_volume_ignored(uuid, ignored)` (`VolumeIdError`): any non-empty UUID,
   mounted or not, idempotent.
 - `set_detector_enabled(id, enabled, known)` (`DetectorIdError`): `known` is
@@ -1194,14 +1313,14 @@ setter returns. The App filters ignored Volumes out of the Volume picker from it
 BuildArtifacts reads `staleAfterDays` from it, and the Settings screen edits it. A
 threshold write also calls `applyStaleAfterDays` or `applyStaleAfterSecs` in
 `src/state/scan.ts`, which re-apply it to the held Scan without invoking anything
-(D181, D182). Every other setting takes effect from the next Scan.
+(D199, D200). Every other setting takes effect from the next Scan.
 
 **Where it is enforced.** A Scan marks `ScanItem.protected` and never pre-selects a
 protected Item (see [Detectors](#detectors)); the webview's selection store refuses
 to select one, and the Overview card shows a slate lock and "N protected". That is
 display only. The guard is the Run's preflight, which reads the list fresh and
-refuses with `Protected::User` (see [Runs](#runs)). This feature only refuses: it
-adds no delete path and nothing that runs as root.
+refuses with `Protected::User`, for a Gate's paths too (D180; see [Runs](#runs)).
+This feature only refuses: it adds no delete path and nothing that runs as root.
 
 ## The IPC rule
 
@@ -1279,7 +1398,8 @@ before it is made, like adding a dependency.
 ### The root helper
 
 Privileged work never runs in the app. It goes to `leteo-helper`, which runs as root
-and is reached only through polkit, as `pkexec /usr/lib/leteo/leteo-helper`: polkit
+and is reached only through polkit, as
+`pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184): polkit
 decides whether it runs. The helper adds no Tauri capability or plugin, so the app
 still grants `core:default` only. Its full contract is in the `//!` docs of
 `crates/leteo-helper/src/lib.rs`. In short:
@@ -1328,8 +1448,13 @@ still grants `core:default` only. Its full contract is in the `//!` docs of
   exit is `AuditIncomplete`. A `reason`, and a refusal's `args`, are cut to 1 KiB,
   so caller-sized text cannot rotate the log's history away cheaply.
 
-Nothing in the app launches the helper yet. Installing it at that path, with its
-polkit `.policy` file, comes with packaging.
+The Run engine is the only thing in the app that launches the helper: once the user
+authenticates a Gate, it spawns
+`pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` and writes the
+Step's op to its stdin (see [Runs](#runs), D172). Installing the helper at that path,
+with its polkit `.policy` file, comes with packaging; until then, and always in the
+AppImage, the probe finds no helper and a Gate ends `gate-skipped` (`helper-missing`)
+without waiting (D175, D183, D187).
 
 ## Versions
 

@@ -24,6 +24,7 @@ pub fn run() {
             commands::run::preflight,
             commands::run::start_run,
             commands::run::stop_run,
+            commands::run::answer_gate,
             commands::scan::start_scan,
             commands::scan::cancel_scan,
             commands::scan::rescan_category,

@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use leteo_core::domain::{Fingerprint, Plan, RunEvent, RunReport, StepPreflight};
+use leteo_core::domain::{
+    Fingerprint, GateDecision, Plan, RunEvent, RunReport, StepId, StepPreflight,
+};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
@@ -111,11 +113,35 @@ pub async fn start_run(
 
 /// Asks the running Run to stop: its running Step's process group is sent
 /// SIGTERM, then SIGKILL if it outlives the grace, and the Steps after it
-/// are not run. Returns at once, `false` when no Run is running. Never
-/// cancels a Scan.
+/// are not run. A Gate still waiting for its answer is not run either. A
+/// Gate already launched is never signalled, since it runs as root: the Run
+/// waits for it to exit and keeps its real outcome, and only the Steps
+/// after it are not run. Returns at once, `false` when no Run is running.
+/// Never cancels a Scan.
 #[tauri::command]
 pub fn stop_run(runs: State<'_, RunSession>) -> Result<bool, String> {
     Ok(runs.stop())
+}
+
+/// Answers the Gate `step` the running Run waits on with `decision`.
+/// Returns at once: `true` when the answer was accepted, `false` when no
+/// Run waits on `step`, a Stop is pending, or it was already answered. A
+/// Gate whose helper is not installed never waits, so it takes no answer.
+/// Only a Step id and a decision cross the IPC: what the Gate runs is never
+/// taken from the webview.
+#[tauri::command]
+pub fn answer_gate(
+    step: u32,
+    decision: GateDecision,
+    runs: State<'_, RunSession>,
+) -> Result<bool, String> {
+    let step = parse_step(step)?;
+    Ok(runs.answer_gate(step, decision))
+}
+
+/// The Step id the webview sent.
+fn parse_step(step: u32) -> Result<StepId, String> {
+    serde_json::from_value(step.into()).map_err(|e| e.to_string())
 }
 
 /// The reviewed fingerprint the webview sent.

@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::fingerprint::Encoder;
 use super::{
-    Category, CleanMethod, Fingerprint, Item, ItemId, OpError, OwnerKind, PrivilegedOp, ScanResult,
+    cargo_build_dir_config, Category, CleanMethod, Fingerprint, Item, ItemId, OpError, OwnerKind,
+    PrivilegedOp, ScanResult,
 };
 
 /// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
@@ -602,7 +603,8 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
-/// cache rm` names no tree and takes nothing after it.
+/// cache rm` names no tree and takes nothing after it. `cargo` must pin its
+/// build dir with `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
 const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
@@ -613,8 +615,8 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         "cargo",
         &["clean"],
         Tail::Flags {
-            allowed: &["--manifest-path", "--target-dir"],
-            required: &["--manifest-path"],
+            allowed: &["--manifest-path", "--target-dir", "--config"],
+            required: &["--manifest-path", "--config"],
         },
     ),
     (
@@ -723,7 +725,8 @@ fn check_shell_rule(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
 /// Whether `argv` matches a row of [`USER_PROGRAMS`]: its program is the
 /// bare name or `/usr/bin/<name>`, its arguments start with the row's, and
 /// the rest fits the row's [`Tail`]. Any other path to the program, such as
-/// `~/.local/bin/rm`, does not match.
+/// `~/.local/bin/rm`, does not match. A `cargo` must also pass
+/// [`build_dir_pinned`].
 fn is_listed(argv: &[String]) -> bool {
     let Some((program, args)) = argv.split_first() else {
         return false;
@@ -733,7 +736,27 @@ fn is_listed(argv: &[String]) -> bool {
             && args.len() >= prefix.len()
             && args.iter().zip(*prefix).all(|(arg, want)| arg == want)
             && tail_fits(tail, &args[prefix.len()..])
+            && (*name != "cargo" || build_dir_pinned(args))
     })
+}
+
+/// Whether a `cargo` argv's `--config` pins `build.build-dir` to its
+/// `--target-dir`, written exactly as [`cargo_build_dir_config`] writes it.
+/// `cargo clean` removes the build dir too, so another key, another path or
+/// a config file could remove a tree nobody was shown (D93, D194). A
+/// `--config` left without its value is refused. With no single
+/// `--target-dir` there is nothing to compare, and the remove-path rule
+/// refuses the argv as `MissingOperand`.
+fn build_dir_pinned(args: &[String]) -> bool {
+    let Some(configs) = flag_values(args, "--config") else {
+        return false;
+    };
+    match flag_values(args, "--target-dir").as_deref() {
+        Some([target]) => configs
+            .iter()
+            .all(|config| *config == cargo_build_dir_config(target)),
+        _ => true,
+    }
 }
 
 /// Whether `rest`, the arguments after a row's leading ones, fits `tail`.
@@ -1334,13 +1357,16 @@ mod tests {
     }
 
     fn cargo_clean(project: &str) -> CleanMethod {
+        let target = format!("{project}/target");
         tool(&[
             "cargo",
             "clean",
             "--manifest-path",
             &format!("{project}/Cargo.toml"),
             "--target-dir",
-            &format!("{project}/target"),
+            &target,
+            "--config",
+            &cargo_build_dir_config(&target),
         ])
     }
 
@@ -2128,6 +2154,71 @@ mod tests {
                 "/home/ana/p/target",
                 "--manifest-path=/home/ana/q/Cargo.toml",
             ],
+            // Without its build dir pinned, `cargo clean` also removes the
+            // one a config file or the environment names (D93, D194).
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+            ],
+            // Pinned elsewhere than the target dir.
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+                r#"build.build-dir="/home/ana/shared""#,
+            ],
+            // A config file, or another key, in place of the pin.
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+                "/home/ana/evil.toml",
+            ],
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+                r#"build.target-dir="/home/ana/p/target""#,
+            ],
+            // A second `--config`, even a matching one, or one left without
+            // its value.
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+                r#"build.build-dir="/home/ana/p/target""#,
+                "--config",
+                r#"build.build-dir="/home/ana/p/target""#,
+            ],
+            &[
+                "cargo",
+                "clean",
+                "--manifest-path",
+                "/home/ana/p/Cargo.toml",
+                "--target-dir",
+                "/home/ana/p/target",
+                "--config",
+            ],
             &["uv", "cache", "clean", "--config-file", "/tmp/uv.toml"],
             &["uv", "cache", "clean", "--directory", "/home/ana/evil"],
             &[
@@ -2436,6 +2527,7 @@ mod tests {
             );
         }
         let link = "/home/ana/.cache/link/";
+        let pin = cargo_build_dir_config("/home/ana/p/target/");
         let commands: [&[&str]; 3] = [
             &["rm", "-rf", "--one-file-system", "--", link],
             &["find", link, "-xdev", "-mindepth", "1", "-delete"],
@@ -2446,6 +2538,8 @@ mod tests {
                 "/home/ana/p/Cargo.toml",
                 "--target-dir",
                 "/home/ana/p/target/",
+                "--config",
+                &pin,
             ],
         ];
         for argv in commands {
@@ -2516,40 +2610,54 @@ mod tests {
             unsafe_path("-x", UnsafePath::Relative)
         );
         // `cargo clean` removes its `--target-dir`, `uv` its `--cache-dir`.
+        // Each `cargo` pins its build dir to `build_dir` first (D194).
         let manifest = "/home/ana/p/Cargo.toml";
-        let cargo = |rest: &[&str]| {
-            let mut argv = vec!["cargo", "clean", "--manifest-path", manifest];
-            argv.extend_from_slice(rest);
-            plan_with(tool(&argv))
+        let cargo_argv = |build_dir: &str, rest: &[&str]| {
+            let mut argv = vec![
+                "cargo".to_string(),
+                "clean".to_string(),
+                "--manifest-path".to_string(),
+                manifest.to_string(),
+                "--config".to_string(),
+                cargo_build_dir_config(build_dir),
+            ];
+            argv.extend(rest.iter().map(|a| a.to_string()));
+            argv
+        };
+        let cargo = |build_dir: &str, rest: &[&str]| {
+            plan_with(CleanMethod::ToolCommand {
+                argv: cargo_argv(build_dir, rest),
+            })
         };
         assert_eq!(
-            cargo(&["--target-dir", HOME]),
+            cargo(HOME, &["--target-dir", HOME]),
             unsafe_path(HOME, UnsafePath::Home)
         );
         assert_eq!(
-            cargo(&["--target-dir=/"]),
+            cargo("/", &["--target-dir=/"]),
             unsafe_path("/", UnsafePath::Root)
         );
         assert_eq!(
-            cargo(&["--target-dir", "/mnt/data"]),
+            cargo("/mnt/data", &["--target-dir", "/mnt/data"]),
             unsafe_path("/mnt/data", UnsafePath::MountRoot)
         );
         // A repeated `--target-dir` does not reach the path check: the
         // allowlist admits each flag once (D64).
         let repeated = ["--target-dir", "/home/ana/p/target", "--target-dir=/home"];
-        let mut argv = vec!["cargo", "clean", "--manifest-path", manifest];
-        argv.extend_from_slice(&repeated);
         assert_eq!(
-            cargo(&repeated),
+            cargo("/home/ana/p/target", &repeated),
             Err(PlanError::UnlistedProgram {
                 item: ItemId(1),
-                argv: argv.iter().map(|a| a.to_string()).collect(),
+                argv: cargo_argv("/home/ana/p/target", &repeated),
             })
         );
         // Without `--target-dir`, cargo picks a tree nobody was shown.
-        assert_eq!(cargo(&[]), unsafe_path("", UnsafePath::MissingOperand));
         assert_eq!(
-            cargo(&["--target-dir"]),
+            cargo("/home/ana/p/target", &[]),
+            unsafe_path("", UnsafePath::MissingOperand)
+        );
+        assert_eq!(
+            cargo("/home/ana/p/target", &["--target-dir"]),
             unsafe_path("", UnsafePath::MissingOperand)
         );
         // A flag whose value is another flag takes that flag as its value,
@@ -2568,6 +2676,7 @@ mod tests {
                 argv: swallowed.iter().map(|a| a.to_string()).collect(),
             })
         );
+        let pin = cargo_build_dir_config("/home/ana/p/target");
         let relative = [
             "cargo",
             "clean",
@@ -2575,6 +2684,8 @@ mod tests {
             "p/Cargo.toml",
             "--target-dir",
             "/home/ana/p/target",
+            "--config",
+            &pin,
         ];
         assert_eq!(
             plan_with(tool(&relative)),
@@ -2586,6 +2697,8 @@ mod tests {
             "--manifest-path=/home/ana/p/../Cargo.toml",
             "--target-dir",
             "/home/ana/p/target",
+            "--config",
+            &pin,
         ];
         assert_eq!(
             plan_with(tool(&parent)),
@@ -2697,17 +2810,33 @@ mod tests {
             "clean",
             "--manifest-path=/home/ana/p/Cargo.toml",
             "--target-dir=/home/ana/p/target",
+            r#"--config=build.build-dir="/home/ana/p/target""#,
         ];
         assert!(plan_with(tool(&cargo)).is_ok());
         let swapped = [
             "cargo",
             "clean",
+            "--config",
+            r#"build.build-dir="/home/ana/p/target""#,
             "--target-dir",
             "/home/ana/p/target",
             "--manifest-path",
             "/home/ana/p/Cargo.toml",
         ];
         assert!(plan_with(tool(&swapped)).is_ok());
+        // A path with a quote or a backslash is pinned TOML-escaped (D93).
+        let odd = r#"/home/ana/a"b\c/target"#;
+        let escaped = [
+            "cargo",
+            "clean",
+            "--manifest-path",
+            r#"/home/ana/a"b\c/Cargo.toml"#,
+            "--target-dir",
+            odd,
+            "--config",
+            r#"build.build-dir="/home/ana/a\"b\\c/target""#,
+        ];
+        assert!(plan_with(tool(&escaped)).is_ok(), "{odd}");
         assert!(plan_with(tool(&["gio", "trash", "--empty"])).is_ok());
         // A gated op is checked by validate, not by the remove-path rule.
         assert!(plan_with(privileged(PrivilegedOp::CoredumpClean)).is_ok());

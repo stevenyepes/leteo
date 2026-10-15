@@ -1,5 +1,5 @@
 import { formatBytes } from '../lib/format';
-import type { NotRunReason, Reconciliation, Step, StepOutcome } from '../lib/run';
+import type { GateSkipReason, NotRunReason, Reconciliation, Step, StepOutcome } from '../lib/run';
 import { describeResult } from './review';
 import type { RunState, StepState } from './run';
 
@@ -31,7 +31,8 @@ export type StepStateKey =
   | 'in-use'
   | 'not-run'
   | 'stopped'
-  | 'gate';
+  | 'gate'
+  | 'waiting';
 
 export interface StepView {
   key: StepStateKey;
@@ -41,19 +42,18 @@ export interface StepView {
   detail?: string;
 }
 
-const GATE: StepView = {
-  key: 'gate',
-  label: 'Not available yet',
-  tone: 'inert',
-  glyph: 'lock',
-  detail: 'Needs administrator rights; arrives in a later release.',
-};
-
 function failedDetail(exitCode: number | null, signal: number | null): string {
   if (exitCode !== null) return `exit ${exitCode}`;
   if (signal !== null) return `signal ${signal}`;
   return 'could not start';
 }
+
+const GATE_SKIPPED: Record<GateSkipReason, string> = {
+  'by-you': 'by you',
+  'polkit-dismissed': 'you dismissed the polkit dialog',
+  'polkit-denied': 'polkit denied or could not ask',
+  'helper-missing': 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+};
 
 function describeNotRun(reason: NotRunReason): StepView {
   switch (reason.kind) {
@@ -74,7 +74,14 @@ function describeNotRun(reason: NotRunReason): StepView {
         detail: 'Run stopped',
       };
     case 'gate-not-available-yet':
-      return GATE;
+      // Only Runs from before Gates could run report this; kept so their outcomes still render.
+      return {
+        key: 'gate',
+        label: 'Not available yet',
+        tone: 'inert',
+        glyph: 'lock',
+        detail: 'Needs administrator rights; arrives in a later release.',
+      };
     default: {
       const exhaustive: never = reason;
       return exhaustive;
@@ -123,6 +130,15 @@ function describeOutcome(outcome: StepOutcome): StepView {
         glyph: 'stop',
         detail: 'Stopped by you',
       };
+    case 'gate-skipped':
+      // A dismissed or denied polkit dialog is the user's choice, never a failure (D11).
+      return {
+        key: 'skipped',
+        label: 'Skipped',
+        tone: 'inert',
+        glyph: 'skip',
+        detail: GATE_SKIPPED[outcome.reason],
+      };
     default: {
       const exhaustive: never = outcome;
       return exhaustive;
@@ -140,15 +156,25 @@ const RUN_ENDED: StepView = {
 
 /**
  * Maps a Step and its state on the Run screen to its label, tone, glyph and detail. Once
- * `runEnded` is set, a Step still queued or running never ran: the Run failed before it.
+ * `runEnded` is set, a Step still queued, waiting or running never ran: the Run failed before it.
  */
 export function describeStep(step: Step, state: StepState, runEnded = false): StepView {
   switch (state.state) {
     case 'queued':
-      if (step.needsRoot) return GATE;
+      if (runEnded) return RUN_ENDED;
+      return step.needsRoot
+        ? {
+            key: 'queued',
+            label: 'Queued',
+            tone: 'inert',
+            glyph: 'lock',
+            detail: 'needs admin rights',
+          }
+        : { key: 'queued', label: 'Queued', tone: 'inert', glyph: 'ring-dashed' };
+    case 'waiting':
       return runEnded
         ? RUN_ENDED
-        : { key: 'queued', label: 'Queued', tone: 'inert', glyph: 'ring-dashed' };
+        : { key: 'waiting', label: 'Waiting on you', tone: 'decision', glyph: 'lock' };
     case 'running':
       return runEnded
         ? RUN_ENDED
@@ -196,6 +222,7 @@ export function reconciliationLabel(r: Reconciliation): string {
 export type RunOutcome =
   | 'No Run yet'
   | 'Running'
+  | 'Waiting on you'
   | 'Failed'
   | 'Stopped'
   | 'Incomplete'
@@ -204,14 +231,15 @@ export type RunOutcome =
 
 /**
  * A Step outcome always wins (Failed > Stopped > Incomplete): `mayStillBeSettling` is set for
- * every btrfs Volume, so Settling only replaces Finished (D165).
+ * every btrfs Volume, so Settling only replaces Finished (D165). A running Run with a Step
+ * waiting at its Gate is waiting on the user.
  */
 export function runOutcome(run: RunState): RunOutcome {
   switch (run.phase) {
     case 'idle':
       return 'No Run yet';
     case 'running':
-      return 'Running';
+      return run.steps.some((step) => step.state === 'waiting') ? 'Waiting on you' : 'Running';
     case 'error':
       return 'Failed';
     case 'done': {

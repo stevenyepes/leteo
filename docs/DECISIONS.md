@@ -3929,7 +3929,399 @@ Rejected:
 - **Calling `enable_clipboard_access()` on the webview**, which widens what page
   script may do. Whether it is needed is OPEN_QUESTIONS §14.
 
-## 2026-10-09 — D172: CategoryScreen holds the state ladder every Category screen shares
+## 2026-10-09 — D172: a gated Step runs through `pkexec` once the user answers its Gate
+
+Supersedes D134. A gated Step is no longer `not-run` (`gate-not-available-yet`).
+When the Run reaches a Gate whose dependencies all ended `done` and no Stop is
+pending, it probes for the helper (D175), sends `gate-waiting` with the
+`launch` `["/usr/bin/pkexec", "/usr/lib/leteo/leteo-helper"]` and the op's
+`commands`, and waits for the user's Skip or Authenticate (D176). Authenticate
+spawns `PKEXEC` with the single argument `HELPER`, both core constants, with no
+shell, in its own process group, in `/`, with `PATH=/usr/bin` and the rest of
+the environment kept, since `pkexec` needs the session's to reach polkit. The
+op reaches the helper only as `serde_json::to_string` of the Plan's own
+`PrivilegedOp`, written to its stdin, which is then closed; a broken pipe is
+left to the exit status. Its output goes through the same `line` and
+`lines-omitted` path and limits as any Step's. A `done` Gate's deleted bytes
+are its expected bytes (D135), and its Item paths are among the Reconciliation's
+`df` targets. `RunStep` carries the op, and a Gate without one fails before it
+waits.
+
+This is the first code path in Leteo that runs as root. AGENTS.md §6 gates it,
+and it was written with the user's approval at that Gate, given by
+commissioning this feature, "run gated Steps through pkexec", as D129's Run was.
+That approval covers this path only: a new dependency, a change to
+`src-tauri/capabilities/` or to `crates/leteo-helper/` still needs its own.
+
+`NotRunReason::GateNotAvailableYet` and `PreflightResult::GateNotAvailableYet`
+stay in core, unproduced, so older Runs in the history still read and show
+"Not available yet".
+
+Rejected:
+
+- **`pkexec <tool …>`**, which D10 already rules out: the app would build what
+  root runs.
+- **Taking the op or an argv from the webview**, which would let the webview
+  choose what root runs. The Run takes the op from the Plan it rebuilt and
+  checked by fingerprint (D129).
+
+## 2026-10-09 — D173: how a Gate's exit status maps to its outcome
+
+`gate_outcome(exit_code, signal, stderr_tail)` in
+`crates/leteo-core/src/domain/gate.rs` is the one mapping:
+
+| Exit | Outcome |
+|---|---|
+| 0 | `done` |
+| 126 | `gate-skipped` (`polkit-dismissed`) |
+| 127 | `gate-skipped` (`polkit-denied`) |
+| 1–9, any other code, a signal, or no status | `failed`, with the stderr tail |
+
+126 and 127 are `pkexec`'s own codes. The helper's stop at 9 (D42), so neither
+can come from it. 127 means polkit did not authorise the request **or could
+not ask**, for example with no authentication agent running, and `pkexec`
+also uses it for an error of its own. Both are shown as "polkit denied the
+request". Either way the helper never ran, so it is skipped, not failed (D11).
+A launch that cannot be spawned, or whose status cannot be read, is `failed`
+with no code and the error as the last line of its tail.
+
+Rejected:
+
+- **Telling "denied" from "could not ask" by `pkexec`'s stderr**, free text
+  that may be translated or change between versions.
+- **126 and 127 as `failed`**, which would draw a choice the user made in
+  ruby.
+
+## 2026-10-09 — D174: a Stop never signals a launched Gate
+
+A Stop while the Run waits on a Gate ends it `not-run` (`stopped`), and every
+Step after it too. The poll loop checks the Stop before the answer, so a Stop
+and an answer in the same poll give `stopped`.
+
+Once Authenticate has launched `pkexec`, a Stop never signals it. After
+`pkexec` switches to root, a signal from the user's side fails, and the Run
+would report "stopped" for a helper still running. The Run waits for the
+process to exit, records its real outcome by D173, and marks every later Step
+`not-run` (`stopped`). Until it is reaped the Run keeps its busy slots, so no
+Scan or other Run starts.
+
+Rejected:
+
+- **Signalling `pkexec` before authentication completes**, while it still
+  runs as the user. The app cannot reliably tell that phase from the helper's
+  without reading `/proc/<pid>/status`, and dismissing the polkit dialog
+  already lets the user out.
+- **A timeout on the launched Gate**, which would also need a signal it cannot
+  send.
+
+## 2026-10-09 — D175: the helper counts as installed only as two root-owned regular files
+
+`helper_installed()` in `src-tauri/src/adapters/run/gate.rs` is true only when
+`/usr/bin/pkexec` and `/usr/lib/leteo/leteo-helper` are both regular files
+owned by uid 0, read with `symlink_metadata`, so a symlink is never followed
+and never counts. A path that is missing or cannot be stat'ed does not count
+either.
+
+The preflight asks the probe for each Gate and gives it `gate-asks-polkit`
+when installed and `gate-needs-package` when not, without a look at the
+Gate's paths on disk. The Run asks it again when it reaches the Gate.
+Without the helper the Gate card reads "Needs the installed package" and
+offers Skip only, which ends the Step `gate-skipped` (`helper-missing`), and
+`answer_gate` refuses Authenticate (D176). A Plan with Gates still runs its
+user-level Steps on a copy of Leteo without the helper, such as the AppImage
+(D10).
+
+Rejected: **launching anyway and reading the failure**, which would open a
+polkit dialog for a helper that is not there.
+
+## 2026-10-09 — D176: the webview answers a Gate with `answer_gate(step, decision)`
+
+`answer_gate(step, decision)` carries only a Step id and `skip` or
+`authenticate`, never an argv, a path or an op. The command parses the Step id
+and calls `RunSession::answer_gate`, which returns `true` only when a Run is
+running, it waits on exactly that Step, no answer was accepted for that wait
+yet, and the decision is not Authenticate while the helper is missing (D175).
+Anything else is `false`, never an error: the wrong Step, a second answer, no
+Run. The wait lives in the Run's control beside its `StopHandle`. It is closed
+when the Gate's wait ends, however it ends, and the whole slot goes when the
+Run ends, so a late answer reaches nothing.
+
+There is no timeout and no default. A Gate starts only on an accepted
+Authenticate for that Step in that Run; until the user answers or presses
+Stop, the Run waits and holds its busy slots. The Gate card disables Skip and
+Authenticate while an answer is pending or accepted, and shows the refusal
+when one comes back `false`.
+
+Rejected:
+
+- **An answer timeout**, which would turn silence into a decision.
+- **A blocking call that returns the Step's outcome**, which would hold the
+  IPC open for as long as polkit and the helper take. The outcome comes on
+  the Run's Channel as for any Step.
+
+## 2026-10-09 — D177: a skipped Gate is `gate-skipped { reason }`, and never counts as ran
+
+A Gate that did not run as root is `{"outcome":"gate-skipped","reason":…}` with
+`reason` one of `by-you`, `polkit-dismissed`, `polkit-denied` and
+`helper-missing`. It is a new `StepOutcome` variant, not a reshaped
+`skipped { preflight }`, whose meaning stays "the preflight kept it from
+starting". RunView draws it slate with the skip glyph, never ruby, and History
+labels it `skipped · gate`.
+
+`RUN_HISTORY_SCHEMA_VERSION` stays 1. The change only adds a variant, so every
+record already written still reads. An older build that meets a
+`gate-skipped` record skips that line, as it skips any line it cannot read.
+
+`stepsRan` in `src/lib/history.ts` never counts a `gate-skipped` Step, for any
+reason, polkit dismissed or denied included: the helper never executed. D154's
+"attempted" is read as "the Step's own program ran".
+
+Rejected:
+
+- **Counting 126 and 127 as ran**, as an attempt at the Gate. The user saw a
+  dialog, but nothing was deleted and no tool started.
+- **Bumping the schema version**, which would drop every Run recorded so far
+  for a change older records do not need.
+
+## 2026-10-09 — D178: the preflight-to-tool window does not reach root
+
+Answers OPEN_QUESTIONS §10 for gated Steps. A helper op carries no path (D12):
+it names a tool or a system location the helper hard-codes, and the helper
+re-checks its operands as root, such as orphans against `pacman -Qdtq` and
+snapshot ids against the running and default ones. Nothing the user-side
+preflight resolved is handed to root, and the preflight does not look at a
+Gate's paths at all (D175). A path swapped for a symlink between a preflight
+and a tool therefore cannot steer what root deletes.
+
+The window stays as §10 states for user-level Steps, which can delete only
+what the user could delete anyway.
+
+Rejected: **preflighting a Gate's Item paths as the user**, which would check
+names root never resolves from the Plan.
+
+## 2026-10-09 — D179: Authenticate is amber from new decision tokens, and nothing pulses
+
+The artboard's Authenticate fill and text, `#d97706` and `#1c1206`, are tokens:
+`--accent-amber-600` and `--accent-amber-ink`, behind the semantic aliases
+`--tone-decision-strong` and `--tone-on-decision`. The Gate card's border and
+fill are `--tone-decision-edge` and `--tone-decision-card` over two new amber
+tints. Amber means the user's decision, or a gated Step (AGENTS.md §4).
+
+The "Waiting on you" pill uses the existing `--tone-decision-*` tokens and has
+no pulsing dot, and the Gate card has none either. No animation is added.
+
+Rejected: **reusing the existing `--tone-decision*` amber for the button and
+recording a DESIGN departure**, when the artboard's own values cost two
+tokens.
+
+## 2026-10-13 — D180: a Gate's preflight still refuses a user-protected path
+
+Amends D172, D175 and D178. A Gate's preflight no longer skips every path
+check. It still skips `unsafe_remove_path`, the floor list, the live mount
+table and the device checks, and never reports `missing`, `symlink`,
+`unreadable` or `resolves-elsewhere`: those guard a removal made as the user
+and would refuse system paths a helper op cleans, and root resolves no path
+from the Plan (D178). But
+each of the Gate's Item paths, then each removed operand, is compared with
+the user's protected paths through `protecting_entry`, as named and, when
+`canonicalize` succeeds, as resolved, against each entry as stored and as
+resolved now (D137). A path that equals, lies under or holds an entry is
+`protected` with `Protected::User`, naming the entry as stored; `resolved` is
+the path as named when it cannot be resolved. Only a Gate no entry refuses is
+`gate-asks-polkit` or `gate-needs-package`, and only then is the helper probe
+asked.
+
+A `protected` Gate refuses the whole Run with `RunError::Protected` before any
+Step starts, any event is sent or anything is launched, exactly as a
+user-level Step does (D132). The Run does not check the Gate again when it
+reaches it: its only check is against the protected paths, and those are read
+once and fixed for the Run (D138).
+
+Settings promises a protected path is "Never deleted, whatever a detector
+finds inside". Before this, only the webview kept that promise for a Gate, by
+refusing to select a protected Item, and the first path that deletes as root
+was the one path the backend did not guard.
+
+Rejected:
+
+- **Running `protected_reason` on a Gate's paths**, which would refuse
+  `/var/cache/pacman/pkg` on its own mount, or any path that holds a mount
+  point, for a reason that is about `rm` as the user.
+- **Skipping only the protected Gate and running the rest**, which would
+  treat a user-protected path differently for root than for the user.
+
+## 2026-10-13 — D181: `answer_gate` refuses every answer once a Stop is pending (amends D176)
+
+`RunSession::answer_gate` returns `false` for Skip and for Authenticate once
+`stop_run` was accepted for the running Run, and leaves the wait untouched.
+D176's other conditions stand.
+
+Before this, an answer sent after the Stop but before the engine's next 25 ms
+poll came back `true`. Nothing launched, since the poll checks the Stop first
+(D174), but the webview was told an Authenticate was accepted for a Gate that
+then ended `not-run` (`stopped`).
+
+An answer accepted just before the Stop, in the same poll, still came back
+`true` and still gives `stopped` (D174): it was accepted when it was sent.
+
+## 2026-10-13 — D182: a `polkit-denied` Gate reads "polkit denied or could not ask" (amends D173)
+
+The Run screen's detail for a `gate-skipped` Step with reason `polkit-denied`
+is "polkit denied or could not ask", not D173's "polkit denied the request".
+D173's mapping stands: 127 is still `gate-skipped` (`polkit-denied`).
+
+`pkexec` exits 127 when polkit refuses, when it cannot ask, as with no
+authentication agent running, and when it cannot exec the helper, for example
+one removed between the probe and the launch (D175). D173 recorded that, but
+the copy named only the refusal, so a user who never saw a dialog was told
+polkit had denied them.
+
+Only the label changes. The wire reason and `GateSkipReason` are unchanged, so
+history lines already written still read, and History's "skipped · gate" shows
+no reason (D177). The canvas keeps its own caption (DESIGN.md, Departure 37).
+
+Rejected:
+
+- **A second reason, `polkit-unavailable`**, which would need the stderr text
+  D173 already refuses to read.
+- **Renaming the wire reason**, which would stop older history lines reading.
+
+## 2026-10-14 — D183: the helper counts as installed only with its policy file and outside an AppImage (amends D175)
+
+`helper_installed()` is true only when `/usr/bin/pkexec`,
+`/usr/lib/leteo/leteo-helper` and
+`/usr/share/polkit-1/actions/com.stvcloud.leteo.helper.policy` are three regular
+files owned by uid 0, read with `symlink_metadata` as D175 reads the first two,
+and the `APPIMAGE` variable is unset. Set to anything, even empty, it makes the
+probe false. Any one of these four signals puts every Gate in
+`gate-needs-package` and ends it `gate-skipped` (`helper-missing`); D175's flow
+is otherwise unchanged. The production probe reads `APPIMAGE` once and passes it
+to `helper_installed_in`, as `host_context` takes `PATH`, so tests inject it and
+never set the variable.
+
+Why each signal:
+
+- **`APPIMAGE`.** An AppImage with the package also installed would launch the
+  installed helper. The Gate card shows the commands from the AppImage's
+  `leteo-core`, and root runs the ones from the installed helper's. They agree
+  only when the two versions do, and nothing checks that, so AGENTS.md §2's
+  "exact command or path" would rest on luck. D10 already decided the AppImage
+  degrades; D175 left that to the helper being absent.
+- **The `.policy` file.** Without it, `pkexec` falls back to its generic
+  `org.freedesktop.policykit.exec` action: no `auth_admin_keep` (D11), and a
+  different action from the `com.stvcloud.leteo.helper` the card names. This
+  follows polkit's documented behaviour and was not tried on a machine with
+  `pkexec`.
+
+The `gate-waiting` event still carries only `helper_installed`, so the card
+cannot say which signal it was (DESIGN.md, Departure 35).
+
+Rejected:
+
+- **Reading `APPIMAGE` inside the probe's testable part**, which would need
+  `env::set_var` in tests, racy across test threads.
+- **Checking the policy file's contents**, which would parse XML for what the
+  package installs whole.
+
+## 2026-10-14 — D184: a Gate launches `pkexec --disable-internal-agent` (amends D172)
+
+A Gate's launch is `/usr/bin/pkexec --disable-internal-agent
+/usr/lib/leteo/leteo-helper`, not D172's `pkexec /usr/lib/leteo/leteo-helper`.
+The `gate-waiting` event's `launch` and the command Authenticate spawns are both
+built from `PKEXEC` and `PKEXEC_ARGS` in `crates/leteo-core/src/domain/gate.rs`,
+the event's through `gate_launch()`, so the card cannot show one argv while root
+runs another; a test asserts the two are equal. `pkexec` takes the flag itself:
+the helper still gets no argument and still refuses any (D42).
+
+Why:
+
+- **No password on a terminal.** With no polkit agent running and a controlling
+  terminal, `pkexec` registers its own text agent and asks for the password on
+  `/dev/tty`. Leteo's process tree must never read a password (AGENTS.md §2);
+  with the flag, only the session's polkit agent asks.
+- **No hang.** `run_gate` starts the launch in its own process group, so on that
+  terminal it is a background job. One that reads from or changes the terminal
+  is stopped by SIGTTIN or SIGTTOU and never exits, while a Stop never signals a
+  launched Gate (D174). The Run would hold its busy slots for good. This setup is
+  ordinary on Arch: a bare window manager with no polkit agent, and Leteo
+  started from a terminal.
+- **"No agent" becomes an immediate 127**, as D173 and D182 already state and
+  the "polkit denied or could not ask" copy already covers. pkexec(1), RETURN
+  VALUE: 126 when the user dismissed the authentication dialog, 127 when the
+  caller is not authorised or authorisation could not be obtained.
+
+Neither the hang nor the 127 was reproduced: the machine this was written on
+has no `pkexec`. Both follow `pkexec`'s documented behaviour, and the hand
+checks in ARCHITECTURE.md's Runs section now include them.
+
+`run_gated` also checks the Stop once more after the wait takes Authenticate,
+and ends the Gate `not-run` (`stopped`) without launching when one landed in
+between. That window, between the last poll and the spawn, cannot be hit
+deterministically in a test.
+
+Rejected:
+
+- **Keeping the internal agent.** On a bare window manager started from a
+  terminal it hangs as above, and when it does not, it reads the password on
+  Leteo's terminal.
+- **Detaching the launch from the terminal (`setsid`) instead.** `pkexec` would
+  then find no terminal and exit 127 the same way, but only by accident of how
+  it was spawned; the flag says what is meant and is shown on the card.
+
+## 2026-10-14 — D185: correction to D179, `--tone-decision-edge` is new
+
+Corrects D179, which says the "Waiting on you" pill uses the existing
+`--tone-decision-*` tokens. The pill's border is `--tone-decision-edge`, which
+is new in this change, as is `--tone-decision-card`; its fill and text,
+`--tone-decision-fill` and `--tone-decision-text`, were already there. The
+rest of D179 stands.
+
+## 2026-10-14 — D186: correction to D184, the helper's doc keeps the bare launch
+
+Corrects D184. The module doc of `crates/leteo-helper/src/lib.rs` still shows
+the launch as `pkexec /usr/lib/leteo/leteo-helper`, because changing
+`crates/leteo-helper/` needs its own approval (spec §6, D172). For the helper's
+side of the contract it is still accurate: the helper receives no arguments and
+refuses any (D46). The authoritative launch argv is `PKEXEC` plus `PKEXEC_ARGS`
+in `crates/leteo-core/src/domain/gate.rs`. Bringing the helper's doc in line is
+left to a separately approved helper change. The rest of D184 stands.
+
+## 2026-10-15 — D187: a Gate whose helper is missing never waits (amends D175, D176, D183)
+
+Amends the spec's AC2 and AC5 for the degraded flow, and the wait D175 and D183
+kept for it. When the probe is false, in the AppImage or with `pkexec`, the
+helper or its policy file missing, `run_gated` ends the Gate `gate-skipped`
+(`helper-missing`) at once. It opens no `GateWait`, sends no
+`RunEvent::GateWaiting` and launches nothing, and the Run goes on to the next
+Step. A Plan of `[user, gate, user, gate, user]` now runs to its end unattended,
+both Gates skipped as `helper-missing`.
+
+Under D175 such a Gate opened a wait, showed a card with **Skip** only, and held
+the Run at "Waiting on you" until the user pressed it, once per Gate. A choice
+with one option is not a decision, and the user-level Steps after the first Gate
+did not run until the user came back. The brief asks only that each gated Step
+show "needs the installed package" while user-level Steps still run.
+
+What follows from it:
+
+- `GateWaiting` is sent only for a Gate whose helper is installed, so it no
+  longer carries `helper_installed`, and the webview's `gate-waiting` event and
+  waiting state lose `helperInstalled`. `GateWait::begin_wait` takes only the
+  Step, and `answer_gate` no longer refuses Authenticate for a missing helper,
+  since no such wait opens; the rest of D176 stands.
+- The helper-missing Gate card is gone. The Step's row goes from Queued to
+  Skipped with "needs the installed package" (D177), the Review sheet's dry run
+  already labels it before the Run starts (D175), and nothing is announced for it
+  (DESIGN.md, Departure 39).
+
+Rejected:
+
+- **Keeping the wait and the Skip-only card**, as D175 had it: above.
+- **Sending `GateWaiting`, or a new event, for the skipped Gate** only so a card
+  could explain it. The row's detail and the dry run already say why, and an
+  event no card waits on would be one more state for the webview to clear.
+
+## 2026-10-09 — D188: CategoryScreen holds the state ladder every Category screen shares
 
 The Header, the no-Volume, no-Scan, scanning and stale states, the "Not
 measured" and detector-error lists, the empty state and the table moved out of
@@ -3947,7 +4339,7 @@ Rejected:
 - **A higher-order component**, which hides the props a screen supplies behind
   a wrapper and reads worse in tests than one component taking plain props.
 
-## 2026-10-09 — D173: a gated row shows its command and says it cannot run yet
+## 2026-10-09 — D189: a gated row shows its command and says it cannot run yet
 
 A gated Item keeps its row. Its badge carries an amber lock with "Gated" as its
 accessible text, and its line in Will run shows a lock in place of `$`. When
@@ -3963,7 +4355,7 @@ Rejected:
 - **Building a `pkexec` line in the UI**, a command the user would read but the
   Run would never run, and one written outside core.
 
-## 2026-10-09 — D174: shared paths and rustup toolchains cannot be selected
+## 2026-10-09 — D190: shared paths and rustup toolchains cannot be selected
 
 An Item cannot be selected when its path is also the path of another Item
 anywhere in the Scan report, across all Categories. `ambiguousPaths` in
@@ -3975,7 +4367,7 @@ selected either, since `rustup` is not in `USER_PROGRAMS` (D59). Each row is
 still shown with its command; its toggle is disabled with the reason read out,
 and Select all leaves it out (D168). Both fixes, an identity per Item and
 allowing `rustup toolchain uninstall`, are AGENTS.md §6 Gates waiting for
-approval. DESIGN.md Departures 35 and 36 describe what the user sees.
+approval. DESIGN.md Departures 41 and 42 describe what the user sees.
 
 Rejected:
 
@@ -3985,14 +4377,14 @@ Rejected:
   once, amber volumes included, and makes the Plan refuse the selection.
 - **Adding `rustup` to `USER_PROGRAMS` without approval**, a new deletion path.
 
-## 2026-10-09 — D175: each Category screen names its own grouping
+## 2026-10-09 — D191: each Category screen names its own grouping
 
 The Category table's middle Group by option and its fallback group take labels
 from the screen. Package caches groups by **Tool** and Containers by **Kind**,
 both on `item.label`; System & apps groups by **Section** on privilege, "Your
 account" or "Needs admin rights". Build artifacts keeps **Project** and "No
 project". The option's key stays `project` and the fallback's `no-project`, so
-the table's logic is unchanged (DESIGN.md Departure 38).
+the table's logic is unchanged (DESIGN.md Departure 44).
 
 Rejected:
 
@@ -4000,9 +4392,9 @@ Rejected:
 - **A hard-coded "Project" label**, which is wrong on every screen but Build
   artifacts.
 
-## 2026-10-09 — D176: the Overview card and the seed skip shared paths too
+## 2026-10-09 — D192: the Overview card and the seed skip shared paths too
 
-The Overview card applies the shared-path rule of D174. A path another Item of
+The Overview card applies the shared-path rule of D190. A path another Item of
 the Scan also has is left out of the card's toggle set, so the Docker card,
 whose emerald and amber Items all sit at `/var/lib/docker`, shows no toggle;
 switching any card on selects only the Items in its set. Switching a card off
@@ -4011,7 +4403,7 @@ cleared. `seedSelection` leaves a shared path out as well, even for a
 preselected emerald Item. Without this, ticking the Docker card selected the
 data root, and since selection is keyed by path (D97), Containers showed the
 amber prunes, volumes included, as opted in and listed them under Will run.
-DESIGN.md Departure 35 says the same.
+DESIGN.md Departure 41 says the same.
 
 Rejected:
 
@@ -4020,16 +4412,16 @@ Rejected:
 - **Clearing only the toggle set on off**, which would leave a shared path
   selected earlier with no way to clear it from the card.
 
-## 2026-10-09 — D177: a selected row that cannot be selected can be cleared
+## 2026-10-09 — D193: a selected row that cannot be selected can be cleared
 
 A Category row that cannot be selected, protected or with an unavailable reason
-(D174), can never be ticked, but if its path is already selected it can be
+(D190), can never be ticked, but if its path is already selected it can be
 cleared from the same screen. Its toggle stays enabled and focusable while it is
 selected, a click or Enter/Space only clears it, and it disables again once
 cleared. Select all still ticks only the selectable emerald rows; when it
 clears, it also clears the listed emerald rows that are selected but cannot be
-selected, as it did before D174. This answers the spec's Open Question 4: a
-shared Docker path selected from the Overview before D176, or carried over from
+selected, as it did before D190. This answers the spec's Open Question 4: a
+shared Docker path selected from the Overview before D192, or carried over from
 an earlier Scan, showed its rows ticked, amber volumes included, and listed
 their prunes under Will run, with no way to clear them on any Category screen.
 Will run still lists the selection as it is (DESIGN.md, the Category screen
@@ -4042,7 +4434,62 @@ Rejected:
 - **Leaving unavailable rows out of Will run**, which hides what is selected
   instead of letting the user clear it.
 
-## 2026-10-15 — D178: an excluded path hides what is at or under it from every Scan
+## 2026-10-15 — D194: the Plan's `cargo` row requires the build-dir pin (amends D64, D93)
+
+D93 added `--config build.build-dir="<path>"` to the `cargo-target` command,
+but the `cargo` row of D64's allowlist still admitted only `--manifest-path`
+and `--target-dir`. Every non-orphan Rust target was refused as an unlisted
+program, so selecting one refused the whole Plan. The detector and the Plan were
+each tested on their own; nothing ran a detector's command through the Plan.
+
+The row now admits `--config` once and requires it. Its value must be exactly
+`build.build-dir=` followed by the `--target-dir` value as a TOML basic string,
+written by the same function the detector uses, so the two cannot drift. Any
+other value, such as another path, another key or a config file, is refused, and
+so is a `cargo clean` without the pin, since cargo would also remove a build dir
+the user was never shown. A fixture test runs every `cargo-target` Item through
+`Plan::from_selection`.
+
+Rejected:
+
+- **Admitting `--config` with any value.** A config file or a
+  `build.build-dir` elsewhere would widen the removed tree past the path check,
+  which is what D64 closes.
+- **Dropping the pin from the detector.** It reopens the hole D93 closes.
+
+## 2026-10-15 — D195: the generic CACHEDIR.TAG detector claims only under home (amends D35)
+
+`Signature::CacheDirTag` claimed a tagged directory anywhere on the Volume. A
+full Scan of `/` found the fontconfig caches that Flatpak runtimes ship, such
+as `/var/lib/flatpak/runtime/<id>/<arch>/<branch>/<hash>/files/lib/fontconfig/cache`,
+and `/var/lib/plocate`. Each became an emerald "Cache directory" Item with a
+user-level `rm -rf --one-file-system --`. The Run failed on every file with
+permission denied and freed nothing. Root would have been no better: a runtime
+is a read-only, hard-linked deployment that nothing on the host regenerates, so
+removing its cache damages it until `flatpak repair`. "Regenerates" was a false
+safety claim.
+
+`CacheDirTag` now matches only a directory under the home directory, compared
+component by component. Outside home, a tagged directory belongs to the system
+or to a package, and the system caches worth reclaiming have their own detectors
+and helper ops (pacman, the journal, Flatpak). The walk descends into a refused
+directory unclaimed, as D35 does for a protected root. `NamedTag` and
+`ConfiguredTargetDir` are unchanged: they need a cargo tag, and a Rust project
+on another Volume must still be claimed.
+
+The cost is that a user's own tagged cache on another Volume, such as
+`/mnt/data/cache`, is no longer offered. That stays the case until a Scan
+records ownership and a detector can refuse a directory the user does not own,
+whatever its path.
+
+Rejected:
+
+- **A gated Step that removes the path as root.** The helper never takes a
+  path (D10), and root would damage the runtime.
+- **Refusing only `/var/lib/flatpak`.** Every system path that ships a tag
+  would need its own entry, and the next one would be missed.
+
+## 2026-10-15 — D196: an excluded path hides what is at or under it from every Scan
 
 `Settings::excluded_paths` lists paths a Scan never measures. Matching is
 `is_excluded(path, list)`: the path equals an entry or lies under it, compared
@@ -4078,7 +4525,7 @@ Rejected:
 - **Requiring the path to exist**, as a protected path must: an exclusion that
   is missing protects nothing and costs nothing.
 
-## 2026-10-15 — D179: Settings stores the disabled detector ids, and a disabled detector is as if absent
+## 2026-10-15 — D197: Settings stores the disabled detector ids, and a disabled detector is as if absent
 
 `Settings::disabled_detectors` lists the ids that are off, so a detector added
 later starts on. Setting one accepts a `REGISTRY` id or `cache-remainder`
@@ -4111,7 +4558,7 @@ Rejected:
 - **Letting the remainder re-offer a disabled detector's directory**, which
   would bring back, as a `cache-remainder` Item, the space the user turned off.
 
-## 2026-10-15 — D180: an ignored Volume is not listed and not scanned, but its mounts stay in `skip`
+## 2026-10-15 — D198: an ignored Volume is not listed and not scanned, but its mounts stay in `skip`
 
 `Settings::ignored_volumes` holds Volume UUIDs. The webview leaves an ignored
 Volume out of the Volume picker, falling back to the Volume holding home, then
@@ -4134,7 +4581,7 @@ Rejected:
 - **Requiring the Volume to be mounted to change it**, which would strand an
   ignored UUID once its disk is unplugged.
 
-## 2026-10-15 — D181: the webview mirrors pre-selection, judged at the Scan's `scannedAt`
+## 2026-10-15 — D199: the webview mirrors pre-selection, judged at the Scan's `scannedAt`
 
 `preselectedAt(item, now, staleAfterDays)` in `src/lib/scan.ts` copies core's
 `preselected` rule (D16, D23) exactly: amber never, orphaned always, otherwise
@@ -4157,12 +4604,12 @@ Rejected:
 - **Judging at `Date.now()`**, which would make the held Scan's ticks drift with
   the clock and disagree with what the Scan reported.
 
-## 2026-10-15 — D182: a threshold change re-seeds only the Items whose flag flipped
+## 2026-10-15 — D200: a threshold change re-seeds only the Items whose flag flipped
 
 When `preselected` is recomputed on a held Scan, `reseedSelectionDelta` touches
 only the Items whose flag changed, matched by Category result id and path. One
 that turns on is added under `seedSelection`'s filters, so never amber, protected
-or a shared path (D176); one that turns off is removed. Every other Item keeps
+or a shared path (D192); one that turns off is removed. Every other Item keeps
 the user's choice. A fresh Scan or a cached load still seeds in full.
 
 Rejected:
@@ -4172,14 +4619,14 @@ Rejected:
 - **Leaving the selection alone**, which would show a new pre-selection the
   ticks do not follow.
 
-## 2026-10-15 — D183: pre-selection staleness is 1 to 3650 days and Scan cache age 1 to 8760 hours
+## 2026-10-15 — D201: pre-selection staleness is 1 to 3650 days and Scan cache age 1 to 8760 hours
 
 `set_stale_after_days` refuses a value outside 1 to 3650 and
 `set_scan_stale_after_hours` one outside 1 to 8760, with "type a number of days
 from 1 to 3650" and "type a number of hours from 1 to 8760". The webview checks
 the same bounds before it writes. A stored out-of-range value is not checked on
 load, so a hand-edited file keeps loading. Both thresholds apply to the held
-Scan at once: the days through D181, the hours by publishing the new
+Scan at once: the days through D199, the hours by publishing the new
 `staleAfterSecs`. Scan cache age only decides when a cached Scan reads as stale;
 it never reuses a Scan in place of walking.
 
@@ -4191,7 +4638,7 @@ Rejected:
   good.
 - **Checking stored values on load**, which would fail a file that loads today.
 
-## 2026-10-15 — D184: an Agent checkout root starts with `/` or `~/` and uses `*` only as a whole component
+## 2026-10-15 — D202: an Agent checkout root starts with `/` or `~/` and uses `*` only as a whole component
 
 `add_agent_checkout_root` trims and normalises an entry (so `~/` is stored as
 `~`), then refuses it, in this order, as empty, not starting with `/` or `~/` (a
@@ -4210,33 +4657,33 @@ Rejected:
 - **Checking stored roots on load**, which would fail a hand-edited file that
   loads today.
 
-## 2026-10-15 — D185: an excluded entry stays in its parent's evidence (amends D178)
+## 2026-10-15 — D203: an excluded entry stays in its parent's evidence (amends D196)
 
 An exclusion only removes bytes and Items; it never changes how the parent is
 classified. The walker still lists an excluded child in its parent's
 `DirEvidence::entries`, and may stat it, or read it when it is a marker the
 evidence wants (a `CACHEDIR.TAG`, a `.git`'s reflog), but never counts or
-queues it. This replaces D178's "before it is counted, queued or listed": with
+queues it. This replaces D196's "before it is counted, queued or listed": with
 `<proj>/.git` excluded, the project lost its `repo_root`, which changed its
 Items' ownership, staleness and pre-selection, and the D35 guard no longer
 refused a tag-driven claim of the repo root. A rescan, whose evidence never
 drops a child, classified the same directory differently.
 
-Rejected: **dropping the entry from the evidence**, as D178 first did, for the
+Rejected: **dropping the entry from the evidence**, as D196 first did, for the
 reasons above.
 
-## 2026-10-15 — D186: a stored `/` excluded path fails the load, and `/` or `~` is never an agent checkout root (amends D178, D184)
+## 2026-10-15 — D204: a stored `/` excluded path fails the load, and `/` or `~` is never an agent checkout root (amends D196, D202)
 
 A stored excluded entry that normalises to `/` (`/`, `//`, `/.`) now fails the
 load as `SettingsStoreError::Invalid` with `ExcludedPathError::StoredRoot`
 ("excluded path / would skip the whole Volume"), as the other stored-entry
-errors do (D139). D178 refused `/` only on add, so a hand-edited `/` dropped
+errors do (D139). D196 refused `/` only on add, so a hand-edited `/` dropped
 every walk root and the Scan completed with 0 bytes and no error.
 
 `add_agent_checkout_root` now refuses an entry that normalises to `/` or `~`
 with `AgentRootError::WholeTree` ("a checkout root must name a folder below / or
 ~"), checked right after the prefix and mirrored by `validateAgentCheckoutRoot`.
-D184 accepted `~/` and stored it as `~`, which marked all of home as an agent
+D202 accepted `~/` and stored it as `~`, which marked all of home as an agent
 checkout, so `node_modules` claimed inside any dot-directory under home. Stored
 roots are still not checked on load; `is_agent_checkout` instead skips a stored
 root that normalises to `/` or `~`, so a hand-edited file keeps loading but
@@ -4247,9 +4694,9 @@ Rejected:
 - **Ignoring a stored `/` excluded path**, which would quietly drop part of
   what the user wrote; failing closed matches the other stored entries.
 - **Failing the load on a stored `/` or `~` root**, which would break a file
-  that loads today (D184's reason for not checking roots on load).
+  that loads today (D202's reason for not checking roots on load).
 
-## 2026-10-15 — D187: a rescan of a Category the held Scan has no row for is refused before it walks (amends D179)
+## 2026-10-15 — D205: a rescan of a Category the held Scan has no row for is refused before it walks (amends D197)
 
 A detector that was off when the Scan ran has no row in its report, so a rescan
 after turning it back on had nowhere to put its result: it walked every root and
@@ -4259,7 +4706,7 @@ before any root is classified or walked, and refuses with
 `ScanError::CategoryNotInScan`: "{id} was off when this Scan ran; run a new Scan
 to include it".
 
-A known limit stays: a rescan reads fresh settings (D179) but leaves
+A known limit stays: a rescan reads fresh settings (D197) but leaves
 `unclaimedBytes` as the Scan measured it (D82), so under changed detector
 settings it can leave bytes counted nowhere. If the Scan ran with `cargo-target`
 off, `proj/target` became a `cachedir-tag` Item; once `cargo-target` is back on,
@@ -4273,7 +4720,7 @@ Rejected:
   still counts its bytes.
 - **Recomputing `unclaimedBytes` on rescan**, which D82 rejected.
 
-## 2026-10-15 — D188: a probe's readings are kept when only part of its tree is excluded (amends D178)
+## 2026-10-15 — D206: a probe's readings are kept when only part of its tree is excluded (amends D196)
 
 `run_probe` drops a probe's Items at or under an excluded path, but clears its
 readings only when the path the probe `claims` is itself excluded. Readings are

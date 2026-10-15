@@ -5,6 +5,7 @@ mod category;
 mod clean_method;
 mod evidence;
 mod fingerprint;
+mod gate;
 mod history;
 mod item;
 mod owner;
@@ -24,13 +25,17 @@ mod volume;
 
 pub use app_info::AppInfo;
 pub use category::Category;
-pub(crate) use clean_method::is_unsafe_display_char;
 pub use clean_method::CleanMethod;
+pub(crate) use clean_method::{cargo_build_dir_config, is_unsafe_display_char};
 pub use evidence::{
     DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES, PNPM_STORE,
     YARN_CACHE,
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
+pub use gate::{
+    gate_launch, gate_outcome, GateDecision, GateSkipReason, HELPER, PKEXEC, PKEXEC_ARGS,
+    POLKIT_ACTION, POLKIT_POLICY,
+};
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
 pub use item::{Item, RecurrenceTip};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};

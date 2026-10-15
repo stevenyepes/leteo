@@ -3,22 +3,26 @@
 //! never the real `$HOME`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::domain::{
-    Category, CategoryResult, CleanMethod, Item, NotRunReason, OutputStream, PinIndex, PlanError,
-    PreflightResult, PrivilegedOp, Protected, Safety, ScanItem, ScanReport, ScanResult,
-    SelectionError, Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
+    gate_launch, Category, CategoryResult, CleanMethod, GateDecision, GateSkipReason, Item,
+    NotRunReason, OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
+    Safety, ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepId, StepOutcome,
+    StepResult, UnsafePath, Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
 };
 
 use super::exec::{execute, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
+use super::gate::helper_installed_in;
 use super::preflight::{preflight_step, read_mountinfo, MountPoints, MOUNTINFO};
 use super::*;
 use crate::adapters::run_history;
@@ -492,48 +496,325 @@ fn preflight_reports_a_path_that_is_gone_as_missing() {
     );
 }
 
-#[test]
-fn preflight_holds_a_gated_step_as_not_available_yet_and_checks_the_others() {
-    let root = fixture();
-    let tree = root.join("home/a/target");
-    fs::create_dir_all(&tree).unwrap();
-    let dumps = root.join("coredump");
-    fs::create_dir_all(&dumps).unwrap();
-    let gated = Item {
+/// A coredump-clean Gate at `path`.
+fn gate_item(path: &Path, size_bytes: u64) -> Item {
+    Item {
         clean: CleanMethod::Privileged {
             op: PrivilegedOp::CoredumpClean,
         },
-        ..item(&dumps, 20)
-    };
+        ..item(path, size_bytes)
+    }
+}
+
+#[test]
+fn preflight_asks_polkit_or_needs_the_package_for_a_gate_and_checks_the_others() {
+    let root = fixture();
+    let tree = root.join("home/a/target");
+    fs::create_dir_all(&tree).unwrap();
+    let gone = root.join("home/b/target");
+    let dumps = root.join("coredump");
+    fs::create_dir_all(&dumps).unwrap();
     let session = ScanSession::default();
     session.store(last_scan(
         &root,
-        vec![category("test", vec![item(&tree, 10), gated])],
+        vec![category(
+            "test",
+            vec![item(&tree, 10), item(&gone, 5), gate_item(&dumps, 20)],
+        )],
     ));
-    let selection = [tree.clone(), dumps.clone()];
+    let selection = [tree.clone(), gone.clone(), dumps.clone()];
     let (_, plan) = plan_for_selection(&session, &selection).unwrap();
-
-    let results = preflight_selection(&session, &selection, plan.fingerprint(), &[]).unwrap();
-
-    let expected: Vec<StepPreflight> = plan
-        .steps()
-        .iter()
-        .map(|step| StepPreflight {
-            step: step.id(),
-            result: if step.needs_root() {
-                PreflightResult::GateNotAvailableYet
-            } else {
-                PreflightResult::Ok
-            },
-        })
-        .collect();
-    assert_eq!(results, expected);
     assert_eq!(
         plan.steps().iter().filter(|step| step.needs_root()).count(),
         1
     );
+
+    for (installed, gate) in [
+        (true, PreflightResult::GateAsksPolkit),
+        (false, PreflightResult::GateNeedsPackage),
+    ] {
+        let mut probes = 0;
+        let results = preflight_selection_reading(
+            &session,
+            &selection,
+            plan.fingerprint(),
+            &[],
+            &mut read_mountinfo,
+            &mut || {
+                probes += 1;
+                installed
+            },
+        )
+        .unwrap();
+
+        let expected: Vec<StepPreflight> = plan
+            .steps()
+            .iter()
+            .map(|step| StepPreflight {
+                step: step.id(),
+                result: match step.item_paths().first() {
+                    _ if step.needs_root() => gate.clone(),
+                    Some(path) if *path == gone => PreflightResult::Missing { path: gone.clone() },
+                    _ => PreflightResult::Ok,
+                },
+            })
+            .collect();
+        assert_eq!(results, expected);
+        assert_eq!(probes, 1, "the probe is asked for the Gate alone");
+    }
     assert!(tree.is_dir());
     assert!(dumps.is_dir());
+}
+
+/// A stored Scan of `root` with a user-level Item at `root/home/a/target`,
+/// which holds a `keep`, and a coredump-clean Gate at `gate`. Returns the
+/// user-level Item's path and the selection of both.
+fn scan_with_a_gate(root: &Path, gate: &Path) -> (ScanSession, PathBuf, [PathBuf; 2]) {
+    let tree_path = root.join("home/a/target");
+    tree(&tree_path);
+    let session = ScanSession::default();
+    session.store(last_scan(
+        root,
+        vec![category(
+            "test",
+            vec![item(&tree_path, 10), gate_item(gate, 20)],
+        )],
+    ));
+    let selection = [tree_path.clone(), gate.to_path_buf()];
+    (session, tree_path, selection)
+}
+
+#[test]
+fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() {
+    /// Sets up `<root>/var`; returns the Gate's Item path and the user's
+    /// protected entry.
+    type SetUp = fn(&Path) -> (PathBuf, PathBuf);
+    fn dumps_in(root: &Path) -> PathBuf {
+        let dumps = root.join("var/coredump");
+        fs::create_dir_all(dumps.join("kept")).unwrap();
+        dumps
+    }
+    let cases: [(&str, SetUp); 6] = [
+        ("the path is the entry", |root| {
+            let dumps = dumps_in(root);
+            (dumps.clone(), dumps)
+        }),
+        ("the path is under the entry", |root| {
+            (dumps_in(root), root.join("var"))
+        }),
+        ("the path holds the entry", |root| {
+            let dumps = dumps_in(root);
+            (dumps.clone(), dumps.join("kept"))
+        }),
+        ("the path resolves to the entry", |root| {
+            let dumps = dumps_in(root);
+            std::os::unix::fs::symlink(root.join("var"), root.join("link")).unwrap();
+            (root.join("link/coredump"), dumps)
+        }),
+        ("the entry resolves to the path", |root| {
+            let dumps = dumps_in(root);
+            std::os::unix::fs::symlink(root.join("var"), root.join("link")).unwrap();
+            (dumps, root.join("link/coredump"))
+        }),
+        // Nothing to resolve, so the path is checked as named alone.
+        ("the path is gone and is the entry", |root| {
+            let dumps = root.join("var/coredump");
+            (dumps.clone(), dumps)
+        }),
+    ];
+
+    for (case, set_up) in cases {
+        let root = fixture();
+        let (dumps, entry) = set_up(&root);
+        let (session, tree_path, selection) = scan_with_a_gate(&root, &dumps);
+        let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+        let gate = plan.steps().iter().find(|step| step.needs_root()).unwrap();
+        let protected_paths = [entry.clone()];
+        let resolved = fs::canonicalize(&dumps).unwrap_or_else(|_| dumps.clone());
+        let table = live_table(&[]);
+
+        let preflight = preflight_selection_reading(
+            &session,
+            &selection,
+            plan.fingerprint(),
+            &protected_paths,
+            &mut || Ok(table.clone()),
+            &mut || true,
+        )
+        .unwrap();
+        let expected: Vec<StepPreflight> = plan
+            .steps()
+            .iter()
+            .map(|step| StepPreflight {
+                step: step.id(),
+                result: if step.needs_root() {
+                    PreflightResult::Protected {
+                        path: dumps.clone(),
+                        resolved: resolved.clone(),
+                        protected: Protected::User {
+                            protected_path: entry.clone(),
+                        },
+                    }
+                } else {
+                    PreflightResult::Ok
+                },
+            })
+            .collect();
+        assert_eq!(preflight, expected, "{case}");
+
+        let runs = RunSession::default();
+        let mut events = Vec::new();
+        let refused = start_reading(
+            runs.begin(&session).unwrap(),
+            &session,
+            &selection,
+            plan.fingerprint(),
+            &protected_paths,
+            &mut |targets| vec![Some(100); targets.len()],
+            &mut || 0,
+            &mut || Ok(table.clone()),
+            &mut || true,
+            &mut no_launch,
+            &mut |_| Ok(()),
+            &mut |event| events.push(event),
+        );
+
+        match refused {
+            Err(RunError::Protected {
+                step,
+                path,
+                resolved: to,
+                protected: Protected::User { protected_path },
+            }) => {
+                assert_eq!(step, gate.id(), "{case}");
+                assert_eq!(path, dumps, "{case}");
+                assert_eq!(to, resolved, "{case}");
+                assert_eq!(protected_path, entry, "{case}");
+            }
+            other => panic!("{case}: expected a user-protected Gate, got {other:?}"),
+        }
+        // No Gate waited and no Step started; `no_launch` panics if asked.
+        assert!(events.is_empty(), "{case}: {events:?}");
+        assert_eq!(fs::read(tree_path.join("keep")).unwrap(), b"keep", "{case}");
+        // The refused Run freed both slots.
+        assert!(runs.begin(&session).is_ok(), "{case}");
+    }
+}
+
+#[test]
+fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_runs() {
+    let root = fixture();
+    let home = root.join("home");
+    let dumps = root.join("coredump");
+    let mounted = dumps.join("mnt/mnt disk");
+    fs::create_dir_all(&mounted).unwrap();
+    fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(&dumps, root.join("link")).unwrap();
+    let (session, tree_path, selection) = scan_with_a_gate(&root, &dumps);
+    let (scan, plan) = plan_for_selection(&session, &selection).unwrap();
+    let fingerprint = plan.fingerprint();
+    // The user protects paths beside the Gate's, none that is, is under or
+    // holds it; the Gate's path holds a live mount, which refuses a
+    // user-level Step.
+    let protected_paths = [root.join("coredump-old"), root.join("home-old")];
+    let table = live_table(&[&dumps.join("mnt")]);
+
+    // Every refusal a user-level Step's paths can meet, none of them the
+    // user's: the same paths on a Gate ask polkit.
+    let ctx = PreflightContext {
+        protected_paths: protected_paths.to_vec(),
+        ..PreflightContext::of(&session.last_scan().unwrap(), &scan)
+    };
+    let gate = plan.steps().iter().find(|step| step.needs_root()).unwrap();
+    let homes = homes(&ctx.home);
+    let live = MountPoints::read(&ctx, &mut || Ok(table.clone()));
+    let unread = MountPoints::read(&ctx, &mut || Err(std::io::Error::other("no table")));
+    for (path, mounts) in [
+        (dumps.clone(), &live),       // holds a mount point
+        (mounted.clone(), &live),     // a mount root
+        (home.clone(), &live),        // home
+        (home.join(".ssh"), &live),   // a floor directory
+        (root.join("gone"), &live),   // missing
+        (root.join("link"), &live),   // a symlink
+        (home.join("a"), &live),      // no recorded device
+        (tree_path.clone(), &unread), // the mount table cannot be read
+    ] {
+        let gated = RunStep {
+            item_paths: vec![path.clone()],
+            removed_operands: vec![path.clone()],
+            ..RunStep::of(gate)
+        };
+        let ungated = RunStep {
+            gated: false,
+            ..gated.clone()
+        };
+        assert_ne!(
+            preflight_paths(&ungated, &ctx, &homes, mounts, &mut || true),
+            PreflightResult::Ok,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            preflight_paths(&gated, &ctx, &homes, mounts, &mut || true),
+            PreflightResult::GateAsksPolkit,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            preflight_paths(&gated, &ctx, &homes, mounts, &mut || false),
+            PreflightResult::GateNeedsPackage,
+            "{}",
+            path.display()
+        );
+    }
+
+    let preflight = preflight_selection_reading(
+        &session,
+        &selection,
+        fingerprint,
+        &protected_paths,
+        &mut || Ok(table.clone()),
+        &mut || true,
+    )
+    .unwrap();
+    let mut results: Vec<_> = preflight.into_iter().map(|r| r.result).collect();
+    results.sort_by_key(|r| *r != PreflightResult::Ok);
+    assert_eq!(
+        results,
+        [PreflightResult::Ok, PreflightResult::GateAsksPolkit]
+    );
+
+    let runs = RunSession::default();
+    let report = start_reading(
+        runs.begin(&session).unwrap(),
+        &session,
+        &selection,
+        fingerprint,
+        &protected_paths,
+        &mut |targets| vec![Some(100); targets.len()],
+        &mut || 0,
+        &mut || Ok(table.clone()),
+        &mut || true,
+        &mut no_launch,
+        &mut |_| Ok(()),
+        &mut |event| {
+            // Opened before it is sent, so the wait takes the answer.
+            if let RunEvent::GateWaiting { step, .. } = event {
+                assert!(runs.answer_gate(step, GateDecision::Skip));
+            }
+        },
+    );
+
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => panic!("a Gate's path the user does not protect must not refuse the Run: {e:?}"),
+    };
+    assert!(outcomes(&report.steps).contains(&StepOutcome::Done));
+    assert!(outcomes(&report.steps).contains(&StepOutcome::GateSkipped {
+        reason: GateSkipReason::ByYou
+    }));
+    assert!(!tree_path.exists());
+    assert!(dumps.join("mnt").is_dir());
 }
 
 #[test]
@@ -709,7 +990,7 @@ fn preflight_all_checks_every_step_against_one_proc_snapshot() {
 
     let procs = ProcCwds::read_from(&proc, ctx.own_pid);
     let mounts = MountPoints::read(&ctx, &mut read_mountinfo);
-    let results = preflight_all(&plan, &ctx, &mounts, &procs);
+    let results = preflight_all(&plan, &ctx, &mounts, &procs, &mut || true);
 
     assert_eq!(
         results,
@@ -773,7 +1054,7 @@ fn preflight_holds_a_step_in_use_when_a_process_works_in_its_project_root() {
     let sleeper = Sleeper::in_dir(&src);
 
     assert_eq!(
-        preflight_step(&step, &ctx, &mut read_mountinfo),
+        preflight_step(&step, &ctx, &mut read_mountinfo, &mut || true),
         PreflightResult::InUse {
             pid: sleeper.pid(),
             comm: "sleep".to_owned(),
@@ -792,9 +1073,30 @@ fn preflight_never_holds_a_step_for_leteos_own_process() {
     let (step, ctx) = step_and_context(&root, &path, Vec::new(), sleeper.pid());
 
     assert_eq!(
-        preflight_step(&step, &ctx, &mut read_mountinfo),
+        preflight_step(&step, &ctx, &mut read_mountinfo, &mut || true),
         PreflightResult::Ok
     );
+}
+
+#[test]
+fn preflight_step_asks_the_probe_it_is_given_for_a_gate() {
+    let root = fixture();
+    let (steps, ctx, _) = gated_steps(&root, &["coredump"]);
+
+    for (installed, gate) in [
+        (true, PreflightResult::GateAsksPolkit),
+        (false, PreflightResult::GateNeedsPackage),
+    ] {
+        let mut probes = 0;
+        assert_eq!(
+            preflight_step(&steps[0], &ctx, &mut read_mountinfo, &mut || {
+                probes += 1;
+                installed
+            }),
+            gate
+        );
+        assert_eq!(probes, 1);
+    }
 }
 
 /// A mountinfo line mounting a filesystem at `target`, which holds no
@@ -838,9 +1140,14 @@ fn preflight_protects_an_item_that_holds_a_mount_made_after_the_scan() {
     assert!(!ctx.mount_points.iter().any(|m| m.starts_with(&path)));
     let table = live_table(&[&path]);
 
-    let results = preflight_selection_reading(&session, &selection, fingerprint, &[], &mut || {
-        Ok(table.clone())
-    })
+    let results = preflight_selection_reading(
+        &session,
+        &selection,
+        fingerprint,
+        &[],
+        &mut || Ok(table.clone()),
+        &mut || true,
+    )
     .unwrap();
 
     assert_eq!(
@@ -884,6 +1191,8 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         &mut |_| unreachable!("a refused Run reads no available bytes"),
         &mut || unreachable!("a refused Run reads no clock"),
         &mut || Ok(table.clone()),
+        &mut || true,
+        &mut no_launch,
         &mut |_| unreachable!("a refused Run writes no history"),
         &mut |event| events.push(event),
     );
@@ -917,6 +1226,11 @@ fn a_step_whose_item_gains_a_mount_once_the_run_started_is_skipped_as_protected(
         &steps,
         &ctx,
         &StopHandle::default(),
+        &mut Gates {
+            wait: &GateWait::default(),
+            helper_installed: &mut || true,
+            launch: &mut no_launch,
+        },
         &mut || Ok(table.clone()),
         &mut |event| events.push(event),
     );
@@ -971,14 +1285,21 @@ fn an_unreadable_or_unparsable_mount_table_fails_every_ungated_step_closed() {
             error: error.to_owned(),
         };
         let mut read = || table.map(str::to_owned).map_err(std::io::Error::other);
-        let results =
-            preflight_selection_reading(&session, &selection, fingerprint, &[], &mut read).unwrap();
+        let results = preflight_selection_reading(
+            &session,
+            &selection,
+            fingerprint,
+            &[],
+            &mut read,
+            &mut || true,
+        )
+        .unwrap();
         let results: Vec<_> = results.into_iter().map(|r| r.result).collect();
-        assert!(results.contains(&PreflightResult::GateNotAvailableYet));
+        assert!(results.contains(&PreflightResult::GateAsksPolkit));
         assert_eq!(
             results
                 .into_iter()
-                .filter(|r| *r != PreflightResult::GateNotAvailableYet)
+                .filter(|r| *r != PreflightResult::GateAsksPolkit)
                 .collect::<Vec<_>>(),
             [expected],
         );
@@ -1011,8 +1332,15 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         read_mountinfo()
     };
 
-    let results =
-        preflight_selection_reading(&session, &paths, fingerprint, &[], &mut counted).unwrap();
+    let results = preflight_selection_reading(
+        &session,
+        &paths,
+        fingerprint,
+        &[],
+        &mut counted,
+        &mut || true,
+    )
+    .unwrap();
     assert_eq!(results.len(), 3);
     assert_eq!(reads, 1, "one dry-run pass over three Steps");
 
@@ -1030,6 +1358,8 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut counted,
+        &mut || true,
+        &mut no_launch,
         &mut |_| Ok(()),
         &mut |_| {},
     )
@@ -1082,6 +1412,11 @@ fn run_steps(root: &Path, paths: &[PathBuf]) -> (Vec<RunStep>, PreflightContext)
     (steps, ctx)
 }
 
+/// The launch of a Run that launches no Gate: never called.
+fn no_launch() -> Command {
+    panic!("no Gate is launched here")
+}
+
 /// Executes `steps`, returning their results and every event sent.
 fn execute_all(steps: &[RunStep], ctx: &PreflightContext) -> (Vec<StepResult>, Vec<RunEvent>) {
     let mut events = Vec::new();
@@ -1089,6 +1424,11 @@ fn execute_all(steps: &[RunStep], ctx: &PreflightContext) -> (Vec<StepResult>, V
         steps,
         ctx,
         &StopHandle::default(),
+        &mut Gates {
+            wait: &GateWait::default(),
+            helper_installed: &mut || true,
+            launch: &mut no_launch,
+        },
         &mut read_mountinfo,
         &mut |event| events.push(event),
     );
@@ -1434,16 +1774,27 @@ fn a_stopped_step_past_the_line_limit_still_says_how_many_lines_were_omitted() {
     let (sender, received) = mpsc::channel();
     let run = thread::spawn(move || {
         let mut lines = 0;
-        execute(&steps, &ctx, &handle, &mut read_mountinfo, &mut |event| {
-            if matches!(event, RunEvent::Line { .. }) {
-                lines += 1;
-                // Every line it may send is sent; stop it past them.
-                if lines == STEP_LINE_LIMIT {
-                    stopper.request();
+        execute(
+            &steps,
+            &ctx,
+            &handle,
+            &mut Gates {
+                wait: &GateWait::default(),
+                helper_installed: &mut || true,
+                launch: &mut no_launch,
+            },
+            &mut read_mountinfo,
+            &mut |event| {
+                if matches!(event, RunEvent::Line { .. }) {
+                    lines += 1;
+                    // Every line it may send is sent; stop it past them.
+                    if lines == STEP_LINE_LIMIT {
+                        stopper.request();
+                    }
                 }
-            }
-            let _ = sender.send(event);
-        })
+                let _ = sender.send(event);
+            },
+        )
     });
 
     let results = run.join().unwrap();
@@ -1722,51 +2073,6 @@ fn a_spawned_step_sees_the_system_path_and_none_of_the_removed_variables() {
         assert!(inherited.is_empty(), "{inherited:?}");
     }
     assert_eq!(fs::read(a.join("keep")).unwrap(), b"keep");
-}
-
-#[test]
-fn a_gated_step_is_not_run_or_spawned_and_the_steps_after_it_run() {
-    let root = fixture();
-    let tree_path = root.join("home/a/target");
-    tree(&tree_path);
-    let dumps = root.join("coredump");
-    fs::create_dir_all(&dumps).unwrap();
-    let gated = Item {
-        clean: CleanMethod::Privileged {
-            op: PrivilegedOp::CoredumpClean,
-        },
-        ..item(&dumps, 20)
-    };
-    let session = ScanSession::default();
-    session.store(last_scan(
-        &root,
-        vec![category("test", vec![item(&tree_path, 10), gated])],
-    ));
-    let selection = [tree_path.clone(), dumps.clone()];
-    let (scan, plan) = plan_for_selection(&session, &selection).unwrap();
-    let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
-    let mut steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
-    steps.sort_by_key(|step| !step.gated);
-    assert!(steps[0].gated && !steps[1].gated);
-    // Were the Gate ever spawned, this would leave a trace.
-    let trace = root.join("spawned");
-    steps[0].argv = vec!["/usr/bin/mkdir".to_owned(), trace.display().to_string()];
-
-    let (results, events) = execute_all(&steps, &ctx);
-
-    assert_eq!(
-        outcomes(&results),
-        [
-            StepOutcome::NotRun {
-                reason: NotRunReason::GateNotAvailableYet,
-            },
-            StepOutcome::Done,
-        ],
-    );
-    assert!(!trace.exists());
-    assert!(dumps.is_dir());
-    assert!(!tree_path.exists());
-    assert!(!events.contains(&RunEvent::StepStarted { step: steps[0].id }));
 }
 
 /// A fingerprint other than `actual`.
@@ -2088,6 +2394,8 @@ fn start_selection(
         read_avail,
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |_| Ok(()),
         &mut |event| events.push(event),
     )
@@ -2227,6 +2535,8 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |_| Ok(()),
         &mut |_| {},
     )
@@ -2276,38 +2586,53 @@ fn only_the_mounts_a_step_touches_are_read() {
 }
 
 #[test]
-fn a_plan_of_only_gates_reads_the_volumes_first_mount() {
+fn a_done_gates_item_mount_is_among_the_df_targets() {
+    let root = fixture();
+    let var = root.join("var");
+    let dumps = var.join("coredump");
+    fs::create_dir_all(&dumps).unwrap();
+    let session = ScanSession::default();
+    let mut last = last_scan(&root, vec![category("test", vec![gate_item(&dumps, 20)])]);
+    // A second mount of the same Volume holds the Gate's Item; the first
+    // mount, `root`, no longer stands in for it.
+    let nested = volume(&[&var]).mounts;
+    last.volume.mounts.extend(nested.iter().cloned());
+    last.report.volume.mounts.extend(nested);
+    session.store(last);
+
+    let (report, readings) = start_authenticating(&session, vec![dumps.clone()]);
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    assert_eq!(report.steps[0].deleted_bytes, 20);
+    let targets = vec![var.display().to_string()];
+    assert_eq!(readings, [targets.clone(), targets]);
+}
+
+#[test]
+fn a_privileged_step_carries_its_op_and_no_argv() {
     let root = fixture();
     let dumps = root.join("coredump");
+    let tree = root.join("home/a/target");
     fs::create_dir_all(&dumps).unwrap();
-    let gated = Item {
-        clean: CleanMethod::Privileged {
-            op: PrivilegedOp::CoredumpClean,
-        },
-        ..item(&dumps, 20)
-    };
+    fs::create_dir_all(&tree).unwrap();
     let session = ScanSession::default();
-    session.store(last_scan(&root, vec![category("test", vec![gated])]));
-    let mut readings = Vec::new();
-    let mut avail = [1000, 1000].into_iter();
+    session.store(last_scan(
+        &root,
+        vec![category(
+            "test",
+            vec![gate_item(&dumps, 20), item(&tree, 10)],
+        )],
+    ));
 
-    let (report, _) = start_selection(&session, std::slice::from_ref(&dumps), &mut |targets| {
-        readings.push(targets.to_vec());
-        vec![avail.next()]
-    });
+    let (_, plan) = plan_for_selection(&session, &[dumps.clone(), tree.clone()]).unwrap();
+    let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
 
-    assert_eq!(
-        outcomes(&report.steps),
-        [StepOutcome::NotRun {
-            reason: NotRunReason::GateNotAvailableYet,
-        }]
-    );
-    let targets = vec![root.display().to_string()];
-    assert_eq!(readings, [targets.clone(), targets]);
-    assert!(dumps.is_dir());
-    let reconciliation = &report.reconciliation;
-    assert_eq!(reconciliation.avail_before_bytes, Some(1000));
-    assert_eq!(reconciliation.avail_after_bytes, Some(1000));
+    let gate = steps.iter().find(|step| step.gated).unwrap();
+    assert_eq!(gate.op, Some(PrivilegedOp::CoredumpClean));
+    assert!(gate.argv.is_empty());
+    let other = steps.iter().find(|step| !step.gated).unwrap();
+    assert_eq!(other.op, None);
+    assert!(!other.argv.is_empty());
 }
 
 #[test]
@@ -2541,6 +2866,11 @@ fn stop_while_first_runs(
             &steps,
             &ctx,
             handle.as_ref(),
+            &mut Gates {
+                wait: &GateWait::default(),
+                helper_installed: &mut || true,
+                launch: &mut no_launch,
+            },
             &mut read_mountinfo,
             &mut |event| {
                 let _ = sender.send(event);
@@ -2757,6 +3087,122 @@ fn stop_with_no_run_running_returns_false_and_never_cancels_a_scan() {
     );
 }
 
+/// The Step with id `n`.
+fn step_id(n: u32) -> StepId {
+    serde_json::from_value(n.into()).unwrap()
+}
+
+#[test]
+fn answer_gate_with_no_run_running_is_refused() {
+    let runs = RunSession::default();
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Authenticate));
+}
+
+#[test]
+fn answer_gate_while_the_run_waits_on_no_step_is_refused() {
+    let runs = RunSession::default();
+    let _run = runs.begin(&ScanSession::default()).unwrap();
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+}
+
+#[test]
+fn answer_gate_for_a_step_the_run_is_not_waiting_on_is_refused() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(2));
+
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!runs.answer_gate(step_id(3), GateDecision::Authenticate));
+    assert_eq!(run.gate().take_decision(), None);
+    assert!(runs.answer_gate(step_id(2), GateDecision::Skip));
+}
+
+#[test]
+fn a_correct_first_answer_is_accepted_and_taken_once() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(1));
+    assert_eq!(run.gate().take_decision(), None, "no answer yet");
+
+    assert!(runs.answer_gate(step_id(1), GateDecision::Authenticate));
+    assert_eq!(run.gate().take_decision(), Some(GateDecision::Authenticate));
+    assert_eq!(run.gate().take_decision(), None, "taken once");
+}
+
+#[test]
+fn a_second_answer_to_the_same_wait_is_refused() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(1));
+
+    assert!(runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Authenticate));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert_eq!(run.gate().take_decision(), Some(GateDecision::Skip));
+    assert!(
+        !runs.answer_gate(step_id(1), GateDecision::Authenticate),
+        "taking the answer does not reopen the wait"
+    );
+    assert_eq!(run.gate().take_decision(), None);
+}
+
+#[test]
+fn an_ended_wait_refuses_answers_and_the_next_wait_takes_one() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(1));
+    run.gate().end_wait();
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+
+    run.gate().begin_wait(step_id(2));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(runs.answer_gate(step_id(2), GateDecision::Skip));
+    assert_eq!(run.gate().take_decision(), Some(GateDecision::Skip));
+}
+
+#[test]
+fn answer_gate_after_the_run_ended_is_refused() {
+    let runs = RunSession::default();
+    let scans = ScanSession::default();
+    let run = runs.begin(&scans).unwrap();
+    run.gate().begin_wait(step_id(1));
+    drop(run);
+
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Authenticate));
+    let next = runs.begin(&scans).unwrap();
+    assert!(
+        !runs.answer_gate(step_id(1), GateDecision::Skip),
+        "a later Run starts with no wait"
+    );
+    assert_eq!(next.gate().take_decision(), None);
+}
+
+#[test]
+fn answer_gate_after_a_stop_was_requested_is_refused() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(1));
+    assert!(runs.stop());
+
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!runs.answer_gate(step_id(1), GateDecision::Authenticate));
+    assert_eq!(run.gate().take_decision(), None, "the wait is untouched");
+}
+
+#[test]
+fn answer_gate_never_stops_the_run() {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    run.gate().begin_wait(step_id(1));
+
+    assert!(runs.answer_gate(step_id(1), GateDecision::Skip));
+    assert!(!run.stop_handle().is_requested());
+    assert!(runs.stop());
+    assert!(run.stop_handle().is_requested());
+}
+
 #[test]
 fn a_stop_between_steps_marks_every_remaining_step_not_run_and_none_stopped() {
     let root = fixture();
@@ -2777,6 +3223,11 @@ fn a_stop_between_steps_marks_every_remaining_step_not_run_and_none_stopped() {
         &steps,
         &ctx,
         run.stop_handle(),
+        &mut Gates {
+            wait: &GateWait::default(),
+            helper_installed: &mut || true,
+            launch: &mut no_launch,
+        },
         &mut read_mountinfo,
         &mut |event| {
             if matches!(event, RunEvent::StepFinished { step, .. } if step == first) {
@@ -2838,6 +3289,8 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
         },
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| {
             recorded.push(record.clone());
             Ok(())
@@ -2927,6 +3380,8 @@ fn start_recording(
         &mut |_| vec![Some(1000)],
         &mut || clock.next().unwrap(),
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| record_in(Some(data_dir), record),
         &mut |_| {},
     )
@@ -2952,6 +3407,8 @@ fn a_finished_run_appends_one_history_line() {
         &mut |_| vec![avail.next()],
         &mut || clock.next().unwrap(),
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| {
             assert!(
                 matches!(runs.begin(&session), Err(RunError::Busy)),
@@ -3044,6 +3501,8 @@ fn a_refused_run_appends_no_history_line() {
         &mut |_| unreachable!("a refused Run reads no available bytes"),
         &mut || unreachable!("a refused Run reads no clock"),
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |_| unreachable!("a refused Run writes no history"),
         &mut |_| unreachable!("a refused Run sends no event"),
     );
@@ -3071,6 +3530,8 @@ fn a_history_write_failure_never_fails_the_run() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| {
             recorded.push(record.steps.clone());
             Err(std::io::Error::other("disk full"))
@@ -3099,6 +3560,8 @@ fn with_no_history_dir_a_finished_run_still_returns_its_report() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| record_in(None, record),
         &mut |_| {},
     )
@@ -3123,6 +3586,8 @@ fn with_no_history_dir_a_record_is_dropped_without_error() {
         &mut |_| Vec::new(),
         &mut || NOW,
         &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
         &mut |record| {
             recorded.push(record.clone());
             Ok(())
@@ -3133,4 +3598,888 @@ fn with_no_history_dir_a_record_is_dropped_without_error() {
 
     assert_eq!(recorded.len(), 1);
     assert!(record_in(None, &recorded[0]).is_ok());
+}
+
+/// Set on the re-exec of the test binary that runs [`gate_launcher`] as a
+/// Gate's fake launch: the file it writes the stdin it got to.
+const GATE_LAUNCHER: &str = "LETEO_GATE_LAUNCHER";
+
+/// The line the fake launch prints on stdout, then on stderr.
+const LAUNCHER_OUT: &str = "gate-launcher: out";
+const LAUNCHER_ERR: &str = "gate-launcher: err";
+
+/// How long a `late-` fake launch waits before it ends.
+const LATE_END: Duration = Duration::from_millis(500);
+
+/// A Gate's fake launch when [`GATE_LAUNCHER`] is set; a no-op otherwise.
+///
+/// It reads its stdin to EOF and writes it to the [`GATE_LAUNCHER`] file,
+/// then writes what it saw of its process group, working directory and
+/// `PATH` beside it, prints [`LAUNCHER_OUT`] and [`LAUNCHER_ERR`], and ends
+/// as its last argument says: `exit=<code>`, or `signal=<name>` to be
+/// killed by that signal, either after [`LATE_END`] when prefixed with
+/// `late-`. With no EOF within 10 s it exits 99, a code no test ends
+/// with, and writes nothing.
+#[test]
+fn gate_launcher() {
+    let Some(stdin_file) = std::env::var_os(GATE_LAUNCHER).map(PathBuf::from) else {
+        return;
+    };
+    let (sender, received) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes);
+        let _ = sender.send(bytes);
+    });
+    let Ok(stdin) = received.recv_timeout(Duration::from_secs(10)) else {
+        std::process::exit(99);
+    };
+    fs::write(&stdin_file, stdin).unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    // `pid (comm) state ppid pgrp …`; `comm` may hold spaces.
+    let (pid, rest) = stat.split_once(" (").unwrap();
+    let pgrp = rest.rsplit_once(") ").unwrap().1.split(' ').nth(2).unwrap();
+    let facts = format!(
+        "own-group={}\ncwd={}\nPATH={}\n",
+        pid == pgrp,
+        std::env::current_dir().unwrap().display(),
+        std::env::var("PATH").unwrap(),
+    );
+    fs::write(stdin_file.with_extension("facts"), facts).unwrap();
+    println!("{LAUNCHER_OUT}");
+    eprintln!("{LAUNCHER_ERR}");
+    let end = std::env::args().next_back().unwrap();
+    let end = match end.strip_prefix("late-") {
+        Some(end) => {
+            thread::sleep(LATE_END);
+            end.to_owned()
+        }
+        None => end,
+    };
+    if let Some(signal) = end.strip_prefix("signal=") {
+        Command::new("/usr/bin/kill")
+            .args(["-s", signal, &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        thread::sleep(Duration::from_secs(10));
+    }
+    let code = end.strip_prefix("exit=").unwrap().parse().unwrap();
+    std::process::exit(code);
+}
+
+/// The [`gate_launcher`] re-exec ending as `end`, writing the stdin it got
+/// to `stdin_file`.
+fn fake_launch(end: &str, stdin_file: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "adapters::run::tests::gate_launcher",
+            "--nocapture",
+            "--quiet",
+            end,
+        ])
+        .env(GATE_LAUNCHER, stdin_file);
+    command
+}
+
+/// Runs a Gate with the [`gate_launcher`] re-exec ending as `end`,
+/// returning its outcome, its events, the stdin it got (`None` when it
+/// wrote none) and the facts it saw.
+fn run_fake_gate(end: &str) -> (StepOutcome, Vec<RunEvent>, Option<String>, String) {
+    let root = fixture();
+    let stdin_file = root.join("stdin.json");
+    let mut events = Vec::new();
+    let outcome = gate::run_gate(
+        step_id(7),
+        &PrivilegedOp::CoredumpClean,
+        fake_launch(end, &stdin_file),
+        &mut |event| events.push(event),
+    );
+    let stdin = fs::read_to_string(&stdin_file).ok();
+    let facts = fs::read_to_string(stdin_file.with_extension("facts")).unwrap_or_default();
+    (outcome, events, stdin, facts)
+}
+
+/// Asserts `events` are one [`RunEvent::StepStarted`] for `step` then only
+/// its lines, among them [`LAUNCHER_OUT`] and [`LAUNCHER_ERR`].
+fn assert_gate_events(step: StepId, events: &[RunEvent]) {
+    let (first, rest) = events.split_first().unwrap();
+    assert_eq!(first, &RunEvent::StepStarted { step }, "{events:?}");
+    assert!(
+        rest.iter()
+            .all(|e| matches!(e, RunEvent::Line { step: s, .. } if *s == step)),
+        "{events:?}"
+    );
+    for (stream, line) in [
+        (OutputStream::Stdout, LAUNCHER_OUT),
+        (OutputStream::Stderr, LAUNCHER_ERR),
+    ] {
+        let expected = RunEvent::Line {
+            step,
+            stream,
+            line: line.to_owned(),
+        };
+        assert!(rest.contains(&expected), "{events:?}");
+    }
+}
+
+#[test]
+fn a_gate_launch_that_exits_0_is_done_and_got_the_op_then_eof() {
+    let (outcome, events, stdin, facts) = run_fake_gate("exit=0");
+
+    assert_eq!(outcome, StepOutcome::Done);
+    assert_gate_events(step_id(7), &events);
+    // Written only once the launch read its stdin to EOF.
+    let op = serde_json::to_string(&PrivilegedOp::CoredumpClean).unwrap();
+    assert_eq!(stdin, Some(op));
+    assert_eq!(facts, "own-group=true\ncwd=/\nPATH=/usr/bin\n");
+}
+
+#[test]
+fn a_gate_launch_that_exits_1_or_3_fails_with_its_stderr_tail() {
+    for (end, code) in [("exit=1", 1), ("exit=3", 3)] {
+        let (outcome, events, stdin, _) = run_fake_gate(end);
+
+        let StepOutcome::Failed {
+            exit_code,
+            signal,
+            stderr_tail,
+        } = outcome
+        else {
+            panic!("{end}: {outcome:?}");
+        };
+        assert_eq!((exit_code, signal), (Some(code), None), "{end}");
+        assert!(
+            stderr_tail.contains(&LAUNCHER_ERR.to_owned()),
+            "{end}: {stderr_tail:?}"
+        );
+        assert!(
+            !stderr_tail.contains(&LAUNCHER_OUT.to_owned()),
+            "{end}: {stderr_tail:?}"
+        );
+        assert_gate_events(step_id(7), &events);
+        // The launch read the op to EOF, so it ended as asked rather than
+        // on its no-EOF sentinel.
+        assert!(stdin.is_some(), "{end}");
+    }
+}
+
+#[test]
+fn a_gate_launch_that_exits_126_or_127_is_skipped_by_polkit() {
+    for (end, reason) in [
+        ("exit=126", GateSkipReason::PolkitDismissed),
+        ("exit=127", GateSkipReason::PolkitDenied),
+    ] {
+        let (outcome, events, stdin, _) = run_fake_gate(end);
+
+        assert_eq!(outcome, StepOutcome::GateSkipped { reason }, "{end}");
+        assert_gate_events(step_id(7), &events);
+        assert!(stdin.is_some(), "{end}");
+    }
+}
+
+#[test]
+fn a_gate_launch_killed_by_a_signal_fails_with_that_signal() {
+    let (outcome, events, _, _) = run_fake_gate("signal=KILL");
+
+    let StepOutcome::Failed {
+        exit_code,
+        signal,
+        stderr_tail,
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!((exit_code, signal), (None, Some(9)));
+    assert!(
+        stderr_tail.contains(&LAUNCHER_ERR.to_owned()),
+        "{stderr_tail:?}"
+    );
+    assert_gate_events(step_id(7), &events);
+}
+
+#[test]
+fn a_gate_launch_that_cannot_start_fails_with_no_code() {
+    let root = fixture();
+    let mut events = Vec::new();
+    let outcome = gate::run_gate(
+        step_id(7),
+        &PrivilegedOp::CoredumpClean,
+        Command::new(root.join("missing")),
+        &mut |event| events.push(event),
+    );
+
+    assert!(
+        matches!(
+            &outcome,
+            StepOutcome::Failed { exit_code: None, signal: None, stderr_tail }
+                if stderr_tail.len() == 1
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(events, [RunEvent::StepStarted { step: step_id(7) }]);
+}
+
+/// Hands each event a Run on another thread sends on `events` to
+/// `on_event`, as it comes, until the Run drops its sender; returns them in
+/// order. With no event for 30 s the Run is stopped through `runs`, so a
+/// Gate nobody answers fails its test rather than hanging it.
+fn answer_events(
+    runs: &RunSession,
+    events: &Receiver<RunEvent>,
+    mut on_event: impl FnMut(&RunEvent),
+) -> Vec<RunEvent> {
+    let mut seen = Vec::new();
+    loop {
+        match events.recv_timeout(Duration::from_secs(30)) {
+            Ok(event) => {
+                on_event(&event);
+                seen.push(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                runs.stop();
+            }
+            Err(RecvTimeoutError::Disconnected) => return seen,
+        }
+    }
+}
+
+/// Runs the reviewed Plan for `selection` in `session` on a new thread, as
+/// [`start_selection`] does, answering Authenticate from this thread to
+/// each Gate as it waits; a Gate launches [`gate_launcher`] ending
+/// `exit=0`. Returns the report and the targets of each available-bytes
+/// reading.
+fn start_authenticating(
+    session: &ScanSession,
+    selection: Vec<PathBuf>,
+) -> (RunReport, Vec<Vec<String>>) {
+    let fingerprint = reviewed(session, &selection);
+    let runs = RunSession::default();
+    let run = runs.begin(session).unwrap();
+    let session = session.clone();
+    let stdin_file = fixture().join("stdin.json");
+    let (sender, events) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut readings = Vec::new();
+        let report = start_reading(
+            run,
+            &session,
+            &selection,
+            fingerprint,
+            &[],
+            &mut |targets| {
+                readings.push(targets.to_vec());
+                vec![Some(1000); targets.len()]
+            },
+            &mut || NOW,
+            &mut read_mountinfo,
+            &mut || true,
+            &mut || fake_launch("exit=0", &stdin_file),
+            &mut |_| Ok(()),
+            &mut |event| {
+                let _ = sender.send(event);
+            },
+        );
+        (report.unwrap(), readings)
+    });
+    answer_events(&runs, &events, |event| {
+        if let RunEvent::GateWaiting { step, .. } = event {
+            assert!(runs.answer_gate(*step, GateDecision::Authenticate));
+        }
+    });
+    worker.join().unwrap()
+}
+
+/// The Steps removing the Item at `root/coredump`, a coredump Gate, at
+/// `root/journal`, a journal-vacuum Gate, and at `root/home/<name>` for
+/// each other of `names`, a tree, in the order of `names`; the context they
+/// run in; and their Items' paths.
+fn gated_steps(root: &Path, names: &[&str]) -> (Vec<RunStep>, PreflightContext, Vec<PathBuf>) {
+    let paths: Vec<PathBuf> = names
+        .iter()
+        .map(|&name| match name {
+            "coredump" | "journal" => root.join(name),
+            _ => root.join("home").join(name),
+        })
+        .collect();
+    let items = (1..)
+        .zip(&paths)
+        .map(|(n, path)| {
+            if path.ends_with("coredump") {
+                fs::create_dir_all(path).unwrap();
+                gate_item(path, 20)
+            } else if path.ends_with("journal") {
+                fs::create_dir_all(path).unwrap();
+                Item {
+                    clean: CleanMethod::Privileged {
+                        op: PrivilegedOp::JournalVacuum {
+                            max_size_bytes: MIN_JOURNAL_SIZE_BYTES,
+                        },
+                    },
+                    ..item(path, 30)
+                }
+            } else {
+                tree(path);
+                item(path, n * 1024)
+            }
+        })
+        .collect();
+    let session = ScanSession::default();
+    session.store(last_scan(root, vec![category("test", items)]));
+    let (scan, plan) = plan_for_selection(&session, &paths).unwrap();
+    let steps = paths
+        .iter()
+        .map(|path| {
+            let step = plan
+                .steps()
+                .iter()
+                .find(|step| step.item_paths() == std::slice::from_ref(path))
+                .unwrap();
+            RunStep::of(step)
+        })
+        .collect();
+    let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
+    (steps, ctx, paths)
+}
+
+/// How a Run of [`execute_gated`] went.
+struct GatedRun {
+    results: Vec<StepResult>,
+    /// Every event it sent, in order.
+    events: Vec<RunEvent>,
+    /// How many times it built a Gate's launch.
+    launches: u32,
+    /// The stdin a launch got, if one read it to its end.
+    stdin: Option<String>,
+}
+
+/// Executes `steps` on a new thread with a fresh Run's stop handle and
+/// Gate wait, the probe answering `installed`, and each Gate launching
+/// [`gate_launcher`] ending as `end`. `on_event` gets the Run's session and
+/// each event on this thread, as it comes, so it answers or stops the Run
+/// from there.
+fn execute_gated(
+    steps: Vec<RunStep>,
+    ctx: PreflightContext,
+    installed: bool,
+    end: &'static str,
+    on_event: impl FnMut(&RunSession, &RunEvent),
+) -> GatedRun {
+    execute_probing(steps, ctx, move || installed, end, on_event)
+}
+
+/// [`execute_gated`] with `probe` as the probe.
+fn execute_probing(
+    steps: Vec<RunStep>,
+    ctx: PreflightContext,
+    mut probe: impl FnMut() -> bool + Send + 'static,
+    end: &'static str,
+    mut on_event: impl FnMut(&RunSession, &RunEvent),
+) -> GatedRun {
+    let runs = RunSession::default();
+    let run = runs.begin(&ScanSession::default()).unwrap();
+    let stdin_file = fixture().join("stdin.json");
+    let launch_file = stdin_file.clone();
+    let launches = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&launches);
+    let (sender, events) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        execute(
+            &steps,
+            &ctx,
+            run.stop_handle(),
+            &mut Gates {
+                wait: run.gate(),
+                helper_installed: &mut probe,
+                launch: &mut || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    fake_launch(end, &launch_file)
+                },
+            },
+            &mut read_mountinfo,
+            &mut |event| {
+                let _ = sender.send(event);
+            },
+        )
+    });
+    let events = answer_events(&runs, &events, |event| on_event(&runs, event));
+    GatedRun {
+        results: worker.join().unwrap(),
+        events,
+        launches: launches.load(Ordering::Relaxed),
+        stdin: fs::read_to_string(&stdin_file).ok(),
+    }
+}
+
+/// Answers `decision` to the Gate a [`RunEvent::GateWaiting`] is about, and
+/// asserts it was accepted.
+fn answering(decision: GateDecision) -> impl FnMut(&RunSession, &RunEvent) {
+    move |runs, event| {
+        if let RunEvent::GateWaiting { step, .. } = event {
+            assert!(runs.answer_gate(*step, decision));
+        }
+    }
+}
+
+#[test]
+fn a_skipped_gate_launches_nothing_and_the_steps_around_it_run() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["x", "coredump", "y"]);
+    let [x, gate, _] = [0, 1, 2].map(|i| steps[i].id);
+
+    let run = execute_gated(steps, ctx, true, "exit=0", answering(GateDecision::Skip));
+
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::Done,
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::ByYou
+            },
+            StepOutcome::Done,
+        ]
+    );
+    assert_eq!(run.results[1].deleted_bytes, 0);
+    assert_eq!((run.launches, run.stdin), (0, None));
+    assert!(!paths[0].exists() && !paths[2].exists());
+    assert!(paths[1].is_dir());
+    let waiting = RunEvent::GateWaiting {
+        step: gate,
+        launch: gate_launch(),
+        commands: PrivilegedOp::CoredumpClean.commands(),
+    };
+    // The card shows exactly the argv Authenticate spawns.
+    let command = gate::gate_command();
+    let spawned: Vec<String> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(spawned, gate_launch());
+    let at = |wanted: &RunEvent| run.events.iter().position(|e| e == wanted).unwrap();
+    let x_finished = run
+        .events
+        .iter()
+        .position(|e| matches!(e, RunEvent::StepFinished { step, .. } if *step == x))
+        .unwrap();
+    assert!(x_finished < at(&waiting), "{:?}", run.events);
+    assert!(!run.events.contains(&RunEvent::StepStarted { step: gate }));
+}
+
+#[test]
+fn an_authenticated_gate_launches_once_and_is_done_with_its_expected_bytes() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x"]);
+    let gate = steps[0].id;
+    let expected = steps[0].expected_bytes;
+    assert!(expected > 0);
+
+    let run = execute_gated(
+        steps,
+        ctx,
+        true,
+        "exit=0",
+        answering(GateDecision::Authenticate),
+    );
+
+    assert_eq!(
+        outcomes(&run.results),
+        [StepOutcome::Done, StepOutcome::Done]
+    );
+    assert_eq!(run.results[0].deleted_bytes, expected);
+    assert_eq!(run.launches, 1);
+    let op = serde_json::to_string(&PrivilegedOp::CoredumpClean).unwrap();
+    assert_eq!(run.stdin, Some(op));
+    assert!(!paths[1].exists());
+    let of_gate: Vec<&RunEvent> = run
+        .events
+        .iter()
+        .filter(|e| match e {
+            RunEvent::GateWaiting { step, .. }
+            | RunEvent::StepStarted { step }
+            | RunEvent::Line { step, .. }
+            | RunEvent::LinesOmitted { step, .. }
+            | RunEvent::StepFinished { step, .. } => *step == gate,
+        })
+        .collect();
+    let [waiting, started, lines @ .., finished] = of_gate.as_slice() else {
+        panic!("{of_gate:?}");
+    };
+    assert!(
+        matches!(waiting, RunEvent::GateWaiting { .. }),
+        "{of_gate:?}"
+    );
+    assert_eq!(*started, &RunEvent::StepStarted { step: gate });
+    assert!(!lines.is_empty(), "{of_gate:?}");
+    assert!(
+        lines.iter().all(|e| matches!(e, RunEvent::Line { .. })),
+        "{of_gate:?}"
+    );
+    assert_eq!(
+        *finished,
+        &RunEvent::StepFinished {
+            step: gate,
+            outcome: StepOutcome::Done,
+            deleted_bytes: expected,
+        }
+    );
+}
+
+#[test]
+fn a_stop_while_a_gate_waits_stops_it_and_every_later_step_and_launches_nothing() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x", "y"]);
+
+    let run = execute_gated(steps, ctx, true, "exit=0", |runs, event| {
+        if matches!(event, RunEvent::GateWaiting { .. }) {
+            assert!(runs.stop());
+        }
+    });
+
+    let stopped = StepOutcome::NotRun {
+        reason: NotRunReason::Stopped,
+    };
+    assert_eq!(
+        outcomes(&run.results),
+        [stopped.clone(), stopped.clone(), stopped]
+    );
+    assert_eq!((run.launches, run.stdin), (0, None));
+    assert!(!run
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::StepStarted { .. })));
+    assert!(paths[1].join("keep").exists() && paths[2].join("keep").exists());
+}
+
+#[test]
+fn a_stop_and_an_authenticate_in_the_same_poll_launch_nothing() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x"]);
+
+    let run = execute_gated(steps, ctx, true, "exit=0", |runs, event| {
+        if let RunEvent::GateWaiting { step, .. } = event {
+            assert!(runs.stop());
+            assert!(!runs.answer_gate(*step, GateDecision::Authenticate));
+        }
+    });
+
+    let stopped = StepOutcome::NotRun {
+        reason: NotRunReason::Stopped,
+    };
+    assert_eq!(outcomes(&run.results), [stopped.clone(), stopped]);
+    assert_eq!((run.launches, run.stdin), (0, None));
+    assert!(!run
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::StepStarted { .. })));
+    assert!(paths[1].join("keep").exists());
+}
+
+#[test]
+fn a_stop_while_a_gate_runs_waits_for_it_and_keeps_its_real_outcome() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x"]);
+    let gate = steps[0].id;
+    let expected = steps[0].expected_bytes;
+    let mut answer = answering(GateDecision::Authenticate);
+
+    let run = execute_gated(steps, ctx, true, "late-exit=0", |runs, event| {
+        answer(runs, event);
+        if *event == (RunEvent::StepStarted { step: gate }) {
+            assert!(runs.stop());
+        }
+    });
+
+    // Signalled, the launch would have failed with that signal.
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::Done,
+            StepOutcome::NotRun {
+                reason: NotRunReason::Stopped
+            },
+        ]
+    );
+    assert_eq!(run.results[0].deleted_bytes, expected);
+    assert_eq!(run.launches, 1);
+    assert!(paths[1].join("keep").exists());
+}
+
+/// A root-owned regular file on this machine, if one of a few common ones
+/// is, to stand in for each file the helper probe checks.
+fn root_file() -> Option<&'static Path> {
+    ["/etc/passwd", "/etc/hostname", "/usr/bin/env", "/bin/sh"]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| {
+            fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.uid() == 0)
+        })
+}
+
+/// The production probe's composition, [`gate::helper_installed_in`], in an
+/// AppImage, and with pkexec, the helper and the policy file all installed.
+fn appimage_probe(root: &'static Path) -> impl FnMut() -> bool + Send + 'static {
+    move || helper_installed_in(Some(OsStr::new("/tmp/Leteo.AppImage")), &[root, root, root])
+}
+
+/// The production probe's composition outside an AppImage, with pkexec and
+/// the helper installed and the policy file missing.
+fn no_policy_probe(root: &'static Path) -> impl FnMut() -> bool + Send + 'static {
+    let missing = fixture().join("com.stvcloud.leteo.helper.policy");
+    move || helper_installed_in(None, &[root, root, &missing])
+}
+
+/// Asserts no [`RunEvent::GateWaiting`] was sent, then answers nothing:
+/// a Gate whose helper is missing never waits.
+fn never_waiting(_: &RunSession, event: &RunEvent) {
+    assert!(
+        !matches!(event, RunEvent::GateWaiting { .. }),
+        "a Gate whose helper is missing waited: {event:?}"
+    );
+}
+
+/// Runs `[x, coredump, y]` with `probe` and nobody answering, and asserts
+/// the Gate ends [`GateSkipReason::HelperMissing`] at once, without waiting
+/// and with nothing launched, while both user-level Steps end Done.
+fn assert_helper_missing_run(probe: impl FnMut() -> bool + Send + 'static) {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["x", "coredump", "y"]);
+
+    let run = execute_probing(steps, ctx, probe, "exit=0", never_waiting);
+
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::Done,
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::HelperMissing
+            },
+            StepOutcome::Done,
+        ]
+    );
+    assert_eq!((run.launches, run.stdin), (0, None));
+    assert!(!paths[0].exists());
+    assert!(paths[1].is_dir());
+    assert!(!paths[2].exists());
+}
+
+#[test]
+fn with_the_helper_missing_a_gate_skips_as_helper_missing_without_waiting() {
+    assert_helper_missing_run(|| false);
+}
+
+#[test]
+fn with_the_helper_missing_a_run_of_two_gates_completes_unattended() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["x", "coredump", "y", "journal", "z"]);
+
+    // Nobody answers: a Gate that waited would be Stopped after 30 s.
+    let run = execute_gated(steps, ctx, false, "exit=0", never_waiting);
+
+    let missing = StepOutcome::GateSkipped {
+        reason: GateSkipReason::HelperMissing,
+    };
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::Done,
+            missing.clone(),
+            StepOutcome::Done,
+            missing,
+            StepOutcome::Done,
+        ]
+    );
+    assert_eq!(run.launches, 0);
+    assert!(paths[1].is_dir() && paths[3].is_dir());
+    assert!(!paths[0].exists() && !paths[2].exists() && !paths[4].exists());
+}
+
+#[test]
+fn a_helper_removed_while_the_gate_waits_skips_as_helper_missing_on_authenticate() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["x", "coredump", "y"]);
+    let gate = steps[1].id;
+    // Installed when the Gate starts waiting, gone once the user answers.
+    let mut probes = 0;
+    let probe = move || {
+        probes += 1;
+        probes == 1
+    };
+
+    let run = execute_probing(
+        steps,
+        ctx,
+        probe,
+        "exit=0",
+        answering(GateDecision::Authenticate),
+    );
+
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::Done,
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::HelperMissing
+            },
+            StepOutcome::Done,
+        ]
+    );
+    assert_eq!((run.launches, run.stdin), (0, None));
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::GateWaiting { step, .. } if *step == gate)));
+    assert!(!run.events.contains(&RunEvent::StepStarted { step: gate }));
+    assert!(paths[1].is_dir());
+    assert!(!paths[0].exists() && !paths[2].exists());
+}
+
+#[test]
+fn in_an_appimage_a_gate_skips_as_helper_missing_and_the_user_steps_run() {
+    let Some(root) = root_file() else {
+        eprintln!("no root-owned regular file found; skipped");
+        return;
+    };
+    assert_helper_missing_run(appimage_probe(root));
+}
+
+/// Set on the re-exec of the test binary that runs
+/// [`with_appimage_set_in_the_env_a_gate_skips_as_helper_missing_and_the_user_steps_run`]
+/// with `APPIMAGE` in its environment.
+const APPIMAGE_CHILD: &str = "LETEO_APPIMAGE_CHILD";
+
+#[test]
+fn with_appimage_set_in_the_env_a_gate_skips_as_helper_missing_and_the_user_steps_run() {
+    if std::env::var_os(APPIMAGE_CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "adapters::run::tests::with_appimage_set_in_the_env_a_gate_skips_as_helper_missing_and_the_user_steps_run",
+                "--nocapture",
+            ])
+            .env(APPIMAGE_CHILD, "1")
+            .env("APPIMAGE", "/tmp/Leteo.AppImage")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+
+    // The production probe, reading this process's `APPIMAGE`.
+    assert!(
+        std::env::var_os("APPIMAGE").is_some(),
+        "APPIMAGE is not set"
+    );
+    let root = fixture();
+    let (steps, ctx, _) = gated_steps(&root, &["coredump"]);
+    assert_eq!(
+        preflight_step(
+            &steps[0],
+            &ctx,
+            &mut read_mountinfo,
+            &mut gate::helper_installed
+        ),
+        PreflightResult::GateNeedsPackage
+    );
+    assert_helper_missing_run(gate::helper_installed);
+}
+
+#[test]
+fn without_the_policy_file_a_gate_skips_as_helper_missing_and_the_user_steps_run() {
+    let Some(root) = root_file() else {
+        eprintln!("no root-owned regular file found; skipped");
+        return;
+    };
+    assert_helper_missing_run(no_policy_probe(root));
+}
+
+#[test]
+fn preflight_gives_a_gate_needs_package_in_an_appimage_or_without_the_policy_file() {
+    let Some(root_owned) = root_file() else {
+        eprintln!("no root-owned regular file found; skipped");
+        return;
+    };
+    let root = fixture();
+    let tree = root.join("home/a/target");
+    fs::create_dir_all(&tree).unwrap();
+    let dumps = root.join("coredump");
+    fs::create_dir_all(&dumps).unwrap();
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category(
+            "test",
+            vec![item(&tree, 10), gate_item(&dumps, 20)],
+        )],
+    ));
+    let selection = [tree.clone(), dumps.clone()];
+    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    let expected: Vec<StepPreflight> = plan
+        .steps()
+        .iter()
+        .map(|step| StepPreflight {
+            step: step.id(),
+            result: if step.needs_root() {
+                PreflightResult::GateNeedsPackage
+            } else {
+                PreflightResult::Ok
+            },
+        })
+        .collect();
+
+    let probes: [&mut dyn FnMut() -> bool; 2] = [
+        &mut appimage_probe(root_owned),
+        &mut no_policy_probe(root_owned),
+    ];
+    for probe in probes {
+        let results = preflight_selection_reading(
+            &session,
+            &selection,
+            plan.fingerprint(),
+            &[],
+            &mut read_mountinfo,
+            probe,
+        )
+        .unwrap();
+        assert_eq!(results, expected);
+    }
+}
+
+#[test]
+fn a_gate_whose_dependency_failed_never_waits() {
+    let root = fixture();
+    let (mut steps, ctx, _) = gated_steps(&root, &["x", "coredump"]);
+    steps[0].argv = vec!["/usr/bin/false".to_owned()];
+    let failed = steps[0].id;
+    steps[1].depends_on = vec![failed];
+
+    let run = execute_gated(steps, ctx, true, "exit=0", |_, _| {});
+
+    assert!(
+        matches!(
+            outcomes(&run.results).as_slice(),
+            [
+                StepOutcome::Failed {
+                    exit_code: Some(1),
+                    ..
+                },
+                StepOutcome::NotRun {
+                    reason: NotRunReason::DependsOn { step }
+                },
+            ] if *step == failed
+        ),
+        "{:?}",
+        run.results
+    );
+    assert!(!run
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::GateWaiting { .. })));
+    assert_eq!(run.launches, 0);
 }

@@ -1090,7 +1090,11 @@ svg {
   right: 0;
   bottom: 0;
   left: auto;
-  width: min(760px, 100vw);
+  /* The main area beside the rail, at least the canvas's 760px and at most
+     1200px, so long commands wrap less (Departure 46). The UA sheet gives a
+     dialog `height: fit-content`; auto lets top and bottom stretch it. */
+  width: min(max(760px, 100vw - var(--rail-width)), 1200px, 100vw);
+  height: auto;
   max-width: none;
   max-height: none;
   margin: 0;
@@ -1219,6 +1223,7 @@ svg {
 }
 
 .review-sheet__error {
+  overflow-wrap: anywhere;
   color: var(--tone-error);
 }
 
@@ -1494,6 +1499,11 @@ svg {
   background-color: var(--tone-decision-fill);
   color: var(--tone-decision-text);
 }
+.run-view__status--waiting-on-you {
+  border-color: var(--tone-decision-edge);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
 .run-view__status--failed {
   border-color: var(--tone-error);
   background-color: var(--tone-error-fill);
@@ -1748,6 +1758,13 @@ svg {
   overflow-wrap: anywhere;
 }
 
+/* A running Gate's polkit note: a hint, so cyan. */
+.run-step__note {
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+  overflow-wrap: anywhere;
+}
+
 .run-step__stderr {
   margin: var(--space-1) 0 0;
   padding: var(--space-2) var(--space-2-5);
@@ -1779,6 +1796,119 @@ svg {
 .run-step__hint {
   font-size: var(--text-sm);
   color: var(--tone-muted);
+}
+
+/*
+ * The Gate a Run waits on, drawn as the run-states canvas's Gate card: what root will run in a
+ * dark well, a cyan polkit hint, then Skip and an amber Authenticate. No pulse: nothing moves.
+ */
+.run-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--tone-decision-edge);
+  border-radius: var(--radius-field);
+  background: var(--tone-decision-card);
+}
+
+.run-gate__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.run-gate__disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.run-gate__title {
+  color: var(--tone-note-title);
+  font-weight: 500;
+}
+
+.run-gate__label {
+  color: var(--tone-label);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.run-gate__well {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  background: var(--bg-well);
+  color: var(--tone-control);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.run-gate__line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.run-gate__line--command {
+  color: var(--tone-subtle);
+}
+
+.run-gate__prompt {
+  color: var(--tone-primary);
+}
+
+.run-gate__mark {
+  color: var(--tone-muted);
+}
+
+.run-gate__hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+.run-gate__hint svg {
+  flex: none;
+  color: var(--tone-hint);
+}
+
+.run-gate__hint code {
+  font-size: var(--text-sm);
+}
+
+.run-gate__error {
+  margin: 0;
+  color: var(--tone-error);
+  font-size: var(--text-sm);
+}
+
+.run-gate__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2-5);
+}
+
+/* Amber, for the user's decision; no transition, so it never pulses. */
+.run-gate__authenticate {
+  padding: 0 var(--space-3-5);
+  background-color: var(--tone-decision-strong);
+  color: var(--tone-on-decision);
+  font-weight: 600;
+  transition: none;
 }
 
 .run-step__badge {
