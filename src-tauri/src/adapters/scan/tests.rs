@@ -12,12 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash,
-    vscode, yarn, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, detector_ids, docker, firefox, jetbrains, node_modules, npm, pnpm,
+    rustup, thumbnails, trash, vscode, yarn, Candidate, Detector, ProbeRun, Signature,
+    StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
-    ScanItem, ScanReport, VolumeMount,
+    ScanItem, ScanReport, Staleness, VolumeMount,
 };
 
 use super::*;
@@ -546,6 +547,18 @@ fn scan_errors_read_as_the_spec_says() {
     assert_eq!(
         ScanError::VolumeNotFound("abcd".into()).to_string(),
         "no Volume with id abcd"
+    );
+    assert_eq!(
+        ScanError::CategoryDisabled("trash".into()).to_string(),
+        "trash is turned off in Settings"
+    );
+    assert_eq!(
+        ScanError::CategoryNotInScan("trash".into()).to_string(),
+        "trash was off when this Scan ran; run a new Scan to include it"
+    );
+    assert_eq!(
+        ScanError::VolumeIgnored("abcd".into()).to_string(),
+        "the Volume abcd is ignored in Settings"
     );
 }
 
@@ -1209,15 +1222,22 @@ fn rescan_under_cache_is_not_blocked_by_the_grouped_remainder() {
     assert_eq!(category.items[0].item.size_bytes, du(&thumbs));
 
     // A root at or under an entry the group lists is still another
-    // Category's: the stored Scan never had this detector, so only the
-    // grouped Item can reject it.
+    // Category's: the stored Scan's row for this detector is empty, so only
+    // the grouped Item can reject it.
     write(&small.join("sub/blob"), b"x");
+    let mut held = report.clone();
+    held.categories.push(CategoryResult {
+        id: "test-known",
+        items: Vec::new(),
+        total_bytes: 0,
+        ..result(&report, "thumbnails").clone()
+    });
     for path in [small.clone(), small.join("sub")] {
         let registry: &'static [Detector] =
             Box::leak(Box::new([thumbnails::DETECTOR, known_path_detector(&path)]));
         let category = rescanned(rescan(
             &run.input(registry),
-            &report,
+            &held,
             "test-known",
             &AtomicBool::new(false),
             &mut |_| {},
@@ -1321,6 +1341,43 @@ fn the_scan_target_walks_the_kept_mounts_and_skips_every_mount_target() {
         skip,
         BTreeSet::from(["/", "/home", "/.snapshots", "/boot"].map(PathBuf::from))
     );
+}
+
+#[test]
+fn a_scan_of_an_ignored_volume_is_refused() {
+    let settings = Settings {
+        ignored_volumes: vec!["1234-ABCD".into()],
+        ..Settings::default()
+    };
+
+    let outcome = refuse_ignored("1234-ABCD", &settings);
+
+    assert!(
+        matches!(&outcome, Err(ScanError::VolumeIgnored(id)) if id == "1234-ABCD"),
+        "{outcome:?}"
+    );
+    assert!(refuse_ignored("other", &settings).is_ok());
+    assert!(refuse_ignored("1234-ABCD", &Settings::default()).is_ok());
+}
+
+#[test]
+fn an_ignored_volume_still_bounds_a_scan_of_another() {
+    let root = fixture();
+    let mut scanned = volume(&root);
+    scanned.mounts = vec![mount("/", "/")];
+    let mut ignored = volume(&root);
+    ignored.uuid = "1234-ABCD".into();
+    ignored.mounts = vec![mount("/home", "/")];
+    let settings = Settings {
+        ignored_volumes: vec![ignored.uuid.clone()],
+        ..Settings::default()
+    };
+
+    refuse_ignored(&scanned.uuid, &settings).unwrap();
+    let (_, roots, skip) = scan_target(vec![scanned.clone(), ignored], &scanned.uuid).unwrap();
+
+    assert_eq!(roots, vec![PathBuf::from("/")]);
+    assert!(skip.contains(Path::new("/home")), "{skip:?}");
 }
 
 #[test]
@@ -1702,4 +1759,633 @@ fn the_scan_skips_pins_in_third_party_trees_and_claimed_dirs() {
         result(&report, "cachedir-tag").items[0].item.path,
         home.join("e/cache")
     );
+}
+
+/// A project a detector claims (`node_modules`) and plain files, under `dir`.
+/// The project is a repository, so it is claimed outside home too.
+fn claimable_tree(dir: &Path) {
+    write(&dir.join("proj/.git/HEAD"), b"ref: refs/heads/main\n");
+    write(&dir.join("proj/package.json"), b"{}");
+    write(
+        &dir.join("proj/node_modules/dep/index.js"),
+        &noise(16 * 1024, 7),
+    );
+    write(&dir.join("notes.txt"), &noise(8 * 1024, 8));
+    write(&dir.join("deep/big.bin"), &noise(64 * 1024, 9));
+    settle(&[
+        dir.join("proj/node_modules/dep/index.js"),
+        dir.join("notes.txt"),
+        dir.join("deep/big.bin"),
+    ]);
+}
+
+/// The Items of `report` at or under `path`, in any Category.
+fn items_under<'r>(report: &'r ScanReport, path: &Path) -> Vec<&'r ScanItem> {
+    items(report)
+        .into_iter()
+        .filter(|i| i.item.path.starts_with(path))
+        .collect()
+}
+
+#[test]
+fn an_excluded_subtree_has_no_items_and_none_of_its_bytes_is_counted() {
+    let root = fixture();
+    let work = root.join("home/work");
+    claimable_tree(&work);
+    write(&root.join("home/.cache/app/blob"), &noise(8 * 1024, 10));
+    write(&root.join("other/file"), &noise(8 * 1024, 11));
+    let mut run = Run::new(&root);
+    let open = run.report(WALK_REGISTRY);
+    assert_eq!(
+        result(&open, "node-modules").items[0].item.path,
+        work.join("proj/node_modules")
+    );
+
+    run.settings.excluded_paths = vec![work.clone()];
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(items_under(&report, &work), Vec::<&ScanItem>::new());
+    assert_eq!(result(&report, "node-modules").items, []);
+    assert_eq!(
+        result(&report, cache_remainder::ID).items[0].item.path,
+        root.join("home/.cache")
+    );
+    assert_eq!(
+        report.unclaimed_bytes + item_bytes(&report),
+        du(&root) - du(&work)
+    );
+    // The same fixture without the subtree, scanned with nothing excluded.
+    let moved = fixture().join("work");
+    fs::rename(&work, &moved).unwrap();
+    run.settings.excluded_paths = Vec::new();
+    let without = run.report(WALK_REGISTRY);
+    assert_eq!(report.unclaimed_bytes, without.unclaimed_bytes);
+    assert_eq!(items(&report), items(&without));
+}
+
+#[test]
+fn an_excluded_cache_entry_is_not_part_of_the_remainder() {
+    let root = fixture();
+    let cache = root.join("home/.cache");
+    let kept = cache.join("kept");
+    let hidden = cache.join("hidden");
+    write(&kept.join("blob"), &noise(8 * 1024, 12));
+    write(&hidden.join("blob"), &noise(32 * 1024, 13));
+    settle(&[kept.join("blob"), hidden.join("blob")]);
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![hidden.clone()];
+
+    let report = run.report(WALK_REGISTRY);
+
+    let remainder = result(&report, cache_remainder::ID);
+    assert_eq!(remainder.total_bytes, du(&kept), "{remainder:?}");
+    assert_eq!(items_under(&report, &hidden), Vec::<&ScanItem>::new());
+}
+
+/// A repository outside home whose `node_modules` is claimed only because
+/// the project holds `.git`, with a reflog and a large object store.
+fn repo_tree(proj: &Path) {
+    write(&proj.join(".git/HEAD"), b"ref: refs/heads/main\n");
+    write(
+        &proj.join(".git/logs/HEAD"),
+        b"0000 1111 A U Thor <a@example.com> 1700000000 +0000\tcommit: one\n",
+    );
+    write(&proj.join(".git/objects/pack/big"), &noise(64 * 1024, 20));
+    write(&proj.join("package.json"), b"{}");
+    write(
+        &proj.join("node_modules/dep/index.js"),
+        &noise(16 * 1024, 21),
+    );
+    settle(&[
+        proj.join(".git/objects/pack/big"),
+        proj.join("node_modules/dep/index.js"),
+    ]);
+}
+
+#[test]
+fn excluding_a_projects_git_directory_keeps_its_items_as_they_were() {
+    let root = fixture();
+    let proj = root.join("work/proj");
+    repo_tree(&proj);
+    let mut run = Run::new(&root);
+    let open = run.report(WALK_REGISTRY);
+    let claimed = items_under(&open, &proj);
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    assert_eq!(claimed[0].item.path, proj.join("node_modules"));
+    assert!(claimed[0].item.project.is_some());
+
+    run.settings.excluded_paths = vec![proj.join(".git")];
+    let report = run.report(WALK_REGISTRY);
+
+    // Same Category, project, staleness and pre-selection: only bytes go.
+    assert_eq!(items_under(&report, &proj), claimed);
+    assert_eq!(
+        report.unclaimed_bytes + item_bytes(&report),
+        du(&root) - du(&proj.join(".git"))
+    );
+}
+
+#[test]
+fn excluding_a_marker_file_keeps_the_items_beside_it_as_they_were() {
+    let root = fixture();
+    let rs = root.join("home/rs");
+    let manifest = rs.join("Cargo.toml");
+    write(&manifest, &noise(8 * 1024, 22));
+    write(
+        &rs.join("target/CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo\n",
+    );
+    write(&rs.join("target/debug/blob"), &noise(16 * 1024, 23));
+    settle(&[manifest.clone(), rs.join("target/debug/blob")]);
+    let mut run = Run::new(&root);
+    let open = run.report(WALK_REGISTRY);
+    let claimed = items_under(&open, &rs);
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    assert_eq!(claimed[0].item.detector, "cargo-target");
+    assert!(!claimed[0].item.orphaned);
+
+    run.settings.excluded_paths = vec![manifest.clone()];
+    let report = run.report(WALK_REGISTRY);
+
+    // The manifest still names the owner and how it is cleaned.
+    assert_eq!(items_under(&report, &rs), claimed);
+    assert_eq!(
+        report.unclaimed_bytes + item_bytes(&report),
+        du(&root) - disk(&manifest)
+    );
+}
+
+#[test]
+fn excluding_a_repos_git_directory_never_lets_a_tag_claim_the_repo_root() {
+    let root = fixture();
+    let repo = root.join("home/work/repo");
+    write(&repo.join(".git/HEAD"), b"ref: refs/heads/main\n");
+    write(&repo.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&repo.join("cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&repo.join("cache/blob"), &noise(8 * 1024, 24));
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![repo.join(".git")];
+
+    let report = run.report(WALK_REGISTRY);
+
+    // D35: the repo root is refused, so the walk descends to the real cache.
+    let found: Vec<&Path> = items_under(&report, &repo)
+        .iter()
+        .map(|i| i.item.path.as_path())
+        .collect();
+    assert_eq!(found, [repo.join("cache")]);
+}
+
+/// `run`'s Scan with `extra` as a second walk root, each root skipped as
+/// `scan_target` skips every mount target.
+fn with_root<'a>(run: &'a Run, extra: &Path) -> ScanInput<'a> {
+    let roots = vec![run.root.clone(), extra.to_path_buf()];
+    ScanInput {
+        skip: roots.iter().cloned().collect(),
+        roots,
+        ..run.input(WALK_REGISTRY)
+    }
+}
+
+/// The report of a Scan of `input` that completes.
+fn completed(input: &ScanInput<'_>) -> ScanReport {
+    match scan(input, &AtomicBool::new(false), &mut |_| {}).unwrap() {
+        ScanOutcome::Completed { report } => *report,
+        ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
+    }
+}
+
+#[test]
+fn an_excluded_walk_root_is_not_walked_and_the_mount_points_are_unchanged() {
+    let root = fixture();
+    write(&root.join("file"), &noise(8 * 1024, 14));
+    let extra = fixture();
+    claimable_tree(&extra);
+    let mut run = Run::new(&root);
+    let alone = run.report(WALK_REGISTRY);
+    let open = completed(&with_root(&run, &extra));
+    assert_eq!(items_under(&open, &extra).len(), 1, "{open:?}");
+    let open_points = LastScan::new(&with_root(&run, &extra), open)
+        .scan_result()
+        .mount_points()
+        .to_vec();
+
+    run.settings.excluded_paths = vec![extra.clone()];
+    let input = with_root(&run, &extra);
+    let report = completed(&input);
+
+    assert_eq!(items_under(&report, &extra), Vec::<&ScanItem>::new());
+    assert_eq!(report.unclaimed_bytes, alone.unclaimed_bytes);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+    let last = LastScan::new(&input, report);
+    assert_eq!(last.roots, vec![root.clone(), extra.clone()]);
+    assert_eq!(last.scan_result().mount_points(), open_points);
+}
+
+#[test]
+fn an_excluded_path_that_does_not_exist_leaves_the_scan_unchanged() {
+    let root = fixture();
+    claimable_tree(&root.join("home/work"));
+    let mut run = Run::new(&root);
+    let before = run.report(WALK_REGISTRY);
+
+    run.settings.excluded_paths = vec![root.join("home/nope"), root.join("gone/too")];
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(report.categories, before.categories);
+    assert_eq!(report.unclaimed_bytes, before.unclaimed_bytes);
+    assert_eq!(report.denied, before.denied);
+}
+
+#[test]
+fn a_rescan_drops_an_excluded_root_with_the_settings_it_is_given() {
+    let root = fixture();
+    let tagged = root.join("home/proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &noise(8 * 1024, 15));
+    let inner = tagged.join("inner");
+    write(&inner.join("blob"), &noise(32 * 1024, 16));
+    // Under home, where a tag is claimed (D195).
+    let extra = root.join("home/mnt");
+    let hidden = extra.join("proj/cache");
+    write(&hidden.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    settle(&[tagged.join("blob"), inner.join("blob")]);
+    let run = Run::new(&root);
+    let input = with_root(&run, &extra);
+    let report = completed(&input);
+    assert_eq!(result(&report, "cachedir-tag").items.len(), 2);
+    // Stored with nothing excluded: the rescan reads only its own settings.
+    let session = ScanSession::default();
+    session.store(LastScan::new(&input, report));
+    let settings = Settings {
+        excluded_paths: vec![extra.clone(), inner.clone()],
+        ..Settings::default()
+    };
+
+    let category = rescanned(run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "cachedir-tag",
+        &settings,
+        &mut |_| {},
+    ));
+
+    let paths: Vec<_> = category.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![&tagged]);
+    assert_eq!(category.items[0].item.size_bytes, du(&tagged) - du(&inner));
+    let dev = fs::symlink_metadata(&extra).unwrap().dev();
+    let walk_roots = [(extra.as_path(), dev)];
+    let skip = BTreeSet::new();
+    assert_eq!(
+        walk_root_of(&hidden, &walk_roots, &skip, &[]),
+        Some((extra.as_path(), dev))
+    );
+    assert_eq!(
+        walk_root_of(&hidden, &walk_roots, &skip, std::slice::from_ref(&extra)),
+        None
+    );
+}
+
+/// One Item per printed line, each at the path the line names, and one
+/// `listed 4096` reading.
+fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>) -> Findings {
+    let ProbeRun::Printed { stdout } = run else {
+        return Findings::default();
+    };
+    let items = stdout
+        .lines()
+        .map(|line| {
+            let item = Item {
+                path: PathBuf::from(line),
+                category: Category::SystemApps,
+                safety: Safety::YourCall,
+                clean: CleanMethod::RemoveTree {
+                    path: PathBuf::from(line),
+                },
+                size_bytes: 1024,
+                staleness: Staleness::Unknown,
+                orphaned: false,
+                project: None,
+                detector: "test-probe",
+                label: "Test probe",
+                recurrence_tip: None,
+                note: None,
+                owner: None,
+            };
+            (item, true)
+        })
+        .collect();
+    Findings {
+        items,
+        readings: vec![ProbeReading {
+            label: "listed".into(),
+            size_bytes: 4096,
+        }],
+        ..Findings::default()
+    }
+}
+
+#[test]
+fn a_probe_item_under_an_excluded_path_is_dropped() {
+    let root = fixture();
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![PathBuf::from("/var/lib/excluded")];
+    let registry = probe_registry(
+        &[
+            "/usr/bin/printf",
+            "/var/lib/kept\n/var/lib/excluded\n/var/lib/excluded/inner\n",
+        ],
+        item_per_line,
+    );
+
+    let report = run.report(registry);
+
+    let result = probe_result(&report);
+    let paths: Vec<_> = result.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, vec![Path::new("/var/lib/kept")]);
+    // A claim-less probe's reading measures no excluded tree: it is kept.
+    assert_eq!(result.readings.len(), 1);
+
+    let rescanned = rescanned(rescan(
+        &run.input(registry),
+        &report,
+        "test-probe",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+    assert_eq!(rescanned.items, result.items);
+}
+
+#[test]
+fn a_claiming_probe_whose_path_is_excluded_finds_nothing() {
+    let root = fixture();
+    let claimed = root.join("var/lib/tool");
+    write(&claimed.join("blob"), &[b'b'; 8192]);
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![root.join("var/lib")];
+
+    let report = run.report(claiming_probe_registry(&claimed));
+
+    let result = probe_result(&report);
+    assert!(result.items.is_empty(), "{:?}", result.items);
+    assert!(result.readings.is_empty(), "{:?}", result.readings);
+    assert_eq!(result.total_bytes, 0);
+}
+
+/// Detector ids as `Settings::disabled_detectors` stores them.
+fn disabling(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn ids(report: &ScanReport) -> Vec<&str> {
+    report.categories.iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn a_disabled_detector_has_no_category_and_its_bytes_are_unclaimed() {
+    let root = fixture();
+    let mut run = Run::new(&root);
+    let trash = run.home.join(".local/share/Trash");
+    write(&trash.join("files/old"), &noise(16 * 1024, 17));
+    write(&root.join("other/file"), &noise(8 * 1024, 18));
+    settle(&[trash.join("files/old"), root.join("other/file")]);
+    let enabled = run.report(WALK_REGISTRY);
+    let found = &result(&enabled, "trash").items;
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    run.settings.disabled_detectors = disabling(&["trash"]);
+    let report = run.report(WALK_REGISTRY);
+
+    assert!(!ids(&report).contains(&"trash"), "{:?}", ids(&report));
+    let others: Vec<&CategoryResult> = enabled
+        .categories
+        .iter()
+        .filter(|c| c.id != "trash")
+        .collect();
+    assert_eq!(report.categories.iter().collect::<Vec<_>>(), others);
+    assert_eq!(
+        report.unclaimed_bytes,
+        enabled.unclaimed_bytes + found[0].item.size_bytes
+    );
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn a_disabled_thumbnails_directory_is_not_a_cache_remainder_entry() {
+    let root = fixture();
+    let mut run = Run::new(&root);
+    let cache = run.home.join(".cache");
+    let thumbs = cache.join("thumbnails");
+    let pip = cache.join("pip");
+    write(&thumbs.join("normal/x.png"), &noise(16 * 1024, 19));
+    write(&pip.join("wheel"), &noise(8 * 1024, 21));
+    settle(&[thumbs.join("normal/x.png"), pip.join("wheel")]);
+    let enabled = run.report(WALK_REGISTRY);
+    let paths: Vec<_> = result(&enabled, "thumbnails")
+        .items
+        .iter()
+        .map(|i| &i.item.path)
+        .collect();
+    assert_eq!(paths, vec![&thumbs]);
+
+    run.settings.disabled_detectors = disabling(&["thumbnails"]);
+    let report = run.report(WALK_REGISTRY);
+
+    let remainder = result(&report, cache_remainder::ID);
+    let occupied: Vec<&Path> = remainder
+        .items
+        .iter()
+        .flat_map(|i| cache_remainder::occupied(&i.item))
+        .collect();
+    assert_eq!(occupied, vec![pip.as_path()], "{remainder:?}");
+    assert_eq!(remainder.total_bytes, du(&pip));
+    assert_eq!(
+        report.unclaimed_bytes,
+        enabled.unclaimed_bytes + du(&thumbs)
+    );
+
+    // A rescan of the remainder does not offer it either.
+    let category = rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        &report,
+        cache_remainder::ID,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+    assert_eq!(category.items, remainder.items);
+}
+
+#[test]
+fn a_disabled_cache_remainder_has_no_category_and_its_bytes_are_unclaimed() {
+    let root = fixture();
+    let mut run = Run::new(&root);
+    let pip = run.home.join(".cache/pip");
+    write(&pip.join("wheel"), &noise(8 * 1024, 22));
+    settle(&[pip.join("wheel")]);
+    let enabled = run.report(WALK_REGISTRY);
+    assert_eq!(result(&enabled, cache_remainder::ID).total_bytes, du(&pip));
+
+    run.settings.disabled_detectors = disabling(&[cache_remainder::ID]);
+    let report = run.report(WALK_REGISTRY);
+
+    assert!(!ids(&report).contains(&cache_remainder::ID));
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn a_rescan_of_a_disabled_category_is_refused() {
+    let root = fixture();
+    write(
+        &root.join("home/.local/share/Trash/files/old"),
+        &noise(4096, 23),
+    );
+    write(&root.join("home/.cache/pip/wheel"), &noise(4096, 24));
+    let mut run = Run::new(&root);
+    let report = run.report(WALK_REGISTRY);
+    for id in ["trash", cache_remainder::ID] {
+        run.settings.disabled_detectors = disabling(&[id]);
+        let outcome = rescan(
+            &run.input(WALK_REGISTRY),
+            &report,
+            id,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&outcome, Err(ScanError::CategoryDisabled(got)) if got == id),
+            "{id}: {outcome:?}"
+        );
+    }
+
+    // The app's rescan reads the settings it is given, not the Scan's.
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report.clone()));
+    let settings = Settings {
+        disabled_detectors: disabling(&["trash"]),
+        ..Settings::default()
+    };
+    let outcome = run_rescan(
+        &session,
+        session.begin().unwrap(),
+        "trash",
+        &settings,
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&outcome, Err(ScanError::CategoryDisabled(id)) if id == "trash"),
+        "{outcome:?}"
+    );
+    assert_eq!(session.last_scan().unwrap().report, report);
+    drop(session.begin().unwrap());
+}
+
+#[test]
+fn a_rescan_of_a_category_off_at_scan_time_is_refused_before_any_walk() {
+    let root = fixture();
+    claimable_tree(&root.join("home"));
+    // `trash` rescans its known root, so a late refusal would walk it.
+    write(
+        &root.join("home/.local/share/Trash/files/old"),
+        &noise(4096, 25),
+    );
+    let mut run = Run::new(&root);
+    for id in ["node-modules", "trash"] {
+        run.settings.disabled_detectors = disabling(&[id]);
+        let report = run.report(WALK_REGISTRY);
+        assert!(!ids(&report).contains(&id), "{id}");
+
+        run.settings.disabled_detectors.clear();
+        let mut calls = 0;
+        let outcome = rescan(
+            &run.input(WALK_REGISTRY),
+            &report,
+            id,
+            &AtomicBool::new(false),
+            &mut |_| calls += 1,
+        );
+
+        assert!(
+            matches!(&outcome, Err(ScanError::CategoryNotInScan(got)) if got == id),
+            "{id}: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            format!("{id} was off when this Scan ran; run a new Scan to include it")
+        );
+        assert_eq!(calls, 0, "{id}: the rescan walked");
+    }
+}
+
+#[test]
+fn a_disabled_probe_detector_is_not_run() {
+    // A `docker` whose probe leaves a marker file behind when it runs.
+    let marker = fixture().join("probe-ran");
+    let path: &'static str = Box::leak(marker.display().to_string().into_boxed_str());
+    let argv: &'static [&'static str] = Box::leak(Box::new(["/usr/bin/touch", path]));
+    let registry: &'static [Detector] = Box::leak(Box::new([Detector {
+        signature: Signature::Probe {
+            argv,
+            claims: None,
+            read: label_and_bytes,
+        },
+        ..docker::DETECTOR
+    }]));
+    let mut run = Run::new(&fixture());
+    run.settings.disabled_detectors = disabling(&["docker"]);
+
+    let report = run.report(registry);
+
+    assert!(!marker.exists(), "the disabled probe ran");
+    assert_eq!(ids(&report), [cache_remainder::ID]);
+
+    run.settings.disabled_detectors = Vec::new();
+    let report = run.report(registry);
+    assert!(marker.exists(), "the enabled probe did not run");
+    assert_eq!(ids(&report), ["docker", cache_remainder::ID]);
+}
+
+#[test]
+fn a_scan_with_every_detector_disabled_has_only_unclaimed_bytes() {
+    let root = fixture();
+    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    claimable_tree(&root.join("home/work"));
+    write(
+        &root.join("home/.local/share/Trash/files/old"),
+        &noise(4096, 25),
+    );
+    write(&root.join("home/.cache/thumbnails/x.png"), &noise(4096, 26));
+    write(&root.join("home/.cache/pip/wheel"), &noise(4096, 27));
+    let mut run = Run::new(&root);
+    run.settings.disabled_detectors = detector_ids().into_iter().map(str::to_owned).collect();
+
+    // The real registry: with every detector off, no probe may run.
+    let report = run.report(REGISTRY);
+
+    assert_eq!(report.categories, []);
+    assert_eq!(report.denied, []);
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn a_rescan_lets_an_enabled_detector_win_what_a_disabled_one_would() {
+    let root = fixture();
+    let mut run = Run::new(&root);
+    let thumbs = run.home.join(".cache/thumbnails");
+    write(&thumbs.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&thumbs.join("normal/x.png"), &noise(8 * 1024, 28));
+    run.settings.disabled_detectors = disabling(&["thumbnails"]);
+    let report = run.report(WALK_REGISTRY);
+    let tagged = &result(&report, "cachedir-tag").items;
+    assert_eq!(tagged.len(), 1, "{tagged:?}");
+    assert_eq!(tagged[0].item.path, thumbs);
+
+    let category = rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        &report,
+        "cachedir-tag",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.items, *tagged);
 }

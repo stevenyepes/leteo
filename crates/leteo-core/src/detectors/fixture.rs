@@ -1,9 +1,9 @@
 //! Test-only: an in-memory directory tree and a pure walk over it.
 //!
 //! The walk drives the detectors the way the scan engine in `src-tauri` will:
-//! one [`DirEvidence`] per directory, [`visit_with`] against the parent's
+//! one [`DirEvidence`] per directory, [`visit_enabled`] against the parent's
 //! evidence, and one [`Item`] per claimed subtree. It decides descent and
-//! sizing only through [`visit_with`] and [`may_enter`], so its tests pin the
+//! sizing only through [`visit_enabled`] and [`may_enter`], so its tests pin the
 //! rule the engine shares. The tree is plain data, so no test here touches the
 //! real filesystem, clock or environment.
 
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::cache_remainder::CacheEntry;
-use super::walk::{may_enter, visit_with, Visit};
+use super::walk::{may_enter, visit_enabled, Visit};
 use super::{nested_dirs, union_over, Candidate, Claim, Detector};
 use crate::adapters::pins::{indexes_pins_at, pins_of, PIN_FILES};
 use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, PinIndex, ProjectContext};
@@ -236,6 +236,20 @@ impl Tree {
         self.scan_in(registry, &[("", project.clone())], home, host)
     }
 
+    /// Walks the tree as [`Tree::scan`] does, with every detector whose id is
+    /// in `disabled` treated as absent from `registry`.
+    pub fn scan_enabled(
+        &self,
+        registry: &'static [Detector],
+        disabled: &[String],
+        project: &ProjectContext,
+        home: &Path,
+        host: &HostContext,
+    ) -> Vec<Item> {
+        let projects = [("", project.clone())];
+        self.walk(registry, disabled, &projects, home, host).items
+    }
+
     /// Walks the tree as [`Tree::scan`] does, with a ProjectContext per
     /// subtree: a directory has the project declared nearest above it with
     /// [`Tree::project`], else the one in `projects` whose relative path is its
@@ -247,7 +261,7 @@ impl Tree {
         home: &Path,
         host: &HostContext,
     ) -> Vec<Item> {
-        self.walk(registry, projects, home, host).items
+        self.walk(registry, &[], projects, home, host).items
     }
 
     /// Walks the tree as [`Tree::scan`] does and returns the pin index of
@@ -263,13 +277,14 @@ impl Tree {
         home: &Path,
         host: &HostContext,
     ) -> PinIndex {
-        self.walk(registry, &[("", project.clone())], home, host)
+        self.walk(registry, &[], &[("", project.clone())], home, host)
             .pins
     }
 
     fn walk(
         &self,
         registry: &'static [Detector],
+        disabled: &[String],
         projects: &[(&str, ProjectContext)],
         home: &Path,
         host: &HostContext,
@@ -279,6 +294,7 @@ impl Tree {
         let walk = Walk {
             tree: self,
             registry,
+            disabled,
             projects,
             no_project: ProjectContext::default(),
             home,
@@ -392,10 +408,11 @@ fn project_for<'p>(
         .map(|(_, project)| project)
 }
 
-/// One walk over a [`Tree`] with a fixed registry.
+/// One walk over a [`Tree`] with a fixed registry and disabled set.
 struct Walk<'a> {
     tree: &'a Tree,
     registry: &'static [Detector],
+    disabled: &'a [String],
     projects: &'a [(&'a str, ProjectContext)],
     no_project: ProjectContext,
     home: &'a Path,
@@ -415,7 +432,7 @@ impl<'a> Walk<'a> {
             home: self.home,
             host: self.host,
         };
-        match visit_with(self.registry, candidate) {
+        match visit_enabled(self.registry, self.disabled, candidate) {
             Visit::Claimed(claim) => found.items.push(claim.item(self.tree.size_of(rel))),
             Visit::Descend => {
                 if indexes_pins_at(&dir.path, self.home) {
@@ -730,6 +747,7 @@ mod tests {
         let walk = Walk {
             tree: &tree,
             registry: MARKER_ONLY,
+            disabled: &[],
             projects: &[],
             no_project: ProjectContext::default(),
             home: Path::new(HOME),
@@ -765,6 +783,7 @@ mod tests {
         let walk = Walk {
             tree: &tree,
             registry: MARKER_ONLY,
+            disabled: &[],
             projects: &[],
             no_project: ProjectContext::default(),
             home: Path::new(HOME),
@@ -1080,6 +1099,70 @@ mod tests {
             repo_root_beside_a_manifest,
             "/home/ana/proj/target"
         ));
+    }
+
+    fn scan_disabling(tree: &Tree, ids: &[&str]) -> Vec<(String, &'static str)> {
+        let disabled: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        let items = tree.scan_enabled(
+            REGISTRY,
+            &disabled,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        by_path(&items)
+    }
+
+    /// A cargo target holding cargo's tag, and a `node_modules` holding a
+    /// tagged `.cache` beside an untagged package.
+    fn disabled_tree() -> Tree {
+        Tree::new(HOME)
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file_with("proj/target/CACHEDIR.TAG", &cargo_tag())
+            .file("proj/target/debug/app", 1000)
+            .file_with("web/package.json", "{}")
+            .file("web/node_modules/a/index.js", 100)
+            .file_with("web/node_modules/.cache/CACHEDIR.TAG", &tag())
+            .file("web/node_modules/.cache/blob", 50)
+    }
+
+    #[test]
+    fn a_disabled_detectors_dir_is_descended_and_claimed_only_by_an_enabled_one() {
+        let tree = disabled_tree();
+        assert_eq!(
+            scan_disabling(&tree, &[]),
+            [
+                ("/home/ana/proj/target".into(), "cargo-target"),
+                ("/home/ana/web/node_modules".into(), "node-modules"),
+            ]
+        );
+        assert_eq!(
+            scan_disabling(&tree, &["node-modules"]),
+            [
+                ("/home/ana/proj/target".into(), "cargo-target"),
+                ("/home/ana/web/node_modules/.cache".into(), "cachedir-tag"),
+            ]
+        );
+        assert_eq!(
+            scan_disabling(&tree, &["cargo-target"]),
+            [
+                ("/home/ana/proj/target".into(), "cachedir-tag"),
+                ("/home/ana/web/node_modules".into(), "node-modules"),
+            ]
+        );
+        let none = scan_disabling(&tree, &["cargo-target", "node-modules", "cachedir-tag"]);
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn disabling_every_detector_claims_nothing() {
+        let tree = system_and_apps_home()
+            .file_with("proj/Cargo.toml", "[package]\n")
+            .file_with("proj/target/CACHEDIR.TAG", &cargo_tag());
+        assert!(!scan_disabling(&tree, &[]).is_empty());
+        let every = crate::detectors::detector_ids();
+        let none = scan_disabling(&tree, &every);
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]

@@ -111,6 +111,35 @@ export function seedSelection(report: ScanReport): void {
 }
 
 /**
+ * Applies a re-computed `preselected` to the selection, touching only the Items whose flag
+ * flipped from `before` to `after` (matched by result id and path): one flipped on is added
+ * under the same filters as `seedSelection`, so never amber, protected or shared; one
+ * flipped off is removed. Every other Item keeps the user's choice. A fresh Scan or a
+ * cached load uses `seedSelection` instead.
+ */
+export function reseedSelectionDelta(before: ScanReport, after: ScanReport): void {
+  const was = new Map<string, boolean>();
+  for (const result of before.categories) {
+    for (const item of result.items) was.set(`${result.id}\0${item.path}`, item.preselected);
+  }
+  const shared = ambiguousPaths(after);
+  const next = new Set(selection);
+  for (const result of after.categories) {
+    for (const item of result.items) {
+      const prior = was.get(`${result.id}\0${item.path}`);
+      if (prior === undefined || prior === item.preselected) continue;
+      if (!item.preselected) next.delete(item.path);
+      else if (isEmerald(item) && isSelectable(item) && !shared.has(item.path)) {
+        next.add(item.path);
+      }
+    }
+  }
+  if (next.size !== selection.size || [...next].some((path) => !selection.has(path))) {
+    publish(next);
+  }
+}
+
+/**
  * Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched,
  * and protected ones are cleared but never selected.
  */

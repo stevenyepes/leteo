@@ -1,18 +1,18 @@
 //! Keeps the user's [`Settings`] on disk, in `<dir>/settings.json`.
 //!
 //! A missing file is [`Settings::default()`]. A file that is there but cannot
-//! be read or parsed, or holds a protected path that is not absolute or
-//! contains `..`, is an error, never the defaults, and it is never rewritten
-//! by a load: the protected paths it may hold must not silently become an
-//! empty list, or an entry that matches nothing (fail closed).
+//! be read or parsed, or holds a protected or excluded path that is not
+//! absolute or contains `..`, is an error, never the defaults, and it is never
+//! rewritten by a load: the protected paths it may hold must not silently
+//! become an empty list, or an entry that matches nothing (fail closed).
 //!
 //! A write replaces the file through [`atomic_file::replace`], so a crash
 //! leaves either the old settings or the new ones, and a path already at the
 //! temp name — a symlink included — is never followed. The directory is
 //! created with mode 0700 and the file with 0600.
 //!
-//! [`add_protected_path_in`] and [`remove_protected_path_in`] each load,
-//! change and store the file; the caller holds a [`SettingsLock`] across the
+//! [`add_protected_path_in`], [`remove_protected_path_in`] and the other
+//! `*_in` helpers each load, change and store the file; the caller holds a [`SettingsLock`] across the
 //! call so two changes in this process never overwrite each other.
 
 use std::fmt;
@@ -22,7 +22,11 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use leteo_core::domain::{ProtectedPathError, Settings};
+use leteo_core::detectors::detector_ids;
+use leteo_core::domain::{
+    AgentRootError, DetectorIdError, ExcludedPathError, ProtectedPathError, Settings,
+    ThresholdError, VolumeIdError,
+};
 
 use super::atomic_file;
 
@@ -46,15 +50,36 @@ pub enum SettingsStoreError {
         /// The parse error.
         source: serde_json::Error,
     },
-    /// The file parsed, but a protected path in it was refused by
-    /// [`Settings::checked_protected_paths`].
+    /// The file parsed, but a protected or excluded path in it was refused by
+    /// [`Settings::checked_protected_paths`] or
+    /// [`Settings::checked_excluded_paths`].
     Invalid {
         /// The settings file.
         path: PathBuf,
         /// The refused entry.
-        source: ProtectedPathError,
+        source: InvalidEntry,
     },
 }
+
+/// A stored entry refused when the settings file is loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidEntry {
+    /// A protected path, refused by [`Settings::checked_protected_paths`].
+    Protected(ProtectedPathError),
+    /// An excluded path, refused by [`Settings::checked_excluded_paths`].
+    Excluded(ExcludedPathError),
+}
+
+impl fmt::Display for InvalidEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protected(e) => e.fmt(f),
+            Self::Excluded(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for InvalidEntry {}
 
 impl fmt::Display for SettingsStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,7 +102,14 @@ impl std::error::Error for SettingsStoreError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
-            Self::Invalid { source, .. } => Some(source),
+            Self::Invalid {
+                source: InvalidEntry::Protected(e),
+                ..
+            } => Some(e),
+            Self::Invalid {
+                source: InvalidEntry::Excluded(e),
+                ..
+            } => Some(e),
         }
     }
 }
@@ -88,14 +120,16 @@ pub fn settings_path(dir: &Path) -> PathBuf {
 }
 
 /// Reads the settings in `<dir>/settings.json`, or [`Settings::default()`]
-/// when there is no such file. The protected paths come back normalised by
-/// [`Settings::checked_protected_paths`]; the file itself is not rewritten.
+/// when there is no such file. The protected and excluded paths come back
+/// normalised by [`Settings::checked_protected_paths`] and
+/// [`Settings::checked_excluded_paths`]; the file itself is not rewritten.
 ///
 /// # Errors
 ///
 /// [`SettingsStoreError`] naming the file when it is there but cannot be read
-/// or parsed, or holds a protected path that is empty, relative or contains
-/// `..`. The file is left as it was.
+/// or parsed, or holds a protected or excluded path that is empty, relative
+/// or contains `..`, or an excluded path that is `/`. The file is left as it
+/// was.
 pub fn load(dir: &Path) -> Result<Settings, SettingsStoreError> {
     let path = settings_path(dir);
     let bytes = match fs::read(&path) {
@@ -107,9 +141,19 @@ pub fn load(dir: &Path) -> Result<Settings, SettingsStoreError> {
         Ok(settings) => settings,
         Err(source) => return Err(SettingsStoreError::Parse { path, source }),
     };
+    let settings = match settings.checked_protected_paths() {
+        Ok(settings) => settings,
+        Err(e) => {
+            let source = InvalidEntry::Protected(e);
+            return Err(SettingsStoreError::Invalid { path, source });
+        }
+    };
     settings
-        .checked_protected_paths()
-        .map_err(|source| SettingsStoreError::Invalid { path, source })
+        .checked_excluded_paths()
+        .map_err(|e| SettingsStoreError::Invalid {
+            path,
+            source: InvalidEntry::Excluded(e),
+        })
 }
 
 /// Writes `settings` as `<dir>/settings.json`, replacing the file atomically.
@@ -135,16 +179,25 @@ pub fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Why a protected path could not be added or removed. The settings file is
-/// left as it was.
+/// Why a setting could not be changed. The settings file is left as it was.
 #[derive(Debug)]
 pub enum SettingsUpdateError {
     /// The settings file could not be loaded.
     Load(SettingsStoreError),
-    /// The typed path was refused by [`Settings`].
+    /// The typed protected path was refused by [`Settings`].
     Invalid(ProtectedPathError),
     /// Nothing is at the path to protect.
     Missing(PathBuf),
+    /// The typed excluded path was refused by [`Settings`].
+    Excluded(ExcludedPathError),
+    /// The typed agent checkout root was refused by [`Settings`].
+    AgentRoot(AgentRootError),
+    /// The Volume id was refused by [`Settings`].
+    Volume(VolumeIdError),
+    /// The detector id was refused by [`Settings`].
+    Detector(DetectorIdError),
+    /// The threshold was refused by [`Settings`].
+    Threshold(ThresholdError),
     /// The changed settings could not be written.
     Write(io::Error),
 }
@@ -155,6 +208,11 @@ impl fmt::Display for SettingsUpdateError {
             Self::Load(e) => e.fmt(f),
             Self::Invalid(e) => e.fmt(f),
             Self::Missing(path) => write!(f, "{} does not exist", path.display()),
+            Self::Excluded(e) => e.fmt(f),
+            Self::AgentRoot(e) => e.fmt(f),
+            Self::Volume(e) => e.fmt(f),
+            Self::Detector(e) => e.fmt(f),
+            Self::Threshold(e) => e.fmt(f),
             Self::Write(e) => write!(f, "could not write settings: {e}"),
         }
     }
@@ -166,6 +224,11 @@ impl std::error::Error for SettingsUpdateError {
             Self::Missing(_) => None,
             Self::Load(e) => Some(e),
             Self::Invalid(e) => Some(e),
+            Self::Excluded(e) => Some(e),
+            Self::AgentRoot(e) => Some(e),
+            Self::Volume(e) => Some(e),
+            Self::Detector(e) => Some(e),
+            Self::Threshold(e) => Some(e),
             Self::Write(e) => Some(e),
         }
     }
@@ -180,6 +243,36 @@ impl From<SettingsStoreError> for SettingsUpdateError {
 impl From<ProtectedPathError> for SettingsUpdateError {
     fn from(e: ProtectedPathError) -> Self {
         Self::Invalid(e)
+    }
+}
+
+impl From<ExcludedPathError> for SettingsUpdateError {
+    fn from(e: ExcludedPathError) -> Self {
+        Self::Excluded(e)
+    }
+}
+
+impl From<AgentRootError> for SettingsUpdateError {
+    fn from(e: AgentRootError) -> Self {
+        Self::AgentRoot(e)
+    }
+}
+
+impl From<VolumeIdError> for SettingsUpdateError {
+    fn from(e: VolumeIdError) -> Self {
+        Self::Volume(e)
+    }
+}
+
+impl From<DetectorIdError> for SettingsUpdateError {
+    fn from(e: DetectorIdError) -> Self {
+        Self::Detector(e)
+    }
+}
+
+impl From<ThresholdError> for SettingsUpdateError {
+    fn from(e: ThresholdError) -> Self {
+        Self::Threshold(e)
     }
 }
 
@@ -228,6 +321,127 @@ pub fn remove_protected_path_in(dir: &Path, raw: &str) -> Result<Settings, Setti
     settings.remove_protected_path(raw)?;
     store(dir, &settings).map_err(SettingsUpdateError::Write)?;
     Ok(settings)
+}
+
+/// Loads the settings in `dir`, applies `change` and stores the result,
+/// which it returns. Nothing is written when either step fails.
+fn change_in<E>(
+    dir: &Path,
+    change: impl FnOnce(&mut Settings) -> Result<(), E>,
+) -> Result<Settings, SettingsUpdateError>
+where
+    SettingsUpdateError: From<E>,
+{
+    let mut settings = load(dir)?;
+    change(&mut settings)?;
+    store(dir, &settings).map_err(SettingsUpdateError::Write)?;
+    Ok(settings)
+}
+
+/// Adds `raw` to the excluded paths in `<dir>/settings.json` and returns the
+/// new settings. The entry is validated by [`Settings::add_excluded_path`];
+/// unlike a protected path, it need not exist on disk.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the entry is
+/// refused, or the write fails. The file is then left as it was.
+pub fn add_excluded_path_in(dir: &Path, raw: &str) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.add_excluded_path(raw).map(drop))
+}
+
+/// Removes `raw` from the excluded paths in `<dir>/settings.json` and
+/// returns the new settings.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the entry is not
+/// listed, or the write fails. The file is then left as it was.
+pub fn remove_excluded_path_in(dir: &Path, raw: &str) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.remove_excluded_path(raw))
+}
+
+/// Adds `raw` to the agent checkout roots in `<dir>/settings.json` and
+/// returns the new settings. The entry is validated by
+/// [`Settings::add_agent_checkout_root`].
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the entry is
+/// refused, or the write fails. The file is then left as it was.
+pub fn add_agent_checkout_root_in(dir: &Path, raw: &str) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.add_agent_checkout_root(raw).map(drop))
+}
+
+/// Removes `raw` from the agent checkout roots in `<dir>/settings.json` and
+/// returns the new settings.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the entry is not
+/// listed, or the write fails. The file is then left as it was.
+pub fn remove_agent_checkout_root_in(
+    dir: &Path,
+    raw: &str,
+) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.remove_agent_checkout_root(raw))
+}
+
+/// Ignores the Volume `uuid` in `<dir>/settings.json` when `ignored`, or
+/// stops ignoring it otherwise, and returns the new settings.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the id is empty,
+/// or the write fails. The file is then left as it was.
+pub fn set_volume_ignored_in(
+    dir: &Path,
+    uuid: &str,
+    ignored: bool,
+) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.set_volume_ignored(uuid, ignored))
+}
+
+/// Enables or disables the detector `id` in `<dir>/settings.json` and
+/// returns the new settings. `id` must be one of [`detector_ids`].
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, the id is not a
+/// detector, or the write fails. The file is then left as it was.
+pub fn set_detector_enabled_in(
+    dir: &Path,
+    id: &str,
+    enabled: bool,
+) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| {
+        s.set_detector_enabled(id, enabled, &detector_ids())
+    })
+}
+
+/// Sets the days after which a regenerable Item counts as stale in
+/// `<dir>/settings.json` and returns the new settings.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, `days` is out of
+/// range, or the write fails. The file is then left as it was.
+pub fn set_stale_after_days_in(dir: &Path, days: u32) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.set_stale_after_days(days))
+}
+
+/// Sets the hours after which a cached Scan is shown as stale in
+/// `<dir>/settings.json` and returns the new settings.
+///
+/// # Errors
+///
+/// [`SettingsUpdateError`] when the file cannot be loaded, `hours` is out of
+/// range, or the write fails. The file is then left as it was.
+pub fn set_scan_stale_after_hours_in(
+    dir: &Path,
+    hours: u32,
+) -> Result<Settings, SettingsUpdateError> {
+    change_in(dir, |s| s.set_scan_stale_after_hours(hours))
 }
 
 #[cfg(test)]
@@ -511,6 +725,11 @@ mod tests {
             matches!(remove, Err(SettingsUpdateError::Load(_))),
             "{remove:?}"
         );
+        let exclude = add_excluded_path_in(&scratch.0, "/srv/media");
+        assert!(
+            matches!(exclude, Err(SettingsUpdateError::Load(_))),
+            "{exclude:?}"
+        );
 
         assert_eq!(fs::read(scratch.file()).unwrap(), garbage);
         assert_eq!(listing(&scratch.0), [FILE_NAME]);
@@ -578,7 +797,7 @@ mod tests {
             matches!(
                 &err,
                 SettingsStoreError::Invalid {
-                    source: ProtectedPathError::StoredRelative(entry),
+                    source: InvalidEntry::Protected(ProtectedPathError::StoredRelative(entry)),
                     ..
                 } if entry == Path::new("work")
             ),
@@ -606,7 +825,7 @@ mod tests {
             matches!(
                 &err,
                 SettingsStoreError::Invalid {
-                    source: ProtectedPathError::StoredParentDir(entry),
+                    source: InvalidEntry::Protected(ProtectedPathError::StoredParentDir(entry)),
                     ..
                 } if entry == Path::new("/home/u/../u/work")
             ),
@@ -646,5 +865,226 @@ mod tests {
 
         assert_eq!(loaded.protected_paths, [PathBuf::from("/home/u/work")]);
         assert_eq!(fs::read(scratch.file()).unwrap(), before);
+    }
+
+    #[test]
+    fn every_field_round_trips_through_store_and_load() {
+        let scratch = Scratch::new();
+        let settings = Settings {
+            stale_after_days: 30,
+            agent_checkout_roots: vec!["~/agents/*".to_string(), "/srv/worktrees".to_string()],
+            scan_stale_after_hours: 6,
+            protected_paths: vec![PathBuf::from("/home/u/work")],
+            excluded_paths: vec![PathBuf::from("/srv/media"), PathBuf::from("/home/u/vm")],
+            ignored_volumes: vec!["0a1b-2c3d".to_string()],
+            disabled_detectors: vec!["docker".to_string(), "cache-remainder".to_string()],
+        };
+        let defaults = Settings::default();
+        assert_ne!(settings.stale_after_days, defaults.stale_after_days);
+        assert_ne!(settings.agent_checkout_roots, defaults.agent_checkout_roots);
+        assert_ne!(
+            settings.scan_stale_after_hours,
+            defaults.scan_stale_after_hours
+        );
+        assert_ne!(settings.protected_paths, defaults.protected_paths);
+        assert_ne!(settings.excluded_paths, defaults.excluded_paths);
+        assert_ne!(settings.ignored_volumes, defaults.ignored_volumes);
+        assert_ne!(settings.disabled_detectors, defaults.disabled_detectors);
+
+        store(&scratch.0, &settings).unwrap();
+
+        assert_eq!(load(&scratch.0).unwrap(), settings);
+    }
+
+    #[test]
+    fn every_new_helper_persists_its_change_and_keeps_the_protected_paths() {
+        let scratch = Scratch::new();
+        let protected = protecting(&["/home/u/work"]);
+        store(&scratch.0, &protected).unwrap();
+        let dir = scratch.0.as_path();
+
+        let mut expected = protected.clone();
+        let mut check = |settings: Settings, change: &dyn Fn(&mut Settings)| {
+            change(&mut expected);
+            assert_eq!(settings, expected);
+            let loaded = load(dir).unwrap();
+            assert_eq!(loaded, expected);
+            assert_eq!(loaded.protected_paths, protected.protected_paths);
+        };
+
+        // Excluding a path that does not exist is allowed.
+        check(
+            add_excluded_path_in(dir, " /nowhere/media/ ").unwrap(),
+            &|s| {
+                s.excluded_paths.push(PathBuf::from("/nowhere/media"));
+            },
+        );
+        check(
+            remove_excluded_path_in(dir, "/nowhere/media").unwrap(),
+            &|s| {
+                s.excluded_paths.clear();
+            },
+        );
+        check(
+            add_agent_checkout_root_in(dir, "~/agents/*").unwrap(),
+            &|s| {
+                s.agent_checkout_roots.push("~/agents/*".to_string());
+            },
+        );
+        check(
+            remove_agent_checkout_root_in(dir, "~/agents/*").unwrap(),
+            &|s| {
+                s.agent_checkout_roots.pop();
+            },
+        );
+        check(
+            set_volume_ignored_in(dir, "0a1b-2c3d", true).unwrap(),
+            &|s| {
+                s.ignored_volumes.push("0a1b-2c3d".to_string());
+            },
+        );
+        check(
+            set_volume_ignored_in(dir, "0a1b-2c3d", false).unwrap(),
+            &|s| {
+                s.ignored_volumes.clear();
+            },
+        );
+        check(
+            set_detector_enabled_in(dir, "docker", false).unwrap(),
+            &|s| {
+                s.disabled_detectors.push("docker".to_string());
+            },
+        );
+        check(
+            set_detector_enabled_in(dir, "docker", true).unwrap(),
+            &|s| {
+                s.disabled_detectors.clear();
+            },
+        );
+        check(set_stale_after_days_in(dir, 30).unwrap(), &|s| {
+            s.stale_after_days = 30;
+        });
+        check(set_scan_stale_after_hours_in(dir, 6).unwrap(), &|s| {
+            s.scan_stale_after_hours = 6;
+        });
+    }
+
+    #[test]
+    fn refused_changes_fail_with_the_core_reason_and_leave_the_file_unchanged() {
+        let scratch = Scratch::new();
+        store(&scratch.0, &protecting(&["/home/u/work"])).unwrap();
+        let before = fs::read(scratch.file()).unwrap();
+        let dir = scratch.0.as_path();
+
+        let refusals = [
+            add_excluded_path_in(dir, "/").unwrap_err(),
+            remove_excluded_path_in(dir, "/srv").unwrap_err(),
+            add_agent_checkout_root_in(dir, "agents").unwrap_err(),
+            remove_agent_checkout_root_in(dir, "~/agents").unwrap_err(),
+            set_volume_ignored_in(dir, " ", true).unwrap_err(),
+            set_detector_enabled_in(dir, "no-such-detector", false).unwrap_err(),
+            set_stale_after_days_in(dir, 0).unwrap_err(),
+            set_scan_stale_after_hours_in(dir, 8761).unwrap_err(),
+        ];
+        let messages: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+
+        assert!(matches!(
+            refusals,
+            [
+                SettingsUpdateError::Excluded(ExcludedPathError::Root),
+                SettingsUpdateError::Excluded(ExcludedPathError::NotListed(_)),
+                SettingsUpdateError::AgentRoot(AgentRootError::Unrooted),
+                SettingsUpdateError::AgentRoot(AgentRootError::NotListed(_)),
+                SettingsUpdateError::Volume(VolumeIdError::Empty),
+                SettingsUpdateError::Detector(DetectorIdError::Unknown(_)),
+                SettingsUpdateError::Threshold(ThresholdError::StaleAfterDays),
+                SettingsUpdateError::Threshold(ThresholdError::ScanStaleAfterHours),
+            ]
+        ));
+        assert_eq!(
+            messages,
+            [
+                "excluding / would skip the whole Volume",
+                "/srv is not an excluded path",
+                "type a path starting with / or ~/",
+                "~/agents is not listed",
+                "a Volume needs a UUID",
+                "no-such-detector is not a detector",
+                "type a number of days from 1 to 3650",
+                "type a number of hours from 1 to 8760",
+            ]
+        );
+        assert_eq!(fs::read(scratch.file()).unwrap(), before);
+        assert_eq!(listing(&scratch.0), [FILE_NAME]);
+    }
+
+    #[test]
+    fn a_relative_excluded_entry_fails_the_load_naming_it_and_is_left_unchanged() {
+        let scratch = Scratch::new();
+        let before =
+            serde_json::to_vec(&serde_json::json!({ "excludedPaths": ["/srv", "media"] })).unwrap();
+        fs::write(scratch.file(), &before).unwrap();
+
+        let err = load(&scratch.0).unwrap_err();
+
+        assert!(
+            matches!(
+                &err,
+                SettingsStoreError::Invalid {
+                    source: InvalidEntry::Excluded(ExcludedPathError::StoredRelative(entry)),
+                    ..
+                } if entry == Path::new("media")
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "settings {} are not valid: excluded path media is not absolute",
+                scratch.file().display()
+            )
+        );
+        let exclude = add_excluded_path_in(&scratch.0, "/home/u/vm");
+        assert!(
+            matches!(exclude, Err(SettingsUpdateError::Load(_))),
+            "{exclude:?}"
+        );
+        assert_eq!(fs::read(scratch.file()).unwrap(), before);
+        assert_eq!(listing(&scratch.0), [FILE_NAME]);
+    }
+
+    #[test]
+    fn a_root_excluded_entry_fails_the_load_naming_it_and_is_left_unchanged() {
+        let scratch = Scratch::new();
+        let before =
+            serde_json::to_vec(&serde_json::json!({ "excludedPaths": ["/srv", "/"] })).unwrap();
+        fs::write(scratch.file(), &before).unwrap();
+
+        let err = load(&scratch.0).unwrap_err();
+
+        assert!(
+            matches!(
+                &err,
+                SettingsStoreError::Invalid {
+                    source: InvalidEntry::Excluded(ExcludedPathError::StoredRoot(entry)),
+                    ..
+                } if entry == Path::new("/")
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "settings {} are not valid: excluded path / would skip the whole Volume",
+                scratch.file().display()
+            )
+        );
+        let exclude = add_excluded_path_in(&scratch.0, "/home/u/vm");
+        assert!(
+            matches!(exclude, Err(SettingsUpdateError::Load(_))),
+            "{exclude:?}"
+        );
+        assert_eq!(fs::read(scratch.file()).unwrap(), before);
+        assert_eq!(listing(&scratch.0), [FILE_NAME]);
     }
 }

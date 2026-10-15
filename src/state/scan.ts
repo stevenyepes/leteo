@@ -4,11 +4,12 @@ import {
   DEFAULT_SCAN_STALE_AFTER_SECS,
   isCachedScan,
   loadCachedScan,
+  preselectedAt,
   type ScanProgress,
   type ScanReport,
   startScan,
 } from '../lib/scan';
-import { seedSelection } from './selection';
+import { reseedSelectionDelta, seedSelection } from './selection';
 
 // The Scan session. It lives above Overview, so it survives rail navigation. Every change
 // publishes a new snapshot, so `useSyncExternalStore` sees it by identity; a published
@@ -23,7 +24,10 @@ export interface ScanSnapshot {
   run: ScanRun;
   /** The latest completed Scan's report, of any Volume; at most one is kept. */
   report: ScanReport | null;
-  /** Seconds after `report.scannedAt` at which it is shown as stale; set by each cached load. */
+  /**
+   * Seconds after `report.scannedAt` at which it is shown as stale; set by each cached load
+   * and by applyStaleAfterSecs.
+   */
   staleAfterSecs: number;
 }
 
@@ -42,6 +46,13 @@ let attempt = 0;
 // from `attempt` so a load never supersedes a running Scan.
 let load = 0;
 
+// The pre-selection threshold last given to applyStaleAfterDays, and how many thresholds of
+// each kind have been applied. A Scan or load notes the counts when it starts; one that moved
+// by the time it lands means a threshold applied in between, which it must not overwrite.
+let appliedDays: number | null = null;
+let daysApplied = 0;
+let secsApplied = 0;
+
 function publish(next: ScanSnapshot): void {
   snapshot = next;
   for (const listener of listeners) listener();
@@ -52,6 +63,33 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** The threshold applied since the count was `since`; `null` when none was. */
+function daysAppliedSince(since: number): number | null {
+  return daysApplied === since ? null : appliedDays;
+}
+
+/**
+ * `held` with `preselected` re-computed on every Item under `staleAfterDays`, judged at its
+ * `scannedAt` as core does, and never on a protected Item. Returns `held` itself when no flag
+ * changes, so an unchanged report keeps its identity.
+ */
+function withPreselection(held: ScanReport, staleAfterDays: number): ScanReport {
+  let changed = false;
+  const categories = held.categories.map((result) => {
+    let resultChanged = false;
+    const items = result.items.map((item) => {
+      const preselected = !item.protected && preselectedAt(item, held.scannedAt, staleAfterDays);
+      if (preselected === item.preselected) return item;
+      resultChanged = true;
+      return { ...item, preselected };
+    });
+    if (!resultChanged) return result;
+    changed = true;
+    return { ...result, items };
+  });
+  return changed ? { ...held, categories } : held;
 }
 
 export function getScan(): ScanSnapshot {
@@ -67,6 +105,7 @@ export function beginScan(volumeId: string): void {
   if (snapshot.run.phase === 'scanning') return;
   attempt += 1;
   const mine = attempt;
+  const daysAtStart = daysApplied;
   publish({ ...snapshot, run: { phase: 'scanning', volumeId, progress: null } });
   startScan(volumeId, (progress) => {
     if (mine !== attempt || snapshot.run.phase !== 'scanning') return;
@@ -75,8 +114,11 @@ export function beginScan(volumeId: string): void {
     (outcome) => {
       if (mine !== attempt) return;
       if (outcome.outcome === 'completed') {
-        publish({ ...snapshot, run: { phase: 'idle' }, report: outcome.report });
-        seedSelection(outcome.report);
+        // Core judged `preselected` under the threshold read when the Scan began.
+        const days = daysAppliedSince(daysAtStart);
+        const done = days === null ? outcome.report : withPreselection(outcome.report, days);
+        publish({ ...snapshot, run: { phase: 'idle' }, report: done });
+        seedSelection(done);
       } else {
         publish({ ...snapshot, run: { phase: 'idle' } });
       }
@@ -93,15 +135,20 @@ export function beginScan(volumeId: string): void {
  * Loads the cached last Scan of `volumeId` through `loadCachedScan` from ../lib/scan. It is
  * dropped if a later load or resetScan came first, a Scan of that Volume is running, or the
  * store already holds a report of that Volume at least as new. `null`, a rejection and a
- * Scan of an unexpected shape change nothing.
+ * Scan of an unexpected shape change nothing. The cached `preselected` flags are re-computed
+ * under the answer's `staleAfterDays` before the selection is seeded; a threshold applied
+ * while the load was in flight wins over the answer's, for both thresholds.
  */
 export function loadCached(volumeId: string): void {
   load += 1;
   const mine = load;
+  const daysAtStart = daysApplied;
+  const secsAtStart = secsApplied;
   loadCachedScan(volumeId).then(
     (cached) => {
       if (mine !== load || cached === null) return;
       if (snapshot.run.phase === 'scanning' && snapshot.run.volumeId === volumeId) return;
+      let report: ScanReport;
       try {
         // loadCachedScan already checks the shape; a throw here still must not publish.
         if (!isCachedScan(cached)) throw new Error('unexpected shape');
@@ -113,18 +160,46 @@ export function loadCached(volumeId: string): void {
         ) {
           return;
         }
-        seedSelection(cached.report);
+        const days = daysAppliedSince(daysAtStart) ?? cached.staleAfterDays;
+        report = withPreselection(cached.report, days);
+        seedSelection(report);
       } catch (error: unknown) {
         console.error('[leteo] discarding the cached Scan:', error);
         return;
       }
-      publish({ ...snapshot, report: cached.report, staleAfterSecs: cached.staleAfterSecs });
+      const staleAfterSecs =
+        secsApplied === secsAtStart ? cached.staleAfterSecs : snapshot.staleAfterSecs;
+      publish({ ...snapshot, report, staleAfterSecs });
     },
     (reason: unknown) => {
       // A corrupt or unreadable cache only means there is nothing to show yet.
       console.error('[leteo] could not load the cached Scan:', reason);
     },
   );
+}
+
+/**
+ * Re-applies a changed pre-selection threshold to the held report without rescanning: every
+ * Item's `preselected` is re-computed as of the report's `scannedAt`, the selection follows
+ * only the flags that flipped, and the new report is published. With no report held it
+ * publishes nothing; a Scan or load in flight still lands under `days`.
+ */
+export function applyStaleAfterDays(days: number): void {
+  daysApplied += 1;
+  appliedDays = days;
+  const held = snapshot.report;
+  if (held === null) return;
+  const next = withPreselection(held, days);
+  if (next === held) return;
+  publish({ ...snapshot, report: next });
+  reseedSelectionDelta(held, next);
+}
+
+/** Publishes a changed staleness threshold, in seconds, without loading anything. */
+export function applyStaleAfterSecs(secs: number): void {
+  secsApplied += 1;
+  if (secs === snapshot.staleAfterSecs) return;
+  publish({ ...snapshot, staleAfterSecs: secs });
 }
 
 /** Calls cancelScan(); a `false` or a rejection is ignored. */
@@ -137,5 +212,6 @@ export function stopScan(): void {
 export function resetScan(): void {
   attempt += 1;
   load += 1;
+  appliedDays = null;
   publish({ ...initial });
 }

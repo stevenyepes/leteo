@@ -176,6 +176,11 @@ export interface CachedScan {
   report: ScanReport;
   /** Seconds after `report.scannedAt` at which the Scan is shown as stale. */
   staleAfterSecs: number;
+  /**
+   * The current Settings' pre-selection threshold, in days. The cached `preselected` flags
+   * were judged under the threshold of their Scan, so re-apply this one with `preselectedAt`.
+   */
+  staleAfterDays: number;
 }
 
 /** Mirrors leteo-core's `Settings::default().scan_stale_after_secs()` until Settings has IPC. */
@@ -229,12 +234,48 @@ export async function rescanCategory(
   });
 }
 
+const SECS_PER_DAY = 86_400;
+
+/**
+ * Whether `item` starts ticked when its Category opens, judged as of `now` in Unix seconds.
+ * Mirrors leteo-core's `preselected` in `crates/leteo-core/src/domain/preselect.rs` exactly,
+ * so a changed threshold can be re-applied to a held Scan: amber never; orphaned always;
+ * otherwise only when unused for strictly more than `staleAfterDays`. `unknown` staleness
+ * never counts as stale. Pass the report's `scannedAt` as `now`, never `Date.now()`.
+ */
+export function preselectedAt(
+  item: Pick<Item, 'safety' | 'orphaned' | 'staleness'>,
+  now: number,
+  staleAfterDays: number,
+): boolean {
+  if (item.safety === 'your-call') return false;
+  if (item.orphaned) return true;
+  if (item.staleness.kind === 'unknown') return false;
+  // A timestamp ahead of `now` counts as zero age, as `Staleness::age_secs` does.
+  const age = Math.max(0, now - item.staleness.at);
+  return age > staleAfterDays * SECS_PER_DAY;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isStaleness(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  switch (value.kind) {
+    case 'evidence-mtime':
+      return typeof value.file === 'string' && isFiniteNumber(value.at);
+    case 'explicit':
+      return isFiniteNumber(value.at);
+    case 'unknown':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function isScanItem(value: unknown): boolean {
@@ -246,6 +287,8 @@ function isScanItem(value: unknown): boolean {
     typeof value.preselected === 'boolean' &&
     typeof value.protected === 'boolean' &&
     typeof value.sizeComplete === 'boolean' &&
+    typeof value.orphaned === 'boolean' &&
+    isStaleness(value.staleness) &&
     isFiniteNumber(value.sizeBytes) &&
     isRecord(value.clean) &&
     typeof value.clean.kind === 'string'
@@ -274,7 +317,13 @@ function isDeniedPath(value: unknown): boolean {
  * selection read. The cache is read back from disk, so it may predate a change of shape.
  */
 export function isCachedScan(value: unknown): value is CachedScan {
-  if (!isRecord(value) || !isFiniteNumber(value.staleAfterSecs)) return false;
+  if (
+    !isRecord(value) ||
+    !isFiniteNumber(value.staleAfterSecs) ||
+    !isFiniteNumber(value.staleAfterDays)
+  ) {
+    return false;
+  }
   const report = value.report;
   if (!isRecord(report)) return false;
   const volume = report.volume;

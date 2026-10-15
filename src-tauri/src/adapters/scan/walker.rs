@@ -16,7 +16,10 @@
 //!   whole walk, for the owner it is first seen under (S6).
 //!
 //! Descent goes only through [`may_enter`]; a directory whose path is in
-//! [`WalkOptions::skip`] (another mount's target, S7) is not entered.
+//! [`WalkOptions::skip`] (another mount's target, S7) is not entered. An
+//! entry whose path is in [`WalkOptions::exclude`] (the user's excluded
+//! paths) is listed in its parent's evidence, so excluding it never changes
+//! how the parent is classified, but it is neither counted nor queued.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -151,10 +154,12 @@ pub struct Listing {
 /// count, what to queue and what to list. Pure: no I/O.
 ///
 /// An entry whose `dev` is not `scan_dev` is dropped first: it is not
-/// counted, not queued and not listed. A child [`may_enter`] allows is
-/// queued, unless its path is in `skip`; either way its bytes are not
-/// counted here, since a queued directory counts its own and a skipped one
-/// is another mount's to count. Every other entry is counted, by
+/// counted, not queued and not listed. One whose path is in `exclude` is
+/// listed, so the directory's evidence and classification do not change, but
+/// neither counted nor queued. A child [`may_enter`] allows is queued,
+/// unless its path is in `skip`; either way its bytes are not counted here,
+/// since a queued directory counts its own and a skipped one is another
+/// mount's to count. Every other entry is counted, by
 /// `blocks * 512`; one with more than one link goes to
 /// [`Listing::linked`].
 pub fn list<'e>(
@@ -162,6 +167,7 @@ pub fn list<'e>(
     raw: impl IntoIterator<Item = &'e RawEntry>,
     scan_dev: u64,
     skip: &BTreeSet<PathBuf>,
+    exclude: &BTreeSet<PathBuf>,
 ) -> Listing {
     let mut listing = Listing::default();
     for entry in raw {
@@ -172,6 +178,9 @@ pub fn list<'e>(
             name: entry.name.to_string_lossy().into_owned(),
             kind: entry.kind,
         });
+        if !exclude.is_empty() && exclude.contains(&dir.join(&entry.name)) {
+            continue;
+        }
         let bytes = disk_bytes(entry.blocks);
         if may_enter(entry.kind, entry.dev, scan_dev) {
             let path = dir.join(&entry.name);
@@ -273,6 +282,10 @@ pub struct WalkOptions<'a> {
     pub cancel: Option<&'a AtomicBool>,
     /// Paths never entered: the other mount targets of the machine.
     pub skip: &'a BTreeSet<PathBuf>,
+    /// Paths never counted or entered wherever they appear, files or
+    /// directories: the user's excluded paths. Still listed in their parent's
+    /// evidence. Kept apart from `skip`, which holds only mounts.
+    pub exclude: &'a BTreeSet<PathBuf>,
     /// The file names whose mtime or contents a directory's evidence holds.
     pub wanted: &'a Wanted,
 }
@@ -336,6 +349,7 @@ fn process<R>(
         read.entries.iter().map(|(raw, _)| raw),
         unit.scan_dev,
         options.skip,
+        options.exclude,
     );
     let (owner, project, parent, report) = if let Owner::Item(_) = unit.owner {
         (unit.owner, Arc::clone(&unit.project), None, None)
@@ -402,6 +416,7 @@ pub fn evidence(
         dir,
         read.entries.iter().map(|(raw, _)| raw),
         scan_dev,
+        &BTreeSet::new(),
         &BTreeSet::new(),
     );
     let evidence = dir_evidence(dir, scan_dev, listing.entries, &read.entries, wanted);
@@ -699,11 +714,14 @@ mod tests {
         fs::symlink_metadata(path).unwrap().blocks() * 512
     }
 
+    static EMPTY: BTreeSet<PathBuf> = BTreeSet::new();
+
     fn options<'a>(skip: &'a BTreeSet<PathBuf>, wanted: &'a Wanted) -> WalkOptions<'a> {
         WalkOptions {
             threads: NonZeroUsize::new(4).unwrap(),
             cancel: None,
             skip,
+            exclude: &EMPTY,
             wanted,
         }
     }
@@ -732,7 +750,7 @@ mod tests {
             raw("bound.txt", EntryKind::File, OTHER_DEV, 4, 1, 64),
         ];
 
-        let listing = list(dir, &raws, SCAN_DEV, &BTreeSet::new());
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY);
 
         assert_eq!(names(&listing), ["here-dir", "here.txt"]);
         assert_eq!(listing.files, 1);
@@ -756,7 +774,7 @@ mod tests {
         ];
         let skip = BTreeSet::from([dir.join("boot")]);
 
-        let listing = list(dir, &raws, SCAN_DEV, &skip);
+        let listing = list(dir, &raws, SCAN_DEV, &skip, &EMPTY);
 
         let queued: Vec<&Path> = listing.subdirs.iter().map(|s| s.path.as_path()).collect();
         assert_eq!(queued, [dir.join("etc")]);
@@ -765,9 +783,65 @@ mod tests {
     }
 
     #[test]
+    fn an_excluded_child_is_not_queued_nor_counted() {
+        let dir = Path::new("/scan");
+        let raws = [
+            raw("work", EntryKind::Dir, SCAN_DEV, 1, 2, 8),
+            raw("etc", EntryKind::Dir, SCAN_DEV, 2, 2, 8),
+            raw("big.iso", EntryKind::File, SCAN_DEV, 3, 1, 64),
+            raw("note.txt", EntryKind::File, SCAN_DEV, 4, 1, 16),
+            raw("shared.bin", EntryKind::File, SCAN_DEV, 5, 2, 32),
+        ];
+        let exclude = BTreeSet::from([
+            dir.join("work"),
+            dir.join("big.iso"),
+            dir.join("shared.bin"),
+        ]);
+
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &exclude);
+
+        let queued: Vec<&Path> = listing.subdirs.iter().map(|s| s.path.as_path()).collect();
+        assert_eq!(queued, [dir.join("etc")]);
+        // Still listed, so the directory's evidence is the same as without
+        // the exclusion.
+        assert_eq!(
+            names(&listing),
+            ["work", "etc", "big.iso", "note.txt", "shared.bin"]
+        );
+        assert_eq!(listing.files, 1);
+        assert_eq!(listing.bytes, 16 * 512);
+        assert!(listing.linked.is_empty());
+
+        // On a real tree: nothing under the excluded directory is counted.
+        let root_dir = fixture();
+        let excluded = root_dir.join("excluded");
+        fs::create_dir_all(excluded.join("inner")).unwrap();
+        fs::write(excluded.join("inner/x"), vec![b'x'; 64 * 1024]).unwrap();
+        fs::write(root_dir.join("kept"), vec![b'k'; 8192]).unwrap();
+        let (skip, wanted) = (BTreeSet::new(), Wanted::default());
+        let exclude = BTreeSet::from([excluded]);
+
+        let walked = walk(
+            vec![root(&root_dir)],
+            &WalkOptions {
+                exclude: &exclude,
+                ..options(&skip, &wanted)
+            },
+            descend::<()>,
+            |_| {},
+        )
+        .unwrap();
+
+        let expected = disk(&root_dir) + disk(&root_dir.join("kept"));
+        assert_eq!(walked.totals.bytes, expected);
+        assert_eq!(walked.totals.files, 2);
+        assert_eq!(walked.sizes.get(&Owner::Unclaimed), Some(&expected));
+    }
+
+    #[test]
     fn symlinks_are_counted_but_never_queued() {
         let raws = [raw("link", EntryKind::Symlink, SCAN_DEV, 1, 1, 0)];
-        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &BTreeSet::new());
+        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &EMPTY, &EMPTY);
         assert!(listing.subdirs.is_empty());
         assert_eq!(listing.files, 1);
         assert_eq!(names(&listing), ["link"]);
@@ -779,7 +853,7 @@ mod tests {
             raw("a", EntryKind::File, SCAN_DEV, 42, 2, 8),
             raw("b", EntryKind::File, SCAN_DEV, 42, 2, 8),
         ];
-        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &BTreeSet::new());
+        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &EMPTY, &EMPTY);
         assert_eq!(listing.bytes, 0);
         assert_eq!(listing.linked.len(), 2);
 

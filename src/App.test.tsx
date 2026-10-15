@@ -1,17 +1,46 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { formatBytes } from './lib/format';
 import type { Plan, RunEvent, RunReport } from './lib/run';
 import type { ScanReport } from './lib/scan';
+import type { Settings } from './lib/settings';
 import type { Volume } from './lib/volumes';
 import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from './state/run';
-import { resetScan } from './state/scan';
+import { getScan, resetScan } from './state/scan';
 import { resetSelection } from './state/selection';
+import { resetSettings } from './state/settings';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
+
+const HOME_UUID = '8c5e2f41-9a7b-4d3c-b1e0-6f2a3d4c5b6a';
+const BOOT_UUID = '1A2B-3C4D';
+
+function settingsIgnoring(ignoredVolumes: string[]): Settings {
+  return {
+    staleAfterDays: 14,
+    agentCheckoutRoots: [],
+    scanStaleAfterHours: 24,
+    protectedPaths: [],
+    excludedPaths: [],
+    ignoredVolumes,
+    disabledDetectors: [],
+  };
+}
+
+/**
+ * Answers `get_settings` with `ignored` as the ignored Volumes, and `list_volumes` with
+ * `volumes` when given; every other command keeps its default mock.
+ */
+function mockIgnoredVolumes(ignored: string[], volumes?: Volume[]) {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'get_settings') return settingsIgnoring(ignored);
+    if (cmd === 'list_volumes' && volumes) return volumes;
+    return defaultInvoke?.(cmd, args);
+  });
+}
 
 /** Answers `list_volumes` with `result`; every other command keeps its default mock. */
 function mockListVolumes(result: () => Promise<Volume[]>) {
@@ -212,6 +241,7 @@ describe('App', () => {
       resetScan();
       resetSelection();
       resetRun();
+      resetSettings();
     });
     if (defaultInvoke) {
       vi.mocked(invoke).mockImplementation(defaultInvoke);
@@ -275,6 +305,20 @@ describe('App', () => {
     });
   });
 
+  it('applies the stored cache age to the Scan store when no cached Scan is loaded', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd === 'get_settings'
+        ? { ...settingsIgnoring([]), scanStaleAfterHours: 1 }
+        : defaultInvoke?.(cmd, args),
+    );
+    render(<App />);
+    await volumesDetected();
+    await screen.findByText(/0\.0\.0-test/);
+    expect(invoke).toHaveBeenCalledWith('load_cached_scan', { volumeId: HOME_UUID });
+    await waitFor(() => expect(getScan().staleAfterSecs).toBe(3600));
+    expect(getScan().report).toBeNull();
+  });
+
   it('loads the cached Scan of the Volume chosen in the picker', async () => {
     render(<App />);
     fireEvent.click(await volumesDetected());
@@ -294,6 +338,141 @@ describe('App', () => {
     expect(picker).toBeDisabled();
     expect(picker).toHaveTextContent('No Volume detected');
     await screen.findByText(/0\.0\.0-test/);
+  });
+
+  it('leaves a Volume ignored in Settings out of the picker', async () => {
+    mockIgnoredVolumes([BOOT_UUID]);
+    render(<App />);
+    fireEvent.click(await volumesDetected());
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(1);
+    expect(options[0]).toHaveAccessibleName(/^\/ · btrfs\b/);
+    expect(screen.queryByRole('option', { name: /\/boot/ })).not.toBeInTheDocument();
+    await screen.findByText(/0\.0\.0-test/);
+    expect(invoke).not.toHaveBeenCalledWith('load_cached_scan', { volumeId: BOOT_UUID });
+  });
+
+  it('falls back to the first Volume not ignored when the home Volume is ignored', async () => {
+    mockIgnoredVolumes(
+      ['b'],
+      [volume('a', '/data', false), volume('b', '/', true), volume('c', '/srv', false)],
+    );
+    render(<App />);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const picker = await within(rail).findByRole('button', { name: /^Volume \/data · ext4\b/ });
+    expect(picker).toBeEnabled();
+    fireEvent.click(picker);
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^\/data · ext4/),
+      expect.stringMatching(/^\/srv · ext4/),
+    ]);
+    await screen.findByText(/0\.0\.0-test/);
+    expect(invoke).toHaveBeenCalledWith('load_cached_scan', { volumeId: 'a' });
+    expect(invoke).not.toHaveBeenCalledWith('load_cached_scan', { volumeId: 'b' });
+  });
+
+  it('shows an empty state and starts no Scan when every Volume is ignored', async () => {
+    mockIgnoredVolumes([BOOT_UUID, HOME_UUID]);
+    render(<App />);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    const picker = await within(rail).findByRole('button', {
+      name: 'Volume Every Volume is ignored',
+    });
+    expect(picker).toBeDisabled();
+    expect(picker).toHaveAccessibleDescription('Un-ignore one in Settings to scan it.');
+    expect(within(rail).getByText('Un-ignore one in Settings to scan it.')).toBeVisible();
+    await screen.findByText(/0\.0\.0-test/);
+
+    const scan = screen.getByRole('button', { name: /^Scan\b/ });
+    expect(scan).toBeDisabled();
+    fireEvent.click(scan);
+    expect(invoke).not.toHaveBeenCalledWith('start_scan', expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith('load_cached_scan', expect.anything());
+  });
+
+  it('moves the selection when the shown Volume is ignored on the Settings screen', async () => {
+    let ignored: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'get_settings') return settingsIgnoring(ignored);
+      if (cmd === 'set_volume_ignored') {
+        const { uuid, ignored: on } = args as { uuid: string; ignored: boolean };
+        ignored = on ? [...ignored, uuid] : ignored.filter((u) => u !== uuid);
+        return settingsIgnoring(ignored);
+      }
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<App />);
+    await volumesDetected();
+    await screen.findByText(/0\.0\.0-test/);
+    const rail = screen.getByRole('navigation', { name: 'Primary' });
+    fireEvent.click(within(rail).getByRole('button', { name: 'Settings' }));
+    const root = await screen.findByRole('checkbox', { name: 'Ignore / · btrfs' });
+    await waitFor(() => expect(root).toBeEnabled());
+    vi.mocked(invoke).mockClear();
+
+    fireEvent.click(root);
+
+    await waitFor(() => expect(railPicker()).toHaveAccessibleName(/^Volume \/boot · vfat\b/));
+    expect(invoke).toHaveBeenCalledWith('load_cached_scan', { volumeId: BOOT_UUID });
+    fireEvent.click(railPicker());
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+  });
+
+  it('offers every Volume, and logs why, when the Settings cannot be loaded', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'get_settings') throw 'settings.json is not valid JSON';
+        return defaultInvoke?.(cmd, args);
+      });
+      render(<App />);
+      fireEvent.click(await volumesDetected());
+      expect(screen.getAllByRole('option')).toHaveLength(2);
+      await screen.findByText(/0\.0\.0-test/);
+      expect(consoleError).toHaveBeenCalledWith(
+        '[leteo] could not load the settings:',
+        'settings.json is not valid JSON',
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('keeps the chosen Volume while Settings reload after a failed first load', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let release = () => {};
+    const reload = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let broken = true;
+    try {
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'get_settings') {
+          if (broken) throw 'settings.json is not valid JSON';
+          await reload;
+          return settingsIgnoring([]);
+        }
+        return defaultInvoke?.(cmd, args);
+      });
+      render(<App />);
+      fireEvent.click(await volumesDetected());
+      fireEvent.click(screen.getByRole('option', { name: /\/boot/ }));
+      expect(railPicker()).toHaveAccessibleName(/^Volume \/boot · vfat\b/);
+      await screen.findByText(/0\.0\.0-test/);
+
+      broken = false;
+      vi.mocked(invoke).mockClear();
+      const rail = screen.getByRole('navigation', { name: 'Primary' });
+      fireEvent.click(within(rail).getByRole('button', { name: 'Settings' }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_settings'));
+      expect(railPicker()).toHaveAccessibleName(/^Volume \/boot · vfat\b/);
+
+      await act(async () => release());
+      await screen.findByRole('checkbox', { name: 'Ignore /boot · vfat' });
+      expect(railPicker()).toHaveAccessibleName(/^Volume \/boot · vfat\b/);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('shows the detection error and its reason, logs it, and still renders the Overview', async () => {
@@ -479,7 +658,8 @@ describe('App', () => {
     let sendEvent: ((event: RunEvent) => void) | undefined;
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'list_volumes') return [scannedVolume];
-      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
       if (cmd === 'build_plan') return plan;
       if (cmd === 'start_run') {
         sendEvent = (args as { onEvent: Channel<RunEvent> }).onEvent.onmessage;
@@ -579,7 +759,8 @@ describe('App', () => {
     };
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'list_volumes') return [scannedVolume];
-      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
       if (cmd === 'build_plan') return plan;
       if (cmd === 'start_run') return new Promise<RunReport>(() => {});
       return defaultInvoke?.(cmd, args);
@@ -633,7 +814,8 @@ describe('App', () => {
     };
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'list_volumes') return [scannedVolume];
-      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
       if (cmd === 'build_plan') return plan;
       if (cmd === 'start_run') return new Promise<RunReport>(() => {});
       return defaultInvoke?.(cmd, args);
@@ -671,7 +853,8 @@ describe('App', () => {
     let finishRun: ((report: RunReport) => void) | undefined;
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'list_volumes') return [scannedVolume];
-      if (cmd === 'load_cached_scan') return { report: scanReport, staleAfterSecs: 86_400 };
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
       if (cmd === 'build_plan') return buildPlan;
       if (cmd === 'start_run')
         return new Promise<RunReport>((resolve) => {
@@ -1072,6 +1255,9 @@ describe('App', () => {
           agentCheckoutRoots: [],
           scanStaleAfterHours: 24,
           protectedPaths: ['/home/u/work'],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
         };
       }
       return defaultInvoke?.(cmd, args);

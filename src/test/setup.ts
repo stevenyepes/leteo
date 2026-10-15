@@ -86,7 +86,38 @@ vi.mock('@tauri-apps/api/core', () => ({
           agentCheckoutRoots: [],
           scanStaleAfterHours: 24,
           protectedPaths: [],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
         };
+      case 'add_excluded_path':
+      case 'remove_excluded_path':
+      case 'add_agent_checkout_root':
+      case 'remove_agent_checkout_root':
+      case 'set_volume_ignored':
+      case 'set_detector_enabled':
+      case 'set_stale_after_days':
+      case 'set_scan_stale_after_hours':
+        // The default Settings, unchanged; a test that needs the change mocks it.
+        return {
+          staleAfterDays: 14,
+          agentCheckoutRoots: [],
+          scanStaleAfterHours: 24,
+          protectedPaths: [],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
+        };
+      case 'list_detectors':
+        return [
+          {
+            id: 'npm-cache',
+            label: 'npm cache',
+            category: 'package-caches',
+            safety: 'regenerates',
+          },
+          { id: 'trash', label: 'Trash', category: 'system-apps', safety: 'your-call' },
+        ];
       case 'load_cached_scan':
         // No cached Scan by default.
         return null;

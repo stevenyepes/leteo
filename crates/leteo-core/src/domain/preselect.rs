@@ -15,6 +15,10 @@ const SECS_PER_DAY: u64 = 86_400;
 /// would tick active projects for a full rebuild; and pre-selecting nothing,
 /// which wastes the "free after plan" stat. `now` is a parameter so the rule
 /// stays pure and testable.
+///
+/// The webview mirrors this rule as `preselectedAt` in `src/lib/scan.ts`, to
+/// re-apply a changed threshold to a held Scan; `shared_truth_table` below
+/// holds the rows both must pass.
 pub fn preselected(item: &Item, now: i64, settings: &Settings) -> bool {
     if item.safety == Safety::YourCall {
         return false;
@@ -66,6 +70,100 @@ mod tests {
         Settings {
             stale_after_days: days,
             ..Settings::default()
+        }
+    }
+
+    /// The rows `preselectedAt` in `src/lib/scan.test.ts` repeats, row for row.
+    #[test]
+    fn shared_truth_table() {
+        use Safety::{Regenerates, YourCall};
+        let used_secs_ago = |secs: i64| Staleness::Explicit { at: NOW - secs };
+        let fourteen_days = 14 * DAY;
+        let rows = [
+            ("amber", YourCall, used_secs_ago(30 * DAY), false, 14, false),
+            (
+                "orphaned emerald",
+                Regenerates,
+                used_secs_ago(0),
+                true,
+                14,
+                true,
+            ),
+            (
+                "age == threshold",
+                Regenerates,
+                used_secs_ago(fourteen_days),
+                false,
+                14,
+                false,
+            ),
+            (
+                "age == threshold + 1 s",
+                Regenerates,
+                used_secs_ago(fourteen_days + 1),
+                false,
+                14,
+                true,
+            ),
+            (
+                "unknown staleness",
+                Regenerates,
+                Staleness::Unknown,
+                false,
+                14,
+                false,
+            ),
+            (
+                "threshold 1 day, age 1 day",
+                Regenerates,
+                used_secs_ago(DAY),
+                false,
+                1,
+                false,
+            ),
+            (
+                "threshold 1 day, age 1 day + 1 s",
+                Regenerates,
+                used_secs_ago(DAY + 1),
+                false,
+                1,
+                true,
+            ),
+            (
+                "amber orphan",
+                YourCall,
+                used_secs_ago(30 * DAY),
+                true,
+                14,
+                false,
+            ),
+            (
+                "stale by evidence mtime",
+                Regenerates,
+                Staleness::EvidenceMtime {
+                    file: "Cargo.lock".into(),
+                    at: NOW - 15 * DAY,
+                },
+                false,
+                14,
+                true,
+            ),
+            (
+                "used after the Scan",
+                Regenerates,
+                used_secs_ago(-30 * DAY),
+                false,
+                14,
+                false,
+            ),
+        ];
+        for (name, safety, staleness, orphaned, days, expected) in rows {
+            let item = item(safety, staleness, orphaned);
+            assert_eq!(
+                preselected(&item, NOW, &stale_after(days)),
+                expected,
+                "row `{name}`"
+            );
         }
     }
 

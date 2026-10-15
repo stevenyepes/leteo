@@ -420,6 +420,11 @@ svg {
   color: var(--text-secondary);
 }
 
+/* A screen's cyan hint in place of the version, such as Settings' "next Scan" note. */
+.page-header__hint {
+  color: var(--tone-hint);
+}
+
 .page-header__actions {
   display: flex;
   align-items: center;
@@ -2003,6 +2008,14 @@ svg {
   color: var(--tone-inert);
 }
 
+/* A quiet mono label beside a path, such as the default agent checkout root. */
+.path-list__tag {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--tone-muted);
+}
+
 .path-list__remove {
   display: flex;
   flex-shrink: 0;
@@ -2017,6 +2030,182 @@ svg {
 
 .path-list__remove:hover {
   color: var(--tone-control);
+}
+
+/* One row per Volume: a native checkbox, the mount and fs type in mono, then the size. */
+.volume-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1-5) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.volume-list__name {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.volume-list__detail {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.volume-list__status {
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+/* A native checkbox drawn as the canvas box: slate when clear, violet when checked. */
+.volume-check {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.volume-check__input {
+  appearance: none;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  margin: 0;
+  border: 1.5px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  background-color: transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.volume-check__input:checked {
+  border: 1px solid var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+.volume-check__input:focus-visible {
+  outline: 2px solid var(--tone-focus);
+  outline-offset: 2px;
+}
+
+.volume-check__input:disabled {
+  cursor: default;
+}
+
+/* The check sits over the box and lets clicks through to it. */
+.volume-check__mark {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--tone-on-primary);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.volume-check__input:checked + .volume-check__mark {
+  visibility: visible;
+}
+
+/* Detectors in two columns: a safety dot, the label, then its switch. */
+.detector-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-6);
+}
+
+.detector-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1-5) 0;
+}
+
+/* Colour by meaning: emerald regenerates, amber is the user's call. */
+.detector-list__dot {
+  flex-shrink: 0;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+}
+
+.detector-list__dot--regenerates {
+  background-color: var(--tone-safe);
+}
+
+.detector-list__dot--your-call {
+  background-color: var(--tone-decision);
+}
+
+.detector-list__label {
+  display: flex;
+  flex-grow: 1;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.detector-list__name {
+  flex-grow: 1;
+  min-width: 0;
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* A native checkbox drawn as the canvas switch: violet track when on, slate when off. */
+.detector-switch {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.detector-switch__input {
+  appearance: none;
+  width: calc(var(--space-6) + var(--space-2-5));
+  height: var(--space-5);
+  margin: 0;
+  border-radius: var(--radius-field);
+  background-color: var(--tone-kept);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.detector-switch__input:checked {
+  background-color: var(--tone-primary-fill);
+}
+
+.detector-switch__input:focus-visible {
+  outline: 2px solid var(--tone-focus);
+  outline-offset: 2px;
+}
+
+.detector-switch__input:disabled {
+  cursor: default;
+}
+
+/* The thumb sits over the track and lets clicks through to it. */
+.detector-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: var(--space-4);
+  height: var(--space-4);
+  border-radius: 50%;
+  background-color: var(--tone-subtle);
+  pointer-events: none;
+  transition:
+    transform var(--transition-fast),
+    background-color var(--transition-fast);
+}
+
+.detector-switch__input:checked + .detector-switch__thumb {
+  background-color: var(--tone-on-primary);
+  transform: translateX(calc(var(--space-6) + var(--space-2-5) - var(--space-4) - 4px));
 }
 
 /* The add field: a mono input and Add, then the message line under them. */
@@ -2061,6 +2250,74 @@ svg {
 
 .path-field__message-icon {
   flex-shrink: 0;
+}
+
+/* A number setting: label and hint, a mono input, its unit and its default. */
+.number-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.number-field__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3-5);
+}
+
+.number-field__text {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 3px;
+  min-width: 0;
+}
+
+.number-field__label {
+  font-size: var(--text-base);
+  color: var(--text-primary);
+}
+
+.number-field__hint {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.number-field__input {
+  flex-shrink: 0;
+  width: calc(var(--space-8) * 2 + var(--space-2));
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  text-align: right;
+}
+
+.number-field__input[aria-invalid="true"] {
+  border-color: var(--tone-error);
+}
+
+.number-field__unit {
+  flex-shrink: 0;
+  width: calc(var(--space-8) + var(--space-2));
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.number-field__default {
+  flex-shrink: 0;
+  width: calc(var(--space-8) * 3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 @media (max-width: 1100px) {

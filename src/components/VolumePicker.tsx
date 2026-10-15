@@ -22,8 +22,11 @@ export interface VolumeOption {
   free: string;
 }
 
-/** Where Volume detection stands: still running, done, or failed. */
-export type VolumePickerStatus = 'loading' | 'ready' | 'error';
+/**
+ * Where Volume detection stands: still running, done, or failed; or done, with every
+ * Volume found ignored in Settings.
+ */
+export type VolumePickerStatus = 'loading' | 'ready' | 'error' | 'all-ignored';
 
 interface VolumePickerProps {
   volumes: readonly VolumeOption[];
@@ -79,8 +82,8 @@ function optionIndex(event: MouseEvent<HTMLDivElement>): number | undefined {
 /*
  * Shows the selected Volume (or the first, if the selection is unknown) on a button
  * that opens a listbox of every Volume. While detection runs, after it fails, or when
- * it finds nothing, the button shows that state instead and stays disabled, with no
- * listbox.
+ * it finds nothing, or when Settings ignore every Volume it found, the button shows that
+ * state instead and stays disabled, with no listbox.
  *
  * Enter, Space, ArrowDown or a click opens the listbox and moves focus to it, with the
  * shown Volume active. Focus stays on the listbox; `aria-activedescendant` names the
@@ -95,7 +98,8 @@ function optionIndex(event: MouseEvent<HTMLDivElement>): number | undefined {
  *
  * On error, the reason and a Retry sit under the button, not in it: a disabled button
  * shows no tooltip in WebKitGTK, and its name stays "Volume detection failed". The
- * reason is clamped, with the full text in its `title`, and describes the button.
+ * reason is clamped, with the full text in its `title`, and describes the button. When
+ * every Volume is ignored, the same line points to Settings instead.
  */
 export function VolumePicker({
   volumes,
@@ -119,7 +123,12 @@ export function VolumePicker({
   const textId = useId();
   const listboxId = useId();
   const reasonId = useId();
-  const reason = status === 'error' ? error : undefined;
+  const reason =
+    status === 'error'
+      ? error
+      : status === 'all-ignored'
+        ? 'Un-ignore one in Settings to scan it.'
+        : undefined;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listboxRef = useRef<HTMLDivElement>(null);
 
@@ -199,6 +208,8 @@ export function VolumePicker({
     text = <span className="volume-picker__error">Volume detection failed</span>;
   } else if (status === 'loading') {
     text = <span className="volume-picker__empty">Detecting Volumes…</span>;
+  } else if (status === 'all-ignored') {
+    text = <span className="volume-picker__empty">Every Volume is ignored</span>;
   } else if (shown) {
     text = <VolumeEntry volume={shown} />;
   } else {
@@ -232,7 +243,11 @@ export function VolumePicker({
         <ChevronsUpDownIcon size={14} className="volume-picker__chevrons" />
       </button>
       {reason && (
-        <p id={reasonId} className="volume-picker__reason mono" title={reason}>
+        <p
+          id={reasonId}
+          className={status === 'error' ? 'volume-picker__reason mono' : 'volume-picker__reason'}
+          title={reason}
+        >
           {reason}
         </p>
       )}
