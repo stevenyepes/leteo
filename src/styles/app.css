@@ -1085,7 +1085,11 @@ svg {
   right: 0;
   bottom: 0;
   left: auto;
-  width: min(760px, 100vw);
+  /* The main area beside the rail, at least the canvas's 760px and at most
+     1200px, so long commands wrap less (Departure 40). The UA sheet gives a
+     dialog `height: fit-content`; auto lets top and bottom stretch it. */
+  width: min(max(760px, 100vw - var(--rail-width)), 1200px, 100vw);
+  height: auto;
   max-width: none;
   max-height: none;
   margin: 0;
@@ -1214,6 +1218,7 @@ svg {
 }
 
 .review-sheet__error {
+  overflow-wrap: anywhere;
   color: var(--tone-error);
 }
 
