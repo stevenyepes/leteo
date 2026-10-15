@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { Owner, ScanItem } from '../lib/scan';
+import type { CategoryResult, Owner, ScanItem, ScanReport } from '../lib/scan';
 import {
+  AMBIGUOUS_PATH_REASON,
   ageBucket,
+  ambiguousPaths,
   deriveTable,
   type GroupKey,
   isStaleWorktree,
   projectKeyOf,
   type SortKey,
+  type WillRunLine,
 } from './categoryTable';
 
 const DAY = 86_400;
@@ -50,6 +53,9 @@ function derive(
     query?: string;
     selection?: string[];
     protectedPaths?: string[];
+    ungroupedLabel?: string;
+    unavailableReasonFor?: (item: ScanItem) => string | null;
+    ambiguousPaths?: ReadonlySet<string>;
   } = {},
 ) {
   return deriveTable({
@@ -61,6 +67,9 @@ function derive(
     group: options.group ?? 'none',
     query: options.query ?? '',
     groupKeyOf: projectKeyOf,
+    ungroupedLabel: options.ungroupedLabel,
+    unavailableReasonFor: options.unavailableReasonFor,
+    ambiguousPaths: options.ambiguousPaths,
   });
 }
 
@@ -247,6 +256,15 @@ describe('deriveTable group', () => {
     ]);
   });
 
+  it('labels the fallback group No project by default, or as told, under the same key', () => {
+    const items = [item('/w/loose', 1)];
+    expect(derive(items, { group: 'project' }).groups.map((g) => [g.key, g.label])).toEqual([
+      ['no-project', 'No project'],
+    ]);
+    const relabelled = derive(items, { group: 'project', ungroupedLabel: 'Other tools' });
+    expect(relabelled.groups.map((g) => [g.key, g.label])).toEqual([['no-project', 'Other tools']]);
+  });
+
   it('labels the 1–3 months bucket', () => {
     const table = derive([item('/w/a', 1, builtAt(30))], { group: 'age' });
     expect(table.groups.map((g) => g.label)).toEqual(['1–3 months']);
@@ -266,6 +284,10 @@ describe('deriveTable ambersListed', () => {
 });
 
 describe('deriveTable willRun', () => {
+  function ungated(commands: string[]): WillRunLine[] {
+    return commands.map((command) => ({ command, gated: false }));
+  }
+
   const items = [
     item('/w/small', 1, {
       command: 'cargo clean --manifest-path /w/small/Cargo.toml',
@@ -278,31 +300,23 @@ describe('deriveTable willRun', () => {
   const selection = ['/w/small', '/w/big', '/w/mid', '/elsewhere/other'];
 
   it('lists the verbatim command of every selected Item in sort order', () => {
-    expect(derive(items, { selection }).willRun).toEqual([
-      'rm -- /w/big',
-      'rm -- /w/mid',
-      'cargo clean --manifest-path /w/small/Cargo.toml',
-    ]);
-    expect(derive(items, { selection, sort: 'path' }).willRun).toEqual([
-      'rm -- /w/big',
-      'rm -- /w/mid',
-      'cargo clean --manifest-path /w/small/Cargo.toml',
-    ]);
-    expect(derive(items, { selection, sort: 'age' }).willRun).toEqual([
-      'rm -- /w/mid',
-      'cargo clean --manifest-path /w/small/Cargo.toml',
-      'rm -- /w/big',
-    ]);
+    expect(derive(items, { selection }).willRun).toEqual(
+      ungated(['rm -- /w/big', 'rm -- /w/mid', 'cargo clean --manifest-path /w/small/Cargo.toml']),
+    );
+    expect(derive(items, { selection, sort: 'path' }).willRun).toEqual(
+      ungated(['rm -- /w/big', 'rm -- /w/mid', 'cargo clean --manifest-path /w/small/Cargo.toml']),
+    );
+    expect(derive(items, { selection, sort: 'age' }).willRun).toEqual(
+      ungated(['rm -- /w/mid', 'cargo clean --manifest-path /w/small/Cargo.toml', 'rm -- /w/big']),
+    );
   });
 
   it('keeps a selected Item the search hides', () => {
     const table = derive(items, { selection, query: 'big' });
     expect(listedPaths(table)).toEqual(['/w/big']);
-    expect(table.willRun).toEqual([
-      'rm -- /w/big',
-      'rm -- /w/mid',
-      'cargo clean --manifest-path /w/small/Cargo.toml',
-    ]);
+    expect(table.willRun).toEqual(
+      ungated(['rm -- /w/big', 'rm -- /w/mid', 'cargo clean --manifest-path /w/small/Cargo.toml']),
+    );
   });
 
   it('ignores grouping', () => {
@@ -314,11 +328,120 @@ describe('deriveTable willRun', () => {
       ],
       { selection: ['/w/a', '/w/b', '/w/c'], group: 'project' },
     );
-    expect(grouped.willRun).toEqual(['rm -- /w/c', 'rm -- /w/b', 'rm -- /w/a']);
+    expect(grouped.willRun).toEqual(ungated(['rm -- /w/c', 'rm -- /w/b', 'rm -- /w/a']));
   });
 
   it('is empty when nothing is selected', () => {
     expect(derive(items).willRun).toEqual([]);
+  });
+
+  it('gates a privileged Item and not a tool command', () => {
+    const table = derive(
+      [
+        item('/var/lib/docker', 9, {
+          clean: { kind: 'privileged', op: { op: 'docker-prune', all: false } },
+          command: 'pkexec docker system prune',
+        }),
+        item('/home/u/.cache/pip', 5, {
+          clean: { kind: 'tool-command', argv: ['pip', 'cache', 'purge'] },
+          command: 'pip cache purge',
+        }),
+      ],
+      { selection: ['/var/lib/docker', '/home/u/.cache/pip'] },
+    );
+    expect(table.willRun).toEqual([
+      { command: 'pkexec docker system prune', gated: true },
+      { command: 'pip cache purge', gated: false },
+    ]);
+  });
+});
+
+describe('deriveTable unavailableReason', () => {
+  const items = [item('/w/shared', 3), item('/w/instance', 2), item('/w/free', 1)];
+  const instanceReason = (target: ScanItem) =>
+    target.path === '/w/free' ? null : 'Remove this toolchain with rustup.';
+
+  it('gives an ambiguous path its reason first, then the instance reason, then none', () => {
+    const table = derive(items, {
+      ambiguousPaths: new Set(['/w/shared']),
+      unavailableReasonFor: instanceReason,
+    });
+    expect(table.listed.map((row) => row.unavailableReason)).toEqual([
+      AMBIGUOUS_PATH_REASON,
+      'Remove this toolchain with rustup.',
+      null,
+    ]);
+  });
+
+  it('is null for every row when given neither', () => {
+    expect(derive(items).listed.map((row) => row.unavailableReason)).toEqual([null, null, null]);
+  });
+
+  it('leaves protection as it was', () => {
+    const table = derive([item('/w/shared', 1, { protected: true })], {
+      ambiguousPaths: new Set(['/w/shared']),
+    });
+    expect(table.listed.map((row) => [row.protected, row.unavailableReason])).toEqual([
+      [true, AMBIGUOUS_PATH_REASON],
+    ]);
+  });
+});
+
+describe('ambiguousPaths', () => {
+  function result(id: string, category: ScanItem['category'], items: ScanItem[]): CategoryResult {
+    return {
+      id,
+      category,
+      label: id,
+      items,
+      readings: [],
+      totalBytes: items.reduce((sum, i) => sum + i.sizeBytes, 0),
+      error: null,
+      denied: null,
+    };
+  }
+
+  function report(categories: CategoryResult[]): ScanReport {
+    return {
+      volume: {
+        uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
+        fsType: 'ext4',
+        encrypted: false,
+        sizeBytes: 1,
+        usedBytes: 1,
+        availBytes: 0,
+        mounts: [{ target: '/', fsroot: '/', subvolume: null, options: ['rw'] }],
+        containsHome: true,
+      },
+      categories,
+      denied: [],
+      unclaimedBytes: 0,
+      durationMs: 1,
+      scannedAt: NOW,
+      snapperConfigured: false,
+      pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+    };
+  }
+
+  it('finds a path two Items in different categories share', () => {
+    const shared = '/home/u/.cache/thing';
+    const found = ambiguousPaths(
+      report([
+        result('cargo-target', 'build-artifacts', [item(shared, 2), item('/w/a', 1)]),
+        result('pip', 'package-caches', [item(shared, 3, { category: 'package-caches' })]),
+      ]),
+    );
+    expect([...found]).toEqual([shared]);
+  });
+
+  it('finds nothing when every path is unique', () => {
+    const found = ambiguousPaths(
+      report([
+        result('cargo-target', 'build-artifacts', [item('/w/a', 1), item('/w/b', 1)]),
+        result('pip', 'package-caches', [item('/w/c', 1, { category: 'package-caches' })]),
+      ]),
+    );
+    expect(found.size).toBe(0);
   });
 });
 

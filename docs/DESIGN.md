@@ -348,28 +348,41 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts is built, on the Category table below. Package caches,
-Containers, Snapshots, Large files & games and System & apps are not built yet,
-though all of them are drawn below. History is built (see
+Build artifacts, Package caches, Containers and System & apps are built, each an
+instance of the Category table below inside the shared Category screen shell
+(`CategoryScreen`, see [States](#states)). Snapshots and Large files & games are
+not built yet, though both are drawn below. History is built (see
 [History](#history)). Selecting an unbuilt entry shows its title in the header (with no
-actions) and one inert panel reading "Coming soon" with a cyan hint. Build artifacts lists build output that regenerates on its own
-(emerald) apart from anything that needs the user's judgement (amber), which is
-never pre-selected.
+actions) and one inert panel reading "Coming soon" with a cyan hint. Every built
+Category screen lists what regenerates on its own (emerald) apart from anything
+that needs the user's judgement (amber), which is never pre-selected. Each shows
+only the Items the Scan found for its Category (Departure 40).
 
 **The Category table** (`CategoryTable`) is the template every Category screen
 is an instance of. The instance supplies the badge, an optional flag, the age
-verb and the project grouping; the template names no Category. A toolbar sorts
+verb, the grouping and its labels, and an optional reason an Item cannot be
+selected; the template names no Category. A toolbar sorts
 by Size (largest first), Path or Age (oldest first, unknown last), groups by
-None, Project or Age, and searches paths. Project groups by the owner's group,
-then the repo root, then "No project", last. Age groups are Under a week,
+None, the instance's grouping or Age, and searches paths. On Build artifacts the
+grouping is Project: it groups by the owner's group,
+then the repo root, then "No project", last; the other instances name the option
+and its fallback group themselves (Departure 44). Age groups are Under a week,
 1–4 weeks, 1–3 months, Over 3 months and Unknown age (D169). Each row has a
-toggle, the path in mono with "built N days ago" under it, the badge, a
-share-of-total bar and the size. An amber row has an amber edge. **Select all**
-ticks the listed emerald Items only, and an amber note says how many amber
+toggle, the path in mono with its exact command in mono under it, the Item's note
+when it has one, and "built N days ago", then the badge, a
+share-of-total bar and the size. A size the Scan could only bound from below reads
+"≥ …". An amber row has an amber edge, and a gated row (a privileged clean) carries an
+amber lock on its badge. A row that cannot be selected, because it is protected,
+because another Item of the Scan has the same path (Departure 41) or because the
+instance gives a reason (Departure 42), has a disabled toggle whose reason is read
+out; the arrow keys skip it. **Select all**
+ticks the listed, selectable emerald Items only, and an amber note says how many amber
 Items it left out, to tick one by one (D168). Beside the table, the Selected
 panel gives this screen's selected size and count and an **Update plan** that
 returns to the Overview, where Review plan is (D170). Below it, **Will run**
-lists each selected Item's command verbatim, or "Nothing selected". Arrow
+lists each selected Item's command verbatim, or "Nothing selected". A gated Item's
+line has an amber lock in place of the `$`, and a notice says gated Steps are not
+available yet (D134). Arrow
 keys, Home and End move between rows; Enter and Space toggle one.
 
 The Build artifacts instance shows one badge per row, under the heading
@@ -405,56 +418,96 @@ only. A gated row carries an amber lock on its badge, and a slate dashed lock in
 place of the box marks a protected Item. One row on each artboard is drawn with its
 keyboard focus ring, and a key legend sits under each table.
 
-**Package caches.** Drawn in `docs/design/package-caches.dc.html`, not built. It
-lists user-global tool caches (cargo registry and git, npm, pnpm, yarn, bun, uv,
-pip, Go, Gradle, Maven and NuGet), each with its own command, such as
-`npm cache clean --force` or `go clean -modcache` (emerald). The cargo registry
+**Package caches.** Built, and drawn in `docs/design/package-caches.dc.html`. It
+lists the user-global tool caches the Scan found: npm, pnpm, yarn and bun, the
+cargo registry and cargo git, and each installed rustup toolchain. Each row shows
+its own command, such as `npm cache clean --force --cache …`. The badge, under the
+heading "Tool", is the Item's label, emerald when the cache regenerates and amber
+when it is the user's call, and the toolbar groups by Tool (the same label) where
+Build artifacts groups by Project (Departure 44). The cargo registry
 (`~/.cargo/registry`) and cargo git (`~/.cargo/git`) rows regenerate (emerald), each
-one Item whose command is an `rm` of its cache subdirs only, with a note to close
-running cargo builds first (D85). Each installed rustup toolchain is its own row,
+one Item whose command is an `rm` of its cache subdirs only, with the note "Close
+running cargo builds first." (D85). The emerald caches are never stale, so none
+starts ticked; Select all ticks them. Each installed rustup toolchain is its own row,
 `rustup toolchain uninstall <name>`, and is the user's call (amber), never
-pre-selected: a project that pins it would download it again (D91). The pacman cache
-is a gated row through `paccache-trim`, shown as `paccache -rk1 && paccache -ruk0`,
-and the AUR caches are paths (`~/.cache/paru/clone`, `~/.cache/yay`). Toolchains
-that no project pins are flagged "no project pins this" (D15), and like the Maven
-repository, which can hold artifacts no remote has, they stay amber. The flag's
-tooltip says what the pin index does not cover: other Volumes (D121), directories
-the Scan could not list (D124), and third-party trees such as `node_modules` and
-toolchain install trees (D123). A tool with an unknown pin, one the Scan could not
-read or could not resolve, shows no flag on any of its versions (D118, D122). A Go build
-cache marked "built 2 days ago" shows an emerald row left unticked because it is not
-stale.
+pre-selected: a project that pins it would download it again (D91). A toolchain row
+is shown with its command but cannot be selected: its toggle is disabled, and the
+reason read out is that Leteo cannot run `rustup toolchain uninstall` yet
+(Departure 42).
 
-**Containers.** Drawn in `docs/design/containers.dc.html`, not built. Docker and
-Podman are separate kinds, and each row has its own prune: build cache and dangling
-images (emerald), unused images, stopped containers and volumes (amber: unused images
-are pulled again when next needed, so they are gone offline, and the other two hold
-data). The canvas draws all images emerald; the detector makes unused images amber,
-a departure (D103). The canvas also writes each prune bare, such as
-`docker volume prune -f`; Leteo renders it as
-`/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the shown
-command names the daemon it prunes (D107). A system Docker daemon whose socket is root-only shows one gated
-row through `docker-prune` (D12). The canvas writes it `docker system prune -a -f`; Leteo
-renders it as `/usr/bin/docker system prune --force --all`, which is what
-`PrivilegedOp::commands` emits (D103). When built, the screen must render the
-Category's `readings`, or D104's leftover data root, which has no owner or mode, is
-invisible. It must not show a Category D105 kept from probing as an empty "nothing to
-free" state; "Docker data lives on another Volume" is the message it needs
-(OPEN_QUESTIONS §8). It must never sum Containers `totalBytes` with `unclaimedBytes`:
-the walked data root is counted in both (D103, D104). libvirt VM images are amber; a root-owned one in
-`/var/lib/libvirt/images` shows as permission denied, with the `sudo virsh` command
-for the user to run. Loose VM images that libvirt does not manage belong to Large
-files & games.
+The canvas also draws rows the Scan has no detector for, and the screen draws none
+of them (Departure 40): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
+caches, the pacman cache as a gated row through `paccache-trim`, shown as
+`paccache -rk1 && paccache -ruk0`, and the AUR caches (`~/.cache/paru/clone`,
+`~/.cache/yay`). It flags toolchains that no project pins "no project pins this"
+(D15); like the Maven repository, which can hold artifacts no remote has, they stay
+amber. The flag is not built (Departure 43). When it is, its tooltip says what the
+pin index does not cover: other Volumes (D121), directories the Scan could not list
+(D124), and third-party trees such as `node_modules` and toolchain install trees
+(D123); and a tool with an unknown pin, one the Scan could not read or could not
+resolve, shows no flag on any of its versions (D118, D122).
 
-**System & apps.** Drawn in `docs/design/system-apps.dc.html`, not built; it is the
-rail entry D14 added, drawn with a monitor icon. A "Needs admin rights" section
-holds the journal (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the
-`pacman -Qdtq` list as a `pacman -Rns` command) and unused Flatpak runtimes, each a
-gated Step through its helper op (amber). A "Your account" section holds
-thumbnails, `~/.cache` entries, JetBrains, VS Code and browser caches (emerald),
-plus Trash and caches of IDE versions no longer installed (amber). A root-owned
-Item under `$HOME` shows as permission denied, with the command and a Copy button
-(cyan).
+**Containers.** Built, and drawn in `docs/design/containers.dc.html`. It shows
+Docker as the Scan measured it, in one of three shapes. When the daemon answers,
+each row is its own prune: build cache and dangling images (emerald), unused images,
+stopped containers and volumes (amber: unused images are pulled again when next
+needed, so they are gone offline, and the other two hold data). The canvas draws
+all images emerald; the detector makes unused images amber, a departure (D103). The
+canvas also writes each prune bare, such as `docker volume prune -f`; Leteo renders
+it as `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the
+shown command names the daemon it prunes (D107). The badge, under the heading
+"Kind", is the Item's label, and the toolbar groups by Kind (Departure 44). Every
+one of these rows has the path `/var/lib/docker`, and selection is keyed by path
+(D97), so while they share it none can be selected: each toggle is disabled with its
+reason read out, and Select all is disabled (Departure 41).
+
+A system Docker daemon whose socket is root-only shows one gated row through
+`docker-prune` (D12), with an amber lock on its badge. The canvas writes it
+`docker system prune -a -f`; Leteo renders it as
+`/usr/bin/docker system prune --force --all`, which is what `PrivilegedOp::commands`
+emits (D103). It is the only Item at its path, so the user can opt in to it; its
+Will run line then shows the lock and the notice that gated Steps are not available
+yet (D134). Its "Not measured" line says the socket is root-only, so only the gated
+prune is offered, not that the size is not counted, since the row shows one. When
+the daemon fails, a ruby alert headed "Couldn't measure Docker" shows its error
+verbatim.
+
+A **Readings** panel lists each of the Category's `readings`, its label and size in
+mono with no toggle, and says Leteo offers no way to remove them; without it, D104's
+leftover data root, which has no owner or mode, would be invisible. Readings with no
+Items show the panel and no table; an error with neither shows only its alert.
+With no Items, readings or error, the empty state reads "No Docker data measured
+on this Volume" and says Docker may not be installed or its data may live on
+another Volume. It never says "nothing to free": a Category
+D105 kept from probing looks the same, and the Scan gives no signal to tell them
+apart (OPEN_QUESTIONS §8). The screen never sums Containers `totalBytes` with
+`unclaimedBytes`: the walked data root is counted in both (D103, D104).
+
+The canvas also draws Podman as a kind of its own, and libvirt VM images (amber; a
+root-owned one in `/var/lib/libvirt/images` as permission denied, with the
+`sudo virsh` command for the user to run). The Scan has a detector for neither, so
+the screen draws neither (Departure 40). Loose VM images that libvirt does not
+manage belong to Large files & games.
+
+**System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
+rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
+as on the rail (Departure 45). It lists what the Scan found in the user's account:
+thumbnails, JetBrains, VS Code, Firefox and Chromium caches, directories holding a
+`CACHEDIR.TAG`, and "Other cache entries", the small rest of `~/.cache` (emerald),
+plus Trash and each large `~/.cache` entry no detector claimed (amber). The badge,
+under the heading "Kind", is the Item's label. The toolbar groups by Section
+(Departure 44): "Needs admin rights" holds the Items whose clean is a privileged op,
+and "Your account" holds the rest; a Section with no Items has no heading. A row's
+note shows under its command, such as "Close Firefox first." on the Firefox row.
+
+The canvas's "Needs admin rights" section holds the journal
+(`journalctl --vacuum-size=500M`), coredumps, orphan packages (the `pacman -Qdtq`
+list as a `pacman -Rns` command) and unused Flatpak runtimes, each a gated Step
+through its helper op (amber). The Scan has a detector for none of them, so today
+that Section never appears (Departure 40). The canvas also draws a root-owned Item
+under `$HOME` as permission denied, with the command and a Copy button (cyan); that
+row is not built, and a denied detector is listed as not measured instead (see
+[States](#states)).
 
 **Snapshots.** Drawn in `docs/design/snapshots.dc.html` (btrfs quotas on) and
 `docs/design/snapshots-no-quotas.dc.html` (quotas off), not built. A snapper config
@@ -784,17 +837,35 @@ permission denied as described above. It also implements the artboard's stale
 data: the Scan's age, and a cyan hint with a Rescan once it is stale. The rows
 are not dimmed (Departure 19).
 
-Build artifacts implements the same ladder: scanning, an error with Try again,
-the stale banner with its own Rescan, a "Not measured" list for a detector
-denied permission, a "Detector errors" list, "No build output found" when the
-Scan has none, and "No Scan yet" before the first Scan of the Volume. Its rows
-implement two of the artboard's Category row states: "built N days ago" on an
-emerald row left unticked because it is not stale (D16, Departure 33), and
-protected, a toggle that is disabled and not focusable, whose reason is read
-out, drawn as a slate dashed lock in place of the box. The Overview card shows
-a slate lock and "N protected" (Departure 24). The per-Item permission-denied
-row, with a command to run and Copy only, is not built: a denied detector is
-listed as not measured instead.
+Every built Category screen implements the same ladder through the shared
+`CategoryScreen` shell, which filters the Scan of the selected Volume by rail
+Category: scanning with Cancel, an error with Try again, the stale banner with
+its own Rescan, a "Not measured" list for a detector denied permission, a
+"Detector errors" list, the table, the screen's own empty state when the Scan
+found nothing ("No build output found", "No package caches found", "No Docker
+data measured on this Volume", "No app caches found") — never under a failed
+detector of the Category, whose error then stands alone — and "No Scan yet"
+before the first Scan of the Volume. Its rows implement two of the artboard's Category
+row states: "built N days ago" on an emerald row left unticked because it is not
+stale (D16, Departure 33), and protected, a toggle that is disabled and not
+focusable, whose reason is read out, drawn as a slate dashed lock in place of
+the box. A row that cannot be selected for another reason (Departures 41, 42) is
+disabled the same way, with its own reason; on a protected row, the protected
+reason is the one read out. Either kind that is already selected, from the
+Overview or an earlier Scan, can still be cleared: its toggle stays enabled and
+focusable, shows its tick and reason, and only clears, then disables again.
+Clearing with Select all clears such emerald rows too; ticking never adds them.
+The Overview card shows a slate lock and "N protected" (Departure 24). The
+per-Item permission-denied row, with a command to run and Copy only, is not
+built: a denied detector is listed as not measured instead.
+
+Containers fills three of the shell's slots with its own states (see
+[Containers](#other-rail-entries)): its "Not measured" line says the socket is
+root-only, so only the gated prune is offered; a failed probe shows a ruby
+"Couldn't measure Docker" alert with the error, in place of the "Detector
+errors" list; and a Readings panel sits above the table, standing in for it
+when the Scan has readings and no Items. The neutral empty state never says
+"nothing to free".
 
 ## Departures from the canvas
 
@@ -904,8 +975,8 @@ Where the app knowingly differs from the canvas:
     state. M2 accepts neither: an entry must be absolute and something must be at
     it when it is added, or **Add** reports the ruby error (D140). There is no
     emerald "exists" hint, since the check runs on **Add**, not as the user
-    types. Build artifacts draws the per-row slate lock (see States); the other
-    Category screens wait for theirs. An Overview card with protected Items shows a slate lock and "N
+    types. Every built Category screen draws the per-row slate lock (see States);
+    Snapshots and Large files & games wait for theirs. An Overview card with protected Items shows a slate lock and "N
     protected" in mono in its footer, after the badges, and its emerald toggle
     leaves those Items out. The artboard has no line for a removed path. A Scan
     marks Items protected when it runs, so removing a path does not unlock them
@@ -1004,6 +1075,56 @@ Where the app knowingly differs from the canvas:
     Run goes on to the next Step (D187). The Review sheet's dry run already labels
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
+40. **No rows for detectors that do not exist.** The Package caches, Containers
+    and System & apps artboards draw rows the Scan cannot produce: the pacman
+    cache, journal, coredumps, orphan packages and Flatpak runtimes (gated), the
+    AUR caches, uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt. Each
+    screen shows only the Items its Category's results hold, and draws no sample
+    or placeholder row for the rest. Each missing detector is a deletion path or
+    a privileged op, so adding one is a Gate of its own. Until one exists, the
+    "Needs admin rights" Section of System & apps does not appear.
+41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
+    artboard draws each prune with its own toggle. Every Docker Item has the same
+    path, and selection is keyed by path (D97), so ticking one would tick all of
+    them, amber volumes included, and the Plan would refuse the selection as
+    ambiguous (D129). Any Item whose path another Item of the Scan also has, in
+    any Category, is shown with its command but cannot be selected: its toggle is
+    disabled, the reason "Several Items share this path, so Leteo cannot select
+    one of them alone yet." is read out, and Select all leaves it out. The lone
+    gated `docker-prune` row is the only Item at its path, so it can be opted in.
+    The Overview card applies the same rule: a shared path is left out of its
+    toggle, so the Docker card has none, and seeding never selects one (D192).
+    Selection stays keyed by path; giving each Docker Item its own identity needs
+    a backend change.
+42. **rustup toolchain rows cannot be selected.** The artboard draws them as amber
+    rows to opt in to. `rustup` is not yet a program a Plan may run (D59), so a
+    ticked toolchain would make Review plan fail. Each toolchain row is shown with its
+    `rustup toolchain uninstall <name>` command, stays amber, and has a disabled
+    toggle whose reason, that Leteo cannot run `rustup toolchain uninstall` yet, is
+    read out. Allowing it adds a deletion path, so it waits for approval.
+43. **No "no project pins this" flag yet.** The Package caches artboard flags
+    unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
+    The flag needs its own ticket: mapping toolchain directory names to a tool and
+    version, aliases, mise backend names and the Scan's denied directories (D118,
+    D122–D125), with the pin index's status mirrored in TypeScript. Package
+    caches passes no flag, so no toolchain is labelled unpinned and none is ticked
+    because of it.
+44. **Group labels come from the screen.** The Build artifacts artboard groups by
+    Project, and the other artboards draw no grouping control. The Category table's
+    middle Group by option and its fallback group take their labels from the
+    instance: Project and "No project" on Build artifacts, **Tool** on Package
+    caches and **Kind** on Containers (both the Item's label), and **Section** on
+    System & apps ("Your account" and "Needs admin rights"). Build artifacts is
+    unchanged.
+45. **The title is "System & apps".** The artboard titles the screen "System and
+    apps". The header and the table's label use "System & apps", the rail label
+    D14 named, so the entry and its screen read the same.
+46. **The review sheet fills the main area.** The artboard draws the sheet 760px
+    wide on a 1440px canvas. Real Steps carry long paths, and a `cargo clean`
+    with its manifest, target dir and build-dir pin wrapped onto three or four
+    lines at that width. The sheet now covers the main area beside the rail, at
+    least 760px and at most 1200px, and never wider than the window. The rail
+    stays visible, so the sheet still reads as a layer over the Overview.
 
 ## Fonts
 

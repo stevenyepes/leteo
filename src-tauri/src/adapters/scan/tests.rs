@@ -259,12 +259,12 @@ fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
     symlink(&outside, root.join("link")).unwrap();
     write(&root.join("dir/a"), &noise(64 * 1024, 2));
     fs::hard_link(root.join("dir/a"), root.join("dir/b")).unwrap();
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
-    write(&root.join("proj/cache/blob"), &noise(32 * 1024, 3));
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/cache/blob"), &noise(32 * 1024, 3));
     settle(&[
         outside.join("big"),
         root.join("dir/a"),
-        root.join("proj/cache/blob"),
+        root.join("home/proj/cache/blob"),
     ]);
 
     let report = Run::new(&root).report(WALK_REGISTRY);
@@ -281,7 +281,7 @@ fn scan_ignores_symlink_targets_and_counts_hard_links_once() {
 #[test]
 fn a_cachedir_tag_directory_is_one_item() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&tagged.join("blob"), &vec![b'c'; 16 * 1024]);
     // A tag inside the tagged directory is never classified.
@@ -301,6 +301,26 @@ fn a_cachedir_tag_directory_is_one_item() {
             .any(|i| i.item.path != tagged && i.item.path.starts_with(&tagged)),
         "{all:?}"
     );
+}
+
+/// A tagged directory outside home, such as a Flatpak runtime's fontconfig
+/// cache, is the system's: no Item, and its bytes stay unclaimed (D195).
+#[test]
+fn a_cachedir_tag_directory_outside_home_is_not_an_item() {
+    let root = fixture();
+    let system = root.join("var/lib/flatpak/runtime/x/files/lib/fontconfig/cache");
+    write(&system.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&system.join("blob"), &vec![b's'; 16 * 1024]);
+
+    let report = Run::new(&root).report(WALK_REGISTRY);
+
+    let all = items(&report);
+    assert!(
+        all.iter()
+            .all(|i| !i.item.path.starts_with(root.join("var"))),
+        "{all:?}"
+    );
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
 }
 
 #[test]
@@ -384,8 +404,8 @@ fn a_scan_of_an_empty_directory_completes() {
 fn a_scan_of_a_whole_tree_reports_every_category() {
     let root = fixture();
     let run = Run::new(&root);
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
-    write(&root.join("proj/src/main.rs"), b"fn main() {}\n");
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/src/main.rs"), b"fn main() {}\n");
     let cache = run.home.join(".cache");
     write(&cache.join("pip/wheel"), &vec![b'p'; 24 * 1024]);
     write(&cache.join("go-build/x/obj"), &vec![b'g'; 8 * 1024]);
@@ -829,8 +849,8 @@ fn a_panicking_run_releases_the_session() {
 #[test]
 fn the_stored_scan_takes_a_rescanned_category() {
     let root = fixture();
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
-    write(&root.join("proj/cache/blob"), &[0; 8192]);
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/cache/blob"), &[0; 8192]);
     let run = Run::new(&root);
     let report = run.report(WALK_REGISTRY);
     let session = ScanSession::default();
@@ -886,7 +906,7 @@ fn the_stored_scan_takes_a_rescanned_category() {
 #[test]
 fn the_stored_scan_records_each_items_device_and_refreshes_a_rescanned_categorys() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let mut report = run.report(WALK_REGISTRY);
@@ -966,7 +986,7 @@ fn rescanned(outcome: Result<RescanOutcome, ScanError>) -> CategoryResult {
 #[test]
 fn rescan_reruns_only_the_named_detector() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&tagged.join("blob"), &[b'c'; 8192]);
     let known = root.join("srv/data");
@@ -1039,10 +1059,10 @@ fn rescan_reruns_only_the_named_detector() {
 #[test]
 fn rescan_keeps_roots_under_a_skipped_walk_root_and_drops_a_nested_mount() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&tagged.join("blob"), &[b'c'; 8192]);
-    let nested = root.join("mnt");
+    let nested = root.join("home/mnt");
     let hidden = nested.join("proj/cache");
     write(&hidden.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
@@ -1111,7 +1131,7 @@ fn rescan_finds_a_known_root_the_last_scan_did_not_claim() {
 #[test]
 fn rescan_drops_an_item_the_detector_no_longer_wins() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let input = run.input(WALK_REGISTRY);
@@ -1255,7 +1275,7 @@ fn rescan_does_not_run_a_claiming_probe_whose_path_is_off_the_walk() {
 #[test]
 fn a_cancelled_rescan_has_no_result() {
     let root = fixture();
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let input = run.input(WALK_REGISTRY);
     let report = run.report(WALK_REGISTRY);
@@ -1343,7 +1363,7 @@ fn a_scan_walks_with_one_to_eight_threads() {
 #[test]
 fn an_app_scan_or_rescan_is_refused_while_another_runs() {
     let root = fixture();
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let session = ScanSession::default();
     session.store(LastScan::new(
@@ -1388,7 +1408,7 @@ fn an_app_scan_cancelled_before_its_walk_starts_is_cancelled() {
 #[test]
 fn an_app_rescan_cancelled_before_its_walk_starts_is_cancelled() {
     let root = fixture();
-    write(&root.join("proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let report = run.report(WALK_REGISTRY);
     let session = ScanSession::default();
@@ -1422,7 +1442,7 @@ fn an_app_rescan_before_any_scan_is_refused_and_frees_the_session() {
 #[test]
 fn an_app_rescan_swaps_its_result_into_the_stored_scan() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let report = run.report(WALK_REGISTRY);
@@ -1489,7 +1509,7 @@ fn a_scan_marks_the_items_under_a_protected_path_and_never_preselects_them() {
 #[test]
 fn an_app_rescan_marks_items_with_the_settings_it_is_given() {
     let root = fixture();
-    let tagged = root.join("proj/cache");
+    let tagged = root.join("home/proj/cache");
     write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
     let run = Run::new(&root);
     let session = ScanSession::default();
@@ -1498,7 +1518,7 @@ fn an_app_rescan_marks_items_with_the_settings_it_is_given() {
         run.report(WALK_REGISTRY),
     ));
     let settings = Settings {
-        protected_paths: vec![root.join("proj")],
+        protected_paths: vec![root.join("home/proj")],
         ..Settings::default()
     };
 

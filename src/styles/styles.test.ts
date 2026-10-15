@@ -434,6 +434,18 @@ describe('base stylesheet', () => {
     }
   });
 
+  it('stretches the review sheet to full height and wraps its Plan error', () => {
+    const rules = stylesheetRules(appCss);
+    const body = (selector: string) =>
+      rules.find((rule) => rule.selector === selector && rule.mediaQuery === null)?.body ?? '';
+    const sheet = body('.review-sheet');
+    expect(sheet).toMatch(/top:\s*0;/);
+    expect(sheet).toMatch(/bottom:\s*0;/);
+    expect(sheet).toMatch(/(?:^|\s)height:\s*auto;/);
+    expect(sheet).toMatch(/width:\s*min\(max\(760px,/);
+    expect(body('.review-sheet__error')).toMatch(/overflow-wrap:\s*anywhere;/);
+  });
+
   it('fits the capacity gaps inside the bar width', () => {
     const rules = stylesheetRules(appCss);
     const barRule = rules.find(

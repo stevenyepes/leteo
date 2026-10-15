@@ -27,8 +27,16 @@ interface CategoryTableProps {
   ageVerb: string;
   /** The project an Item is grouped under; keep it stable, as the derivation memoises on it. */
   groupKeyOf: (item: ScanItem) => string | null;
+  /** The Group by option that groups on `groupKeyOf`; Project by default. */
+  groupLabel?: string;
+  /** The heading of the group for Items `groupKeyOf` maps to `null`; No project by default. */
+  ungroupedLabel?: string;
   nowSecs: number;
   protectedPaths: readonly string[];
+  /** Why an Item cannot be selected yet, or `null` when it can; keep it stable, as the derivation memoises on it. */
+  unavailableReasonFor?: (item: ScanItem) => string | null;
+  /** Paths more than one Item of the report has; such Items cannot be selected alone. */
+  ambiguousPaths?: ReadonlySet<string>;
   /** Update plan: the instance takes the user to where the Plan is reviewed. */
   onUpdatePlan: () => void;
 }
@@ -39,13 +47,44 @@ const SORT_OPTIONS: readonly { key: SortKey; label: string }[] = [
   { key: 'age', label: 'Age' },
 ];
 
-const GROUP_OPTIONS: readonly { key: GroupKey; label: string }[] = [
-  { key: 'none', label: 'None' },
-  { key: 'project', label: 'Project' },
-  { key: 'age', label: 'Age' },
-];
+function groupOptions(groupLabel: string): readonly { key: GroupKey; label: string }[] {
+  return [
+    { key: 'none', label: 'None' },
+    { key: 'project', label: groupLabel },
+    { key: 'age', label: 'Age' },
+  ];
+}
 
 const PROTECTED_REASON = 'This path is protected, so it cannot be selected.';
+
+// One Set for every table given none, so the derivation's memo holds.
+const NO_PATHS: ReadonlySet<string> = new Set();
+
+function isSelectable(row: TableRow): boolean {
+  return !row.protected && row.unavailableReason === null;
+}
+
+// A row that cannot be selected may still be cleared while it is selected.
+function isToggleable(row: TableRow): boolean {
+  return isSelectable(row) || row.selected;
+}
+
+/*
+ * A row's identity, unique even when two Items share a path: the detector, label and path,
+ * with an occurrence count for the rest. Taken in the Items' own order, so it holds across
+ * sorting, grouping and search.
+ */
+function rowIds(items: readonly ScanItem[]): ReadonlyMap<ScanItem, string> {
+  const seen = new Map<string, number>();
+  const ids = new Map<ScanItem, string>();
+  for (const item of items) {
+    const base = `${item.detector}\u0000${item.label}\u0000${item.path}`;
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    ids.set(item, `${base}#${n}`);
+  }
+  return ids;
+}
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -147,8 +186,8 @@ function TipCard({ tip }: { tip: RecurrenceTip }) {
  * which are the Scan's commands verbatim. Nothing here runs or deletes anything.
  *
  * Roving tabindex across the row toggles, as the rail does: one tab stop, which follows
- * focus. Arrows and Home/End move it; Enter and Space toggle. Protected toggles are
- * disabled, so they are skipped.
+ * focus. Arrows and Home/End move it; Enter and Space toggle. Protected and unavailable
+ * toggles are disabled, so they are skipped, unless already selected: then they only clear.
  */
 export function CategoryTable({
   label,
@@ -158,8 +197,12 @@ export function CategoryTable({
   flagFor,
   ageVerb,
   groupKeyOf,
+  groupLabel = 'Project',
+  ungroupedLabel = 'No project',
   nowSecs,
   protectedPaths,
+  unavailableReasonFor,
+  ambiguousPaths = NO_PATHS,
   onUpdatePlan,
 }: CategoryTableProps) {
   const selection = useSelection();
@@ -169,6 +212,7 @@ export function CategoryTable({
   const [tabStop, setTabStop] = useState<string | null>(null);
   const toggles = useRef(new Map<string, HTMLButtonElement>());
   const idPrefix = useId();
+  const groupByOptions = useMemo(() => groupOptions(groupLabel), [groupLabel]);
 
   const data = useMemo(
     () =>
@@ -181,24 +225,45 @@ export function CategoryTable({
         group,
         query,
         groupKeyOf,
+        ungroupedLabel,
+        unavailableReasonFor,
+        ambiguousPaths,
       }),
-    [items, selection, protectedPaths, nowSecs, sort, group, query, groupKeyOf],
+    [
+      items,
+      selection,
+      protectedPaths,
+      nowSecs,
+      sort,
+      group,
+      query,
+      groupKeyOf,
+      ungroupedLabel,
+      unavailableReasonFor,
+      ambiguousPaths,
+    ],
   );
+  const ids = useMemo(() => rowIds(items), [items]);
+  const idOf = (row: TableRow) => ids.get(row.item) ?? row.item.path;
 
-  // The rows in the order they are shown, groups included; only these take focus.
-  const focusable = data.groups.flatMap((g) => g.rows).filter((row) => !row.protected);
-  const activeStop = focusable.some((row) => row.item.path === tabStop)
+  // The rows in the order they are shown, groups included; only the selectable take focus,
+  // and the selected ones that are not, so that they can be cleared.
+  const focusable = data.groups.flatMap((g) => g.rows).filter(isToggleable);
+  const activeStop = focusable.some((row) => idOf(row) === tabStop)
     ? tabStop
-    : (focusable[0]?.item.path ?? null);
+    : focusable[0]
+      ? idOf(focusable[0])
+      : null;
 
   function focusAt(index: number) {
     const count = focusable.length;
     const row = focusable[(index + count) % count];
-    if (row) toggles.current.get(row.item.path)?.focus();
+    if (row) toggles.current.get(idOf(row))?.focus();
   }
 
+  // A row that cannot be selected is never ticked; if it already is, it is cleared.
   function toggle(row: TableRow) {
-    setItemSelected(row.item, !row.selected);
+    if (isToggleable(row)) setItemSelected(row.item, !row.selected);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, row: TableRow) {
@@ -235,36 +300,42 @@ export function CategoryTable({
     const flag = flagFor?.(item) ?? null;
     const reasonId = `${idPrefix}-reason-${groupIndex}-${rowIndex}`;
     const decision = item.safety !== 'regenerates';
+    const gated = item.clean.kind === 'privileged';
+    const id = idOf(row);
+    // The protected reason comes first: protecting a path is the user's own choice.
+    const reason = row.protected ? PROTECTED_REASON : row.unavailableReason;
     return (
       <li
-        key={item.path}
+        key={id}
         className={`category-table__row${decision ? ' category-table__row--decision' : ''}`}
       >
         <button
           ref={(button) => {
-            if (button) toggles.current.set(item.path, button);
-            else toggles.current.delete(item.path);
+            if (button) toggles.current.set(id, button);
+            else toggles.current.delete(id);
           }}
           type="button"
           className="category-table__toggle"
           aria-label={`${row.selected ? 'Exclude' : 'Include'} ${item.path}`}
           aria-pressed={row.selected}
-          disabled={row.protected}
-          aria-describedby={row.protected ? reasonId : undefined}
-          tabIndex={item.path === activeStop ? 0 : -1}
+          disabled={!isToggleable(row)}
+          aria-describedby={reason !== null ? reasonId : undefined}
+          tabIndex={id === activeStop ? 0 : -1}
           onClick={() => toggle(row)}
-          onFocus={() => setTabStop(item.path)}
+          onFocus={() => setTabStop(id)}
           onKeyDown={(event) => handleKeyDown(event, row)}
         >
           {row.protected ? <LockIcon /> : row.selected ? <CheckIcon /> : null}
         </button>
-        {row.protected ? (
+        {reason !== null ? (
           <span id={reasonId} className="visually-hidden">
-            {PROTECTED_REASON}
+            {reason}
           </span>
         ) : null}
         <div className="category-table__item">
           <span className="category-table__path mono">{item.path}</span>
+          <code className="category-table__command mono">{item.command}</code>
+          {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
           {row.ageDays !== null || flag ? (
             <span className="category-table__meta">
               {row.ageDays !== null ? <span>{formatDaysAgo(ageVerb, row.ageDays)}</span> : null}
@@ -273,6 +344,12 @@ export function CategoryTable({
           ) : null}
         </div>
         <span className={`category-table__badge category-table__badge--${badge.tone}`}>
+          {gated ? (
+            <>
+              <LockIcon className="category-table__badge-lock" />
+              <span className="visually-hidden">Gated </span>
+            </>
+          ) : null}
           {badge.label}
         </span>
         <ShareBar share={row.share} selected={row.selected} />
@@ -286,11 +363,16 @@ export function CategoryTable({
 
   const noMatch = data.listed.length === 0 && query.trim() !== '';
 
-  // Select all ticks the listed emerald Items only; amber ones are opted into one by one.
+  // Select all ticks the listed, selectable emerald Items only; amber ones are opted into
+  // one by one, and protected or unavailable ones not at all. Clearing also clears the
+  // listed emerald rows that are selected but cannot be selected.
   const listedEmerald = data.listed.filter(
-    (row) => row.item.safety === 'regenerates' && !row.protected,
+    (row) => row.item.safety === 'regenerates' && isSelectable(row),
   );
   const allOn = listedEmerald.length > 0 && listedEmerald.every((row) => row.selected);
+  const selectAllRows = allOn
+    ? data.listed.filter((row) => row.item.safety === 'regenerates' && isToggleable(row))
+    : listedEmerald;
   const noteId = `${idPrefix}-amber-note`;
 
   // The tips the Scan attached, once per snippet; which Items carry one is core's rule.
@@ -303,6 +385,14 @@ export function CategoryTable({
     return [...bySnippet.values()];
   }, [items]);
 
+  // Two Items may share a command; the occurrence count keeps their keys apart.
+  const seen = new Map<string, number>();
+  const willRunKeyed = data.willRun.map((line) => {
+    const n = (seen.get(line.command) ?? 0) + 1;
+    seen.set(line.command, n);
+    return { key: `${line.command}#${n}`, line };
+  });
+
   const selectedItems = items.filter((item) => selection.has(item.path));
   const selectedBytes = selectedItems.reduce((sum, item) => sum + item.sizeBytes, 0);
 
@@ -313,7 +403,7 @@ export function CategoryTable({
           <PressedGroup label="Sort by" options={SORT_OPTIONS} value={sort} onChange={setSort} />
           <PressedGroup
             label="Group by"
-            options={GROUP_OPTIONS}
+            options={groupByOptions}
             value={group}
             onChange={setGroup}
           />
@@ -337,7 +427,7 @@ export function CategoryTable({
             aria-describedby={data.ambersListed > 0 ? noteId : undefined}
             onClick={() =>
               setItemsSelected(
-                data.listed.map((row) => row.item),
+                selectAllRows.map((row) => row.item),
                 !allOn,
               )
             }
@@ -417,16 +507,28 @@ export function CategoryTable({
             <p className="category-view__nothing">Nothing selected</p>
           ) : (
             <ul className="category-view__commands">
-              {data.willRun.map((command) => (
-                <li key={command} className="category-view__command">
-                  <span className="category-view__prompt" aria-hidden="true">
-                    $
-                  </span>
-                  <code className="mono">{command}</code>
+              {willRunKeyed.map(({ key, line }) => (
+                <li key={key} className="category-view__command">
+                  {line.gated ? (
+                    <>
+                      <LockIcon className="category-view__lock" />
+                      <span className="visually-hidden">Gated </span>
+                    </>
+                  ) : (
+                    <span className="category-view__prompt" aria-hidden="true">
+                      $
+                    </span>
+                  )}
+                  <code className="mono">{line.command}</code>
                 </li>
               ))}
             </ul>
           )}
+          {data.willRun.some((line) => line.gated) ? (
+            <p className="category-view__gated-note">
+              Gated Steps are not available yet — Leteo cannot run them in this release.
+            </p>
+          ) : null}
         </section>
       </aside>
     </div>

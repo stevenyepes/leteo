@@ -4320,3 +4320,171 @@ Rejected:
 - **Sending `GateWaiting`, or a new event, for the skipped Gate** only so a card
   could explain it. The row's detail and the dry run already say why, and an
   event no card waits on would be one more state for the webview to clear.
+
+## 2026-10-09 — D188: CategoryScreen holds the state ladder every Category screen shares
+
+The Header, the no-Volume, no-Scan, scanning and stale states, the "Not
+measured" and detector-error lists, the empty state and the table moved out of
+`BuildArtifacts.tsx` into `src/components/CategoryScreen.tsx`. Build artifacts,
+Package caches, Containers and System & apps each pass their Category's rail
+id, copy and row rules (badge, group key, flag, unavailable reason) as props.
+Containers adds its readings and Docker error through `renderExtra` and
+`renderErrors`. The rules must be stable, so each screen defines them at module
+level.
+
+Rejected:
+
+- **Copying the ladder into each screen**, four copies of the same states that
+  would drift the first time one of them changed.
+- **A higher-order component**, which hides the props a screen supplies behind
+  a wrapper and reads worse in tests than one component taking plain props.
+
+## 2026-10-09 — D189: a gated row shows its command and says it cannot run yet
+
+A gated Item keeps its row. Its badge carries an amber lock with "Gated" as its
+accessible text, and its line in Will run shows a lock in place of `$`. When
+any listed line is gated, Will run adds a note that gated Steps are not
+available yet, as RunView says of a gated Step (D134). The command is the one
+core gives the Item, shown verbatim; the screen builds no `pkexec` line of its
+own, since the helper is M3's work (D12).
+
+Rejected:
+
+- **Hiding gated Items**, which would leave space the Scan measured out of the
+  screen and hide that freeing it needs admin rights.
+- **Building a `pkexec` line in the UI**, a command the user would read but the
+  Run would never run, and one written outside core.
+
+## 2026-10-09 — D190: shared paths and rustup toolchains cannot be selected
+
+An Item cannot be selected when its path is also the path of another Item
+anywhere in the Scan report, across all Categories. `ambiguousPaths` in
+`src/state/categoryTable.ts` mirrors `ScanResult::ids_of`, which refuses such a
+path (D129). Today this blocks the Docker ToolCommand rows, which all sit at
+`/var/lib/docker`; a lone gated Docker prune is the only Item at its path, so
+it can be opted in. On Package caches, a `rustup-toolchain` Item cannot be
+selected either, since `rustup` is not in `USER_PROGRAMS` (D59). Each row is
+still shown with its command; its toggle is disabled with the reason read out,
+and Select all leaves it out (D168). Both fixes, an identity per Item and
+allowing `rustup toolchain uninstall`, are AGENTS.md §6 Gates waiting for
+approval. DESIGN.md Departures 41 and 42 describe what the user sees.
+
+Rejected:
+
+- **Per-Item selection keys in TypeScript**, which the Plan cannot use: a Run
+  is requested by Item path (D129), so the keys would need a backend change.
+- **Selecting one path for several Items**, which ticks every Docker Item at
+  once, amber volumes included, and makes the Plan refuse the selection.
+- **Adding `rustup` to `USER_PROGRAMS` without approval**, a new deletion path.
+
+## 2026-10-09 — D191: each Category screen names its own grouping
+
+The Category table's middle Group by option and its fallback group take labels
+from the screen. Package caches groups by **Tool** and Containers by **Kind**,
+both on `item.label`; System & apps groups by **Section** on privilege, "Your
+account" or "Needs admin rights". Build artifacts keeps **Project** and "No
+project". The option's key stays `project` and the fallback's `no-project`, so
+the table's logic is unchanged (DESIGN.md Departure 44).
+
+Rejected:
+
+- **Grouping by detector id**, an internal name the user never sees.
+- **A hard-coded "Project" label**, which is wrong on every screen but Build
+  artifacts.
+
+## 2026-10-09 — D192: the Overview card and the seed skip shared paths too
+
+The Overview card applies the shared-path rule of D190. A path another Item of
+the Scan also has is left out of the card's toggle set, so the Docker card,
+whose emerald and amber Items all sit at `/var/lib/docker`, shows no toggle;
+switching any card on selects only the Items in its set. Switching a card off
+still clears every emerald Item of it, so a shared path selected before can be
+cleared. `seedSelection` leaves a shared path out as well, even for a
+preselected emerald Item. Without this, ticking the Docker card selected the
+data root, and since selection is keyed by path (D97), Containers showed the
+amber prunes, volumes included, as opted in and listed them under Will run.
+DESIGN.md Departure 41 says the same.
+
+Rejected:
+
+- **Keeping the card toggle as it was**, which opts amber Items in for the
+  user, against AGENTS.md §2.
+- **Clearing only the toggle set on off**, which would leave a shared path
+  selected earlier with no way to clear it from the card.
+
+## 2026-10-09 — D193: a selected row that cannot be selected can be cleared
+
+A Category row that cannot be selected, protected or with an unavailable reason
+(D190), can never be ticked, but if its path is already selected it can be
+cleared from the same screen. Its toggle stays enabled and focusable while it is
+selected, a click or Enter/Space only clears it, and it disables again once
+cleared. Select all still ticks only the selectable emerald rows; when it
+clears, it also clears the listed emerald rows that are selected but cannot be
+selected, as it did before D190. This answers the spec's Open Question 4: a
+shared Docker path selected from the Overview before D192, or carried over from
+an earlier Scan, showed its rows ticked, amber volumes included, and listed
+their prunes under Will run, with no way to clear them on any Category screen.
+Will run still lists the selection as it is (DESIGN.md, the Category screen
+ladder).
+
+Rejected:
+
+- **Keeping such rows disabled**, mirroring protected rows, which leaves a
+  stale selection the user cannot remove from the screen that shows it.
+- **Leaving unavailable rows out of Will run**, which hides what is selected
+  instead of letting the user clear it.
+
+## 2026-10-15 — D194: the Plan's `cargo` row requires the build-dir pin (amends D64, D93)
+
+D93 added `--config build.build-dir="<path>"` to the `cargo-target` command,
+but the `cargo` row of D64's allowlist still admitted only `--manifest-path`
+and `--target-dir`. Every non-orphan Rust target was refused as an unlisted
+program, so selecting one refused the whole Plan. The detector and the Plan were
+each tested on their own; nothing ran a detector's command through the Plan.
+
+The row now admits `--config` once and requires it. Its value must be exactly
+`build.build-dir=` followed by the `--target-dir` value as a TOML basic string,
+written by the same function the detector uses, so the two cannot drift. Any
+other value, such as another path, another key or a config file, is refused, and
+so is a `cargo clean` without the pin, since cargo would also remove a build dir
+the user was never shown. A fixture test runs every `cargo-target` Item through
+`Plan::from_selection`.
+
+Rejected:
+
+- **Admitting `--config` with any value.** A config file or a
+  `build.build-dir` elsewhere would widen the removed tree past the path check,
+  which is what D64 closes.
+- **Dropping the pin from the detector.** It reopens the hole D93 closes.
+
+## 2026-10-15 — D195: the generic CACHEDIR.TAG detector claims only under home (amends D35)
+
+`Signature::CacheDirTag` claimed a tagged directory anywhere on the Volume. A
+full Scan of `/` found the fontconfig caches that Flatpak runtimes ship, such
+as `/var/lib/flatpak/runtime/<id>/<arch>/<branch>/<hash>/files/lib/fontconfig/cache`,
+and `/var/lib/plocate`. Each became an emerald "Cache directory" Item with a
+user-level `rm -rf --one-file-system --`. The Run failed on every file with
+permission denied and freed nothing. Root would have been no better: a runtime
+is a read-only, hard-linked deployment that nothing on the host regenerates, so
+removing its cache damages it until `flatpak repair`. "Regenerates" was a false
+safety claim.
+
+`CacheDirTag` now matches only a directory under the home directory, compared
+component by component. Outside home, a tagged directory belongs to the system
+or to a package, and the system caches worth reclaiming have their own detectors
+and helper ops (pacman, the journal, Flatpak). The walk descends into a refused
+directory unclaimed, as D35 does for a protected root. `NamedTag` and
+`ConfiguredTargetDir` are unchanged: they need a cargo tag, and a Rust project
+on another Volume must still be claimed.
+
+The cost is that a user's own tagged cache on another Volume, such as
+`/mnt/data/cache`, is no longer offered. That stays the case until a Scan
+records ownership and a detector can refuse a directory the user does not own,
+whatever its path.
+
+Rejected:
+
+- **A gated Step that removes the path as root.** The helper never takes a
+  path (D10), and root would damage the runtime.
+- **Refusing only `/var/lib/flatpak`.** Every system path that ships a tag
+  would need its own entry, and the next one would be missed.

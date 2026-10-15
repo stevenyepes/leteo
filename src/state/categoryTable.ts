@@ -1,5 +1,5 @@
 import { daysSince, SECS_PER_DAY } from '../lib/format';
-import type { ScanItem } from '../lib/scan';
+import type { ScanItem, ScanReport } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
 
 export type SortKey = 'size' | 'path' | 'age';
@@ -15,6 +15,8 @@ export interface TableRow {
   /** Whether the Scan marked it or one of the current protected paths covers it. */
   protected: boolean;
   selected: boolean;
+  /** Why it cannot be selected, other than protection; `null` when it can. */
+  unavailableReason: string | null;
 }
 
 export interface TableGroup {
@@ -33,8 +35,21 @@ export interface TableInput {
   group: GroupKey;
   /** A path substring, matched case-insensitively; blank lists every Item. */
   query: string;
-  /** The project an Item is grouped under; `null` puts it under No project. */
+  /** The project an Item is grouped under; `null` puts it under the fallback group. */
   groupKeyOf: (item: ScanItem) => string | null;
+  /** The label of the fallback group for `groupKeyOf → null`; No project by default. */
+  ungroupedLabel?: string;
+  /** Why an Item cannot be selected; `null` when it can. Always `null` by default. */
+  unavailableReasonFor?: (item: ScanItem) => string | null;
+  /** Paths more than one Item of the report has (see `ambiguousPaths`); none by default. */
+  ambiguousPaths?: ReadonlySet<string>;
+}
+
+/** One Will run line: the Scan's own command, and whether it is a gated Step. */
+export interface WillRunLine {
+  command: string;
+  /** Whether the Item is removed by a privileged operation, through polkit. */
+  gated: boolean;
 }
 
 export interface TableData {
@@ -45,7 +60,7 @@ export interface TableData {
   /** How many listed Items are not emerald. */
   ambersListed: number;
   /** The command of every selected Item, the search notwithstanding, in sort order. */
-  willRun: string[];
+  willRun: WillRunLine[];
 }
 
 const WEEK_DAYS = 7;
@@ -62,6 +77,10 @@ const AGE_BUCKETS: readonly { key: AgeBucket; label: string }[] = [
 
 const NO_PROJECT_KEY = 'no-project';
 const NO_PROJECT_LABEL = 'No project';
+
+/** Why an Item whose path another Item of the report also has cannot be selected. */
+export const AMBIGUOUS_PATH_REASON =
+  'Several Items share this path, so Leteo cannot select one of them alone yet.';
 
 /** The age bucket an Item of `ageDays` falls in when grouping by age. */
 export function ageBucket(ageDays: number | null): AgeBucket {
@@ -105,6 +124,7 @@ function groupRows(
   rows: readonly TableRow[],
   group: GroupKey,
   groupKeyOf: (item: ScanItem) => string | null,
+  ungroupedLabel: string,
 ): TableGroup[] {
   if (rows.length === 0) return [];
   const total = (members: readonly TableRow[]) =>
@@ -145,7 +165,7 @@ function groupRows(
   if (noProject.length > 0) {
     groups.push({
       key: NO_PROJECT_KEY,
-      label: NO_PROJECT_LABEL,
+      label: ungroupedLabel,
       totalBytes: total(noProject),
       rows: noProject,
     });
@@ -159,6 +179,7 @@ function groupRows(
  */
 export function deriveTable(input: TableInput): TableData {
   const { items, selection, protectedPaths, nowSecs, sort, group, query, groupKeyOf } = input;
+  const ambiguous = input.ambiguousPaths ?? new Set<string>();
   const allBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
 
   const rows: TableRow[] = items.map((item) => {
@@ -169,6 +190,9 @@ export function deriveTable(input: TableInput): TableData {
       ageDays: at === null ? null : daysSince(at, nowSecs),
       protected: item.protected || protectingEntry(item.path, protectedPaths) !== null,
       selected: selection.has(item.path),
+      unavailableReason: ambiguous.has(item.path)
+        ? AMBIGUOUS_PATH_REASON
+        : (input.unavailableReasonFor?.(item) ?? null),
     };
   });
   rows.sort(compareRows(sort));
@@ -178,11 +202,33 @@ export function deriveTable(input: TableInput): TableData {
     needle === '' ? rows : rows.filter((row) => row.item.path.toLowerCase().includes(needle));
 
   return {
-    groups: groupRows(listed, group, groupKeyOf),
+    groups: groupRows(listed, group, groupKeyOf, input.ungroupedLabel ?? NO_PROJECT_LABEL),
     listed,
     ambersListed: listed.filter((row) => row.item.safety !== 'regenerates').length,
-    willRun: rows.filter((row) => row.selected).map((row) => row.item.command),
+    willRun: rows
+      .filter((row) => row.selected)
+      .map((row) => ({
+        command: row.item.command,
+        gated: row.item.clean.kind === 'privileged',
+      })),
   };
+}
+
+/**
+ * Every path that more than one Item of `report` has, across all its categories. Selection
+ * is keyed by path report-wide, as leteo-core's `ScanResult::ids_of` is, so such an Item
+ * cannot be selected alone.
+ */
+export function ambiguousPaths(report: ScanReport): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const result of report.categories) {
+    for (const item of result.items) {
+      if (seen.has(item.path)) shared.add(item.path);
+      else seen.add(item.path);
+    }
+  }
+  return shared;
 }
 
 /**

@@ -17,7 +17,11 @@ describe('vocabulary', () => {
     expect(paths).toEqual(
       expect.arrayContaining([
         '/src/components/BuildArtifacts.tsx',
+        '/src/components/CategoryScreen.tsx',
         '/src/components/CategoryTable.tsx',
+        '/src/components/Containers.tsx',
+        '/src/components/PackageCaches.tsx',
+        '/src/components/SystemApps.tsx',
       ]),
     );
   });

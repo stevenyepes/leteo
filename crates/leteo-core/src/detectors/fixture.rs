@@ -501,8 +501,8 @@ mod tests {
         Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
-        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, ProjectGroup, Safety,
-        Settings, Staleness, PNPM_STORE, YARN_CACHE,
+        preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
+        Safety, ScanResult, Settings, Staleness, PNPM_STORE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -1245,6 +1245,31 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 5, "only {checked} non-orphan targets checked");
+    }
+
+    /// The Plan accepts the command every `cargo-target` Item carries, orphan
+    /// or not, so what the detector shows can be run (D194).
+    #[test]
+    fn every_target_item_is_plannable() {
+        let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
+        let mut checked = 0;
+        for tree in &trees {
+            let items: Vec<Item> = scan(tree, REGISTRY)
+                .into_iter()
+                .filter(|item| item.detector == cargo_target::DETECTOR.id)
+                .collect();
+            let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+            for (id, item) in scan.items() {
+                assert!(
+                    Plan::from_selection(&scan, &[id]).is_ok(),
+                    "{}: {:?}",
+                    item.path.display(),
+                    Plan::from_selection(&scan, &[id]).err()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5, "only {checked} targets checked");
     }
 
     const DAY: i64 = 86_400;

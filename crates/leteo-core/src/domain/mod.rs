@@ -25,8 +25,8 @@ mod volume;
 
 pub use app_info::AppInfo;
 pub use category::Category;
-pub(crate) use clean_method::is_unsafe_display_char;
 pub use clean_method::CleanMethod;
+pub(crate) use clean_method::{cargo_build_dir_config, is_unsafe_display_char};
 pub use evidence::{
     DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES, PNPM_STORE,
     YARN_CACHE,
