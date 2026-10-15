@@ -137,7 +137,8 @@ function report(categories: CategoryResult[]): ScanReport {
 // Serves `scan` as the Volume's cached Scan and loads it, which seeds the selection.
 async function loadReport(scan: ScanReport) {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-    if (cmd === 'load_cached_scan') return { report: scan, staleAfterSecs: 24 * HOUR_SECS };
+    if (cmd === 'load_cached_scan')
+      return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
     return defaultInvoke?.(cmd, args);
   });
   await act(async () => loadCached(volume.id));

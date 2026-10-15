@@ -40,8 +40,8 @@ depend on nothing outside `leteo-core`, and adapters implement the traits in
 `ports/`. Today six paths run through it: `get_app_info`, `list_volumes`, the
 Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
 commands (`build_plan`, `preflight`, `start_run` and `stop_run`), the settings
-commands (`get_settings`, `add_protected_path` and `remove_protected_path`) and
-the history command (`list_runs`).
+commands (`get_settings`, `list_detectors` and one per setting, see
+[Settings](#settings)) and the history command (`list_runs`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. The Scan commands call the engine in
@@ -53,8 +53,8 @@ the findings to the pure `leteo_core::detectors::scan::report` (see
 `leteo_core::domain::Plan::from_selection`, preflights its Steps against the pure
 `protected_reason` and spawns them (see [Runs](#runs)). The settings commands
 call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
-`settings.json` and has the pure `Settings::add_protected_path` validate each
-entry (see [Settings](#settings)). `list_runs` calls
+`settings.json` and has the pure `Settings` setters, such as
+`Settings::add_protected_path`, validate each change (see [Settings](#settings)). `list_runs` calls
 `src-tauri/src/adapters/run_history.rs`, which reads back the pure
 `domain::RunRecord`s a Run appended (see [Runs](#runs)). These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
@@ -133,7 +133,7 @@ the app side.
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
-│           │   ├── settings.rs        Settings, agent-checkout-root matching, protected paths: is_protected, protecting_entry, ProtectedPathError
+│           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
@@ -145,7 +145,7 @@ the app side.
 │           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
-│           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify
+│           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify, classify_enabled, DetectorInfo, detector_infos
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
 │           │   ├── thumbnails.rs      ~/.cache/thumbnails
 │           │   ├── trash.rs           ~/.local/share/Trash, emptied by gio or find (D39)
@@ -231,7 +231,7 @@ the app side.
 │           ├── history.rs     list_runs
 │           ├── run.rs         build_plan, preflight, start_run, stop_run
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
-│           ├── settings.rs    get_settings, add_protected_path, remove_protected_path
+│           ├── settings.rs    get_settings, list_detectors and one setter per setting
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -261,7 +261,7 @@ the app side.
 │   │   ├── scan.test.ts
 │   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run
 │   │   ├── run.test.ts
-│   │   ├── settings.ts        Settings, validateProtectedPath() and the typed wrappers for get_settings, add_protected_path, remove_protected_path
+│   │   ├── settings.ts        Settings, DetectorInfo, the validate*() mirrors and the typed wrappers for every settings command
 │   │   ├── settings.test.ts
 │   │   ├── history.ts         RunRecord types, stepsRan() and the typed wrapper for list_runs
 │   │   ├── history.test.ts
@@ -269,7 +269,8 @@ the app side.
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
-│   │   ├── selection.ts       selected Item paths, reseeded on each new report
+│   │   ├── selection.ts       selected Item paths, reseeded on each new report, re-seeded by delta on a threshold change
+│   │   ├── settings.ts        the shared Settings and DetectorInfo[] store the Settings screen, App and BuildArtifacts read
 │   │   ├── overview.ts        pure cards, stats and Capacity values
 │   │   ├── review.ts          pure Plan summary and preflight-result display mapping
 │   │   ├── review.test.ts
@@ -586,7 +587,15 @@ fsroots only the first is kept. A btrfs snapshot container (fsroot ending in
 Every mount target of every detected Volume goes into the skip set: a child
 directory whose path is one of them is not entered, even on the same device,
 which catches a bind mount of the same filesystem. A root is never skipped
-itself, only reached from another root.
+itself, only reached from another root. Ignoring a Volume in Settings removes
+none of its mounts from the skip set (D180). Beside `skip`, the walker takes an
+`exclude` set built from `Settings::excluded_paths` (D178): a child whose path is
+in it is neither counted nor queued, file or directory, with the same exact
+lookup, but stays listed in its parent's evidence so the parent is classified
+as without the exclusion (D185). The two sets stay apart because only `skip`, which holds
+only mounts, becomes the Plan's mount points. Roots are not looked up in
+`exclude`; a root at or under an excluded path (`is_excluded`) is dropped before
+the walk instead.
 
 **The walk** (`walker.rs`) is the benchmark's std walker, copied rather than
 imported (D71): a LIFO queue, scoped worker threads (at most 8, never more than
@@ -620,7 +629,16 @@ Category is empty, with no error (`detectors::scan::probe_runs`, D105). A rescan
 follows the same rule. `docker` is the one Probe detector. Last,
 `leteo_core::detectors::scan::report` assembles the `ScanReport`:
 one `CategoryResult` per registry detector, keyed by its detector id and listed
-even when empty, then `cache-remainder` (D72). Pre-selection, sorting, totals,
+even when empty, then `cache-remainder` (D72).
+
+**Disabled detectors** (D179). Each directory goes through
+`walk::visit_enabled(REGISTRY, &settings.disabled_detectors, …)`, which classifies
+as if the disabled detectors were not in `REGISTRY`, so a lower-ranked one may win
+and enabled ones may claim inside. The walk takes no `~/.cache` entry as a
+remainder entry when `claimed_by_disabled` gives it to a disabled detector, nor any
+when `cache-remainder` is off, so those bytes stay unclaimed. A disabled probe detector is not run, and `report` leaves
+out every disabled id. A probe's Items at or under an excluded path are dropped, and
+its readings too when the path it `claims` is excluded. Pre-selection, sorting, totals,
 `denied` order and `unclaimedBytes` (D79) are decided there.
 
 **The pin index** (`pins`) is complete by then: it is built during the walk. A
@@ -652,7 +670,11 @@ rescans.
 **Settings.** `start_scan` and `rescan_category` read the user's settings with
 `settings_store::load` on the blocking thread, on every call, and hand them to
 `run_scan` and `run_rescan`; the engine never builds `Settings::default()`. Settings
-that cannot be read fail the Scan or rescan (D139). A path added to the protected
+that cannot be read fail the Scan or rescan (D139). `run_scan` refuses a Volume in
+`ignored_volumes` (`ScanError::VolumeIgnored`) before it detects Volumes, and
+`run_rescan` refuses a disabled id (`ScanError::CategoryDisabled`), and an id the
+held Scan has no row for (`ScanError::CategoryNotInScan`) before it walks. A rescan reads
+excluded paths and disabled detectors from its own load, never from `LastScan`. A path added to the protected
 list after a Scan is marked from the next Scan or rescan; the Run does not wait for
 that, since its preflight reads the list itself (D138).
 
@@ -661,8 +683,9 @@ that, since its preflight reads the list itself (D138).
 through `atomic_file::replace`: a synced temp file and a rename. A cancelled Scan
 writes nothing, and a failed write is logged, never returned. `load_cached_scan`
 reads that file back, on a blocking thread, for one Volume: its report as stored,
-plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()`, so a
-corrupt settings file fails it too. A file that is missing, unreadable or of another
+plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()` and
+`staleAfterDays`, which the webview re-applies to the report's pre-selection
+(D181), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
 `SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
 version 2, since `ScanItem` gained `protected`; a version 1 file is discarded, not
 migrated, and the webview's `isScanItem` rejects an Item without `protected`. The engine
@@ -673,8 +696,8 @@ itself (`run_scan`) knows nothing of the cache. A cached load fills no
 It re-runs one Category without a full walk, starting from that Category's last
 Item paths and its detector's `known_roots` (a `*` expanded one level), or every
 directory directly inside `~/.cache` for `cache-remainder`. A root is kept only
-if it is a directory under a walked root, on its device, outside the skip set and
-outside every other Category's Items. Each is offered to the whole registry and
+if it is a directory under a walked root, on its device, outside the skip set,
+not at or under an excluded path and outside every other Category's Items. Each is offered to the whole registry and
 kept only if the named detector still wins it (for `cache-remainder`, only if no
 detector claims it), then sized the way a claimed Item is. The result replaces that
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
@@ -1062,8 +1085,21 @@ not shown by them.
 
 The user's settings are one `leteo_core::domain::Settings`, kept in
 `<app_config_dir>/settings.json` (`$XDG_CONFIG_HOME/com.stvcloud.leteo/settings.json`)
-by the I/O adapter `src-tauri/src/adapters/settings_store.rs`. Only the Protected
-paths are editable today; the other fields keep their defaults.
+by the I/O adapter `src-tauri/src/adapters/settings_store.rs`. Every field is
+editable from the Settings screen. In JSON order:
+
+| Field (JSON) | Default | Holds |
+|---|---|---|
+| `staleAfterDays` | 14 | Pre-selection staleness, 1 to 3650 days (D16, D183) |
+| `agentCheckoutRoots` | `["~/Projects/Agentic/projects/*/repos/*"]` | Agent checkout globs (D22, D184) |
+| `scanStaleAfterHours` | 24 | When a cached Scan reads as stale, 1 to 8760 hours (D183) |
+| `protectedPaths` | `[]` | Paths never deleted (below) |
+| `excludedPaths` | `[]` | Paths no Scan measures (D178) |
+| `ignoredVolumes` | `[]` | Volume UUIDs not listed and not scanned (D180) |
+| `disabledDetectors` | `[]` | Detector ids that are off (D179) |
+
+There is no scheduled-scan or notification setting; that is post-1.0
+(OPEN_QUESTIONS §5).
 
 **`Settings::protected_paths`** lists the paths that are never deleted, whatever a
 detector finds inside. Matching is by path component, never by string prefix: the
@@ -1084,6 +1120,27 @@ symlink exists) with `<path> does not exist`. `validateProtectedPath` in
 `src/lib/settings.ts` mirrors the lexical checks for feedback as the user types; the
 backend re-validates every add.
 
+The other setters are pure `Settings` methods too, each refusing with a lower-case
+`Display` the webview sentence-cases, and each mirrored by a `validate*()` in
+`src/lib/settings.ts` with the same copy:
+
+- `add_excluded_path` / `remove_excluded_path` (`ExcludedPathError`): normalised as
+  above, refused when empty, relative, holding `..`, `/` itself or already listed.
+  A stored `/` fails the load as `Invalid`, like the other stored entries (D186).
+  The path need not exist; there is no adapter check. Matching is
+  `is_excluded(path, list)`, equal or under only, never the "holds" arm (D178).
+- `add_agent_checkout_root` / `remove_agent_checkout_root` (`AgentRootError`): must
+  start with `/` or `~/`, name a folder below `/` or `~` rather than either itself,
+  no `..`, `*` only as a whole component, no duplicate. The default can be removed
+  and the list can be empty (D184). A stored `/` or `~` root loads but is skipped by
+  `is_agent_checkout` (D186).
+- `set_volume_ignored(uuid, ignored)` (`VolumeIdError`): any non-empty UUID,
+  mounted or not, idempotent.
+- `set_detector_enabled(id, enabled, known)` (`DetectorIdError`): `known` is
+  `detectors::detector_ids()`, the `REGISTRY` ids then `cache-remainder`; idempotent.
+  `detector_enabled(id)` reads it back.
+- `set_stale_after_days` / `set_scan_stale_after_hours` (`ThresholdError`).
+
 **The store.**
 
 - `load(dir)`: a missing file is `Settings::default()`. A file that is there but
@@ -1093,7 +1150,10 @@ backend re-validates every add.
   file then goes through the pure `Settings::checked_protected_paths`, which
   normalises each entry by its components, collapses the duplicates that makes,
   and refuses an empty or relative entry, or one holding `..`, as
-  `SettingsStoreError::Invalid` naming the file and the entry (D144).
+  `SettingsStoreError::Invalid` naming the file and the entry (D144). Then
+  `Settings::checked_excluded_paths` does the same for `excludedPaths`. No other
+  field is checked on load: an out-of-range threshold, a stored root that would be
+  refused today or an unknown detector id keeps loading.
 - `store(dir, settings)`: creates `dir` with mode 0700 when it is missing, then
   replaces the file through `atomic_file::replace`: a temp file
   `.settings.<pid>.<n>.json.tmp` in the same directory, created exclusively with
@@ -1107,16 +1167,34 @@ backend re-validates every add.
 and each returning the whole `Settings`:
 
 - `get_settings()` returns the loaded settings.
-- `add_protected_path(path)` adds an entry and returns the new settings.
-- `remove_protected_path(path)` removes one and returns the new settings.
+- `add_protected_path(path)` and `remove_protected_path(path)`.
+- `add_excluded_path(path)` and `remove_excluded_path(path)`.
+- `add_agent_checkout_root(root)` and `remove_agent_checkout_root(root)`.
+- `set_volume_ignored(uuid, ignored)`.
+- `set_detector_enabled(id, enabled)`.
+- `set_stale_after_days(days)` and `set_scan_stale_after_hours(hours)`.
 
-Add and remove hold the `SettingsLock`, a mutex the `Builder` manages, across load
-→ change → store (`add_protected_path_in`, `remove_protected_path_in`), so two
-changes in one process never overwrite each other. A lock poisoned by a panicking
+`list_detectors()` returns `DetectorInfo[]` (`{id, label, category, safety}`) from
+`detectors::detector_infos()`: the `REGISTRY` detectors in order, then
+`cache-remainder`. It reads no file.
+
+There is no command that takes a whole `Settings`, so the webview can never write
+`protectedPaths` except through its own add and remove. Every setter holds the
+`SettingsLock`, a mutex the `Builder` manages, across load → change → store (the
+`*_in` helpers, such as `add_protected_path_in`), so two changes in one process
+never overwrite each other. A lock poisoned by a panicking
 holder is taken anyway, since it guards no data and every write is atomic (D144).
 Each refusal leaves the file as it was. The
 Scan and Run commands only load, so they take no lock: a write is one rename, and a
 load sees the old file or the new one.
+
+**In the webview.** `src/state/settings.ts` holds one Settings and `DetectorInfo[]`
+store, loaded by `refreshSettings()` and replaced by `replaceSettings()` with what each
+setter returns. The App filters ignored Volumes out of the Volume picker from it,
+BuildArtifacts reads `staleAfterDays` from it, and the Settings screen edits it. A
+threshold write also calls `applyStaleAfterDays` or `applyStaleAfterSecs` in
+`src/state/scan.ts`, which re-apply it to the held Scan without invoking anything
+(D181, D182). Every other setting takes effect from the next Scan.
 
 **Where it is enforced.** A Scan marks `ScanItem.protected` and never pre-selects a
 protected Item (see [Detectors](#detectors)); the webview's selection store refuses
@@ -1132,8 +1210,8 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
-`stopRun()`, `src/lib/settings.ts`, exporting `getSettings()`,
-`addProtectedPath()` and `removeProtectedPath()`, and `src/lib/history.ts`,
+`stopRun()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
+and one wrapper per settings setter, such as `addProtectedPath()`, and `src/lib/history.ts`,
 exporting `listRuns()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.

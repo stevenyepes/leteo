@@ -200,9 +200,11 @@ pub struct ReportInput<'a> {
 ///
 /// It lists one [`CategoryResult`] per registry detector, in registry order,
 /// even one that found nothing, so every Category the Scan looked for is
-/// shown. The `cache-remainder` result comes last. `denied` is sorted by path.
+/// shown. The `cache-remainder` result comes last. A detector the settings
+/// disable, `cache-remainder` included, has no result, and what was found
+/// for it is dropped. `denied` is sorted by path.
 /// `unclaimedBytes` follows S9: the bytes counted minus the size of every
-/// Item a walk detector claimed, `cache-remainder` Items included, saturating
+/// listed Item a walk detector claimed, `cache-remainder` Items included, saturating
 /// at zero. Probe readings are not subtracted: a probe measures space the walk
 /// may not have counted (S5). That rule of D79 extends to every Item of a
 /// [`Probe`](Signature::Probe) detector, for the same reason.
@@ -221,23 +223,26 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
     } = input;
     let mut categories: Vec<CategoryResult> = registry
         .iter()
+        .filter(|d| settings.detector_enabled(d.id))
         .map(|d| {
             let findings = found.remove(d.id).unwrap_or_default();
             category_result(d.id, d.category, d.label, findings, now, settings)
         })
         .collect();
-    let remainder = Findings {
-        items: cache_items,
-        ..Findings::default()
-    };
-    categories.push(category_result(
-        cache_remainder::ID,
-        cache_remainder::CATEGORY,
-        cache_remainder::LABEL,
-        remainder,
-        now,
-        settings,
-    ));
+    if settings.detector_enabled(cache_remainder::ID) {
+        let remainder = Findings {
+            items: cache_items,
+            ..Findings::default()
+        };
+        categories.push(category_result(
+            cache_remainder::ID,
+            cache_remainder::CATEGORY,
+            cache_remainder::LABEL,
+            remainder,
+            now,
+            settings,
+        ));
+    }
     denied.sort_by(|a, b| a.path.cmp(&b.path));
     ScanReport {
         volume,
@@ -550,6 +555,54 @@ mod tests {
         );
         input.cache_items = vec![sized("/home/u/.cache", 50)];
         assert_eq!(report(input).unclaimed_bytes, 850);
+    }
+
+    fn disabling(ids: &[&str]) -> Settings {
+        Settings {
+            disabled_detectors: ids.iter().map(|id| id.to_string()).collect(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_disabled_detector_has_no_result_and_its_items_stay_unclaimed() {
+        let settings = disabling(&["tagged"]);
+        let mut input = input(&settings);
+        input.counted_bytes = 1000;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        input.found.insert("tagged", found(vec![sized("/b", 200)]));
+        input.cache_items = vec![sized("/home/u/.cache", 50)];
+        let report = report(input);
+        assert_eq!(ids(&report), ["known", "probe", "cache-remainder"]);
+        assert_eq!(report.unclaimed_bytes, 850);
+    }
+
+    #[test]
+    fn a_disabled_remainder_has_no_result_and_its_items_stay_unclaimed() {
+        let settings = disabling(&[cache_remainder::ID]);
+        let mut input = input(&settings);
+        input.counted_bytes = 1000;
+        input.found.insert("known", found(vec![sized("/a", 100)]));
+        input.cache_items = vec![sized("/home/u/.cache", 50)];
+        let report = report(input);
+        assert_eq!(ids(&report), ["known", "tagged", "probe"]);
+        assert_eq!(report.unclaimed_bytes, 900);
+    }
+
+    #[test]
+    fn disabling_every_detector_leaves_no_categories() {
+        let ids: Vec<&str> = crate::detectors::detector_ids();
+        let settings = disabling(&ids);
+        let mut input = ReportInput {
+            registry: REGISTRY,
+            ..input(&settings)
+        };
+        input.counted_bytes = 1000;
+        input.found.insert("trash", found(vec![sized("/a", 100)]));
+        input.cache_items = vec![sized("/home/u/.cache", 50)];
+        let report = report(input);
+        assert!(report.categories.is_empty(), "{:?}", report.categories);
+        assert_eq!(report.unclaimed_bytes, 1000);
     }
 
     #[test]

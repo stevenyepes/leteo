@@ -4041,3 +4041,246 @@ Rejected:
   stale selection the user cannot remove from the screen that shows it.
 - **Leaving unavailable rows out of Will run**, which hides what is selected
   instead of letting the user clear it.
+
+## 2026-10-15 — D178: an excluded path hides what is at or under it from every Scan
+
+`Settings::excluded_paths` lists paths a Scan never measures. Matching is
+`is_excluded(path, list)`: the path equals an entry or lies under it, compared
+component by component, so `/home/u/workbench` is not under `/home/u/work`. A
+path that only holds an entry is not excluded; excluding `/home/u/work` must not
+hide `/home/u`. That is the opposite of the protected rule's "holds" arm (D137),
+so the two predicates stay separate. The check is lexical and lives in core.
+
+The rule covers every way a Scan finds bytes: a walk root at or under an entry is
+not walked, by the Scan or a rescan; a child whose path is an entry is dropped by
+the walker before it is counted, queued or listed; and a probe's Items at or under
+an entry are dropped, with its readings too when the path it `claims` is
+excluded. The walker holds the entries in an `exclude` set kept apart from
+`skip`: `skip` holds only mounts, and only `skip` becomes the
+`ScanResult::mount_points` the Plan uses. A rescan reads excluded paths from its
+own settings load, never from the Scan.
+
+An entry is normalised like a protected path, then refused when it is empty,
+relative (`~` is not expanded), holds `..`, is `/` itself ("excluding / would skip
+the whole Volume") or is already listed. It need not exist, since excluding a path
+that is not there yet does no harm. A stored entry is checked on load like a
+protected one (D144): empty, relative or holding `..` is
+`SettingsStoreError::Invalid`, and duplicates collapse.
+
+Rejected:
+
+- **Reusing `is_protected` or `protecting_entry`**, whose "holds" arm would
+  exclude every parent of an entry, up to the Volume's mount.
+- **Adding entries to `skip`**, which would put them in the Plan's mount points
+  and let a Plan treat an excluded directory as a filesystem boundary.
+- **A `starts_with` scan per walked entry**, a linear cost on every child where
+  an exact set lookup per child is enough, since roots are filtered separately.
+- **Requiring the path to exist**, as a protected path must: an exclusion that
+  is missing protects nothing and costs nothing.
+
+## 2026-10-15 — D179: Settings stores the disabled detector ids, and a disabled detector is as if absent
+
+`Settings::disabled_detectors` lists the ids that are off, so a detector added
+later starts on. Setting one accepts a `REGISTRY` id or `cache-remainder`
+(`detector_ids()`) and refuses any other as `{id} is not a detector`; an unknown
+id already in the file is kept and ignored, not a load error.
+
+Classification ignores a disabled detector exactly as if it were missing from
+`REGISTRY` (`classify_enabled`, `walk::visit_enabled`). A lower-ranked enabled
+detector may claim the directory, and enabled detectors may claim inside it, for
+example a `CACHEDIR.TAG` directory under a disabled `cargo-target`. The registry
+stays `&'static` and its order unchanged (D29). A directory that the full
+registry would give to a disabled detector (`claimed_by_disabled`) is never
+offered as a `~/.cache` remainder entry, so turning `thumbnails` off does not
+turn `~/.cache/thumbnails` into a remainder Item; bytes nothing enabled claims
+count in `unclaimedBytes`. `report()` emits no `CategoryResult` for a disabled
+id. With `cache-remainder` disabled, no `~/.cache` entry becomes a remainder
+entry and its row is left out too, and a disabled probe
+detector such as `docker` is not run. A rescan of a disabled id is refused with
+`{id} is turned off in Settings`, and reads the set from its own settings load.
+
+Rejected:
+
+- **Storing the enabled ids**, which would leave every detector added later off
+  until the user found it.
+- **A filtered or leaked copy of `REGISTRY` per Scan**, which changes the
+  registry's type for one setting when a set passed beside it is enough.
+- **Leaving the whole subtree of a disabled detector strictly unclaimed**, which
+  needs a sized-but-not-classified owner in the walker; the spec's open question
+  1 chose the smaller rule.
+- **Letting the remainder re-offer a disabled detector's directory**, which
+  would bring back, as a `cache-remainder` Item, the space the user turned off.
+
+## 2026-10-15 — D180: an ignored Volume is not listed and not scanned, but its mounts stay in `skip`
+
+`Settings::ignored_volumes` holds Volume UUIDs. The webview leaves an ignored
+Volume out of the Volume picker, falling back to the Volume holding home, then
+the first, and shows "Every Volume is ignored" when nothing is left. `run_scan`
+refuses an ignored UUID with `the Volume {id} is ignored in Settings` before it
+detects Volumes. Nothing else filters: `volumes::detect()`, `list_volumes` and
+`scan_target` see every Volume, so a Scan of `/` still puts an ignored `/home`
+Volume's mounts in `skip` and never crosses into it. A rescan is not refused,
+since it only reruns a Scan already held. A UUID need not be mounted, so the
+Settings panel lists an ignored Volume that is gone and it can still be
+un-ignored.
+
+Rejected:
+
+- **Filtering in `volumes::detect()` or `scan_target`**, which would drop the
+  ignored Volume's mounts from `skip` and let a Scan walk into it, against
+  AGENTS.md §2's `-xdev` rule.
+- **Hiding it only in the picker**, which leaves `start_scan` scanning a Volume
+  the user asked to ignore.
+- **Requiring the Volume to be mounted to change it**, which would strand an
+  ignored UUID once its disk is unplugged.
+
+## 2026-10-15 — D181: the webview mirrors pre-selection, judged at the Scan's `scannedAt`
+
+`preselectedAt(item, now, staleAfterDays)` in `src/lib/scan.ts` copies core's
+`preselected` rule (D16, D23) exactly: amber never, orphaned always, otherwise
+only an Item unused for strictly more than the threshold, and `unknown` staleness
+never. A table-driven test in `domain/preselect.rs` and one in `src/lib/scan.test.ts`
+run the same rows, and each function's doc names the other. `now` is the
+report's `scannedAt`, never `Date.now()`, so a re-applied threshold gives what
+that Scan would have reported with it. A protected Item is never pre-selected.
+The webview applies it when the threshold changes and when a cached Scan loads,
+using the `staleAfterDays` `load_cached_scan` now returns rather than the flags
+stored in the file. `isScanItem` requires `orphaned` and `staleness`, so a cached
+report without them is discarded.
+
+Rejected:
+
+- **Rescanning on a threshold change**, which walks the Volume again to change a
+  flag the webview can recompute.
+- **A backend command that recomputes the flags**, which round-trips the whole
+  report for a pure rule.
+- **Judging at `Date.now()`**, which would make the held Scan's ticks drift with
+  the clock and disagree with what the Scan reported.
+
+## 2026-10-15 — D182: a threshold change re-seeds only the Items whose flag flipped
+
+When `preselected` is recomputed on a held Scan, `reseedSelectionDelta` touches
+only the Items whose flag changed, matched by Category result id and path. One
+that turns on is added under `seedSelection`'s filters, so never amber, protected
+or a shared path (D176); one that turns off is removed. Every other Item keeps
+the user's choice. A fresh Scan or a cached load still seeds in full.
+
+Rejected:
+
+- **A full re-seed**, which would undo every tick and untick the user made on
+  the held Scan.
+- **Leaving the selection alone**, which would show a new pre-selection the
+  ticks do not follow.
+
+## 2026-10-15 — D183: pre-selection staleness is 1 to 3650 days and Scan cache age 1 to 8760 hours
+
+`set_stale_after_days` refuses a value outside 1 to 3650 and
+`set_scan_stale_after_hours` one outside 1 to 8760, with "type a number of days
+from 1 to 3650" and "type a number of hours from 1 to 8760". The webview checks
+the same bounds before it writes. A stored out-of-range value is not checked on
+load, so a hand-edited file keeps loading. Both thresholds apply to the held
+Scan at once: the days through D181, the hours by publishing the new
+`staleAfterSecs`. Scan cache age only decides when a cached Scan reads as stale;
+it never reuses a Scan in place of walking.
+
+Rejected:
+
+- **Allowing 0**, which would make every Item stale, or every cached Scan stale,
+  at once.
+- **No ceiling**, which lets a slip of the keyboard turn a threshold off for
+  good.
+- **Checking stored values on load**, which would fail a file that loads today.
+
+## 2026-10-15 — D184: an Agent checkout root starts with `/` or `~/` and uses `*` only as a whole component
+
+`add_agent_checkout_root` trims and normalises an entry (so `~/` is stored as
+`~`), then refuses it, in this order, as empty, not starting with `/` or `~/` (a
+bare `~` included), holding `..`, using `*` other than as a whole component
+(`foo*` and `**` refused) or already listed. `~/`
+is allowed here, unlike a protected path, because roots are patterns matched
+against the home directory, not paths a Run touches. The list may become empty
+and the default `~/Projects/Agentic/projects/*/repos/*` (D22) can be removed.
+Stored roots are not checked on load.
+
+Rejected:
+
+- **Refusing `~/`**, as protected paths do, which would refuse the default root.
+- **Accepting partial wildcards**, which `matches_root` reads as literal
+  names, so the root would match only a directory called `foo*`, silently.
+- **Checking stored roots on load**, which would fail a hand-edited file that
+  loads today.
+
+## 2026-10-15 — D185: an excluded entry stays in its parent's evidence (amends D178)
+
+An exclusion only removes bytes and Items; it never changes how the parent is
+classified. The walker still lists an excluded child in its parent's
+`DirEvidence::entries`, and may stat it, or read it when it is a marker the
+evidence wants (a `CACHEDIR.TAG`, a `.git`'s reflog), but never counts or
+queues it. This replaces D178's "before it is counted, queued or listed": with
+`<proj>/.git` excluded, the project lost its `repo_root`, which changed its
+Items' ownership, staleness and pre-selection, and the D35 guard no longer
+refused a tag-driven claim of the repo root. A rescan, whose evidence never
+drops a child, classified the same directory differently.
+
+Rejected: **dropping the entry from the evidence**, as D178 first did, for the
+reasons above.
+
+## 2026-10-15 — D186: a stored `/` excluded path fails the load, and `/` or `~` is never an agent checkout root (amends D178, D184)
+
+A stored excluded entry that normalises to `/` (`/`, `//`, `/.`) now fails the
+load as `SettingsStoreError::Invalid` with `ExcludedPathError::StoredRoot`
+("excluded path / would skip the whole Volume"), as the other stored-entry
+errors do (D139). D178 refused `/` only on add, so a hand-edited `/` dropped
+every walk root and the Scan completed with 0 bytes and no error.
+
+`add_agent_checkout_root` now refuses an entry that normalises to `/` or `~`
+with `AgentRootError::WholeTree` ("a checkout root must name a folder below / or
+~"), checked right after the prefix and mirrored by `validateAgentCheckoutRoot`.
+D184 accepted `~/` and stored it as `~`, which marked all of home as an agent
+checkout, so `node_modules` claimed inside any dot-directory under home. Stored
+roots are still not checked on load; `is_agent_checkout` instead skips a stored
+root that normalises to `/` or `~`, so a hand-edited file keeps loading but
+marks nothing through that entry.
+
+Rejected:
+
+- **Ignoring a stored `/` excluded path**, which would quietly drop part of
+  what the user wrote; failing closed matches the other stored entries.
+- **Failing the load on a stored `/` or `~` root**, which would break a file
+  that loads today (D184's reason for not checking roots on load).
+
+## 2026-10-15 — D187: a rescan of a Category the held Scan has no row for is refused before it walks (amends D179)
+
+A detector that was off when the Scan ran has no row in its report, so a rescan
+after turning it back on had nowhere to put its result: it walked every root and
+only then failed in `replace_category` with "unknown Category: {id}". `rescan`
+now checks the held report for a row with `id` right after the disabled check,
+before any root is classified or walked, and refuses with
+`ScanError::CategoryNotInScan`: "{id} was off when this Scan ran; run a new Scan
+to include it".
+
+A known limit stays: a rescan reads fresh settings (D179) but leaves
+`unclaimedBytes` as the Scan measured it (D82), so under changed detector
+settings it can leave bytes counted nowhere. If the Scan ran with `cargo-target`
+off, `proj/target` became a `cachedir-tag` Item; once `cargo-target` is back on,
+a rescan of `cachedir-tag` no longer wins `target`, so the Item vanishes, and its
+bytes are in no Category and not in `unclaimedBytes` until the next Scan.
+
+Rejected:
+
+- **Adding the missing row on rescan**, which would put a Category in the report
+  that the Scan's walk never classified for, beside an `unclaimedBytes` that
+  still counts its bytes.
+- **Recomputing `unclaimedBytes` on rescan**, which D82 rejected.
+
+## 2026-10-15 — D188: a probe's readings are kept when only part of its tree is excluded (amends D178)
+
+`run_probe` drops a probe's Items at or under an excluded path, but clears its
+readings only when the path the probe `claims` is itself excluded. Readings are
+totals the tool prints, such as `docker system df`'s per-type sizes, with no path
+to test, so with only `/var/lib/docker/volumes` excluded they still count the
+space under it. This is a known limit: the readings over-report an excluded
+subtree until the probe's whole claimed root is excluded.
+
+Rejected: **clearing readings whenever any excluded path lies under the claimed
+root**, which would hide every Docker total for one excluded volume directory.

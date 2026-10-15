@@ -7,7 +7,7 @@
 //! a Scan on one filesystem, off symlinks, and from counting a directory twice
 //! has one home.
 
-use super::{classify_with, Candidate, Claim, Detector, REGISTRY};
+use super::{classify_enabled, Candidate, Claim, Detector, REGISTRY};
 use crate::domain::EntryKind;
 
 /// Whether a walk may enter a child entry, either to classify it or to add
@@ -41,9 +41,23 @@ pub fn visit(c: Candidate<'_>) -> Visit<'_> {
 }
 
 /// What a walk does with the candidate, judged against `registry`: stop on
-/// the claim [`classify_with`] returns, or descend when there is none.
+/// the claim [`classify_with`](super::classify_with) returns, or descend
+/// when there is none.
 pub fn visit_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Visit<'a> {
-    match classify_with(registry, c) {
+    visit_enabled(registry, &[], c)
+}
+
+/// What a walk does with the candidate, judged against `registry` without
+/// the detectors whose ids are in `disabled`: stop on the claim
+/// [`classify_enabled`] returns, or descend when there is none. A directory
+/// only a disabled detector would claim is descended into, so an enabled
+/// detector may still claim inside it.
+pub fn visit_enabled<'a>(
+    registry: &'static [Detector],
+    disabled: &[String],
+    c: Candidate<'a>,
+) -> Visit<'a> {
+    match classify_enabled(registry, disabled, c) {
         Some(claim) => Visit::Claimed(claim),
         None => Visit::Descend,
     }
@@ -136,5 +150,23 @@ mod tests {
             host: &HostContext::default(),
         };
         assert!(matches!(visit(c), Visit::Descend));
+    }
+
+    #[test]
+    fn a_candidate_only_a_disabled_detector_claims_is_descended_into() {
+        let (dir, parent, project) = (cache_dir(true), parent(), ProjectContext::default());
+        let c = Candidate {
+            dir: &dir,
+            parent: Some(&parent),
+            project: &project,
+            home: Path::new("/home/ana"),
+            host: &HostContext::default(),
+        };
+        let disabled = ["cachedir-tag".to_string()];
+        assert!(matches!(
+            visit_enabled(REGISTRY, &disabled, c),
+            Visit::Descend
+        ));
+        assert!(matches!(visit_enabled(REGISTRY, &[], c), Visit::Claimed(_)));
     }
 }

@@ -31,6 +31,15 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::add_protected_path,
             commands::settings::remove_protected_path,
+            commands::settings::add_excluded_path,
+            commands::settings::remove_excluded_path,
+            commands::settings::add_agent_checkout_root,
+            commands::settings::remove_agent_checkout_root,
+            commands::settings::set_volume_ignored,
+            commands::settings::set_detector_enabled,
+            commands::settings::set_stale_after_days,
+            commands::settings::set_scan_stale_after_hours,
+            commands::settings::list_detectors,
             commands::volumes::list_volumes,
         ])
         .run(tauri::generate_context!());

@@ -9,7 +9,16 @@ import {
   type ScanProgress,
   type ScanReport,
 } from '../lib/scan';
-import { beginScan, getScan, loadCached, resetScan, stopScan, useScan } from './scan';
+import {
+  applyStaleAfterDays,
+  applyStaleAfterSecs,
+  beginScan,
+  getScan,
+  loadCached,
+  resetScan,
+  stopScan,
+  useScan,
+} from './scan';
 import { getSelection, resetSelection, seedSelection } from './selection';
 
 // Wrap seedSelection so one test can make it throw; the rest fall through to the real one.
@@ -28,7 +37,8 @@ const safe: ScanItem = {
   safety: 'regenerates',
   clean: { kind: 'remove-tree', path: '/home/u/p/target' },
   sizeBytes: 2048,
-  staleness: { kind: 'unknown' },
+  // Long unused at every `scannedAt` below, so pre-selected under any threshold in use.
+  staleness: { kind: 'explicit', at: 1_600_000_000 },
   orphaned: false,
   project: null,
   detector: 'cargo-target',
@@ -72,6 +82,36 @@ function report(durationMs: number, scannedAt = 1_700_000_000, uuid = VOLUME): S
     snapperConfigured: false,
     pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
   };
+}
+
+const DAY_SECS = 86_400;
+
+/** An emerald Item last used 10 days before `report()`'s default `scannedAt`. */
+const aged: ScanItem = {
+  ...safe,
+  path: '/home/u/q/target',
+  clean: { kind: 'remove-tree', path: '/home/u/q/target' },
+  staleness: { kind: 'explicit', at: 1_700_000_000 - 10 * DAY_SECS },
+  command: 'rm -rf --one-file-system -- /home/u/q/target',
+};
+
+/** `report(1)` with `items` as its only Category's Items. */
+function reportWith(items: ScanItem[]): ScanReport {
+  const base = report(1);
+  return { ...base, categories: base.categories.map((result) => ({ ...result, items })) };
+}
+
+/** The held report's `preselected` flag for `path`. */
+function preselectedOf(path: string): boolean | undefined {
+  return getScan()
+    .report?.categories.flatMap((result) => result.items)
+    .find((item) => item.path === path)?.preselected;
+}
+
+function rescanCalls(): number {
+  return vi
+    .mocked(invoke)
+    .mock.calls.filter(([cmd]) => cmd === 'start_scan' || cmd === 'rescan_category').length;
 }
 
 /** An idle snapshot holding `held`, with the default staleness threshold. */
@@ -302,7 +342,7 @@ describe('loadCached', () => {
   const CACHED_STALE_AFTER = 3600;
 
   function cached(held: ScanReport): CachedScan {
-    return { report: held, staleAfterSecs: CACHED_STALE_AFTER };
+    return { report: held, staleAfterSecs: CACHED_STALE_AFTER, staleAfterDays: 14 };
   }
 
   it('publishes the cached report and threshold, and seeds the selection', async () => {
@@ -514,6 +554,42 @@ describe('loadCached', () => {
     });
   });
 
+  it("applies the answer's staleAfterDays, not the cached flags", async () => {
+    const loads = mockLoad();
+    // Flags as a Scan under 14 days, then under 7, left them.
+    const held = reportWith([safe, { ...aged, preselected: false }]);
+    loadCached(VOLUME);
+    loads[0]?.resolve({ ...cached(held), staleAfterDays: 7 });
+    await flush();
+    expect(preselectedOf(aged.path)).toBe(true);
+    expect([...getSelection()].sort()).toEqual([safe.path, aged.path].sort());
+
+    const flagged = report(2, 1_700_000_100);
+    const item: ScanItem = {
+      ...aged,
+      staleness: { kind: 'explicit', at: 1_700_000_100 - 10 * DAY_SECS },
+    };
+    flagged.categories = [{ ...held.categories[0], items: [safe, { ...item, preselected: true }] }];
+    loadCached(VOLUME);
+    loads[1]?.resolve({ ...cached(flagged), staleAfterDays: 14 });
+    await flush();
+    expect(getScan().report?.scannedAt).toBe(1_700_000_100);
+    expect(preselectedOf(aged.path)).toBe(false);
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('lets thresholds applied while it is in flight win over the answer', async () => {
+    const loads = mockLoad();
+    loadCached(VOLUME);
+    applyStaleAfterDays(7);
+    applyStaleAfterSecs(60);
+    loads[0]?.resolve(cached(reportWith([safe, { ...aged, preselected: false }])));
+    await flush();
+    expect(getScan().staleAfterSecs).toBe(60);
+    expect(preselectedOf(aged.path)).toBe(true);
+    expect(getSelection().has(aged.path)).toBe(true);
+  });
+
   it('restores the default threshold on resetScan', async () => {
     const loads = mockLoad();
     loadCached(VOLUME);
@@ -521,6 +597,84 @@ describe('loadCached', () => {
     await flush();
     resetScan();
     expect(getScan()).toEqual(firstRun);
+  });
+});
+
+describe('threshold changes', () => {
+  async function holdScan(held: ScanReport): Promise<Pending[]> {
+    const scans = mockScan();
+    beginScan(VOLUME);
+    scans[0]?.resolve({ outcome: 'completed', report: held });
+    await flush();
+    vi.mocked(invoke).mockClear();
+    return scans;
+  }
+
+  it('re-applies staleAfterDays to the held report and selection without rescanning', async () => {
+    // As core judged them under the default 14 days.
+    await holdScan(reportWith([safe, { ...aged, preselected: false }]));
+    expect(getSelection().has(aged.path)).toBe(false);
+
+    applyStaleAfterDays(7);
+    expect(preselectedOf(aged.path)).toBe(true);
+    expect([...getSelection()].sort()).toEqual([safe.path, aged.path].sort());
+
+    applyStaleAfterDays(14);
+    expect(preselectedOf(aged.path)).toBe(false);
+    expect([...getSelection()]).toEqual([safe.path]);
+    expect(rescanCalls()).toBe(0);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('judges age at scannedAt, not now', async () => {
+    // 10 days old at scannedAt; far older by the wall clock.
+    await holdScan(reportWith([{ ...aged, preselected: false }]));
+    applyStaleAfterDays(14);
+    expect(preselectedOf(aged.path)).toBe(false);
+    applyStaleAfterDays(10);
+    expect(preselectedOf(aged.path)).toBe(false);
+    applyStaleAfterDays(9);
+    expect(preselectedOf(aged.path)).toBe(true);
+  });
+
+  it('never pre-selects a protected Item', async () => {
+    await holdScan(reportWith([{ ...aged, preselected: false, protected: true }]));
+    applyStaleAfterDays(7);
+    expect(preselectedOf(aged.path)).toBe(false);
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('keeps the snapshot when no flag changes', async () => {
+    await holdScan(reportWith([safe]));
+    const before = getScan();
+    applyStaleAfterDays(7);
+    expect(getScan()).toBe(before);
+  });
+
+  it('publishes nothing and does not throw with no report held', () => {
+    const before = getScan();
+    expect(() => applyStaleAfterDays(7)).not.toThrow();
+    expect(getScan()).toBe(before);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('applies to a Scan that was running when the threshold changed', async () => {
+    const scans = mockScan();
+    beginScan(VOLUME);
+    applyStaleAfterDays(7);
+    scans[0]?.resolve({
+      outcome: 'completed',
+      report: reportWith([safe, { ...aged, preselected: false }]),
+    });
+    await flush();
+    expect(preselectedOf(aged.path)).toBe(true);
+    expect(getSelection().has(aged.path)).toBe(true);
+  });
+
+  it('publishes staleAfterSecs at once, with no invoke', () => {
+    applyStaleAfterSecs(7200);
+    expect(getScan()).toEqual({ ...firstRun, staleAfterSecs: 7200 });
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 

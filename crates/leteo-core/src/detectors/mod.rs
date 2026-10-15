@@ -469,11 +469,29 @@ pub fn classify(c: Candidate<'_>) -> Option<Claim<'_>> {
 /// or bidi formatting character, is never claimed: [`Item::path`] is shown raw,
 /// so the path the user sees never differs from the real one.
 pub fn classify_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Option<Claim<'a>> {
+    classify_enabled(registry, &[], c)
+}
+
+/// Which detector in `registry` claims the candidate, if any, ignoring every
+/// detector whose id is in `disabled` exactly as if it were absent from
+/// `registry`.
+///
+/// So a lower-ranked enabled detector may claim a directory a disabled one
+/// would have won, and when none does the walk descends into it. Otherwise as
+/// [`classify_with`].
+pub fn classify_enabled<'a>(
+    registry: &'static [Detector],
+    disabled: &[String],
+    c: Candidate<'a>,
+) -> Option<Claim<'a>> {
     if c.dir.path.to_str()?.chars().any(is_unsafe_display_char) {
         return None;
     }
+    let enabled = registry
+        .iter()
+        .filter(|d| !disabled.iter().any(|id| id == d.id));
     let mut best: Option<&'static Detector> = None;
-    for d in registry.iter().filter(|d| d.matches(&c)) {
+    for d in enabled.filter(|d| d.matches(&c)) {
         if best.is_none_or(|b| d.signature.specificity() > b.signature.specificity()) {
             best = Some(d);
         }
@@ -482,6 +500,21 @@ pub fn classify_with<'a>(registry: &'static [Detector], c: Candidate<'a>) -> Opt
         detector,
         candidate: c,
     })
+}
+
+/// Whether the whole of `registry`, disabled detectors included, would give
+/// the candidate to a detector whose id is in `disabled`.
+///
+/// Such a directory is never offered as a `~/.cache` remainder entry: turning
+/// a detector off must not hand its directory to
+/// [`cache_remainder`] instead.
+pub fn claimed_by_disabled(
+    registry: &'static [Detector],
+    disabled: &[String],
+    c: Candidate<'_>,
+) -> bool {
+    classify_with(registry, c)
+        .is_some_and(|claim| disabled.iter().any(|id| id == claim.detector.id))
 }
 
 /// The detector in [`REGISTRY`] whose id is `id`, if any. See
@@ -494,6 +527,52 @@ pub fn detector(id: &str) -> Option<&'static Detector> {
 /// [`REGISTRY`]; in another registry the first match wins.
 pub fn detector_in(registry: &'static [Detector], id: &str) -> Option<&'static Detector> {
     registry.iter().find(|d| d.id == id)
+}
+
+/// What the Settings screen shows of one detector: enough to list it and let
+/// the user turn it off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectorInfo {
+    /// The detector's id, as in [`Detector::id`].
+    pub id: &'static str,
+    /// The finer kind within the Category, as in [`Detector::label`].
+    pub label: &'static str,
+    /// The rail screen its Items are listed under.
+    pub category: Category,
+    /// Whether its Items regenerate or are the user's call.
+    pub safety: Safety,
+}
+
+/// Every detector in [`REGISTRY`], in [`REGISTRY`] order, then the
+/// [`cache_remainder`] pass, which is not in the registry but can be turned
+/// off like one.
+///
+/// The remainder's own Items are amber above
+/// [`cache_remainder::THRESHOLD_BYTES`] and emerald below it; it is listed as
+/// the user's call, the more cautious of the two.
+pub fn detector_infos() -> Vec<DetectorInfo> {
+    REGISTRY
+        .iter()
+        .map(|d| DetectorInfo {
+            id: d.id,
+            label: d.label,
+            category: d.category,
+            safety: d.safety,
+        })
+        .chain(std::iter::once(DetectorInfo {
+            id: cache_remainder::ID,
+            label: cache_remainder::LABEL,
+            category: cache_remainder::CATEGORY,
+            safety: Safety::YourCall,
+        }))
+        .collect()
+}
+
+/// The ids of [`detector_infos`], in the same order: every id a setting may
+/// name as a detector.
+pub fn detector_ids() -> Vec<&'static str> {
+    detector_infos().iter().map(|d| d.id).collect()
 }
 
 /// Every file name whose mtime some detector in [`REGISTRY`] wants recorded.
@@ -892,6 +971,45 @@ mod tests {
     }
 
     #[test]
+    fn detector_infos_list_the_registry_in_order_then_cache_remainder() {
+        let ids: Vec<&str> = detector_infos().iter().map(|d| d.id).collect();
+        let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
+        expected.push(cache_remainder::ID);
+        assert_eq!(ids, expected);
+        assert_eq!(detector_ids(), expected);
+        let unique: BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "duplicate detector id in {ids:?}");
+    }
+
+    #[test]
+    fn detector_infos_copy_each_detectors_label_category_and_safety() {
+        let infos = detector_infos();
+        for (info, d) in infos.iter().zip(REGISTRY) {
+            assert_eq!(info.label, d.label);
+            assert_eq!(info.category, d.category);
+            assert_eq!(info.safety, d.safety);
+        }
+        let last = infos.last().expect("cache-remainder is listed");
+        assert_eq!(last.label, cache_remainder::LABEL);
+        assert_eq!(last.category, cache_remainder::CATEGORY);
+        assert_eq!(last.safety, Safety::YourCall);
+    }
+
+    #[test]
+    fn detector_info_serialises_in_camel_case_with_kebab_case_values() {
+        let json = serde_json::to_value(detector_infos().last()).expect("serialises");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "cache-remainder",
+                "label": "Cache remainder",
+                "category": "system-apps",
+                "safety": "your-call",
+            })
+        );
+    }
+
+    #[test]
     fn files_to_read_includes_cachedir_tag() {
         assert!(files_to_read().contains(CACHEDIR_TAG));
     }
@@ -952,6 +1070,59 @@ mod tests {
         assert_eq!(winner(ALL_THREE, c), Some("known"));
         assert_eq!(winner(MARKER_AND_CACHE, c), Some("marker"));
         assert_eq!(winner(CACHE_ONLY, c), Some("cache"));
+    }
+
+    fn disabled(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn enabled_winner(disabled: &[String], c: Candidate<'_>) -> Option<&'static str> {
+        classify_enabled(ALL_THREE, disabled, c).map(|claim| claim.detector.id)
+    }
+
+    #[test]
+    fn a_disabled_detector_never_wins_and_a_lower_ranked_enabled_one_can() {
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert_eq!(enabled_winner(&[], c), Some("known"));
+        assert_eq!(enabled_winner(&disabled(&["known"]), c), Some("marker"));
+        assert_eq!(
+            enabled_winner(&disabled(&["known", "marker"]), c),
+            Some("cache")
+        );
+        assert_eq!(enabled_winner(&disabled(&["marker"]), c), Some("known"));
+        assert_eq!(
+            enabled_winner(&disabled(&["known", "marker", "cache"]), c),
+            None
+        );
+        assert_eq!(enabled_winner(&disabled(&["nope"]), c), Some("known"));
+    }
+
+    #[test]
+    fn a_disabled_tie_winner_hands_the_tie_to_the_next_detector() {
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        let winner = classify_enabled(TIED, &disabled(&["first"]), c).map(|w| w.detector.id);
+        assert_eq!(winner, Some("second"));
+    }
+
+    #[test]
+    fn claimed_by_disabled_asks_whether_the_full_registry_gives_it_to_a_disabled_one() {
+        let (dir, parent, project) = (tagged_target(), cargo_project(), ProjectContext::default());
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(claimed_by_disabled(ALL_THREE, &disabled(&["known"]), c));
+        assert!(!claimed_by_disabled(ALL_THREE, &disabled(&["marker"]), c));
+        assert!(!claimed_by_disabled(ALL_THREE, &[], c));
+        let bare = DirEvidence {
+            path: PathBuf::from("/home/ana/proj/src"),
+            ..DirEvidence::default()
+        };
+        let c = candidate(&bare, Some(&parent), &project);
+        assert!(!claimed_by_disabled(
+            ALL_THREE,
+            &disabled(&["known", "marker", "cache"]),
+            c
+        ));
     }
 
     #[test]

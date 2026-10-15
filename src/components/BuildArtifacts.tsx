@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import type { OwnerKind, ScanItem } from '../lib/scan';
-import { getSettings } from '../lib/settings';
 import type { NavId } from '../nav';
 import { isStaleWorktree, projectKeyOf } from '../state/categoryTable';
+import { getSettingsState, refreshSettings, useSettings } from '../state/settings';
 import { CategoryScreen } from './CategoryScreen';
 import type { CategoryBadge } from './CategoryTable';
 import type { VolumeOption } from './VolumePicker';
@@ -34,22 +34,12 @@ function badgeFor(item: ScanItem): CategoryBadge {
  * which rows start ticked is the Scan's `preselected` alone (D16).
  */
 export function BuildArtifacts({ volume, onNavigate }: BuildArtifactsProps) {
-  const [staleAfterDays, setStaleAfterDays] = useState<number | null>(null);
+  // Without the threshold no worktree is flagged, rather than flagged by a guess.
+  const staleAfterDays = useSettings().settings?.staleAfterDays ?? null;
 
   useEffect(() => {
-    let active = true;
-    getSettings().then(
-      (settings) => {
-        if (active) setStaleAfterDays(settings.staleAfterDays);
-      },
-      (reason: unknown) => {
-        // Without the threshold no worktree is flagged, rather than flagged by a guess.
-        console.error('[leteo] could not load the settings:', reason);
-      },
-    );
-    return () => {
-      active = false;
-    };
+    // The store follows every write; it is only loaded here if nothing has loaded it yet.
+    if (getSettingsState().status === 'idle') refreshSettings();
   }, []);
 
   const flagFor = useCallback(

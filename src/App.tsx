@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BuildArtifacts } from './components/BuildArtifacts';
 import { ComingSoon } from './components/ComingSoon';
 import { Containers } from './components/Containers';
@@ -9,11 +9,21 @@ import { Rail } from './components/Rail';
 import { RunView } from './components/RunView';
 import { Settings } from './components/Settings';
 import { SystemApps } from './components/SystemApps';
-import type { VolumeOption, VolumePickerStatus } from './components/VolumePicker';
-import { listVolumes, toVolumeOption } from './lib/volumes';
+import type { VolumePickerStatus } from './components/VolumePicker';
+import { listVolumes, toVolumeOption, type Volume } from './lib/volumes';
 import { NAV_ITEMS, type NavId } from './nav';
 import { useRun } from './state/run';
-import { loadCached } from './state/scan';
+import { applyStaleAfterSecs, loadCached } from './state/scan';
+import { getSettingsState, refreshSettings, useSettings } from './state/settings';
+
+/**
+ * The Volume to show: `chosen` while it is offered, else the one holding home, else the
+ * first. `offered` has the ignored Volumes removed already.
+ */
+function pickVolume(offered: readonly Volume[], chosen: string | undefined): string | undefined {
+  if (offered.some((v) => v.uuid === chosen)) return chosen;
+  return (offered.find((v) => v.containsHome) ?? offered[0])?.uuid;
+}
 
 function App() {
   // A rail list entry, or the Settings screen reached from the rail footer.
@@ -23,10 +33,25 @@ function App() {
   // Paths a Run's Retry asked the Overview to review again; cleared once the Overview handles them.
   const [reviewRequest, setReviewRequest] = useState<readonly string[]>();
   const run = useRun();
-  const [volumes, setVolumes] = useState<readonly VolumeOption[]>([]);
-  const [selectedVolumeId, setSelectedVolumeId] = useState<string>();
-  const [volumeStatus, setVolumeStatus] = useState<VolumePickerStatus>('loading');
+  // Every Volume `list_volumes` found; the picker offers those not ignored in Settings.
+  const [detected, setDetected] = useState<readonly Volume[]>([]);
+  const [chosenVolumeId, setChosenVolumeId] = useState<string>();
+  const [detectionStatus, setDetectionStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [volumeError, setVolumeError] = useState<string>();
+  const settingsState = useSettings();
+  // Until the first load settles the ignored set is unknown, so nothing is offered yet. A
+  // failed load ignores nothing (the store logs why) rather than hide every Volume. Once
+  // settled it stays so: a reload keeps offering what was offered, and the chosen Volume.
+  const [settledOnce, setSettledOnce] = useState(false);
+  const settledNow = settingsState.settings !== null || settingsState.status === 'error';
+  if (settledNow && !settledOnce) setSettledOnce(true);
+  const settingsSettled = settledNow || settledOnce;
+  const ignored = settingsState.settings?.ignoredVolumes;
+  const offered = useMemo(
+    () => (settingsSettled ? detected.filter((v) => !ignored?.includes(v.uuid)) : []),
+    [settingsSettled, detected, ignored],
+  );
+  const volumes = useMemo(() => offered.map(toVolumeOption), [offered]);
   const label = NAV_ITEMS.find((item) => item.id === active)?.label ?? active;
   const navigate = (id: NavId | 'settings') => {
     setShowRun(false);
@@ -48,16 +73,14 @@ function App() {
   const detect = useCallback(() => {
     attempt.current += 1;
     const mine = attempt.current;
-    setVolumeStatus('loading');
+    setDetectionStatus('loading');
     setVolumeError(undefined);
     listVolumes().then(
-      (detected) => {
+      (found) => {
         if (mine !== attempt.current) return;
-        // Default to the Volume holding home, else the first.
-        const home = detected.find((v) => v.containsHome) ?? detected[0];
-        setVolumes(detected.map(toVolumeOption));
-        setSelectedVolumeId(home?.uuid);
-        setVolumeStatus('ready');
+        setDetected(found);
+        setChosenVolumeId(undefined);
+        setDetectionStatus('ready');
       },
       (reason: unknown) => {
         if (mine !== attempt.current) return;
@@ -65,7 +88,7 @@ function App() {
         const message = typeof reason === 'string' ? reason : String(reason);
         console.error('Volume detection failed:', message);
         setVolumeError(message);
-        setVolumeStatus('error');
+        setDetectionStatus('error');
       },
     );
   }, []);
@@ -76,6 +99,29 @@ function App() {
       attempt.current += 1;
     };
   }, [detect]);
+
+  useEffect(() => {
+    if (getSettingsState().status === 'idle') refreshSettings();
+  }, []);
+
+  // The cache age reaches the Scan store once the Settings load, so a fresh Scan goes stale
+  // at it even when no cached Scan was loaded to carry it.
+  const scanStaleAfterHours = settingsState.settings?.scanStaleAfterHours;
+  useEffect(() => {
+    if (scanStaleAfterHours !== undefined) applyStaleAfterSecs(scanStaleAfterHours * 3600);
+  }, [scanStaleAfterHours]);
+
+  // A Volume ignored while shown falls back the way the default does; so does a fresh detection.
+  const selectedVolumeId = pickVolume(offered, chosenVolumeId);
+  if (selectedVolumeId !== chosenVolumeId) setChosenVolumeId(selectedVolumeId);
+  const volumeStatus: VolumePickerStatus =
+    detectionStatus !== 'ready'
+      ? detectionStatus
+      : !settingsSettled
+        ? 'loading'
+        : detected.length > 0 && offered.length === 0
+          ? 'all-ignored'
+          : 'ready';
 
   // Show the Volume's last Scan from the cache, at startup and on every switch.
   useEffect(() => {
@@ -114,7 +160,7 @@ function App() {
         onOpenSettings={() => navigate('settings')}
         volumes={volumes}
         selectedVolumeId={selectedVolumeId}
-        onSelectVolume={setSelectedVolumeId}
+        onSelectVolume={setChosenVolumeId}
         volumeStatus={volumeStatus}
         volumeError={volumeError}
         onRetryVolumes={detect}

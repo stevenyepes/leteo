@@ -49,8 +49,9 @@ pub async fn start_scan(
 }
 
 /// Reads the cached last Scan of the Volume whose UUID is `volume_id`, as
-/// `{ report, staleAfterSecs }`, the staleness from the settings in
-/// `app_config_dir()`. A missing or unreadable cache is `None`: the Overview
+/// `{ report, staleAfterSecs, staleAfterDays }`, both thresholds from the
+/// current settings in `app_config_dir()`, so the webview can recompute the
+/// cached pre-selection with today's `staleAfterDays`. A missing or unreadable cache is `None`: the Overview
 /// then opens empty, as before any Scan.
 ///
 /// The reads and parses run on a blocking thread, so a large report does not
@@ -67,10 +68,13 @@ pub async fn load_cached_scan(
     let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let settings = settings_store::load(&config_dir).map_err(|e| e.to_string())?;
-        Ok(
-            scan_cache::load(&dir, &volume_id, settings.scan_stale_after_secs())
-                .map(serde_json::Value::from),
+        Ok(scan_cache::load(
+            &dir,
+            &volume_id,
+            settings.scan_stale_after_secs(),
+            settings.stale_after_days,
         )
+        .map(serde_json::Value::from))
     })
     .await
     .map_err(|e| e.to_string())?

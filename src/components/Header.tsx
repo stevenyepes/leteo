@@ -4,16 +4,20 @@ import { RescanIcon } from './icons';
 interface HeaderProps {
   title: string;
   version?: string;
+  /** A screen's own meta line, shown in place of the version. */
+  meta?: ReactNode;
   actions?: ReactNode;
 }
 
-export function Header({ title, version, actions }: HeaderProps) {
+export function Header({ title, version, meta, actions }: HeaderProps) {
   return (
     <header className="page-header">
       <div className="page-header__heading">
         <h1 className="page-header__title">{title}</h1>
         {/* Always rendered, so the header keeps its height before the version loads. */}
-        {version ? (
+        {meta ? (
+          <span className="page-header__meta mono">{meta}</span>
+        ) : version ? (
           <span className="page-header__meta mono">v{version}</span>
         ) : (
           <span className="page-header__meta mono" aria-hidden="true">

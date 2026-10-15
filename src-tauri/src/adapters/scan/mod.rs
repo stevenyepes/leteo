@@ -40,12 +40,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use leteo_core::adapters::pins::{indexes_pins_at, pins_of};
 use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
-use leteo_core::detectors::walk::{visit_with, Visit as CoreVisit};
-use leteo_core::detectors::{detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY};
+use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
+use leteo_core::detectors::{
+    claimed_by_disabled, detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY,
+};
 use leteo_core::domain::{
-    walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item,
-    Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
-    ScanProgress, ScanReport, ScanResult, Settings, Volume,
+    is_excluded, walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry,
+    HostContext, Item, Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem,
+    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, Volume,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -95,8 +97,15 @@ pub enum ScanError {
     NoPreviousScan,
     /// A rescan named a Category no detector has.
     UnknownCategory(String),
+    /// A rescan named a Category whose detector the settings turn off.
+    CategoryDisabled(String),
+    /// A rescan named a Category the held Scan has no row for, because its
+    /// detector was off when that Scan ran.
+    CategoryNotInScan(String),
     /// No detected Volume has this id.
     VolumeNotFound(String),
+    /// The settings ignore the Volume with this id.
+    VolumeIgnored(String),
     /// The machine's Volumes could not be detected.
     Volumes(VolumeDetectError),
     /// A root to walk could not be `lstat`ed, or is not a directory.
@@ -116,7 +125,13 @@ impl fmt::Display for ScanError {
             Self::Busy => f.write_str("a Scan is already running"),
             Self::NoPreviousScan => f.write_str("no Scan has run yet"),
             Self::UnknownCategory(id) => write!(f, "unknown Category: {id}"),
+            Self::CategoryDisabled(id) => write!(f, "{id} is turned off in Settings"),
+            Self::CategoryNotInScan(id) => write!(
+                f,
+                "{id} was off when this Scan ran; run a new Scan to include it"
+            ),
             Self::VolumeNotFound(id) => write!(f, "no Volume with id {id}"),
+            Self::VolumeIgnored(id) => write!(f, "the Volume {id} is ignored in Settings"),
             Self::Volumes(e) => e.fmt(f),
             Self::RootUnreadable { path, source } => {
                 write!(f, "could not read {}: {source}", path.display())
@@ -136,7 +151,10 @@ impl std::error::Error for ScanError {
             Self::Busy
             | Self::NoPreviousScan
             | Self::UnknownCategory(_)
-            | Self::VolumeNotFound(_) => None,
+            | Self::CategoryDisabled(_)
+            | Self::CategoryNotInScan(_)
+            | Self::VolumeNotFound(_)
+            | Self::VolumeIgnored(_) => None,
         }
     }
 }
@@ -362,6 +380,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// # Errors
 ///
+/// - [`ScanError::VolumeIgnored`]: `settings` ignore `volume_id`;
 /// - [`ScanError::Volumes`]: the machine's Volumes could not be detected;
 /// - [`ScanError::VolumeNotFound`]: no detected Volume has `volume_id`;
 /// - and those of [`scan`].
@@ -375,6 +394,7 @@ pub fn run_scan(
     if run.cancel_flag().load(Ordering::Relaxed) {
         return Ok(ScanOutcome::Cancelled);
     }
+    refuse_ignored(volume_id, settings)?;
     let (volume, roots, skip) = scan_target(volumes::detect()?, volume_id)?;
     let home = home();
     let host = host_context(env::var_os("PATH").as_deref());
@@ -404,7 +424,9 @@ pub fn run_scan(
 /// `run` is `session`'s busy slot, taken by the caller as [`run_scan`]'s
 /// is, and freed when the rescan returns. The Volume, roots, skip
 /// set and `home` are the last Scan's; the host is built as [`run_scan`]
-/// builds it, and `settings` are the caller's, read fresh for this rescan.
+/// builds it, and `settings` are the caller's, read fresh for this rescan:
+/// its excluded paths and disabled detectors are never those the Scan ran
+/// with.
 ///
 /// # Errors
 ///
@@ -443,6 +465,25 @@ pub fn run_rescan(
         session.replace_category(category.clone())?;
     }
     Ok(outcome)
+}
+
+/// Refuses a Scan of the Volume `volume_id` when `settings` ignore it.
+/// Only the Scan is refused: [`scan_target`] still skips an ignored
+/// Volume's mount targets, so a Scan of another Volume never enters it.
+///
+/// # Errors
+///
+/// [`ScanError::VolumeIgnored`] when `volume_id` is in
+/// [`Settings::ignored_volumes`].
+fn refuse_ignored(volume_id: &str, settings: &Settings) -> Result<(), ScanError> {
+    if settings
+        .ignored_volumes
+        .iter()
+        .any(|uuid| uuid == volume_id)
+    {
+        return Err(ScanError::VolumeIgnored(volume_id.to_owned()));
+    }
+    Ok(())
 }
 
 /// The Volume among `volumes` whose UUID is `volume_id`, the roots to walk
@@ -552,12 +593,18 @@ enum Found {
 ///
 /// In order:
 ///
-/// 1. every root is `lstat`ed; its device bounds the walk below it;
-/// 2. the walk offers each directory to the registry through
-///    [`visit_with`]. A claimed directory is sized whole as one Item and
-///    nothing inside it is classified; an unclaimed one is descended into.
-///    An unclaimed directory directly inside `home/.cache` sizes as a cache
-///    entry. A directory that cannot be listed is still offered, with no
+/// 1. every root at or under one of `input.settings.excluded_paths` is
+///    dropped, and every other is `lstat`ed; its device bounds the walk below
+///    it. An excluded path inside a root is never entered: nothing under it is
+///    classified or counted;
+/// 2. the walk offers each directory to the registry, less the detectors
+///    `input.settings` disables, through [`visit_enabled`]. A claimed
+///    directory is sized whole as one Item and nothing inside it is
+///    classified; an unclaimed one is descended into. An unclaimed directory
+///    directly inside `home/.cache` sizes as a cache entry, unless
+///    `cache-remainder` is disabled or the whole registry would give it to a
+///    disabled detector ([`claimed_by_disabled`]): its bytes stay unclaimed.
+///    A directory that cannot be listed is still offered, with no
 ///    entries: claimed, it is an Item whose size is incomplete (S4);
 ///    unclaimed, it is a [`DeniedPath`];
 /// 3. every unclaimed directory the walk offers whose pins
@@ -569,12 +616,12 @@ enum Found {
 ///    roots, which the walk still descends into (D123);
 /// 4. the walk's counted bytes are totalled;
 /// 5. the `~/.cache` entries no detector claimed become the remainder;
-/// 6. each `Signature::Probe` detector runs its command, with no shell and
-///    for at most `input.probe_timeout`. What happened — its stdout, its
-///    stderr on a non-zero exit, or that it is not installed — goes to the
-///    detector's `read` in `leteo_core`, with the Items the walk claimed for
-///    it, and `read` decides its findings. A failed probe never fails the
-///    Scan (S5);
+/// 6. each enabled `Signature::Probe` detector runs its command, with no
+///    shell and for at most `input.probe_timeout`. What happened — its
+///    stdout, its stderr on a non-zero exit, or that it is not installed —
+///    goes to the detector's `read` in `leteo_core`, with the Items the walk
+///    claimed for it, and `read` decides its findings, less those under an
+///    excluded path ([`run_probe`]). A failed probe never fails the Scan (S5);
 /// 7. `leteo_core` assembles the report, pre-selection included.
 ///
 /// `progress` receives what the walk has counted so far, on the calling
@@ -609,11 +656,14 @@ fn scan_with_clock(
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanOutcome, ScanError> {
     let started = Instant::now();
+    let excluded = &input.settings.excluded_paths;
     let roots = input
         .roots
         .iter()
+        .filter(|path| !is_excluded(path, excluded))
         .map(|path| root_unit(path, input))
         .collect::<Result<Vec<_>, _>>()?;
+    let exclude: BTreeSet<PathBuf> = excluded.iter().cloned().collect();
 
     let cache = input.home.join(".cache");
     let next_item = AtomicUsize::new(0);
@@ -624,6 +674,7 @@ fn scan_with_clock(
         threads: input.threads,
         cancel: Some(cancel),
         skip: &input.skip,
+        exclude: &exclude,
         wanted: &wanted,
     };
     let mut items = BTreeMap::new();
@@ -690,7 +741,9 @@ fn scan_with_clock(
     let cache_items = remainder_items(input.home, &cache_entries, &incomplete_entries, &claimed);
 
     for detector in input.registry {
-        if !matches!(detector.signature, Signature::Probe { .. }) {
+        if !matches!(detector.signature, Signature::Probe { .. })
+            || !input.settings.detector_enabled(detector.id)
+        {
             continue;
         }
         let findings = found.entry(detector.id).or_default();
@@ -739,18 +792,23 @@ enum Accepted {
 /// - for `cache-remainder`: every directory directly inside `home/.cache`.
 ///
 /// A root is kept only if `lstat` finds a directory there, under one of
-/// `input.roots`, on that root's device, outside every `input.skip` path
-/// strictly inside that root and outside
+/// `input.roots` that is not excluded, on that root's device, outside every
+/// `input.skip` path strictly inside that root, outside every one of
+/// `input.settings.excluded_paths` (read for this rescan, not taken from the
+/// Scan), and outside
 /// every other Category's Item in `last`: the Scan never classifies inside a
 /// claimed Item. The grouped `~/.cache` remainder Item occupies only the
-/// entries it lists ([`cache_remainder::occupied`]), not `~/.cache` itself. Each root is offered to the **full** registry, with its
-/// parent listed for evidence and the repository context the walk would
-/// reach it in, and is accepted only if `id` still wins it; for
-/// `cache-remainder`, only if no detector claims it. A root inside another
-/// accepted one is dropped, so nothing is counted twice.
+/// entries it lists ([`cache_remainder::occupied`]), not `~/.cache` itself.
+/// Each root is offered to the full registry less the detectors
+/// `input.settings` disables, with its parent listed for evidence and the
+/// repository context the walk would reach it in, and is accepted only if
+/// `id` still wins it; for `cache-remainder`, only if no enabled detector
+/// claims it and the full registry would not give it to a disabled one. A
+/// root inside another accepted one is dropped, so nothing is counted twice.
 ///
 /// The accepted roots are then walked as the Scan walks a claimed Item: the
-/// same counting rules, one `(dev, ino)` set across them, throttled
+/// same counting rules, excluded paths left out, one `(dev, ino)` set across
+/// them, throttled
 /// `progress`. A detector's probe runs again. `cache-remainder` re-applies
 /// the remainder rule with every other Item in `last` as claimed. The result
 /// is assembled by [`category_result`](core_scan::category_result).
@@ -763,6 +821,9 @@ enum Accepted {
 ///
 /// - [`ScanError::UnknownCategory`]: `id` is neither a registry detector nor
 ///   `cache-remainder`;
+/// - [`ScanError::CategoryDisabled`]: `input.settings` disables `id`;
+/// - [`ScanError::CategoryNotInScan`]: `last` has no Category with `id`, as
+///   when its detector was off at Scan time; checked before any walk;
 /// - [`ScanError::Walk`]: no worker thread could start, or one panicked.
 ///
 /// A set `cancel` flag gives [`RescanOutcome::Cancelled`]. It is checked
@@ -800,6 +861,14 @@ fn rescan_with_clock(
     if detector.is_none() && id != cache_remainder::ID {
         return Err(ScanError::UnknownCategory(id.to_owned()));
     }
+    if !input.settings.detector_enabled(id) {
+        return Err(ScanError::CategoryDisabled(id.to_owned()));
+    }
+    // Its detector was off at Scan time: there is no row to swap a result
+    // into, so refuse now rather than after the walk.
+    if !last.categories.iter().any(|c| c.id == id) {
+        return Err(ScanError::CategoryNotInScan(id.to_owned()));
+    }
     let wanted = Wanted::from_registry(input.registry);
     let walk_roots: Vec<(&Path, u64)> = input
         .roots
@@ -822,7 +891,12 @@ fn rescan_with_clock(
         if cancel.load(Ordering::Relaxed) {
             return Ok(RescanOutcome::Cancelled);
         }
-        let Some((walk_root, dev)) = walk_root_of(&path, &walk_roots, &input.skip) else {
+        let Some((walk_root, dev)) = walk_root_of(
+            &path,
+            &walk_roots,
+            &input.skip,
+            &input.settings.excluded_paths,
+        ) else {
             continue;
         };
         if others.iter().any(|item| path.starts_with(item)) {
@@ -852,10 +926,12 @@ fn rescan_with_clock(
         unit.owner = Owner::Item(n);
         units.push(unit);
     }
+    let exclude: BTreeSet<PathBuf> = input.settings.excluded_paths.iter().cloned().collect();
     let options = WalkOptions {
         threads: input.threads,
         cancel: Some(cancel),
         skip: &input.skip,
+        exclude: &exclude,
         wanted: &wanted,
     };
     let mut throttle = ProgressThrottle::new();
@@ -943,8 +1019,9 @@ fn keep_owner(dir: &Dir<'_>) -> Visit<()> {
     }
 }
 
-/// The directories a rescan of `id` may start from, before any is checked:
-/// see [`rescan`]. `detector` is `id`'s detector, `None` for
+/// The directories a rescan of `id` may start from, before any other check:
+/// see [`rescan`]. Those at or under one of `input.settings.excluded_paths`
+/// are already dropped. `detector` is `id`'s detector, `None` for
 /// `cache-remainder`.
 fn rescan_roots(
     input: &ScanInput<'_>,
@@ -953,18 +1030,19 @@ fn rescan_roots(
     detector: Option<&Detector>,
 ) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
-    let Some(detector) = detector else {
+    if let Some(detector) = detector {
+        if let Some(found) = last.categories.iter().find(|c| c.id == id) {
+            paths.extend(found.items.iter().map(|i| i.item.path.clone()));
+        }
+        let known = core_scan::known_roots(detector, input.home, input.host);
+        paths.extend(known.exact);
+        for pattern in &known.patterns {
+            paths.extend(expand_pattern(pattern));
+        }
+    } else {
         paths.extend(child_dirs(&input.home.join(".cache")));
-        return paths;
-    };
-    if let Some(found) = last.categories.iter().find(|c| c.id == id) {
-        paths.extend(found.items.iter().map(|i| i.item.path.clone()));
     }
-    let known = core_scan::known_roots(detector, input.home, input.host);
-    paths.extend(known.exact);
-    for pattern in &known.patterns {
-        paths.extend(expand_pattern(pattern));
-    }
+    paths.retain(|path| !is_excluded(path, &input.settings.excluded_paths));
     paths
 }
 
@@ -1002,11 +1080,13 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
 /// finds a directory at `path` on that device and `path` is not at or below
 /// a skipped path strictly inside that root. A skipped path at or above the
 /// root (`/`, the root itself, another Volume's mount above it) never
-/// rejects: as in the walk, a root is never skipped itself (D77).
+/// rejects: as in the walk, a root is never skipped itself (D77). A root at
+/// or under one of `excluded` is not walked, so it is never the answer.
 fn walk_root_of<'r>(
     path: &Path,
     walk_roots: &[(&'r Path, u64)],
     skip: &BTreeSet<PathBuf>,
+    excluded: &[PathBuf],
 ) -> Option<(&'r Path, u64)> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_dir() {
@@ -1014,6 +1094,7 @@ fn walk_root_of<'r>(
     }
     let (root, dev) = walk_roots
         .iter()
+        .filter(|(root, _)| !is_excluded(root, excluded))
         .find(|(root, dev)| path.starts_with(root) && meta.dev() == *dev)
         .copied()?;
     let skipped = skip
@@ -1048,7 +1129,8 @@ fn accept(
         home: input.home,
         host: input.host,
     };
-    match visit_with(input.registry, candidate) {
+    let disabled = &input.settings.disabled_detectors;
+    match visit_enabled(input.registry, disabled, candidate) {
         CoreVisit::Claimed(claim) if claim.detector.id == id => {
             Some(Accepted::Item(Box::new(claim.item(0))))
         }
@@ -1056,7 +1138,8 @@ fn accept(
         CoreVisit::Descend
             if id == cache_remainder::ID
                 && error.is_none()
-                && path.parent() == Some(input.home.join(".cache").as_path()) =>
+                && path.parent() == Some(input.home.join(".cache").as_path())
+                && !claimed_by_disabled(input.registry, disabled, candidate) =>
         {
             Some(Accepted::CacheEntry(path.to_path_buf()))
         }
@@ -1131,6 +1214,11 @@ struct Cancelled;
 /// decide, and whether it runs is `leteo_core`'s (D105). Anything else is left
 /// as it is.
 ///
+/// What `read` gives is then cut to the user's excluded paths: an Item at or
+/// under one is dropped. A reading carries no path; it measures the tree the
+/// probe [`claims`](Signature::Probe::claims), so the readings are dropped
+/// when that path is excluded.
+///
 /// # Errors
 ///
 /// [`Cancelled`] when `cancel` is set before or while the command runs.
@@ -1167,6 +1255,14 @@ fn run_probe(
         Err(_) => ProbeRun::Failed { message },
     };
     *findings = read(run, mem::take(&mut findings.items));
+    let excluded = &input.settings.excluded_paths;
+    findings
+        .items
+        .retain(|(item, _)| !is_excluded(&item.path, excluded));
+    let claimed = core_scan::known_roots(detector, input.home, input.host).exact;
+    if claimed.iter().any(|path| is_excluded(path, excluded)) {
+        findings.readings.clear();
+    }
     Ok(())
 }
 
@@ -1215,7 +1311,8 @@ fn root_unit(path: &Path, input: &ScanInput<'_>) -> Result<Unit, ScanError> {
 }
 
 /// The engine's answer for one directory outside any claimed Item: what the
-/// registry makes of it, and what the coordinator should record. Its pins are
+/// registry, less the detectors `input.settings` disables, makes of it, and
+/// what the coordinator should record. Its pins are
 /// recorded only when it is not claimed and [`indexes_pins_at`] keeps them
 /// (D123); they never change what the walk decides.
 fn visit_dir(
@@ -1235,7 +1332,8 @@ fn visit_dir(
         home: input.home,
         host: input.host,
     };
-    if let CoreVisit::Claimed(claim) = visit_with(input.registry, candidate) {
+    let disabled = &input.settings.disabled_detectors;
+    if let CoreVisit::Claimed(claim) = visit_enabled(input.registry, disabled, candidate) {
         let n = next_item.fetch_add(1, Ordering::Relaxed);
         // Sized once the walk has counted the subtree; nothing else in the
         // Item depends on the size.
@@ -1246,7 +1344,11 @@ fn visit_dir(
     }
     let (owner, report) = if let Some(error) = dir.error {
         (unit.owner, Some(Found::Denied(denied(&unit.path, error))))
-    } else if unit.owner == Owner::Unclaimed && unit.path.parent() == Some(cache) {
+    } else if unit.owner == Owner::Unclaimed
+        && unit.path.parent() == Some(cache)
+        && input.settings.detector_enabled(cache_remainder::ID)
+        && !claimed_by_disabled(input.registry, disabled, candidate)
+    {
         let m = next_entry.fetch_add(1, Ordering::Relaxed);
         let entry = Found::CacheEntry(m, unit.path.clone());
         (Owner::CacheEntry(m), Some(entry))

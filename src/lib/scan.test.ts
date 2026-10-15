@@ -4,9 +4,11 @@ import {
   type CachedScan,
   type CategoryResult,
   cancelScan,
+  type Item,
   isCachedScan,
   loadCachedScan,
   type Owner,
+  preselectedAt,
   type RescanOutcome,
   rescanCategory,
   type ScanOutcome,
@@ -168,6 +170,7 @@ describe('loadCachedScan', () => {
   const cached: CachedScan = {
     report,
     staleAfterSecs: 86_400,
+    staleAfterDays: 14,
   };
 
   it('calls load_cached_scan with the Volume id', async () => {
@@ -194,10 +197,11 @@ describe('loadCachedScan', () => {
     it.each([
       ['an empty report', { report: {} }],
       ['a report with an empty volume', { report: { volume: {} } }],
-      ['a threshold that is not a number', { report, staleAfterSecs: 'x' }],
+      ['a threshold that is not a number', { report, staleAfterSecs: 'x', staleAfterDays: 14 }],
+      ['no pre-selection threshold', { report, staleAfterSecs: 86_400 }],
       [
         'categories that are not an array',
-        { report: { ...report, categories: {} }, staleAfterSecs: 1 },
+        { report: { ...report, categories: {} }, staleAfterSecs: 1, staleAfterDays: 14 },
       ],
     ])('resolves to null and logs once for %s', async (_, payload) => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -211,7 +215,7 @@ describe('loadCachedScan', () => {
 });
 
 describe('isCachedScan', () => {
-  const cached: CachedScan = { report, staleAfterSecs: 86_400 };
+  const cached: CachedScan = { report, staleAfterSecs: 86_400, staleAfterDays: 14 };
   const item = category.items[0];
 
   it('accepts a well-formed cached Scan', () => {
@@ -240,6 +244,8 @@ describe('isCachedScan', () => {
     ['null', null],
     ['an array', [cached]],
     ['an infinite threshold', { ...cached, staleAfterSecs: Number.POSITIVE_INFINITY }],
+    ['a missing pre-selection threshold', { ...cached, staleAfterDays: undefined }],
+    ['a pre-selection threshold that is not a number', { ...cached, staleAfterDays: '14' }],
     ['a report that is not an object', { ...cached, report: 'report' }],
     [
       'a volume uuid that is not a string',
@@ -308,6 +314,30 @@ describe('isCachedScan', () => {
         },
       },
     ],
+    ...(
+      [
+        ['without orphaned', { orphaned: undefined }],
+        ['with an orphaned that is not a boolean', { orphaned: 'no' }],
+        ['without staleness', { staleness: undefined }],
+        ['with a staleness that is null', { staleness: null }],
+        ['with a staleness of an unknown kind', { staleness: { kind: 'atime', at: 1_000 } }],
+        ['with an explicit staleness without at', { staleness: { kind: 'explicit' } }],
+        [
+          'with an evidence-mtime staleness without a file',
+          { staleness: { kind: 'evidence-mtime', at: 1_000 } },
+        ],
+        [
+          'with an evidence-mtime staleness with a NaN at',
+          { staleness: { kind: 'evidence-mtime', file: 'CACHEDIR.TAG', at: Number.NaN } },
+        ],
+      ] as const
+    ).map(([what, patch]): [string, unknown] => [
+      `an Item ${what}`,
+      {
+        ...cached,
+        report: { ...report, categories: [{ ...category, items: [{ ...item, ...patch }] }] },
+      },
+    ]),
     [
       'an Item without protected, as a v1 cache holds',
       {
@@ -320,5 +350,81 @@ describe('isCachedScan', () => {
     ],
   ])('rejects %s', (_, value) => {
     expect(isCachedScan(value)).toBe(false);
+  });
+});
+
+describe('preselectedAt', () => {
+  const NOW = 1_800_000_000;
+  const DAY = 86_400;
+  const usedSecsAgo = (secs: number): Item['staleness'] => ({ kind: 'explicit', at: NOW - secs });
+
+  // The same rows as `shared_truth_table` in crates/leteo-core/src/domain/preselect.rs.
+  it.each<[string, Pick<Item, 'safety' | 'staleness' | 'orphaned'>, number, boolean]>([
+    [
+      'amber',
+      { safety: 'your-call', staleness: usedSecsAgo(30 * DAY), orphaned: false },
+      14,
+      false,
+    ],
+    [
+      'orphaned emerald',
+      { safety: 'regenerates', staleness: usedSecsAgo(0), orphaned: true },
+      14,
+      true,
+    ],
+    [
+      'age == threshold',
+      { safety: 'regenerates', staleness: usedSecsAgo(14 * DAY), orphaned: false },
+      14,
+      false,
+    ],
+    [
+      'age == threshold + 1 s',
+      { safety: 'regenerates', staleness: usedSecsAgo(14 * DAY + 1), orphaned: false },
+      14,
+      true,
+    ],
+    [
+      'unknown staleness',
+      { safety: 'regenerates', staleness: { kind: 'unknown' }, orphaned: false },
+      14,
+      false,
+    ],
+    [
+      'threshold 1 day, age 1 day',
+      { safety: 'regenerates', staleness: usedSecsAgo(DAY), orphaned: false },
+      1,
+      false,
+    ],
+    [
+      'threshold 1 day, age 1 day + 1 s',
+      { safety: 'regenerates', staleness: usedSecsAgo(DAY + 1), orphaned: false },
+      1,
+      true,
+    ],
+    [
+      'amber orphan',
+      { safety: 'your-call', staleness: usedSecsAgo(30 * DAY), orphaned: true },
+      14,
+      false,
+    ],
+    [
+      'stale by evidence mtime',
+      {
+        safety: 'regenerates',
+        staleness: { kind: 'evidence-mtime', file: 'Cargo.lock', at: NOW - 15 * DAY },
+        orphaned: false,
+      },
+      14,
+      true,
+    ],
+    [
+      'used after the Scan',
+      { safety: 'regenerates', staleness: usedSecsAgo(-30 * DAY), orphaned: false },
+      14,
+      false,
+    ],
+  ])('%s', (_, item, staleAfterDays, expected) => {
+    expect(preselectedAt(item, NOW, staleAfterDays)).toBe(expected);
   });
 });

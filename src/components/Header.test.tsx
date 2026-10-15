@@ -24,6 +24,17 @@ describe('Header', () => {
     render(<Header title="X" version="1.2.3" />);
     expect(screen.getByText('v1.2.3')).not.toHaveAttribute('aria-hidden');
   });
+
+  it('shows a given meta line in place of the version', () => {
+    const { container } = render(
+      <Header title="X" version="1.2.3" meta={<span>applies later</span>} />,
+    );
+    const meta = container.querySelector('.page-header__meta');
+    expect(meta).toHaveTextContent(/^applies later$/);
+    expect(meta).toHaveClass('mono');
+    expect(meta).not.toHaveAttribute('aria-hidden');
+    expect(screen.queryByText('v1.2.3')).not.toBeInTheDocument();
+  });
 });
 
 describe('ScanActions', () => {

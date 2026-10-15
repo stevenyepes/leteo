@@ -35,14 +35,20 @@ pub struct CachedScan {
     /// Seconds after `report.scannedAt` at which the Overview shows it as
     /// stale.
     pub stale_after_secs: u64,
+    /// Days unused after which a regenerable Item is pre-selected (a Your
+    /// call Item never is), from the current settings, so the webview can
+    /// recompute the cached pre-selection.
+    pub stale_after_days: u32,
 }
 
 impl From<CachedScan> for Value {
-    /// `{ "report": …, "staleAfterSecs": … }`, camelCase like every IPC type.
+    /// `{ "report": …, "staleAfterSecs": …, "staleAfterDays": … }`, camelCase
+    /// like every IPC type.
     fn from(cached: CachedScan) -> Self {
         let mut json = serde_json::Map::new();
         json.insert("report".into(), cached.report);
         json.insert("staleAfterSecs".into(), cached.stale_after_secs.into());
+        json.insert("staleAfterDays".into(), cached.stale_after_days.into());
         Value::Object(json)
     }
 }
@@ -98,11 +104,17 @@ fn write_envelope(out: &mut impl Write, uuid: &str, report: &ScanReport) -> io::
 }
 
 /// Reads the cached Scan of Volume `uuid`, or `None` when there is no usable
-/// one.
+/// one. `stale_after_secs` and `stale_after_days` come from the current
+/// settings and are returned beside the report as given.
 ///
 /// Every reason other than a missing file is logged as one line naming the
 /// reason and the cache file, never its content.
-pub fn load(dir: &Path, uuid: &str, stale_after_secs: u64) -> Option<CachedScan> {
+pub fn load(
+    dir: &Path,
+    uuid: &str,
+    stale_after_secs: u64,
+    stale_after_days: u32,
+) -> Option<CachedScan> {
     let Some(path) = cache_path(dir, uuid) else {
         eprintln!("[leteo] scan cache ignored: the Volume id cannot name a cache file");
         return None;
@@ -119,6 +131,7 @@ pub fn load(dir: &Path, uuid: &str, stale_after_secs: u64) -> Option<CachedScan>
         Ok(report) => Some(CachedScan {
             report,
             stale_after_secs,
+            stale_after_days,
         }),
         Err(reason) => {
             eprintln!("[leteo] scan cache {} ignored: {reason}", path.display());
@@ -310,9 +323,10 @@ mod tests {
         let report = report(UUID, 1_800_000_000);
         store(&scratch.0, &completed(report.clone())).unwrap();
 
-        let cached = load(&scratch.0, UUID, 86_400).unwrap();
+        let cached = load(&scratch.0, UUID, 86_400, 14).unwrap();
         assert_eq!(cached.report, serde_json::to_value(&report).unwrap());
         assert_eq!(cached.stale_after_secs, 86_400);
+        assert_eq!(cached.stale_after_days, 14);
     }
 
     #[test]
@@ -393,17 +407,32 @@ mod tests {
         let cached = CachedScan {
             report: json!({ "scannedAt": 1 }),
             stale_after_secs: 86_400,
+            stale_after_days: 14,
         };
         assert_eq!(
             Value::from(cached),
-            json!({ "report": { "scannedAt": 1 }, "staleAfterSecs": 86_400 })
+            json!({
+                "report": { "scannedAt": 1 },
+                "staleAfterSecs": 86_400,
+                "staleAfterDays": 14,
+            })
         );
+    }
+
+    #[test]
+    fn a_loaded_scan_carries_the_given_stale_after_days_into_its_json() {
+        let scratch = Scratch::new();
+        store(&scratch.0, &completed(report(UUID, 1))).unwrap();
+
+        let json = Value::from(load(&scratch.0, UUID, 86_400, 30).unwrap());
+        assert_eq!(json["staleAfterDays"], 30);
+        assert_eq!(json["staleAfterSecs"], 86_400);
     }
 
     #[test]
     fn a_missing_file_is_no_cache() {
         let scratch = Scratch::new();
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
     }
 
     #[test]
@@ -411,7 +440,7 @@ mod tests {
         for version in [SCAN_CACHE_SCHEMA_VERSION + 1, 0] {
             let scratch = Scratch::new();
             seed(&scratch, &envelope(version, UUID));
-            assert!(load(&scratch.0, UUID, 1).is_none(), "{version}");
+            assert!(load(&scratch.0, UUID, 1, 14).is_none(), "{version}");
         }
     }
 
@@ -419,7 +448,7 @@ mod tests {
     fn the_seeded_envelope_loads_when_nothing_is_wrong_with_it() {
         let scratch = Scratch::new();
         seed(&scratch, &envelope(SCAN_CACHE_SCHEMA_VERSION, UUID));
-        assert!(load(&scratch.0, UUID, 1).is_some());
+        assert!(load(&scratch.0, UUID, 1, 14).is_some());
     }
 
     #[test]
@@ -429,33 +458,33 @@ mod tests {
         let bytes = fs::read(scratch.file()).unwrap();
         fs::write(scratch.file(), &bytes[..bytes.len() / 2]).unwrap();
 
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
     }
 
     #[test]
     fn a_file_that_is_not_an_envelope_is_no_cache() {
         let scratch = Scratch::new();
         seed(&scratch, &json!([]));
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
 
         seed(
             &scratch,
             &json!({ "schemaVersion": SCAN_CACHE_SCHEMA_VERSION, "volumeId": UUID }),
         );
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
 
         seed(
             &scratch,
             &json!({ "schemaVersion": SCAN_CACHE_SCHEMA_VERSION, "volumeId": UUID, "report": null }),
         );
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
     }
 
     #[test]
     fn a_file_of_another_volume_is_no_cache() {
         let scratch = Scratch::new();
         seed(&scratch, &envelope(SCAN_CACHE_SCHEMA_VERSION, "1A2B-3C4D"));
-        assert!(load(&scratch.0, UUID, 1).is_none());
+        assert!(load(&scratch.0, UUID, 1, 14).is_none());
     }
 
     #[test]
@@ -470,9 +499,9 @@ mod tests {
         .unwrap();
 
         for id in BAD_IDS.into_iter().chain(["../x"]) {
-            assert!(load(&scratch.0, id, 1).is_none(), "{id:?}");
+            assert!(load(&scratch.0, id, 1, 14).is_none(), "{id:?}");
         }
-        assert!(load(&scratch.0, &"x".repeat(65), 1).is_none());
+        assert!(load(&scratch.0, &"x".repeat(65), 1, 14).is_none());
     }
 
     /// A report with one Category holding one Item, and one denied path, so

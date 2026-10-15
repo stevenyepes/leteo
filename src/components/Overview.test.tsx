@@ -37,7 +37,8 @@ function scanItem(
     safety,
     clean: { kind: 'remove-tree', path },
     sizeBytes,
-    staleness: { kind: 'unknown' },
+    // Consistent with `preselected` as core judges it, since a cached load re-computes it.
+    staleness: preselected ? { kind: 'explicit', at: 1_600_000_000 } : { kind: 'unknown' },
     orphaned: false,
     project: null,
     detector: 'cargo-target',
@@ -145,7 +146,8 @@ const HOUR_SECS = 3_600;
 // Serves `report` as the selected Volume's cached Scan, then loads it into the store.
 async function loadCachedReport(report: ScanReport) {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-    if (cmd === 'load_cached_scan') return { report, staleAfterSecs: 24 * HOUR_SECS };
+    if (cmd === 'load_cached_scan')
+      return { report, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
     if (cmd === 'start_scan') return new Promise(() => {});
     return defaultInvoke?.(cmd, args);
   });
@@ -752,6 +754,9 @@ describe('Overview', () => {
           agentCheckoutRoots: [],
           scanStaleAfterHours: 24,
           protectedPaths: ['/data/work'],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
         };
       }
       return served?.(cmd, args);

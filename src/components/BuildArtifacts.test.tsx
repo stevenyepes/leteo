@@ -5,6 +5,7 @@ import type { CategoryResult, Owner, ScanItem, ScanReport } from '../lib/scan';
 import { resetRun } from '../state/run';
 import { beginScan, loadCached, resetScan } from '../state/scan';
 import { resetSelection } from '../state/selection';
+import { beginSettingsWrite, replaceSettings, resetSettings } from '../state/settings';
 import { BuildArtifacts } from './BuildArtifacts';
 import type { VolumeOption } from './VolumePicker';
 
@@ -89,7 +90,8 @@ function report(categories: CategoryResult[], changes: Partial<ScanReport> = {})
 // Serves `scan` as the Volume's cached Scan and loads it, which seeds the selection.
 async function loadReport(scan: ScanReport) {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-    if (cmd === 'load_cached_scan') return { report: scan, staleAfterSecs: 24 * HOUR_SECS };
+    if (cmd === 'load_cached_scan')
+      return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
     return defaultInvoke?.(cmd, args);
   });
   await act(async () => loadCached(volume.id));
@@ -121,6 +123,7 @@ describe('BuildArtifacts', () => {
     act(() => {
       resetScan();
       resetSelection();
+      resetSettings();
       resetRun();
     });
     if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
@@ -340,13 +343,17 @@ describe('BuildArtifacts', () => {
       ]),
     ]);
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-      if (cmd === 'load_cached_scan') return { report: scan, staleAfterSecs: 24 * HOUR_SECS };
+      if (cmd === 'load_cached_scan')
+        return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
       if (cmd === 'get_settings') {
         return {
           staleAfterDays: 3,
           agentCheckoutRoots: [],
           scanStaleAfterHours: 24,
           protectedPaths: [],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
         };
       }
       return defaultInvoke?.(cmd, args);
@@ -355,6 +362,40 @@ describe('BuildArtifacts', () => {
     render(<BuildArtifacts volume={volume} onNavigate={navigate} />);
     // Five days idle: stale under a three-day threshold, fresh under the default fourteen.
     expect(await within(row('/srv/code/wt/target')).findByText('Stale worktree')).toBeVisible();
+  });
+
+  it('follows a threshold written while the screen is open', async () => {
+    await loadReport(
+      report([
+        category('build', [
+          scanItem('/srv/code/wt/target', {
+            owner: owner('worktree', {
+              worktree: { gitdirMissing: false, lastCommitAt: nowSecs() - 5 * DAY_SECS },
+            }),
+          }),
+        ]),
+      ]),
+    );
+    render(<BuildArtifacts volume={volume} onNavigate={navigate} />);
+    await waitFor(() => expect(settingsCalls().length).toBeGreaterThan(0));
+    await act(async () => {});
+    // Five days idle is fresh under the default fourteen.
+    expect(within(row('/srv/code/wt/target')).queryByText('Stale worktree')).toBeNull();
+    act(() =>
+      replaceSettings(
+        {
+          staleAfterDays: 3,
+          agentCheckoutRoots: [],
+          scanStaleAfterHours: 24,
+          protectedPaths: [],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
+        },
+        beginSettingsWrite(),
+      ),
+    );
+    expect(within(row('/srv/code/wt/target')).getByText('Stale worktree')).toBeVisible();
   });
 
   it('flags nothing when the settings cannot be read', async () => {
@@ -367,7 +408,8 @@ describe('BuildArtifacts', () => {
       ]),
     ]);
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
-      if (cmd === 'load_cached_scan') return { report: scan, staleAfterSecs: 24 * HOUR_SECS };
+      if (cmd === 'load_cached_scan')
+        return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
       if (cmd === 'get_settings') throw new Error('no settings');
       return defaultInvoke?.(cmd, args);
     });
@@ -430,6 +472,9 @@ describe('BuildArtifacts', () => {
           agentCheckoutRoots: [],
           scanStaleAfterHours: 24,
           protectedPaths: ['/srv/code/kept'],
+          excludedPaths: [],
+          ignoredVolumes: [],
+          disabledDetectors: [],
         };
       }
       return defaultInvoke?.(cmd, args);

@@ -6,6 +6,7 @@ import {
   getProtectedPaths,
   getSelection,
   refreshProtectedPaths,
+  reseedSelectionDelta,
   resetSelection,
   seedSelection,
   setCategorySelected,
@@ -125,6 +126,88 @@ describe('seedSelection', () => {
     const sharedAmber = item('/var/lib/docker', 'your-call', false);
     seedSelection(report([result('docker', [sharedPre, sharedAmber]), other]));
     expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+});
+
+describe('reseedSelectionDelta', () => {
+  const flipped = (base: ScanItem, preselected: boolean): ScanItem => ({ ...base, preselected });
+
+  it('keeps a manual opt-in on an Item whose flag did not change', () => {
+    const before = report([mixed]);
+    seedSelection(before);
+    setItemSelected(safeNotPre, true);
+    setItemSelected(amber, true);
+    reseedSelectionDelta(before, report([mixed]));
+    expect([...getSelection()].sort()).toEqual([amber.path, safeNotPre.path, safePre.path].sort());
+  });
+
+  it('keeps a manual opt-out on an Item whose flag did not change', () => {
+    const before = report([mixed, other]);
+    seedSelection(before);
+    setItemSelected(safePre, false);
+    reseedSelectionDelta(before, report([mixed, other]));
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('adds an Item flipped on and removes one flipped off, touching nothing else', () => {
+    const before = report([mixed, other]);
+    seedSelection(before);
+    setItemSelected(otherSafe, false);
+    const after = report([
+      result('mixed', [flipped(safePre, false), flipped(safeNotPre, true), amberPre, amber]),
+      other,
+    ]);
+    reseedSelectionDelta(before, after);
+    expect([...getSelection()]).toEqual([safeNotPre.path]);
+  });
+
+  it('never adds an amber Item flipped on', () => {
+    const before = report([mixed]);
+    seedSelection(before);
+    reseedSelectionDelta(before, report([result('mixed', [safePre, flipped(amber, true)])]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+  });
+
+  it('removes an amber opt-in flipped off', () => {
+    const before = report([mixed]);
+    seedSelection(before);
+    setItemSelected(amberPre, true);
+    reseedSelectionDelta(before, report([result('mixed', [safePre, flipped(amberPre, false)])]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+  });
+
+  it('never adds a protected Item flipped on, marked or protected since', () => {
+    const marked = item('/home/u/work/target', 'regenerates', false, true);
+    const since = item('/home/u/kept/target', 'regenerates', false);
+    const before = report([result('guarded', [marked, since])]);
+    seedSelection(before);
+    setProtectedPaths(['/home/u/kept']);
+    reseedSelectionDelta(
+      before,
+      report([result('guarded', [flipped(marked, true), flipped(since, true)])]),
+    );
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('never adds a path several Items share when one of them flips on', () => {
+    const shared = item('/var/lib/docker', 'regenerates', false);
+    const sharedAmber = item('/var/lib/docker', 'your-call', false);
+    const before = report([result('docker', [shared, sharedAmber])]);
+    seedSelection(before);
+    reseedSelectionDelta(before, report([result('docker', [flipped(shared, true), sharedAmber])]));
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('publishes only when the selection changes', () => {
+    const before = report([mixed]);
+    seedSelection(before);
+    const listener = vi.fn();
+    const unsubscribe = subscribeSelection(listener);
+    reseedSelectionDelta(before, report([mixed]));
+    expect(listener).not.toHaveBeenCalled();
+    reseedSelectionDelta(before, report([result('mixed', [flipped(safePre, false)])]));
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 });
 
@@ -287,6 +370,9 @@ describe('protected paths applied after the Scan', () => {
       agentCheckoutRoots: [],
       scanStaleAfterHours: 24,
       protectedPaths: ['/home/u/work'],
+      excludedPaths: [],
+      ignoredVolumes: [],
+      disabledDetectors: [],
     });
     seedSelection(report([later]));
     await act(() => refreshProtectedPaths());
@@ -309,6 +395,9 @@ describe('protected paths applied after the Scan', () => {
       agentCheckoutRoots: [],
       scanStaleAfterHours: 24,
       protectedPaths: ['/a'],
+      excludedPaths: [],
+      ignoredVolumes: [],
+      disabledDetectors: [],
     });
     await act(() => refresh);
 

@@ -766,9 +766,16 @@ Paths are typed into a text field and validated as the user types: "exists"
 no folder picker.** A native picker needs `tauri-plugin-dialog`, which is a new
 dependency and a change to `src-tauri/capabilities/` (AGENTS.md §6).
 
-**Built: the rail footer entry and the Protected paths panel** (`src/components/Settings.tsx`).
-The screen shows the shared header ("Settings") and the two-column grid with
-only that panel, first in the left column; the other panels are not built yet. The
+**Built: the whole screen** (`src/components/Settings.tsx`): the rail footer entry and
+all six panels. The shared header reads "Settings", and its meta line, in cyan, reads
+"Applies from the next Scan" in place of the version (Departure 41). The left column
+holds Protected paths, Excluded paths and Agent checkout roots; the right column
+Volumes to ignore, Detectors and Scan. Each setting is saved as it is changed: there is
+no Save button, and each write replaces the shared Settings store with the Settings the
+backend returns. There is no scheduled-scan or notification setting; that is post-1.0
+(OPEN_QUESTIONS §5).
+
+**Built: the Protected paths panel**, first in the left column. The
 panel holds its hint, then one row per entry: the path in mono, a slate lock and a
 **Remove <path>** button. Under the list sit the "Add a protected path" field and
 an outlined **Add**. The field is validated as the user types (`validateProtectedPath`):
@@ -779,6 +786,60 @@ failure to load the list or remove an entry. A successful add or remove replaces
 the list with the one the backend returns. After a successful remove, a cyan line
 under the list reads "Items under a removed path stay locked until the next Scan."
 There is no "exists" or "not found · kept" state (Departure 24).
+
+**Built: the Excluded paths panel**, under Protected paths in the left column. It is the
+same shared path-list panel, without the lock and the unlock line: its hint, one mono
+row per entry with **Remove <path>**, then "Add an excluded path" validated as typed
+(`validateExcludedPath`: empty, not absolute, holding `..`, `/` itself, or already
+excluded). The path need not exist. The screen loads the shared Settings store
+(`src/state/settings.ts`) on mount, and every add or remove replaces it with the
+Settings the backend returns. A failure to load the Settings shows on the Protected
+paths message line only.
+
+**Built: the Agent checkout roots panel**, under Excluded paths. The same shared panel:
+the hint "Globs. Checkouts that match get the Agent checkout badge.", one mono row per
+root, and "Add an Agent checkout root" validated as typed (`validateAgentCheckoutRoot`:
+empty, not starting with `/` or `~/`, `/` or `~` itself, holding `..`, a `*` that is
+not a whole component, or already listed). The default root carries a quiet mono **default** tag
+and is removable like any other. The canvas's checkout count and its "exists" mark are
+not drawn (Departures 42, 43).
+
+**Built: the Volumes to ignore panel**, first in the right column. It lists every
+Volume `listVolumes()` returns, ignored ones included, then any ignored UUID that is
+not mounted now ("Not mounted"), so it can still be un-ignored. Each row is a native
+`<input type="checkbox">` named **Ignore <mount> · <fs type>**, drawn as the canvas
+box (a `--tone-toggle-edge` edge when clear, violet when checked, the 2px focus
+ring), then the mount and fs type in mono and the size, with "LUKS" when encrypted.
+The canvas draws a `role="checkbox"` button; the native input keeps the same name and
+state. Toggling calls `setVolumeIgnored` and shows the Settings it returns; one toggle
+is in flight at a time, and the boxes are disabled until the Settings load. "Detecting
+Volumes…" shows while detection runs; a detection or write failure shows on a ruby
+line under the list. No amber is drawn.
+
+**Built: the Detectors panel**, under Volumes to ignore. One row per detector
+`listDetectors()` returns (the Scan's real detectors, then `cache-remainder`), not the
+canvas's names, in two columns: a dot in the detector's safety colour (emerald when its
+space regenerates, amber when it is the user's call), the label, then a native
+`<input type="checkbox" role="switch">` named by the label and drawn as the canvas
+switch (a violet track when on, a `--tone-kept` slate track when off, the 2px focus
+ring). A switch is on unless its id is in `disabledDetectors`. Toggling calls
+`setDetectorEnabled` and shows the Settings it returns; one toggle is in flight at a
+time, the switches are disabled until the Settings load, and a write failure shows on a
+ruby line under the list. The hint reads "A detector that is off finds nothing from the
+next Scan on." (Departure 40.)
+
+**Built: the Scan panel**, last in the right column. Two number fields, each a native
+`<input type="number">` labelled through `<label htmlFor>`, with its hint, its unit and
+its default in mono beside it: **Scan cache age** ("A cached Scan older than this is
+shown as stale.", hours, "default 24 h", 1 to 8760) and **Pre-selection staleness**
+("Safe Items start ticked only if orphaned, or stale for longer than this.", days,
+"default 14 days", 1 to 3650). A field saves on Enter and on blur. A value out of range
+sets `aria-invalid`, shows the validator's copy in ruby and is not sent; a backend
+refusal shows on the same line. Both apply to the Scan on screen at once, without
+rescanning: a new cache age re-judges whether it reads as stale, and a new staleness
+re-computes which Items start ticked, as of the time of that Scan, changing only the
+ticks whose pre-selection flipped (D181, D182). Cache age never reuses a Scan in place of
+walking (Departure 44).
 
 ### Literals the in-repo artboards add
 
@@ -840,8 +901,9 @@ Where the app knowingly differs from the canvas:
 3. **The Volume picker opens a listbox and has loading, error and empty states.**
    The canvas draws only the closed button, holding one Volume. The open listbox,
    its selected and active options, and the disabled "Detecting Volumes…",
-   "Volume detection failed" (ruby) and "No Volume detected" states are not on
-   the canvas; they follow the rail's selection and focus styles (see
+   "Volume detection failed" (ruby), "No Volume detected" and "Every Volume is
+   ignored" (with the reason "Un-ignore one in Settings to scan it.") states are
+   not on the canvas; they follow the rail's selection and focus styles (see
    [Rail](#rail)). Neither is the failed state's reason line or its Retry, which
    borrows the canvas's Retry from the states artboard (see
    [Rail](#rail)).
@@ -1025,6 +1087,30 @@ Where the app knowingly differs from the canvas:
 39. **The title is "System & apps".** The artboard titles the screen "System and
     apps". The header and the table's label use "System & apps", the rail label
     D14 named, so the entry and its screen read the same.
+40. **Detector rows come from the real registry.** The Settings artboard lists its
+    own detector names. The Detectors panel draws one row per detector
+    `list_detectors` returns: the Scan's `REGISTRY`, in its order, then
+    `cache-remainder`, each with its label and safety dot. A detector the artboard
+    names that does not exist has no row (as Departure 34), and one it leaves out
+    still gets its switch.
+41. **"Applies from the next Scan" is cyan and in sentence case.** The artboard
+    draws the header line in grey and lower case. It is a hint, so it takes the
+    cyan hint tone, and it starts with a capital like the rest of the screen's
+    copy. It replaces the version in the meta line on this screen only.
+42. **No exists or not-found status on Excluded paths and Agent checkout roots.**
+    The artboard marks each entry "exists" or "not found · kept", and the new
+    excluded path "Exists · a directory". Neither list needs its paths to exist
+    (D178, D184) and the checks are lexical, so nothing tells the webview what is
+    on disk; showing a status would take an adapter-side existence check returned
+    with the Settings. Protected paths keep their own rule (Departure 24).
+43. **No checkout count.** The artboard shows "14 checkouts" beside the default
+    Agent checkout root. Counting needs a walk of the root, which Settings does not
+    do; a matching checkout is shown by its badge after a Scan instead.
+44. **"Scan cache age" is a stale-display threshold.** The artboard's hint says to
+    "reuse a Scan younger than this instead of walking the Volume again". The app
+    never reuses a cached Scan in place of a walk: a cached Scan is shown as it was,
+    and the threshold only decides when it reads as stale and offers a Rescan
+    (D127, D183). The hint says so.
 
 ## Fonts
 
