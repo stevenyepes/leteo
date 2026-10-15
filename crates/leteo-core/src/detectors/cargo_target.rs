@@ -13,7 +13,9 @@ use super::{
     remove_tree, Candidate, Detector, Signature, StalenessSignal, CACHEDIR_TAG,
     CARGO_PROFILE_SUBDIRS, CARGO_TAG_TEXT, RUSTC_INFO,
 };
-use crate::domain::{Category, CleanMethod, Item, OwnerKind, RecurrenceTip, Safety};
+use crate::domain::{
+    cargo_build_dir_config, Category, CleanMethod, Item, OwnerKind, RecurrenceTip, Safety,
+};
 
 /// The manifest whose presence beside `target/` names its owner.
 const MANIFEST: &str = "Cargo.toml";
@@ -81,18 +83,12 @@ fn cargo_clean(c: &Candidate<'_>) -> CleanMethod {
                     "--target-dir".into(),
                     target.clone(),
                     "--config".into(),
-                    format!("build.build-dir={}", toml_string(&target)),
+                    cargo_build_dir_config(&target),
                 ],
             }
         }
         _ => remove_tree(c),
     }
-}
-
-/// `s` as a TOML basic string, quoted, with `\` and `"` escaped. A claimed
-/// path holds no control characters: `classify_with` rejects them.
-fn toml_string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Whether the `Cargo.toml` beside it is gone and no cargo config names it as
@@ -228,15 +224,6 @@ mod tests {
 
         let build = staleness_of(&[("debug", 200)], &[("debug/build", 300)]);
         assert_eq!(build, at("debug", 200));
-    }
-
-    #[test]
-    fn toml_string_quotes_and_escapes_backslashes_and_quotes() {
-        assert_eq!(toml_string(PATH), "\"/home/ana/proj/target\"");
-        assert_eq!(
-            toml_string(r#"/home/ana/a"b\c/target"#),
-            r#""/home/ana/a\"b\\c/target""#
-        );
     }
 
     #[test]

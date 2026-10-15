@@ -10,7 +10,8 @@
 use super::{Candidate, Detector, Signature, StalenessSignal, CACHEDIR_TAG};
 use crate::domain::{Category, CleanMethod, Safety};
 
-/// Claims any directory holding a valid `CACHEDIR.TAG` regular file.
+/// Claims any directory under home holding a valid `CACHEDIR.TAG` regular
+/// file. One outside home is the system's, not the user's to remove (D179).
 ///
 /// Its staleness is deliberately [`StalenessSignal::Unknown`]: the tag's own
 /// mtime records when the cache was created, not when it was last used, so it
@@ -214,8 +215,29 @@ mod tests {
         for path in ["/home/ana", "/home", "/"] {
             assert_refused(candidate(&at(path), &parent, &project));
         }
-        let sibling = at("/home/anabel");
-        assert!(DETECTOR.matches(&candidate(&sibling, &parent, &project)));
+        let inside = at("/home/ana/x");
+        assert!(DETECTOR.matches(&candidate(&inside, &parent, &project)));
+    }
+
+    /// Home is matched component by component, and a tagged directory
+    /// outside it is the system's, such as a Flatpak runtime's fontconfig
+    /// cache (D179). The walk descends into it unclaimed.
+    #[test]
+    fn refuses_a_dir_outside_home() {
+        let project = ProjectContext::default();
+        let parent = dot_cache();
+        for path in [
+            "/home/anabel/.cache/x",
+            "/var/lib/plocate",
+            "/var/lib/flatpak/runtime/org.kde.Platform/x86_64/6.10/abc/files/lib/fontconfig/cache",
+            "/mnt/data/cache",
+        ] {
+            let dir = DirEvidence {
+                path: PathBuf::from(path),
+                ..tagged(Some(&valid_tag()))
+            };
+            assert_refused(candidate(&dir, &parent, &project));
+        }
     }
 
     #[test]

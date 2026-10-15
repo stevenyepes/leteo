@@ -78,6 +78,22 @@ impl CleanMethod {
     }
 }
 
+/// The `--config` value that pins cargo's `build.build-dir` to `target_dir`:
+/// `build.build-dir="<target_dir>"`, a TOML basic string with `\` and `"`
+/// escaped. A claimed path holds no control characters: `classify_with`
+/// rejects them.
+///
+/// `cargo clean` removes the build dir as well as the target dir, and
+/// `--target-dir` does not override it (D93). The single writer both the
+/// `cargo-target` detector and the Plan's allowlist use, so the two cannot
+/// drift.
+pub(crate) fn cargo_build_dir_config(target_dir: &str) -> String {
+    format!(
+        "build.build-dir=\"{}\"",
+        target_dir.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
 /// Whether `c` must never reach the UI raw: a control character, or an
 /// invisible or bidi formatting character that can reorder or hide text
 /// (U+061C, U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF).
@@ -284,5 +300,17 @@ mod tests {
             op: PrivilegedOp::CoredumpClean,
         }
         .needs_root());
+    }
+
+    #[test]
+    fn cargo_build_dir_config_quotes_and_escapes_backslashes_and_quotes() {
+        assert_eq!(
+            cargo_build_dir_config("/home/ana/proj/target"),
+            "build.build-dir=\"/home/ana/proj/target\""
+        );
+        assert_eq!(
+            cargo_build_dir_config(r#"/home/ana/a"b\c/target"#),
+            r#"build.build-dir="/home/ana/a\"b\\c/target""#
+        );
     }
 }

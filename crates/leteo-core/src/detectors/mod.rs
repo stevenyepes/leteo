@@ -113,12 +113,15 @@ pub enum Signature {
         /// the detector's to take, such as an installed tool's.
         accept: fn(&Candidate<'_>) -> bool,
     },
-    /// A directory holding a valid `CACHEDIR.TAG` regular file, unless it is
-    /// a protected root: the scan root, a Volume root, the home directory or an
-    /// ancestor of it, or a repository root (a directory holding `.git`, or the
-    /// project's [`repo_root`](ProjectContext::repo_root)). A tag is
-    /// just a file anyone can drop or commit, so it never turns one of those
-    /// into a cache; the walk descends into it instead (D35).
+    /// A directory under the home directory holding a valid `CACHEDIR.TAG`
+    /// regular file, unless it is a protected root: the scan root, a Volume
+    /// root, the home directory or an ancestor of it, or a repository root (a
+    /// directory holding `.git`, or the project's
+    /// [`repo_root`](ProjectContext::repo_root)). A tag is just a file anyone
+    /// can drop or commit, so it never turns one of those into a cache; the
+    /// walk descends into it instead (D35). Outside home a tagged directory
+    /// belongs to the system, such as the fontconfig cache a Flatpak runtime
+    /// ships, which the user can neither remove nor regenerate (D179).
     CacheDirTag,
     /// A directory named `dir_name`, holding a valid `CACHEDIR.TAG` regular
     /// file whose text contains `tag_text`, and not a protected root (D35).
@@ -316,7 +319,7 @@ impl Detector {
                 c.dir.name() == Some(dir_name) && c.parent.is_some_and(|p| p.has_file(marker))
             }
             Signature::DirNamed { dir_name, accept } => c.dir.name() == Some(dir_name) && accept(c),
-            Signature::CacheDirTag => valid_tag(c).is_some(),
+            Signature::CacheDirTag => c.dir.path.starts_with(c.home) && valid_tag(c).is_some(),
             Signature::NamedTag { dir_name, tag_text } => {
                 c.dir.name() == Some(dir_name)
                     && valid_tag(c).is_some_and(|tag| tag.contains(tag_text))

@@ -1025,6 +1025,12 @@ Where the app knowingly differs from the canvas:
 39. **The title is "System & apps".** The artboard titles the screen "System and
     apps". The header and the table's label use "System & apps", the rail label
     D14 named, so the entry and its screen read the same.
+40. **The review sheet fills the main area.** The artboard draws the sheet 760px
+    wide on a 1440px canvas. Real Steps carry long paths, and a `cargo clean`
+    with its manifest, target dir and build-dir pin wrapped onto three or four
+    lines at that width. The sheet now covers the main area beside the rail, at
+    least 760px and at most 1200px, and never wider than the window. The rail
+    stays visible, so the sheet still reads as a layer over the Overview.
 
 ## Fonts
 
