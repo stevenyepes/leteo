@@ -12,9 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, detector_ids, docker, firefox, jetbrains, node_modules, npm, pnpm,
-    rustup, thumbnails, trash, vscode, yarn, zen, Candidate, Detector, ProbeRun, Signature,
-    StalenessSignal, REGISTRY,
+    cargo_target, chromium, detector_ids, docker, firefox, jetbrains, node_modules, npm, paru,
+    pnpm, rustup, thumbnails, trash, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun,
+    Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
@@ -47,6 +47,8 @@ static WALK_REGISTRY: &[Detector] = &[
     rustup::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
+    paru::DETECTOR,
+    yay::DETECTOR,
     cachedir_tag::DETECTOR,
 ];
 
@@ -566,7 +568,7 @@ fn scan_errors_read_as_the_spec_says() {
 /// A one-detector registry whose probe runs `argv` and reads it with `read`.
 fn probe_registry(
     argv: &'static [&'static str],
-    read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> Findings,
+    read: fn(ProbeRun<'_>, Vec<(Item, bool)>, &HostContext) -> Findings,
 ) -> &'static [Detector] {
     probe_registry_claiming(argv, None, read)
 }
@@ -585,7 +587,7 @@ fn claiming_probe_registry(path: &Path) -> &'static [Detector] {
 fn probe_registry_claiming(
     argv: &'static [&'static str],
     claims: Option<&'static str>,
-    read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> Findings,
+    read: fn(ProbeRun<'_>, Vec<(Item, bool)>, &HostContext) -> Findings,
 ) -> &'static [Detector] {
     Box::leak(Box::new([Detector {
         id: "test-probe",
@@ -605,7 +607,7 @@ fn probe_registry_claiming(
 
 /// One reading per printed line of `<label> <bytes>`; any other outcome
 /// becomes the error. The walked Items are kept as they are.
-fn label_and_bytes(run: ProbeRun<'_>, items: Vec<(Item, bool)>) -> Findings {
+fn label_and_bytes(run: ProbeRun<'_>, items: Vec<(Item, bool)>, _: &HostContext) -> Findings {
     let mut findings = Findings {
         items,
         ..Findings::default()
@@ -703,7 +705,7 @@ fn a_probe_that_misses_its_timeout_becomes_the_category_error() {
 
 /// Records which `ProbeRun` `read` was handed as the error, so a test can
 /// assert how the engine routed the outcome.
-fn which_run(run: ProbeRun<'_>, items: Vec<(Item, bool)>) -> Findings {
+fn which_run(run: ProbeRun<'_>, items: Vec<(Item, bool)>, _: &HostContext) -> Findings {
     let routed = match run {
         ProbeRun::Printed { stdout } => format!("printed:{stdout}"),
         ProbeRun::NotInstalled => "not-installed".into(),
@@ -720,6 +722,29 @@ fn which_run(run: ProbeRun<'_>, items: Vec<(Item, bool)>) -> Findings {
 fn routed_run(argv: &'static [&'static str]) -> Option<String> {
     let report = Run::new(&fixture()).report(probe_registry(argv, which_run));
     probe_result(&report).error.clone()
+}
+
+/// Records the commands of the host `read` was handed as the error.
+fn which_host(_: ProbeRun<'_>, items: Vec<(Item, bool)>, host: &HostContext) -> Findings {
+    let commands: Vec<&str> = host.commands.iter().map(String::as_str).collect();
+    Findings {
+        items,
+        error: Some(commands.join(",")),
+        ..Findings::default()
+    }
+}
+
+#[test]
+fn a_probe_reaches_read_with_the_scans_host() {
+    let mut run = Run::new(&fixture());
+    run.host.commands = BTreeSet::from(["paccache".to_owned(), "pacman".to_owned()]);
+
+    let report = run.report(probe_registry(&["/usr/bin/true"], which_host));
+
+    assert_eq!(
+        probe_result(&report).error.as_deref(),
+        Some("paccache,pacman")
+    );
 }
 
 #[test]
@@ -2049,7 +2074,7 @@ fn a_rescan_drops_an_excluded_root_with_the_settings_it_is_given() {
 
 /// One Item per printed line, each at the path the line names, and one
 /// `listed 4096` reading.
-fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>) -> Findings {
+fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Findings {
     let ProbeRun::Printed { stdout } = run else {
         return Findings::default();
     };
@@ -2072,6 +2097,7 @@ fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>) -> Findings {
                 recurrence_tip: None,
                 note: None,
                 owner: None,
+                unavailable: None,
             };
             (item, true)
         })

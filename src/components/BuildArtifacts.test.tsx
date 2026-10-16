@@ -43,6 +43,7 @@ function scanItem(path: string, changes: Partial<ScanItem> = {}): ScanItem {
     label: 'node_modules',
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected: false,
     protected: false,
     sizeComplete: true,

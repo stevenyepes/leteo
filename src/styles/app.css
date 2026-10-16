@@ -1662,7 +1662,7 @@ svg {
   font-size: var(--text-sm);
 }
 
-/* A hint about how to read the figures, such as compression (D214): cyan, as hints are. */
+/* A hint about how to read the figures, such as compression (D219): cyan, as hints are. */
 .run-reconciliation__note--hint {
   color: var(--tone-hint);
 }

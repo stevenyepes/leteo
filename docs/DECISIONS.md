@@ -4835,7 +4835,141 @@ Rejected:
   hover after a few dozen Runs.
 - **A scrolling or paged chart**, which duplicates the table.
 
-## 2026-10-16 — D213: Zen Browser's cache is its own detector
+## 2026-10-16 — D213: the pacman cache is a Probe whose `find` listing sizes it (amends D103, D105)
+
+`detectors/pacman_cache.rs` is a `Signature::Probe` detector, `pacman-cache`,
+that claims `/var/cache/pacman/pkg`, so it runs only on the Volume holding it
+(D105). Its probe is a fixed argv, `/usr/bin/find /var/cache/pacman/pkg -xdev
+-mindepth 1 -maxdepth 1 -type f -printf '%f\t%b\n'`, with no shell, no `-L` and
+no `-follow`: one level, on one filesystem, symlinks not followed (AGENTS §2).
+Each line is a file name and its 512-byte blocks, the walker's own measure.
+
+`read` returns one Package caches Item at the cache, emerald, whenever the walk
+claimed it, and none otherwise. When `adapters::pacman::listing` parses the
+output, the Item's size is `reclaimable`: the files are grouped by package
+`(name, arch)`, the newest version of each group is kept by alpm's version
+order (`vercmp`: epoch, then pkgver segments, then pkgrel, never string order),
+and the blocks of every older version and of its `.sig` count. A `.part`
+download or a name that is not a package file counts as kept. A malformed line,
+a non-zero exit, any other failure or a missing `find` keeps the walk's size of
+the whole directory, with a note saying the file names could not be read and
+that less is usually freed. A failed probe is said on the Item, never as the
+Category's `error`. Every Item is the Gate `PaccacheTrim { keep: 1,
+keep_uninstalled: 0 }` (D27).
+
+Rejected:
+
+- **A `KnownPath` detector**, which can only ever show the whole directory: the
+  engine sets a walked Item's size to its whole subtree.
+- **Per-file sizes in `DirEvidence` and a sizing hook on `Detector`**, which
+  touches every detector, the walker and the engine for one detector's need.
+
+## 2026-10-16 — D214: a Probe's `read` receives the Scan's `HostContext` (amends D103)
+
+`Signature::Probe::read` is now `fn(ProbeRun<'_>, Vec<(Item, bool)>,
+&HostContext) -> Findings`. `run_probe` in `src-tauri` passes the same
+`HostContext` the walk uses, built from `PATH`, and adds no logic. The pacman
+cache detector reads `host.has_command("paccache")` from it (D215); `docker`
+ignores it.
+
+Rejected:
+
+- **A second probe for `paccache`**, which spawns a process to learn what
+  `HostContext.commands` already holds.
+- **Deciding in the engine** that a tool is missing, which is business logic in
+  `src-tauri` and breaks the hexagon.
+
+## 2026-10-16 — D215: `Item.unavailable` marks an Item that cannot be selected, and the Plan refuses it
+
+`Item` gains `unavailable: Option<&'static str>`: why the Item cannot be
+selected, such as a missing tool, or `None`. `Claim::item` sets `None`; only a
+Probe's `read` sets it. On a host without `paccache`, the pacman cache Item's is
+"paccache is not installed. Install pacman-contrib to trim the pacman cache."
+The Item is still listed with its size and command, so the user sees the space
+and how to free it.
+
+It is enforced three times:
+
+- `category_result` never pre-selects such an Item, even an orphaned emerald one
+  that D16 would tick.
+- `Plan::from_selection` refuses a selection holding one with
+  `PlanError::Unavailable { item }`, checked after the non-UTF-8 path check and
+  before the op and argv checks. Its message, `Item <id> cannot be selected`,
+  does not carry the reason. Without it a Gate would launch the helper only to
+  fail on a missing `/usr/bin/paccache`.
+- In the webview, `isSelectable` in `src/state/selection.ts` excludes it, so the
+  seed and Select all never tick it; a selected one can still be cleared (D193).
+  `CategoryTable` takes `item.unavailable` before the screen's own reason and
+  reads it out on the disabled toggle, as D190 does for rustup.
+
+`ScanItem` flattens `Item`, so `SCAN_CACHE_SCHEMA_VERSION` is 3 and a cached
+Scan of version 2 is discarded, not migrated.
+
+Rejected:
+
+- **A rule keyed on the detector id in the webview**, as rustup's is (D190): the
+  selection arrives by path (D97), and an emerald row would be ticked by Select
+  all unless core said so.
+- **Leaving the Item out of the Scan**, which hides the space and the hint.
+
+## 2026-10-16 — D216: paru and yay caches are removed with `rm` on the exact path
+
+`detectors/paru.rs` claims `~/.cache/paru/clone` and `detectors/yay.rs` claims
+`~/.cache/yay`, each a `KnownPath` Package caches Item that regenerates, cleaned
+by `CleanMethod::RemoveTree` on exactly the claimed path:
+`rm -rf --one-file-system -- <path>`. That is the existing `rm` allowlist row,
+with its remove-path refusals, so no `USER_PROGRAMS` row is added and no
+`paru` or `yay` argv appears in any clean method. Both are never orphaned with
+Unknown staleness, so neither starts ticked (D16). Both sit before
+`cachedir_tag` in `REGISTRY`.
+
+There is no compliant tool command: `paru -Sc` and `yay -Sc` prompt, then run
+`pacman -Sc` through `sudo`, and `--noconfirm` answers the prompts but keeps the
+sudo, which AGENTS §2 forbids. **These flags were not checked against paru(8)
+or yay(8) in this session**: there was no Arch host, man page or network, so the
+claim is from prior knowledge. `rm` is correct either way; a non-interactive
+flag that never runs sudo would still need its own `USER_PROGRAMS` row, a Gate.
+
+Claiming these paths moves bytes between screens (D38): `~/.cache/yay` leaves
+the `~/.cache` remainder and moves from System & apps to Package caches, and
+`~/.cache/paru` holds a claimed Item, so it leaves the remainder whole, and
+paru's other subdirectories are no longer offered, as with `mozilla/` around
+`cache2`.
+
+Rejected:
+
+- **`paru -Sc --noconfirm` or `yay -Sc --noconfirm`**, which escalate through
+  sudo.
+- **Pre-selecting them when paru or yay is no longer installed**, as the
+  canvas's "Orphaned" row suggests; it is not asked for and is left open.
+
+## 2026-10-16 — D217: the pacman cache estimate ignores the `-ruk0` pass, and the Reconciliation corrects it
+
+The trim runs two passes (D27): `-r -k 1` keeps the newest version of each
+package, and `-r -u -k 0` removes every cached version of uninstalled packages.
+The Item's size counts only what the first pass removes, since file names cannot
+tell which packages are installed. Grouping by `(name, arch)` and counting
+`.sig` files with their package are not checked against pacman-contrib's
+`paccache` source. So the Gate's deleted figure, its Items' scanned size
+(D135), is an estimate, and the Reconciliation's measured freed figure is what
+the Run actually reclaimed. The whole-directory note promises no exact figure.
+
+The command shown is `CleanMethod::display()`, both passes joined:
+`/usr/bin/paccache -r -k 1 && /usr/bin/paccache -r -u -k 0`, equal to
+`commands()` joined by ` && `. It only starts with `PrivilegedOp::command()`,
+which is the first argv. Its tests assert that equality and that prefix, and
+`ScanItem.command` is the same string.
+
+Rejected:
+
+- **Showing `command()` alone**, which hides the second pass, so what is shown
+  would not be what runs (AGENTS §2).
+- **The canvas's `paccache -rk1 && paccache -ruk0`**, which is not the argv the
+  helper runs.
+- **Estimating the second pass**, which needs a pacman query the Scan does not
+  make.
+
+## 2026-10-16 — D218: Zen Browser's cache is its own detector
 
 Zen, a Firefox fork, keeps each profile's disk cache at
 `~/.cache/zen/<profile>/cache2`, with no `firefox/` level, so the Firefox
@@ -4852,7 +4986,7 @@ Rejected:
 - **A generic "Browser cache" label for every Gecko fork**, as `chromium` does,
   which means renaming Firefox's label and note for a fork with one path.
 
-## 2026-10-16 — D214: a compressed btrfs Volume says Deleted is the uncompressed size
+## 2026-10-16 — D219: a compressed btrfs Volume says Deleted is the uncompressed size
 
 A Scan sizes Items from `st_blocks`, which btrfs reports **uncompressed**. On a
 Volume mounted with `compress` or `compress-force`, Deleted can therefore exceed
@@ -4903,7 +5037,7 @@ Rejected:
 - **Bumping the schema version**, which would drop every Run recorded so far
   for a field that defaults safely.
 
-## 2026-10-16 — D215: orphan packages are one `pacman -Qdti` probe, one Item per package
+## 2026-10-16 — D220: orphan packages are one `pacman -Qdti` probe, one Item per package
 
 The pacman-orphans detector probes `/usr/bin/pacman -Qdti`: the `-Qi` block of
 every orphan, so one command gives both the names `pacman -Qdtq` lists and each
@@ -4938,7 +5072,7 @@ Rejected:
 - **Listing every orphan at `/var/lib/pacman/local`**, which shares one path, so no
   orphan could be selected alone (Departure 41).
 
-## 2026-10-16 — D216: unused Flatpak runtimes are one unsized Item per installation
+## 2026-10-16 — D221: unused Flatpak runtimes are one unsized Item per installation
 
 Only flatpak knows which runtimes no installed app needs, and `flatpak uninstall
 --unused` has no dry run that could be verified here. No probe ever runs

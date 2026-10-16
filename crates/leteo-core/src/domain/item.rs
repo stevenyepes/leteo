@@ -45,6 +45,10 @@ pub struct Item {
     /// Who it belongs to, for grouping. Only Build artifacts Items have one,
     /// and only when the project tells it (see [`Owner::of`]).
     pub owner: Option<Owner>,
+    /// Why this Item cannot be selected, shown in place of its toggle, such as a
+    /// missing tool. `None` for an Item that may be selected. An unavailable Item
+    /// is never pre-selected and a Plan refuses it.
+    pub unavailable: Option<&'static str>,
 }
 
 impl Item {
@@ -75,6 +79,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            unavailable: None,
         }
     }
 
@@ -103,14 +108,17 @@ mod tests {
         assert_eq!(json["note"], serde_json::Value::Null);
         assert_eq!(json["recurrenceTip"], serde_json::Value::Null);
         assert_eq!(json["owner"], serde_json::Value::Null);
+        assert_eq!(json["unavailable"], serde_json::Value::Null);
         it.note = Some("Close Firefox first.");
         it.owner = Some(Owner {
             kind: OwnerKind::Repo,
             group: Some(PathBuf::from("/r")),
             worktree: None,
         });
+        it.unavailable = Some("Install pacman-contrib.");
         let json = serde_json::to_value(&it).unwrap();
         assert_eq!(json["note"], "Close Firefox first.");
+        assert_eq!(json["unavailable"], "Install pacman-contrib.");
         assert_eq!(
             json["owner"],
             serde_json::json!({"kind": "repo", "group": "/r", "worktree": null})
@@ -124,6 +132,7 @@ mod tests {
         });
         let json = serde_json::to_string(&it).unwrap();
         assert!(json.contains(r#""project":null"#), "{json}");
+        assert!(json.contains(r#""unavailable":null"#), "{json}");
         it.project = Some(ProjectGroup::Repo {
             repo_root: PathBuf::from("/p/main"),
         });

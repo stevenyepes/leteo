@@ -45,6 +45,7 @@ const safe: ScanItem = {
   label: 'Cargo target',
   recurrenceTip: null,
   note: null,
+  unavailable: null,
   preselected: true,
   protected: false,
   sizeComplete: true,

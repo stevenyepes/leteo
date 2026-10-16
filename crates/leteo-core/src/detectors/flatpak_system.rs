@@ -3,7 +3,7 @@
 //!
 //! Read as [`flatpak_user`](super::flatpak_user) reads the user installation,
 //! from `flatpak list --system --runtime`, into one unsized, emerald Item for
-//! the unused runtimes (D216). The system installation belongs to root, so the
+//! the unused runtimes (D221). The system installation belongs to root, so the
 //! clean is the gated
 //! [`FlatpakUninstallUnused`](PrivilegedOp::FlatpakUninstallUnused), run
 //! through polkit.
@@ -11,7 +11,7 @@
 use super::flatpak_user::{read_runtimes, NOTE};
 use super::scan::Findings;
 use super::{never_orphaned, Candidate, Detector, ProbeRun, Signature, StalenessSignal};
-use crate::domain::{Category, CleanMethod, Item, PrivilegedOp, Safety};
+use crate::domain::{Category, CleanMethod, HostContext, Item, PrivilegedOp, Safety};
 
 /// The probe: the system installation's runtimes, tab-separated.
 const ARGV: &[&str] = &[
@@ -53,7 +53,7 @@ fn uninstall() -> CleanMethod {
     }
 }
 
-fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>) -> Findings {
+fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>, _host: &HostContext) -> Findings {
     read_runtimes(run, &walked, &DETECTOR, uninstall())
 }
 
@@ -81,7 +81,11 @@ mod tests {
     }
 
     fn printed(stdout: &str) -> Findings {
-        read(ProbeRun::Printed { stdout }, vec![walked()])
+        read(
+            ProbeRun::Printed { stdout },
+            vec![walked()],
+            &HostContext::default(),
+        )
     }
 
     #[test]
@@ -122,7 +126,11 @@ mod tests {
     fn no_runtime_or_no_flatpak_lists_nothing_and_a_failure_is_an_error() {
         assert_eq!(printed(""), Findings::default());
         assert_eq!(
-            read(ProbeRun::NotInstalled, vec![walked()]),
+            read(
+                ProbeRun::NotInstalled,
+                vec![walked()],
+                &HostContext::default()
+            ),
             Findings::default()
         );
         let failed = read(
@@ -130,6 +138,7 @@ mod tests {
                 message: "flatpak timed out",
             },
             vec![walked()],
+            &HostContext::default(),
         );
         assert_eq!(failed.error.as_deref(), Some("flatpak timed out"));
         assert_eq!(failed.items, []);

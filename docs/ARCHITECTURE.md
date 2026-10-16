@@ -137,7 +137,7 @@ crate.
 │           │   ├── staleness.rs       Staleness: when an Item was last used
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
-│           │   ├── item.rs            Item, RecurrenceTip
+│           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
@@ -151,7 +151,7 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137), compresses, may_be_compressed (D214)
+│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137), compresses, may_be_compressed (D219)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -162,19 +162,22 @@ crate.
 │           │   ├── jetbrains.rs       ~/.cache/JetBrains/*, one Item per IDE version
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
-│           │   ├── zen.rs             each Zen Browser profile's cache2 (D213)
+│           │   ├── zen.rs             each Zen Browser profile's cache2 (D218)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
 │           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)
 │           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D111, D112)
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
+│           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D85)
 │           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D85)
 │           │   ├── rustup.rs          ~/.rustup/toolchains/*, one amber Item per toolchain (D91)
 │           │   ├── cargo_shared_target.rs  the configured shared target dir (D84)
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
+│           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
+│           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
@@ -187,7 +190,7 @@ crate.
 │               ├── findmnt.rs         findmnt -P -b output into mount rows
 │               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
-│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names
+│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names; listing(), package_file(), vercmp(), reclaimable(): the cache listing (D213)
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
@@ -643,12 +646,13 @@ inside a claimed Item is never listed; it only clears that Item's
 `Signature::Probe` detector runs its argv through `adapters::process` with an
 absolute program, no shell and a 10 s deadline. The engine hands what happened
 (stdout, stderr on a non-zero exit, not installed, or another failure) and the
-Items the walk claimed for that detector to its core `read`, and the detector's
-findings are what `read` returns: Items, readings, an `error` or a typed
-`denied`. The Scan still completes (D75, D103). A Probe that `claims` a path runs
-only when the walk claimed it, so only on the Volume holding it; otherwise its
-Category is empty, with no error (`detectors::scan::probe_runs`, D105). A rescan
-follows the same rule. `docker` is the one Probe detector. Last,
+Items the walk claimed for that detector to its core `read`, with the Scan's
+`HostContext` (D219), and the detector's findings are what `read` returns: Items,
+readings, an `error` or a typed `denied`. The Scan still completes (D75, D103). A
+Probe that `claims` a path runs only when the walk claimed it, so only on the
+Volume holding it; otherwise its Category is empty, with no error
+(`detectors::scan::probe_runs`, D105). A rescan follows the same rule. `docker`
+and `pacman-cache` (D213) are the Probe detectors. Last,
 `leteo_core::detectors::scan::report` assembles the `ScanReport`:
 one `CategoryResult` per registry detector, keyed by its detector id and listed
 even when empty, then `cache-remainder` (D72).
@@ -709,8 +713,9 @@ plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()` and
 `staleAfterDays`, which the webview re-applies to the report's pre-selection
 (D199), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
 `SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
-version 2, since `ScanItem` gained `protected`; a version 1 file is discarded, not
-migrated, and the webview's `isScanItem` rejects an Item without `protected`. The engine
+version 3, since `Item` gained `unavailable` (D220); an older file is discarded, not
+migrated, and the webview's `isScanItem` rejects an Item without `protected` or
+`unavailable`. The engine
 itself (`run_scan`) knows nothing of the cache. A cached load fills no
 `ScanSession`, so `rescan_category` needs a full Scan in this app session first.
 
@@ -781,6 +786,8 @@ Gate (D53).
   point is relative. Each would silently switch off the `Home`, `HomeAncestor` or
   `MountRoot` refusal below, so the builder fails closed (D60).
 - `NonUtf8ItemPath`: the path cannot be shown exactly.
+- `Unavailable`: the Item's `unavailable` is set, such as the pacman cache on a
+  host without `paccache`. Such an Item is also never pre-selected (D220).
 - `InvalidOp`: a privileged op fails `PrivilegedOp::validate`.
 - `EmptyArgv`, and `ShellString` for an argv that runs a shell (`sh`, `bash`, …), a
   command wrapper (`env`, `xargs`, `sudo`, `pkexec`, `watch`, `script`,
@@ -1068,7 +1075,8 @@ except those that depend on it.
    its expected bytes (D135). For a Gate that figure is the scanned size of its
    Items, an estimate: an op such as `paccache -r -k 2` or
    `journalctl --vacuum-size=…` removes only part of what the Item measures, and
-   the Reconciliation's measured freed figure corrects it.
+   the Reconciliation's measured freed figure corrects it. The pacman cache Item
+   counts only the first paccache pass (D217).
 
 **Outcomes.** These are DESIGN's Run states: `done`, `failed`, `skipped` (a path
 changed, vanished or turned protected since the whole-Run pass), `in-use` (held, not
@@ -1137,7 +1145,7 @@ is flagged `mayStillBeSettling`; it does not wait for the space to settle. Delet
 is the Scan's `st_blocks` size, which btrfs reports uncompressed, so a Run on btrfs
 whose read mount points carry `compress` or `compress-force` is also flagged
 `mayBeCompressed`: the gap may be compression rather than space still to come
-(D214). Neither flag changes the arithmetic. The
+(D219). Neither flag changes the arithmetic. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
 

@@ -220,15 +220,15 @@ export function reconciliationLabel(r: Reconciliation): string {
   return label;
 }
 
-/** The `aria-label` clause for a Run whose Deleted may count compressed data uncompressed (D214). */
+/** The `aria-label` clause for a Run whose Deleted may count compressed data uncompressed (D219). */
 export const COMPRESSED_LABEL =
   'Deleted is the uncompressed size, so part of not yet returned may be compression';
 
-/** The Run screen's line under the Reconciliation bar when the Volume compresses (D214). */
+/** The Run screen's line under the Reconciliation bar when the Volume compresses (D219). */
 export const COMPRESSED_NOTE =
   'This btrfs Volume compresses what it writes. Deleted is the uncompressed size and Free space gained is what the disk got back, so part of Not yet returned may be compression, not space still to come.';
 
-/** History's hint under a Run's Steps when its Volume compressed (D214). */
+/** History's hint under a Run's Steps when its Volume compressed (D219). */
 export const COMPRESSED_HINT =
   'Deleted is the uncompressed size on this compressed btrfs Volume, so part of Not yet returned may be compression, not space still to come.';
 

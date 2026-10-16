@@ -2,7 +2,7 @@
 //!
 //! The probe is `pacman -Qdti`, the `-Qi` block of every orphan, so one
 //! command gives both the names `pacman -Qdtq` would list and each one's
-//! `Installed Size` (D215). pacman exits 1 with no output when there are no
+//! `Installed Size` (D220). pacman exits 1 with no output when there are no
 //! orphans, which is no error.
 //!
 //! One Item per package, each the user's call and never pre-selected: an
@@ -21,7 +21,8 @@ use super::scan::Findings;
 use super::{never_orphaned, Candidate, Detector, ProbeRun, Signature, StalenessSignal};
 use crate::adapters::pacman::{package_info, PackageInfo};
 use crate::domain::{
-    is_unsafe_display_char, Category, CleanMethod, Item, PrivilegedOp, Safety, Staleness,
+    is_unsafe_display_char, Category, CleanMethod, HostContext, Item, PrivilegedOp, Safety,
+    Staleness,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -71,7 +72,7 @@ fn no_packages(_: &Candidate<'_>) -> CleanMethod {
 /// is pacman saying there are no orphans. Any other exit or failure is the
 /// Category's error, and a missing pacman is nothing. The walked database is
 /// always dropped.
-fn read(run: ProbeRun<'_>, _walked: Vec<(Item, bool)>) -> Findings {
+fn read(run: ProbeRun<'_>, _walked: Vec<(Item, bool)>, _host: &HostContext) -> Findings {
     let error = match run {
         ProbeRun::Printed { stdout } => match package_info(stdout) {
             Ok(info) => {
@@ -128,6 +129,7 @@ pub fn orphan_items(names: &BTreeSet<String>, info: &[PackageInfo]) -> Vec<(Item
                 recurrence_tip: None,
                 note: Some(NOTE),
                 owner: None,
+                unavailable: None,
             };
             Some((item, package.installed_bytes.is_some()))
         })
@@ -153,7 +155,11 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn printed(stdout: &str) -> Findings {
-        read(ProbeRun::Printed { stdout }, vec![walked()])
+        read(
+            ProbeRun::Printed { stdout },
+            vec![walked()],
+            &HostContext::default(),
+        )
     }
 
     fn result(found: Findings) -> CategoryResult {
@@ -301,6 +307,7 @@ mod tests {
                 message: "pacman exited with status 1",
             },
             vec![walked()],
+            &HostContext::default(),
         );
         assert_eq!(found, Findings::default());
         assert_eq!(printed(""), Findings::default());
@@ -314,6 +321,7 @@ mod tests {
                 message: "pacman exited with status 1",
             },
             vec![walked()],
+            &HostContext::default(),
         );
         assert_eq!(
             exited,
@@ -327,6 +335,7 @@ mod tests {
                 message: "pacman timed out",
             },
             vec![walked()],
+            &HostContext::default(),
         );
         assert_eq!(failed.error.as_deref(), Some("pacman timed out"));
         assert_eq!(failed.items, []);
@@ -342,7 +351,11 @@ mod tests {
     #[test]
     fn a_missing_pacman_finds_nothing() {
         assert_eq!(
-            read(ProbeRun::NotInstalled, vec![walked()]),
+            read(
+                ProbeRun::NotInstalled,
+                vec![walked()],
+                &HostContext::default()
+            ),
             Findings::default()
         );
     }

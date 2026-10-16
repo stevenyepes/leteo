@@ -248,6 +248,7 @@ const aged: ScanItem = {
   label: 'Cargo target',
   recurrenceTip: null,
   note: null,
+  unavailable: null,
   preselected: false,
   protected: false,
   sizeComplete: true,

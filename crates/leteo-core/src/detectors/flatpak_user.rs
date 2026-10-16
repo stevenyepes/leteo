@@ -4,7 +4,7 @@
 //! The probe lists the installation's runtimes, `flatpak list --user
 //! --runtime`. Only flatpak knows which of them no installed app needs, and
 //! `flatpak uninstall --unused` has no dry run, so the probe never runs it
-//! (D216). When the installation has any runtime, one Item stands for "the
+//! (D221). When the installation has any runtime, one Item stands for "the
 //! unused ones", unsized: what it frees is known only after the Run. It is
 //! emerald, since flatpak pulls a runtime again when an app needs it, and
 //! never pre-selected, since its staleness is unknown.
@@ -20,7 +20,7 @@
 use super::scan::Findings;
 use super::{never_orphaned, Candidate, Detector, ProbeRun, Signature, StalenessSignal};
 use crate::adapters::flatpak::parse_runtimes;
-use crate::domain::{Category, CleanMethod, Item, Safety, Staleness};
+use crate::domain::{Category, CleanMethod, HostContext, Item, Safety, Staleness};
 
 /// The probe: the user installation's runtimes, tab-separated.
 const ARGV: &[&str] = &[
@@ -70,7 +70,7 @@ fn uninstall() -> CleanMethod {
     }
 }
 
-fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>) -> Findings {
+fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>, _host: &HostContext) -> Findings {
     read_runtimes(run, &walked, &DETECTOR, uninstall())
 }
 
@@ -128,6 +128,7 @@ fn unused(walked: &Item, detector: &'static Detector, clean: CleanMethod) -> Ite
         recurrence_tip: None,
         note: Some(NOTE),
         owner: None,
+        unavailable: None,
     }
 }
 
@@ -158,7 +159,11 @@ mod tests {
     }
 
     fn printed(stdout: &str) -> Findings {
-        read(ProbeRun::Printed { stdout }, vec![walked()])
+        read(
+            ProbeRun::Printed { stdout },
+            vec![walked()],
+            &HostContext::default(),
+        )
     }
 
     #[test]
@@ -233,11 +238,19 @@ mod tests {
         assert_eq!(printed(""), Findings::default());
         assert_eq!(printed("\n"), Findings::default());
         assert_eq!(
-            read(ProbeRun::NotInstalled, vec![walked()]),
+            read(
+                ProbeRun::NotInstalled,
+                vec![walked()],
+                &HostContext::default()
+            ),
             Findings::default()
         );
         assert_eq!(
-            read(ProbeRun::Printed { stdout: USER }, vec![]),
+            read(
+                ProbeRun::Printed { stdout: USER },
+                vec![],
+                &HostContext::default()
+            ),
             Findings::default()
         );
     }
@@ -250,6 +263,7 @@ mod tests {
                 message: "flatpak exited with status 1",
             },
             vec![walked()],
+            &HostContext::default(),
         );
         assert_eq!(
             exited.error.as_deref(),

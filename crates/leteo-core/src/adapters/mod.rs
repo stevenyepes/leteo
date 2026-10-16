@@ -11,7 +11,9 @@
 //!   Volumes.
 //! - [`pacman`]: the parsers for `pacman -Qdtq` output into the set of
 //!   orphan package names, and for `pacman -Qi` output into each package's
-//!   name, version and installed size.
+//!   name, version and installed size; the parser for a package cache listing
+//!   and for cache file names, the alpm version order, and the bytes a trim to
+//!   the newest version of each package would reclaim.
 //! - [`flatpak`]: the parser for `flatpak list --runtime` rows and their
 //!   decimal sizes.
 //! - [`cargo_config`]: the parser for a cargo config file into its

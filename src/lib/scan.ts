@@ -88,6 +88,12 @@ export interface Item {
   note: string | null;
   /** Set by Build artifacts only. Optional: Scans cached by older builds lack it. */
   owner?: Owner | null;
+  /**
+   * Why this Item cannot be selected, shown in place of its toggle, such as a missing
+   * tool. `null` for an Item that may be selected. An unavailable Item is never
+   * pre-selected and a Plan refuses it.
+   */
+  unavailable: string | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */
@@ -288,6 +294,7 @@ function isScanItem(value: unknown): boolean {
     typeof value.protected === 'boolean' &&
     typeof value.sizeComplete === 'boolean' &&
     typeof value.orphaned === 'boolean' &&
+    (value.unavailable === null || typeof value.unavailable === 'string') &&
     isStaleness(value.staleness) &&
     isFiniteNumber(value.sizeBytes) &&
     isRecord(value.clean) &&

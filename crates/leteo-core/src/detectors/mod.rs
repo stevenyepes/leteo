@@ -32,7 +32,8 @@
 //!
 //! A [`Signature::Probe`] detector also gives a `read` fn. The engine runs its
 //! command and hands `read` what happened, as a [`ProbeRun`], with the Items
-//! the walk claimed for it; `read` returns its final findings. So what a
+//! the walk claimed for it and the Scan's [`HostContext`]; `read` returns its
+//! final findings. So what a
 //! tool's output or failure means — Items, readings, an error, a denial — is
 //! decided here, never in the engine, and is tested from captured output.
 //!
@@ -55,7 +56,9 @@ pub mod flatpak_user;
 pub mod jetbrains;
 pub mod node_modules;
 pub mod npm;
+pub mod pacman_cache;
 pub mod pacman_orphans;
+pub mod paru;
 pub mod pnpm;
 pub mod rustup;
 pub mod scan;
@@ -64,6 +67,7 @@ pub mod trash;
 pub mod vscode;
 pub mod walk;
 pub mod yarn;
+pub mod yay;
 pub mod zen;
 
 use std::collections::BTreeSet;
@@ -180,8 +184,10 @@ pub enum Signature {
         /// ([`scan::probe_runs`], D105). With `None` it runs on every Scan.
         claims: Option<&'static str>,
         /// Turns what the command did, and the Items the walk claimed for this
-        /// detector with whether each size is complete, into its findings.
-        read: fn(ProbeRun<'_>, Vec<(Item, bool)>) -> scan::Findings,
+        /// detector with whether each size is complete, into its findings. It
+        /// is also handed the Scan's [`HostContext`], so what it lists can
+        /// depend on the commands the host has.
+        read: fn(ProbeRun<'_>, Vec<(Item, bool)>, &HostContext) -> scan::Findings,
     },
 }
 
@@ -435,6 +441,7 @@ impl Claim<'_> {
             owner: (d.category == Category::BuildArtifacts)
                 .then(|| Owner::of(self.candidate.project, path))
                 .flatten(),
+            unavailable: None,
         }
     }
 }
@@ -454,6 +461,7 @@ pub static REGISTRY: &[Detector] = &[
     pnpm::DETECTOR,
     yarn::DETECTOR,
     bun::DETECTOR,
+    pacman_cache::DETECTOR,
     docker::DETECTOR,
     pacman_orphans::DETECTOR,
     flatpak_user::DETECTOR,
@@ -463,6 +471,8 @@ pub static REGISTRY: &[Detector] = &[
     rustup::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
+    paru::DETECTOR,
+    yay::DETECTOR,
     cachedir_tag::DETECTOR,
 ];
 
@@ -848,7 +858,7 @@ mod tests {
         true
     }
 
-    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>) -> scan::Findings {
+    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> scan::Findings {
         scan::Findings::default()
     }
 

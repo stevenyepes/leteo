@@ -45,6 +45,7 @@ function scanItem(
     label: path,
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected,
     protected: false,
     sizeComplete: true,

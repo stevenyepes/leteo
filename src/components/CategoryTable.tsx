@@ -33,7 +33,7 @@ interface CategoryTableProps {
   ungroupedLabel?: string;
   nowSecs: number;
   protectedPaths: readonly string[];
-  /** Why an Item cannot be selected yet, or `null` when it can; keep it stable, as the derivation memoises on it. */
+  /** Why an Item cannot be selected yet, or `null` when it can; keep it stable, as the derivation memoises on it. The Scan's `unavailable` comes first. */
   unavailableReasonFor?: (item: ScanItem) => string | null;
   /** Paths more than one Item of the report has; such Items cannot be selected alone. */
   ambiguousPaths?: ReadonlySet<string>;
@@ -213,6 +213,11 @@ export function CategoryTable({
   const toggles = useRef(new Map<string, HTMLButtonElement>());
   const idPrefix = useId();
   const groupByOptions = useMemo(() => groupOptions(groupLabel), [groupLabel]);
+  // The Scan's own reason first, then the instance's; stable while the instance's is.
+  const reasonFor = useMemo(
+    () => (item: ScanItem) => item.unavailable ?? unavailableReasonFor?.(item) ?? null,
+    [unavailableReasonFor],
+  );
 
   const data = useMemo(
     () =>
@@ -226,7 +231,7 @@ export function CategoryTable({
         query,
         groupKeyOf,
         ungroupedLabel,
-        unavailableReasonFor,
+        unavailableReasonFor: reasonFor,
         ambiguousPaths,
       }),
     [
@@ -239,7 +244,7 @@ export function CategoryTable({
       query,
       groupKeyOf,
       ungroupedLabel,
-      unavailableReasonFor,
+      reasonFor,
       ambiguousPaths,
     ],
   );

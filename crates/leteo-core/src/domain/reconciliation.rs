@@ -28,7 +28,7 @@ pub struct Reconciliation {
     pub may_still_be_settling: bool,
     /// True on btrfs when a touched mount compresses what it writes
     /// (`compress` or `compress-force`): `deleted_bytes` is the uncompressed
-    /// size, so part of not-yet-returned may never have been on disk (D214).
+    /// size, so part of not-yet-returned may never have been on disk (D219).
     /// Absent from records written before it, which read as `false`.
     #[serde(default)]
     pub may_be_compressed: bool,
@@ -136,7 +136,7 @@ pub fn compresses(options: &[String]) -> bool {
 /// Whether a Run's Deleted on `volume` may count bytes that were never on
 /// disk: on btrfs, a mount at one of `targets` (the mount points the Run
 /// read) [`compresses`], so Deleted, measured from `st_blocks`, is the
-/// uncompressed size while Free space gained is what the disk got back (D214).
+/// uncompressed size while Free space gained is what the disk got back (D219).
 /// The Run flags this; it does not measure the compressed size.
 pub fn may_be_compressed(volume: &Volume, targets: &[String]) -> bool {
     volume.fs_type == "btrfs"

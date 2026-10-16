@@ -139,7 +139,9 @@ pub fn category_result(
         .map(|(item, size_complete)| {
             let protected = protecting_entry(&item.path, &settings.protected_paths).is_some();
             ScanItem {
-                preselected: !protected && preselected(&item, now, settings),
+                preselected: !protected
+                    && item.unavailable.is_none()
+                    && preselected(&item, now, settings),
                 protected,
                 command: item.clean.display(),
                 item,
@@ -305,7 +307,7 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
 
-    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>) -> Findings {
+    fn no_findings(_: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Findings {
         Findings::default()
     }
 
@@ -361,6 +363,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            unavailable: None,
         }
     }
 
@@ -718,6 +721,25 @@ mod tests {
                 (PathBuf::from("/home/u/workbench"), false, true),
             ]
         );
+    }
+
+    #[test]
+    fn an_unavailable_item_is_never_preselected() {
+        let orphan = |unavailable| Item {
+            orphaned: true,
+            unavailable,
+            ..item("/orphan", 1, Safety::Regenerates, Staleness::Unknown)
+        };
+
+        // Control: the same orphaned, emerald Item is preselected when available.
+        let available = result("known", found(vec![(orphan(None), true)]));
+        assert!(available.items[0].preselected);
+
+        let missing = result(
+            "known",
+            found(vec![(orphan(Some("Install the tool.")), true)]),
+        );
+        assert!(!missing.items[0].preselected);
     }
 
     #[test]

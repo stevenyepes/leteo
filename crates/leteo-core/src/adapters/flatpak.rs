@@ -5,7 +5,7 @@
 //! ([user](crate::detectors::flatpak_user::DETECTOR),
 //! [system](crate::detectors::flatpak_system::DETECTOR)) probe it with
 //! `--user` and `--system`. flatpak prints its table tab-separated when stdout
-//! is not a terminal, and writes sizes with GLib's `g_format_size` (D216).
+//! is not a terminal, and writes sizes with GLib's `g_format_size` (D221).
 
 use std::fmt;
 

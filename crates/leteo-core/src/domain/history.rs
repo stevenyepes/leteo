@@ -131,6 +131,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            unavailable: None,
         }
     }
 
@@ -406,7 +407,7 @@ mod tests {
         );
         let record = serde_json::from_str::<RunRecord>(line).unwrap();
         assert_eq!(record.schema_version, RUN_HISTORY_SCHEMA_VERSION);
-        // Written before D214: no `mayBeCompressed`, which reads as false.
+        // Written before D219: no `mayBeCompressed`, which reads as false.
         assert!(!record.reconciliation.may_be_compressed);
         assert_eq!(
             record.steps[0].outcome,
