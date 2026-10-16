@@ -61,6 +61,7 @@ pub mod trash;
 pub mod vscode;
 pub mod walk;
 pub mod yarn;
+pub mod zen;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -443,6 +444,7 @@ pub static REGISTRY: &[Detector] = &[
     jetbrains::DETECTOR,
     vscode::DETECTOR,
     firefox::DETECTOR,
+    zen::DETECTOR,
     chromium::DETECTOR,
     node_modules::DETECTOR,
     npm::DETECTOR,

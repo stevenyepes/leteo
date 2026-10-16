@@ -492,7 +492,7 @@ manage belong to Large files & games.
 **System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
 rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
 as on the rail (Departure 45). It lists what the Scan found in the user's account:
-thumbnails, JetBrains, VS Code, Firefox and Chromium caches, directories holding a
+thumbnails, JetBrains, VS Code, Firefox, Zen and Chromium caches, directories holding a
 `CACHEDIR.TAG`, and "Other cache entries", the small rest of `~/.cache` (emerald),
 plus Trash and each large `~/.cache` entry no detector claimed (amber). The badge,
 under the heading "Kind", is the Item's label. The toolbar groups by Section
@@ -664,6 +664,13 @@ never a rebuilt one (D161):
   "not measured", without the tone, never `0`. Under them, the split bar: an emerald gained
   segment and an amber hatched pending one, as a `role="img"` whose label gives
   all three figures. A Run whose space may still be settling adds a line saying so.
+  A Run on a btrfs Volume mounted with `compress` or `compress-force`
+  (`mayBeCompressed`, D214) adds a cyan line (`.run-reconciliation__note--hint`):
+  "This btrfs Volume compresses what it writes. Deleted is the uncompressed size
+  and Free space gained is what the disk got back, so part of Not yet returned may
+  be compression, not space still to come." The bar's label gains "Deleted is the
+  uncompressed size, so part of not yet returned may be compression". The three
+  figures keep their labels, numbers and colours.
 - **Output.** A cyan mono well beside the Steps holds the Run's latest 200 output
   events (D162). Each Step opens with `$ <display>`, stderr lines are marked for
   screen readers, and omitted lines leave a note with their count. The well
@@ -776,7 +783,10 @@ for the Runs:
   or `failed · signal <n>`, `skipped` (or `skipped · gate` for a skipped Gate,
   D177), `in use · <process>`, `not run` (or `not run · gate`, from a Run before
   Gates could run) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
-  hint under its Steps that the numbers may change while btrfs settles.
+  hint under its Steps that the numbers may change while btrfs settles. A Run
+  flagged `mayBeCompressed` adds another (D214): "Deleted is the uncompressed size
+  on this compressed btrfs Volume, so part of Not yet returned may be compression,
+  not space still to come." Its row's figures are unchanged.
 - **Loading, empty and error.** "Loading Runs…" while the history is read. With
   no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
   it finishes." When the history cannot be read, a ruby heading, the backend's

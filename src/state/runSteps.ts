@@ -210,13 +210,27 @@ export function signedBytes(bytes: number | null): string {
   return `${bytes >= 0 ? '+' : '−'}${formatBytes(Math.abs(bytes))}`;
 }
 
-/** The Reconciliation bar's `aria-label`: all three readings, as the panel shows them. */
+/** The Reconciliation bar's `aria-label`: all three readings and both hints, as the panel shows them. */
 export function reconciliationLabel(r: Reconciliation): string {
   const pending =
     r.notYetReturnedBytes === null ? 'not measured' : formatBytes(r.notYetReturnedBytes);
-  const label = `Deleted ${formatBytes(r.deletedBytes)}; free space gained ${signedBytes(r.gainedBytes)}; not yet returned ${pending}`;
-  return r.mayStillBeSettling ? `${label}; may still be settling` : label;
+  let label = `Deleted ${formatBytes(r.deletedBytes)}; free space gained ${signedBytes(r.gainedBytes)}; not yet returned ${pending}`;
+  if (r.mayStillBeSettling) label += '; may still be settling';
+  if (r.mayBeCompressed) label += `; ${COMPRESSED_LABEL}`;
+  return label;
 }
+
+/** The `aria-label` clause for a Run whose Deleted may count compressed data uncompressed (D214). */
+export const COMPRESSED_LABEL =
+  'Deleted is the uncompressed size, so part of not yet returned may be compression';
+
+/** The Run screen's line under the Reconciliation bar when the Volume compresses (D214). */
+export const COMPRESSED_NOTE =
+  'This btrfs Volume compresses what it writes. Deleted is the uncompressed size and Free space gained is what the disk got back, so part of Not yet returned may be compression, not space still to come.';
+
+/** History's hint under a Run's Steps when its Volume compressed (D214). */
+export const COMPRESSED_HINT =
+  'Deleted is the uncompressed size on this compressed btrfs Volume, so part of Not yet returned may be compression, not space still to come.';
 
 /** The Run screen's status pill text. */
 export type RunOutcome =

@@ -9,6 +9,7 @@ import {
   useRun,
 } from '../state/run';
 import {
+  COMPRESSED_NOTE,
   describeStep,
   isNearBottom,
   RUN_ANNOUNCE_INTERVAL_MS,
@@ -492,6 +493,9 @@ function ReconciliationFigures({ reconciliation }: { reconciliation: Reconciliat
         <p className="run-reconciliation__note">
           Free space may still be settling; it can change after this measurement.
         </p>
+      ) : null}
+      {reconciliation.mayBeCompressed ? (
+        <p className="run-reconciliation__note run-reconciliation__note--hint">{COMPRESSED_NOTE}</p>
       ) : null}
     </>
   );

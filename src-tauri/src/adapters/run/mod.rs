@@ -27,7 +27,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use leteo_core::domain::{
-    may_still_be_settling, reconcile, touched_mounts, Fingerprint, GateDecision,
+    may_be_compressed, may_still_be_settling, reconcile, touched_mounts, Fingerprint, GateDecision,
     ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected, RunEvent,
     RunRecord, RunReport, ScanResult, SelectionError, Step, StepId, StepKind, StepPreflight,
     Volume,
@@ -441,6 +441,7 @@ fn start_reading(
             &avail_after,
             measured_at,
             may_still_be_settling(&volume),
+            may_be_compressed(&volume, &targets),
         ),
     };
     let ended_at = measured_at;

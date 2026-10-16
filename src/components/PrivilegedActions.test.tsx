@@ -29,6 +29,7 @@ function run(startedAt: number, endedAt: number): RunRecord {
       notYetReturnedBytes: 0,
       measuredAt: endedAt,
       mayStillBeSettling: false,
+      mayBeCompressed: false,
     },
   };
 }
