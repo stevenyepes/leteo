@@ -1662,6 +1662,11 @@ svg {
   font-size: var(--text-sm);
 }
 
+/* A hint about how to read the figures, such as compression (D219): cyan, as hints are. */
+.run-reconciliation__note--hint {
+  color: var(--tone-hint);
+}
+
 /*
  * The Plan's Steps, one row each: a 24px glyph disc, the title over the exact command, then
  * the state badge and the size. Every state has its own glyph and label, never colour alone.

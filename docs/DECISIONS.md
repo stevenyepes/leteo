@@ -4968,3 +4968,132 @@ Rejected:
   helper runs.
 - **Estimating the second pass**, which needs a pacman query the Scan does not
   make.
+
+## 2026-10-16 — D218: Zen Browser's cache is its own detector
+
+Zen, a Firefox fork, keeps each profile's disk cache at
+`~/.cache/zen/<profile>/cache2`, with no `firefox/` level, so the Firefox
+pattern missed it and the whole `~/.cache/zen` fell to the remainder (D38) as an
+amber "Cache entry" — profile directory and `startupCache` included, and with no
+warning that a running Zen keeps writing to it, which made its Step fail with
+"Directory not empty". The `zen` detector claims `~/.cache/zen/*/cache2` only,
+emerald like Firefox's, labelled "Zen cache", with the note "Close Zen first.".
+
+Rejected:
+
+- **Adding the pattern to `firefox`**, which would show "Close Firefox first."
+  on a Zen row: a detector's note is one constant.
+- **A generic "Browser cache" label for every Gecko fork**, as `chromium` does,
+  which means renaming Firefox's label and note for a fork with one path.
+
+## 2026-10-16 — D219: a compressed btrfs Volume says Deleted is the uncompressed size
+
+A Scan sizes Items from `st_blocks`, which btrfs reports **uncompressed**. On a
+Volume mounted with `compress` or `compress-force`, Deleted can therefore exceed
+what the files held on disk, and Not yet returned (`deleted − gained`) counts the
+difference as space still to come. It never comes: a Run of Rust `target/` trees
+on `compress=zstd:3`, with no snapshot, reported Deleted 162 GB, Free space gained
++46 GB and Not yet returned 116 GB, and free space never moved again.
+
+The Reconciliation now explains this instead of measuring it.
+`Reconciliation::may_be_compressed` (`mayBeCompressed`) is true when the Volume is
+btrfs and a mount at one of the targets the Run read with `df` (D138), the
+fallback first mount included, carries a compression option. The pure
+`compresses` in `domain/reconciliation.rs` reads a mount's options: the last
+`compress` or `compress-force` option decides, bare or with a value
+(`compress=zstd:3`), and a value starting `no` turns it off, as btrfs parses it.
+`may_be_compressed(volume, targets)` applies it; `start_reading` passes the result
+to `reconcile` beside `may_still_be_settling`. The options are those the Scan
+recorded with the Volume (D40), from `findmnt`'s `OPTIONS`, which include btrfs's
+superblock options. The arithmetic is unchanged: the flag only says how to read it.
+
+The Run screen adds a cyan line under the Reconciliation bar, after the settling
+one, and the bar's `aria-label` a matching clause. History adds a cyan hint under
+the Run's Steps, as it does for `mayStillBeSettling`. Deleted, Free space gained
+and Not yet returned keep their labels, numbers and colours.
+
+`RUN_HISTORY_SCHEMA_VERSION` stays 1, as in D177: the field is
+`#[serde(default)]`, so every record written before it reads as `false`, and an
+older build ignores the field it does not know. This amends D148's "bumped
+whenever the serialised shape changes" for a field added with a default.
+
+Known gap: compression can also be set per file or directory (`chattr +c`,
+`btrfs property set … compression`) on a Volume mounted without the option, and
+an option added after the data was written does not compress it. The flag
+follows the mount options only, so it can miss the first case and over-warn in
+the second; the copy says "may".
+
+Rejected:
+
+- **Measuring the compressed size**, as `compsize` does: it needs
+  `BTRFS_IOC_TREE_SEARCH`, which is root-only, so every Scan would become a Gate
+  (or run through the helper) to size what is only a hint.
+- **Relabelling Deleted** ("Deleted (uncompressed)") or computing it from
+  another source: Deleted is the Scan's size the user approved in the Plan, and
+  the Run screen, History and the trend must keep showing the same figure.
+- **Recolouring or renaming Not yet returned when compressed**: the gap can
+  still hold space pinned by snapshots or waiting on a commit, and the flag cannot
+  split it, so the figure stays as measured and the hint says what part may be.
+- **Bumping the schema version**, which would drop every Run recorded so far
+  for a field that defaults safely.
+
+## 2026-10-16 — D220: orphan packages are one `pacman -Qdti` probe, one Item per package
+
+The pacman-orphans detector probes `/usr/bin/pacman -Qdti`: the `-Qi` block of
+every orphan, so one command gives both the names `pacman -Qdtq` lists and each
+package's `Installed Size`. A probe has one static argv, and `-Qi <names>` needs
+the names first. pacman exits 1 with nothing on stderr when there are no orphans;
+`read` treats that as an empty result, not an error.
+
+Each orphan is its own Item, amber and never pre-selected, since an orphan may be
+an optional dependency kept on purpose. Each is removed by its own gated
+`RemoveOrphans { packages: [name] }`, shown as `/usr/bin/pacman -Rn --noconfirm --
+<name>` (D34, Departure 15: `-Rn`, not the request's `-Rns`). Selection is keyed by
+path (D97), so each Item is listed at the package's local database entry,
+`/var/lib/pacman/local/<name>-<version>`, which names it and is never removed
+directly. The detector claims `/var/lib/pacman/local` to tie the probe to its Volume
+(D105); the walked directory is dropped, and its own clean names no package, so a
+Plan refuses it as an invalid op.
+
+The `-Qi` labels are translated under a non-English locale. The name and version
+are read by position, the first two fields pacman prints; the size is read from the
+English `Installed Size` label only, and a block without it lists the package at an
+incomplete size of 0 rather than failing. The probe does not set `LC_ALL=C`; that
+is an engine change left for later. Selecting N orphans gives N gated Steps, one
+polkit approval each, since the Plan merges privileged Items only when their
+commands are equal. The fixtures were written by hand in pacman's format: neither
+pacman nor flatpak was available where they were made.
+
+Rejected:
+
+- **Two probes, `-Qdtq` then `-Qi <names>`**, which needs a probe whose argv is built
+  from another's output: an engine change for no gain, since `-Qdti` prints the same
+  blocks.
+- **Listing every orphan at `/var/lib/pacman/local`**, which shares one path, so no
+  orphan could be selected alone (Departure 41).
+
+## 2026-10-16 — D221: unused Flatpak runtimes are one unsized Item per installation
+
+Only flatpak knows which runtimes no installed app needs, and `flatpak uninstall
+--unused` has no dry run that could be verified here. No probe ever runs
+`flatpak uninstall`: without `-y` it prompts, and what it does on a closed stdin is
+not something to rely on. So the probes are `flatpak list --user|--system --runtime
+--columns=application,branch,size`, and when an installation has any runtime, one
+emerald Item stands for its unused ones, listed at the installation's directory
+(`~/.local/share/flatpak`, `/var/lib/flatpak`, which the detectors claim, D105) at
+0 bytes and an incomplete size, as Docker's dangling images are. What it freed is
+known from the Run's Reconciliation.
+
+The user clean is `flatpak uninstall --user --unused -y`, as the feature asks, and
+an exact `Tail::Empty` row of the Plan's allowlist, so `--delete-data`, a ref or
+another installation cannot be added. The system clean is the existing gated
+`FlatpakUninstallUnused` (`--system --unused --noninteractive`, D47). Both rows
+regenerate: flatpak pulls a runtime again when an app needs it.
+
+Rejected:
+
+- **Estimating "unused" from the runtime column of `flatpak list --app`**, which
+  misses extensions (`.GL.*`, `.Locale`), SDKs and pins, and an overestimate
+  inflates "free after plan".
+- **Sizing the Item at the sum of all runtimes**, which is what is installed, not
+  what would go.

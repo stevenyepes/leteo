@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use leteo_core::detectors::{
     bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, detector_ids, docker, firefox, jetbrains, node_modules, npm, paru,
-    pnpm, rustup, thumbnails, trash, vscode, yarn, yay, Candidate, Detector, ProbeRun, Signature,
-    StalenessSignal, REGISTRY,
+    pnpm, rustup, thumbnails, trash, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun,
+    Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
@@ -35,6 +35,7 @@ static WALK_REGISTRY: &[Detector] = &[
     jetbrains::DETECTOR,
     vscode::DETECTOR,
     firefox::DETECTOR,
+    zen::DETECTOR,
     chromium::DETECTOR,
     node_modules::DETECTOR,
     npm::DETECTOR,

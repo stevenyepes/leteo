@@ -31,6 +31,7 @@ function run(
       notYetReturnedBytes,
       measuredAt: startedAt + 60,
       mayStillBeSettling: false,
+      mayBeCompressed: false,
     },
   };
 }

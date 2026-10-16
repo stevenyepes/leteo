@@ -447,9 +447,9 @@ the file names could not be read, it is the whole directory, and the row's note 
 so. On a host without `paccache` the row is still shown with its size and command,
 but it cannot be selected: its toggle is disabled and the reason read out is
 "paccache is not installed. Install pacman-contrib to trim the pacman cache."
-(D215, Departure 42). The AUR caches are paru's clone cache
+(D220, Departure 42). The AUR caches are paru's clone cache
 (`~/.cache/paru/clone`) and yay's cache (`~/.cache/yay`), emerald rows whose command
-is `rm -rf --one-file-system -- <path>`, not `paru -Sc` or `yay -Sc` (D216). Like
+is `rm -rf --one-file-system -- <path>`, not `paru -Sc` or `yay -Sc` (D221). Like
 the other emerald caches, none starts ticked. Claiming them moves `~/.cache/yay`
 from System & apps to this screen, and `~/.cache/paru` leaves the `~/.cache`
 remainder, so paru's other subdirectories are no longer listed.
@@ -509,7 +509,7 @@ manage belong to Large files & games.
 **System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
 rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
 as on the rail (Departure 45). It lists what the Scan found in the user's account:
-thumbnails, JetBrains, VS Code, Firefox and Chromium caches, directories holding a
+thumbnails, JetBrains, VS Code, Firefox, Zen and Chromium caches, directories holding a
 `CACHEDIR.TAG`, and "Other cache entries", the small rest of `~/.cache` (emerald),
 plus Trash and each large `~/.cache` entry no detector claimed (amber). The badge,
 under the heading "Kind", is the Item's label. The toolbar groups by Section
@@ -520,8 +520,14 @@ note shows under its command, such as "Close Firefox first." on the Firefox row.
 The canvas's "Needs admin rights" section holds the journal
 (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the `pacman -Qdtq`
 list as a `pacman -Rns` command) and unused Flatpak runtimes, each a gated Step
-through its helper op (amber). The Scan has a detector for none of them, so today
-that Section never appears (Departure 40). The canvas also draws a root-owned Item
+through its helper op (amber). The Scan has detectors for orphan packages and
+unused Flatpak runtimes, not yet for the journal or coredumps (Departure 40).
+Orphan packages are one amber row per package, never pre-selected, each its own
+gated `pacman -Rn` (Departure 15), listed at the package's entry under
+`/var/lib/pacman/local` (D220). Unused Flatpak runtimes are one emerald row per
+installation: the system one gated, under "Needs admin rights", the user's
+`flatpak uninstall --user --unused -y` under "Your account". Flatpak has no dry
+run, so both show an unknown size (D221). The canvas also draws a root-owned Item
 under `$HOME` as permission denied, with the command and a Copy button (cyan); that
 row is not built, and a denied detector is listed as not measured instead (see
 [States](#states)).
@@ -681,6 +687,13 @@ never a rebuilt one (D161):
   "not measured", without the tone, never `0`. Under them, the split bar: an emerald gained
   segment and an amber hatched pending one, as a `role="img"` whose label gives
   all three figures. A Run whose space may still be settling adds a line saying so.
+  A Run on a btrfs Volume mounted with `compress` or `compress-force`
+  (`mayBeCompressed`, D219) adds a cyan line (`.run-reconciliation__note--hint`):
+  "This btrfs Volume compresses what it writes. Deleted is the uncompressed size
+  and Free space gained is what the disk got back, so part of Not yet returned may
+  be compression, not space still to come." The bar's label gains "Deleted is the
+  uncompressed size, so part of not yet returned may be compression". The three
+  figures keep their labels, numbers and colours.
 - **Output.** A cyan mono well beside the Steps holds the Run's latest 200 output
   events (D162). Each Step opens with `$ <display>`, stderr lines are marked for
   screen readers, and omitted lines leave a note with their count. The well
@@ -793,7 +806,10 @@ for the Runs:
   or `failed · signal <n>`, `skipped` (or `skipped · gate` for a skipped Gate,
   D177), `in use · <process>`, `not run` (or `not run · gate`, from a Run before
   Gates could run) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
-  hint under its Steps that the numbers may change while btrfs settles.
+  hint under its Steps that the numbers may change while btrfs settles. A Run
+  flagged `mayBeCompressed` adds another (D219): "Deleted is the uncompressed size
+  on this compressed btrfs Volume, so part of Not yet returned may be compression,
+  not space still to come." Its row's figures are unchanged.
 - **Loading, empty and error.** "Loading Runs…" while the history is read. With
   no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
   it finishes." When the history cannot be read, a ruby heading, the backend's
@@ -1182,19 +1198,19 @@ Where the app knowingly differs from the canvas:
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
-    and System & apps artboards draw rows the Scan cannot produce: the journal,
-    coredumps, orphan packages and Flatpak runtimes (gated), uv, pip, Go, Gradle,
-    Maven and NuGet, Podman and libvirt. The pacman cache and the AUR caches
-    (paru, yay) now exist (D213, D216), and differ from the artboard: the pacman
-    row is emerald with the amber lock, not amber, and shows
-    `CleanMethod::display()`, `/usr/bin/paccache -r -k 1 && /usr/bin/paccache -r
-    -u -k 0`, not `paccache -rk1 && paccache -ruk0`; the AUR rows show
-    `rm -rf --one-file-system -- <path>`, and none starts ticked, so the
+    and System & apps artboards draw rows the Scan cannot produce: the journal and
+    coredumps (gated), uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt.
+    The pacman cache and the AUR caches (paru, yay) now exist (D213, D221), and
+    differ from the artboard: the pacman row is emerald with the amber lock, not
+    amber, and shows `CleanMethod::display()`, `/usr/bin/paccache -r -k 1 &&
+    /usr/bin/paccache -r -u -k 0`, not `paccache -rk1 && paccache -ruk0`; the AUR
+    rows show `rm -rf --one-file-system -- <path>`, and none starts ticked, so the
     artboard's "Orphaned: yay is no longer installed" row is not built. Each
     screen shows only the Items its Category's results hold, and draws no sample
     or placeholder row for the rest. Each missing detector is a deletion path or
-    a privileged op, so adding one is a Gate of its own. Until one exists, the
-    "Needs admin rights" Section of System & apps does not appear.
+    a privileged op, so adding one is a Gate of its own. The "Needs admin rights"
+    Section of System & apps appears only when the Scan finds orphan packages or
+    system Flatpak runtimes.
 41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
     artboard draws each prune with its own toggle. Every Docker Item has the same
     path, and selection is keyed by path (D97), so ticking one would tick all of
@@ -1218,7 +1234,7 @@ Where the app knowingly differs from the canvas:
     cache row is shown, not selectable, the same way on a host without `paccache`:
     the Scan sets the Item's `unavailable`, and its reason, the pacman-contrib hint
     "paccache is not installed. Install pacman-contrib to trim the pacman cache.",
-    is read out on the disabled toggle (D215). The artboard has no such state.
+    is read out on the disabled toggle (D220). The artboard has no such state.
 43. **No "no project pins this" flag yet.** The Package caches artboard flags
     unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
     The flag needs its own ticket: mapping toolchain directory names to a tool and

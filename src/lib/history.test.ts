@@ -32,6 +32,7 @@ const record: RunRecord = {
     notYetReturnedBytes: 1024,
     measuredAt: 1_760_000_012,
     mayStillBeSettling: true,
+    mayBeCompressed: false,
   },
 };
 

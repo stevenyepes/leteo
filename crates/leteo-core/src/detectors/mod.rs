@@ -51,10 +51,13 @@ pub mod docker;
 pub mod firefox;
 #[cfg(test)]
 mod fixture;
+pub mod flatpak_system;
+pub mod flatpak_user;
 pub mod jetbrains;
 pub mod node_modules;
 pub mod npm;
 pub mod pacman_cache;
+pub mod pacman_orphans;
 pub mod paru;
 pub mod pnpm;
 pub mod rustup;
@@ -65,6 +68,7 @@ pub mod vscode;
 pub mod walk;
 pub mod yarn;
 pub mod yay;
+pub mod zen;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -450,6 +454,7 @@ pub static REGISTRY: &[Detector] = &[
     jetbrains::DETECTOR,
     vscode::DETECTOR,
     firefox::DETECTOR,
+    zen::DETECTOR,
     chromium::DETECTOR,
     node_modules::DETECTOR,
     npm::DETECTOR,
@@ -458,6 +463,9 @@ pub static REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
+    pacman_orphans::DETECTOR,
+    flatpak_user::DETECTOR,
+    flatpak_system::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -973,6 +981,21 @@ mod tests {
 
     fn winner(registry: &'static [Detector], c: Candidate<'_>) -> Option<&'static str> {
         classify_with(registry, c).map(|claim| claim.detector.id)
+    }
+
+    #[test]
+    fn no_probe_runs_a_removal() {
+        for d in REGISTRY {
+            if let Signature::Probe { argv, .. } = d.signature {
+                assert!(
+                    !argv
+                        .iter()
+                        .any(|a| *a == "uninstall" || a.starts_with("-R") || *a == "prune"),
+                    "{}: {argv:?}",
+                    d.id
+                );
+            }
+        }
     }
 
     #[test]

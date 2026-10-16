@@ -2438,6 +2438,7 @@ fn start_runs_the_reviewed_plan_and_reports_what_it_deleted() {
     assert_eq!(reconciliation.not_yet_returned_bytes, Some(0));
     assert_eq!(reconciliation.measured_at, NOW);
     assert!(!reconciliation.may_still_be_settling);
+    assert!(!reconciliation.may_be_compressed);
     let targets = vec![root.display().to_string()];
     assert_eq!(
         readings,
@@ -2720,6 +2721,11 @@ fn with_no_target_on_a_recorded_device_the_reader_is_never_called() {
 /// Runs one Item on a scanned Volume of `fs_type` mounted with a 120 s
 /// commit interval, and returns the report and how often avail was read.
 fn run_on(fs_type: &str) -> (RunReport, u32) {
+    run_with_options(fs_type, &[])
+}
+
+/// As [`run_on`], with `options` added to every mount after `commit=120`.
+fn run_with_options(fs_type: &str, options: &[&str]) -> (RunReport, u32) {
     let root = fixture();
     let a = root.join("home/a/target");
     tree(&a);
@@ -2729,6 +2735,9 @@ fn run_on(fs_type: &str) -> (RunReport, u32) {
         volume.fs_type = fs_type.into();
         for mount in &mut volume.mounts {
             mount.options.push("commit=120".into());
+            mount
+                .options
+                .extend(options.iter().map(|o| (*o).to_owned()));
         }
     }
     session.store(last);
@@ -2766,6 +2775,32 @@ fn a_run_on_ext4_is_not_flagged_as_may_still_be_settling() {
 
     assert!(!report.reconciliation.may_still_be_settling);
     assert_eq!(calls, 2);
+}
+
+#[test]
+fn a_run_on_compressed_btrfs_is_flagged_as_may_be_compressed() {
+    for option in ["compress=zstd:3", "compress-force=zstd:1", "compress"] {
+        let (report, _) = run_with_options("btrfs", &[option]);
+
+        assert!(report.reconciliation.may_be_compressed, "{option}");
+        assert_eq!(report.reconciliation.deleted_bytes, 30, "{option}");
+        assert_eq!(report.reconciliation.gained_bytes, Some(30), "{option}");
+    }
+}
+
+#[test]
+fn a_run_on_btrfs_without_compression_is_not_flagged_as_may_be_compressed() {
+    let (report, _) = run_on("btrfs");
+    assert!(!report.reconciliation.may_be_compressed);
+
+    let (report, _) = run_with_options("btrfs", &["compress=no"]);
+    assert!(!report.reconciliation.may_be_compressed);
+}
+
+#[test]
+fn a_compress_option_off_btrfs_is_not_flagged_as_may_be_compressed() {
+    let (report, _) = run_with_options("ext4", &["compress=zstd"]);
+    assert!(!report.reconciliation.may_be_compressed);
 }
 
 #[test]

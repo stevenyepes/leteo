@@ -72,6 +72,7 @@ vi.mock('@tauri-apps/api/core', () => ({
             notYetReturnedBytes: null,
             measuredAt: 0,
             mayStillBeSettling: false,
+            mayBeCompressed: false,
           },
         };
       case 'stop_run':

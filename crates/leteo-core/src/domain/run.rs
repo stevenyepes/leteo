@@ -674,6 +674,7 @@ mod tests {
                 not_yet_returned_bytes: Some(0),
                 measured_at: 1_791_470_430,
                 may_still_be_settling: true,
+                may_be_compressed: true,
             },
         };
         assert_eq!(
@@ -688,6 +689,7 @@ mod tests {
                     "notYetReturnedBytes": 0,
                     "measuredAt": 1_791_470_430,
                     "mayStillBeSettling": true,
+                    "mayBeCompressed": true,
                 },
             })
         );

@@ -88,6 +88,7 @@ const report: RunReport = {
     notYetReturnedBytes: 4072,
     measuredAt: 1_790_000_000,
     mayStillBeSettling: true,
+    mayBeCompressed: false,
   },
 };
 
@@ -255,6 +256,7 @@ describe('the mocked Run commands', () => {
         notYetReturnedBytes: null,
         measuredAt: 0,
         mayStillBeSettling: false,
+        mayBeCompressed: false,
       },
     });
     await expect(stopRun()).resolves.toBe(false);

@@ -156,6 +156,12 @@ export interface Reconciliation {
   measuredAt: number;
   /** True on btrfs, which returns freed space only at its next commit; the numbers may change. */
   mayStillBeSettling: boolean;
+  /**
+   * True on btrfs when a mount the Run read compresses what it writes (`compress=`,
+   * `compress-force=`): `deletedBytes` is the uncompressed size, so part of
+   * `notYetReturnedBytes` may never have been on disk. False in records written before it.
+   */
+  mayBeCompressed: boolean;
 }
 
 /** What one Run did, and its Reconciliation. */

@@ -137,7 +137,7 @@ crate.
 │           │   ├── staleness.rs       Staleness: when an Item was last used
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
-│           │   ├── item.rs            Item (with unavailable, D215), RecurrenceTip
+│           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
@@ -151,7 +151,7 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
+│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137), compresses, may_be_compressed (D219)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -162,6 +162,7 @@ crate.
 │           │   ├── jetbrains.rs       ~/.cache/JetBrains/*, one Item per IDE version
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
+│           │   ├── zen.rs             each Zen Browser profile's cache2 (D218)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
@@ -175,8 +176,8 @@ crate.
 │           │   ├── rustup.rs          ~/.rustup/toolchains/*, one amber Item per toolchain (D91)
 │           │   ├── cargo_shared_target.rs  the configured shared target dir (D84)
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
-│           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D216)
-│           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D216)
+│           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
+│           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
 │           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
@@ -646,7 +647,7 @@ inside a claimed Item is never listed; it only clears that Item's
 absolute program, no shell and a 10 s deadline. The engine hands what happened
 (stdout, stderr on a non-zero exit, not installed, or another failure) and the
 Items the walk claimed for that detector to its core `read`, with the Scan's
-`HostContext` (D214), and the detector's findings are what `read` returns: Items,
+`HostContext` (D219), and the detector's findings are what `read` returns: Items,
 readings, an `error` or a typed `denied`. The Scan still completes (D75, D103). A
 Probe that `claims` a path runs only when the walk claimed it, so only on the
 Volume holding it; otherwise its Category is empty, with no error
@@ -712,7 +713,7 @@ plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()` and
 `staleAfterDays`, which the webview re-applies to the report's pre-selection
 (D199), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
 `SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
-version 3, since `Item` gained `unavailable` (D215); an older file is discarded, not
+version 3, since `Item` gained `unavailable` (D220); an older file is discarded, not
 migrated, and the webview's `isScanItem` rejects an Item without `protected` or
 `unavailable`. The engine
 itself (`run_scan`) knows nothing of the cache. A cached load fills no
@@ -786,7 +787,7 @@ Gate (D53).
   `MountRoot` refusal below, so the builder fails closed (D60).
 - `NonUtf8ItemPath`: the path cannot be shown exactly.
 - `Unavailable`: the Item's `unavailable` is set, such as the pacman cache on a
-  host without `paccache`. Such an Item is also never pre-selected (D215).
+  host without `paccache`. Such an Item is also never pre-selected (D220).
 - `InvalidOp`: a privileged op fails `PrivilegedOp::validate`.
 - `EmptyArgv`, and `ShellString` for an argv that runs a shell (`sh`, `bash`, …), a
   command wrapper (`env`, `xargs`, `sudo`, `pkexec`, `watch`, `script`,
@@ -1140,7 +1141,11 @@ not-yet-returned are `null` only when one side has no reading at all. A refused 
 takes no reading.
 The space actually freed can be smaller than the space deleted, because btrfs
 snapshots can pin deleted data and btrfs frees space after a commit. A Run on btrfs
-is flagged `mayStillBeSettling`; it does not wait for the space to settle. The
+is flagged `mayStillBeSettling`; it does not wait for the space to settle. Deleted
+is the Scan's `st_blocks` size, which btrfs reports uncompressed, so a Run on btrfs
+whose read mount points carry `compress` or `compress-force` is also flagged
+`mayBeCompressed`: the gap may be compression rather than space still to come
+(D219). Neither flag changes the arithmetic. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
 

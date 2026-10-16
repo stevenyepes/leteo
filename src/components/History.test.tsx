@@ -22,6 +22,7 @@ function reconciliation(overrides: Partial<Reconciliation> = {}): Reconciliation
     notYetReturnedBytes: 4_000_000_000,
     measuredAt: 0,
     mayStillBeSettling: false,
+    mayBeCompressed: false,
     ...overrides,
   };
 }
@@ -244,6 +245,43 @@ describe('History', () => {
     render(<History />);
     const [row] = await bodyRows();
     expect(row?.[4]).toBe('−3.0 GB');
+  });
+
+  it('says Deleted may be the uncompressed size under the Steps of a compressed Run only', async () => {
+    mockRuns([
+      record(localSecs(2026, 10, 5, 18, 40), {
+        rec: {
+          deletedBytes: 162_000_000_000,
+          gainedBytes: 46_000_000_000,
+          notYetReturnedBytes: 116_000_000_000,
+          mayBeCompressed: true,
+        },
+      }),
+      record(localSecs(2026, 8, 3, 9, 5)),
+    ]);
+    render(<History />);
+    const [compressed, plain] = await screen.findAllByRole('button', { name: /^Steps of the Run/ });
+    /* The figures stay as measured: the hint explains them, it does not change them. */
+    expect((await bodyRows())[0]).toEqual([
+      '2026-10-05 18:40',
+      '/ · btrfs',
+      '3 / 2',
+      '162 GB',
+      '+46 GB',
+      '116 GB',
+    ]);
+    expect(screen.queryByText(/uncompressed size/)).not.toBeInTheDocument();
+
+    if (plain === undefined || compressed === undefined) throw new Error('two Runs expected');
+    fireEvent.click(plain);
+    expect(screen.queryByText(/uncompressed size/)).not.toBeInTheDocument();
+
+    fireEvent.click(compressed);
+    const hint = screen.getByText(
+      'Deleted is the uncompressed size on this compressed btrfs Volume, so part of Not yet returned may be compression, not space still to come.',
+    );
+    expect(hint).toHaveClass('history__hint');
+    expect(screen.getAllByText(/uncompressed size/)).toHaveLength(1);
   });
 
   it('names a Volume without a mount point by its short UUID', async () => {

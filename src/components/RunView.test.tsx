@@ -28,7 +28,7 @@ const planFixture: Plan = {
   ],
 };
 
-function report(mayStillBeSettling = false): RunReport {
+function report(mayStillBeSettling = false, mayBeCompressed = false): RunReport {
   return {
     steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 }],
     reconciliation: {
@@ -39,6 +39,7 @@ function report(mayStillBeSettling = false): RunReport {
       notYetReturnedBytes: 0,
       measuredAt: 0,
       mayStillBeSettling,
+      mayBeCompressed,
     },
   };
 }
@@ -1051,6 +1052,30 @@ describe('RunView Reconciliation', () => {
     await act(async () => next.resolve(report(false)));
     for (const panel of screen.getAllByRole('region', { name: 'Reconciliation' })) {
       expect(within(panel).queryByText(/may still be settling/)).toBeNull();
+    }
+  });
+
+  it('says Deleted is the uncompressed size only when the Volume compresses', async () => {
+    const run = startRun();
+    await act(async () => run.resolve(report(true, true)));
+    const region = screen.getByRole('region', { name: 'Reconciliation' });
+    const note = within(region).getByText(
+      'This btrfs Volume compresses what it writes. Deleted is the uncompressed size and Free space gained is what the disk got back, so part of Not yet returned may be compression, not space still to come.',
+    );
+    expect(note).toHaveClass('run-reconciliation__note', 'run-reconciliation__note--hint');
+    /* The settling line stays: both can hold on btrfs. */
+    expect(within(region).getByText(/may still be settling/)).toBeInTheDocument();
+    expect(within(region).getByRole('img').getAttribute('aria-label')).toMatch(
+      /; Deleted is the uncompressed size, so part of not yet returned may be compression$/,
+    );
+
+    act(() => resetRun());
+    const next = startRun();
+    await act(async () => next.resolve(report(true, false)));
+    for (const panel of screen.getAllByRole('region', { name: 'Reconciliation' })) {
+      expect(within(panel).queryByText(/uncompressed size/)).toBeNull();
+      const bar = within(panel).queryByRole('img');
+      if (bar !== null) expect(bar.getAttribute('aria-label')).not.toContain('uncompressed');
     }
   });
 });
