@@ -38,10 +38,15 @@ function isEmerald(item: ScanItem): boolean {
 
 /**
  * Whether `item` may be selected at all: a protected Item never is, whatever its colour,
- * whether the Scan marked it or a path protected since covers it.
+ * whether the Scan marked it or a path protected since covers it; nor is an unavailable
+ * one, such as an Item whose cleaning tool is not installed.
  */
 function isSelectable(item: ScanItem): boolean {
-  return !item.protected && protectingEntry(item.path, protectedPaths) === null;
+  return (
+    !item.protected &&
+    item.unavailable === null &&
+    protectingEntry(item.path, protectedPaths) === null
+  );
 }
 
 export function getSelection(): ReadonlySet<string> {
@@ -94,8 +99,9 @@ export async function refreshProtectedPaths(): Promise<void> {
 }
 
 /**
- * Replaces the selection with the Items that are preselected AND emerald AND not protected,
- * leaving out a path several Items share, which would opt every one of them in.
+ * Replaces the selection with the Items that are preselected AND emerald AND not protected
+ * AND not unavailable, leaving out a path several Items share, which would opt every one
+ * of them in.
  */
 export function seedSelection(report: ScanReport): void {
   const shared = ambiguousPaths(report);
@@ -113,9 +119,9 @@ export function seedSelection(report: ScanReport): void {
 /**
  * Applies a re-computed `preselected` to the selection, touching only the Items whose flag
  * flipped from `before` to `after` (matched by result id and path): one flipped on is added
- * under the same filters as `seedSelection`, so never amber, protected or shared; one
- * flipped off is removed. Every other Item keeps the user's choice. A fresh Scan or a
- * cached load uses `seedSelection` instead.
+ * under the same filters as `seedSelection`, so never amber, protected, unavailable or
+ * shared; one flipped off is removed. Every other Item keeps the user's choice. A fresh
+ * Scan or a cached load uses `seedSelection` instead.
  */
 export function reseedSelectionDelta(before: ScanReport, after: ScanReport): void {
   const was = new Map<string, boolean>();
@@ -141,7 +147,7 @@ export function reseedSelectionDelta(before: ScanReport, after: ScanReport): voi
 
 /**
  * Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched,
- * and protected ones are cleared but never selected.
+ * and protected or unavailable ones are cleared but never selected.
  */
 export function setCategorySelected(result: CategoryResult, on: boolean): void {
   setItemsSelected(result.items, on);
@@ -149,7 +155,8 @@ export function setCategorySelected(result: CategoryResult, on: boolean): void {
 
 /**
  * Selects (on) or clears (off) the emerald Items among `items`, which may span several
- * results; amber Items are untouched, and protected ones are cleared but never selected.
+ * results; amber Items are untouched, and protected or unavailable ones are cleared but
+ * never selected.
  */
 export function setItemsSelected(items: readonly ScanItem[], on: boolean): void {
   const next = new Set(selection);
@@ -163,7 +170,8 @@ export function setItemsSelected(items: readonly ScanItem[], on: boolean): void 
 
 /**
  * The per-Item opt-in later screens use; the only way an amber Item is selected. Opting a
- * protected Item in leaves the selection as it is; clearing one still removes it.
+ * protected or unavailable Item in leaves the selection as it is; clearing one still
+ * removes it.
  */
 export function setItemSelected(item: ScanItem, on: boolean): void {
   if (on && !isSelectable(item)) return;

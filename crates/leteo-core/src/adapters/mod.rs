@@ -10,7 +10,9 @@
 //! - [`volumes`]: the assembler that groups findmnt and lsblk rows into
 //!   Volumes.
 //! - [`pacman`]: the parser for `pacman -Qdtq` output into the set of
-//!   orphan package names.
+//!   orphan package names; the parser for a package cache listing and for
+//!   cache file names, the alpm version order, and the bytes a trim to the
+//!   newest version of each package would reclaim.
 //! - [`cargo_config`]: the parser for a cargo config file into its
 //!   `build.target-dir`, resolved against home.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and

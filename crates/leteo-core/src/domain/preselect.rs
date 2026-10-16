@@ -57,6 +57,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            unavailable: None,
         }
     }
 

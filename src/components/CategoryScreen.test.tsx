@@ -36,6 +36,7 @@ function scanItem(path: string, changes: Partial<ScanItem> = {}): ScanItem {
     label: 'npm cache',
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected: false,
     protected: false,
     sizeComplete: true,

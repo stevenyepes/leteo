@@ -292,6 +292,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner,
+            unavailable: None,
         }
     }
 

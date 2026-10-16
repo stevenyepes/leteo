@@ -51,6 +51,7 @@ function dockerItem(label: string, args: string[], changes: Partial<ScanItem> = 
     label,
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected: false,
     protected: false,
     sizeComplete: true,

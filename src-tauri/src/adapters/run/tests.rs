@@ -59,6 +59,7 @@ fn item(path: &Path, size_bytes: u64) -> Item {
         note: None,
         owner: None,
         project: None,
+        unavailable: None,
     }
 }
 

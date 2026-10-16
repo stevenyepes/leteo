@@ -1254,7 +1254,7 @@ fn run_probe(
         }
         Err(_) => ProbeRun::Failed { message },
     };
-    *findings = read(run, mem::take(&mut findings.items));
+    *findings = read(run, mem::take(&mut findings.items), input.host);
     let excluded = &input.settings.excluded_paths;
     findings
         .items

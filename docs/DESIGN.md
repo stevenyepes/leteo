@@ -373,8 +373,9 @@ when it has one, and "built N days ago", then the badge, a
 share-of-total bar and the size. A size the Scan could only bound from below reads
 "≥ …". An amber row has an amber edge, and a gated row (a privileged clean) carries an
 amber lock on its badge. A row that cannot be selected, because it is protected,
-because another Item of the Scan has the same path (Departure 41) or because the
-instance gives a reason (Departure 42), has a disabled toggle whose reason is read
+because another Item of the Scan has the same path (Departure 41), because the
+Scan marks it unavailable (`item.unavailable`, taken before the instance's reason) or
+because the instance gives a reason (Departure 42), has a disabled toggle whose reason is read
 out; the arrow keys skip it. **Select all**
 ticks the listed, selectable emerald Items only, and an amber note says how many amber
 Items it left out, to tick one by one (D168). Beside the table, the Selected
@@ -420,7 +421,8 @@ keyboard focus ring, and a key legend sits under each table.
 
 **Package caches.** Built, and drawn in `docs/design/package-caches.dc.html`. It
 lists the user-global tool caches the Scan found: npm, pnpm, yarn and bun, the
-cargo registry and cargo git, and each installed rustup toolchain. Each row shows
+cargo registry and cargo git, each installed rustup toolchain, the pacman cache and
+the paru and yay caches. Each row shows
 its own command, such as `npm cache clean --force --cache …`. The badge, under the
 heading "Tool", is the Item's label, emerald when the cache regenerates and amber
 when it is the user's call, and the toolbar groups by Tool (the same label) where
@@ -435,11 +437,26 @@ is shown with its command but cannot be selected: its toggle is disabled, and th
 reason read out is that Leteo cannot run `rustup toolchain uninstall` yet
 (Departure 42).
 
+The pacman cache (`/var/cache/pacman/pkg`) is one emerald gated row through
+`paccache-trim`, with the amber lock on its badge (D213). Its command is
+`CleanMethod::display()`, both paccache passes joined:
+`/usr/bin/paccache -r -k 1 && /usr/bin/paccache -r -u -k 0`, not the canvas's
+`paccache -rk1 && paccache -ruk0` (D217). Its size is the cached versions older
+than the newest of each package, so it leaves out what the second pass removes; when
+the file names could not be read, it is the whole directory, and the row's note says
+so. On a host without `paccache` the row is still shown with its size and command,
+but it cannot be selected: its toggle is disabled and the reason read out is
+"paccache is not installed. Install pacman-contrib to trim the pacman cache."
+(D215, Departure 42). The AUR caches are paru's clone cache
+(`~/.cache/paru/clone`) and yay's cache (`~/.cache/yay`), emerald rows whose command
+is `rm -rf --one-file-system -- <path>`, not `paru -Sc` or `yay -Sc` (D216). Like
+the other emerald caches, none starts ticked. Claiming them moves `~/.cache/yay`
+from System & apps to this screen, and `~/.cache/paru` leaves the `~/.cache`
+remainder, so paru's other subdirectories are no longer listed.
+
 The canvas also draws rows the Scan has no detector for, and the screen draws none
 of them (Departure 40): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
-caches, the pacman cache as a gated row through `paccache-trim`, shown as
-`paccache -rk1 && paccache -ruk0`, and the AUR caches (`~/.cache/paru/clone`,
-`~/.cache/yay`). It flags toolchains that no project pins "no project pins this"
+caches. It flags toolchains that no project pins "no project pins this"
 (D15); like the Maven repository, which can hold artifacts no remote has, they stay
 amber. The flag is not built (Departure 43). When it is, its tooltip says what the
 pin index does not cover: other Volumes (D121), directories the Scan could not list
@@ -1165,9 +1182,15 @@ Where the app knowingly differs from the canvas:
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
-    and System & apps artboards draw rows the Scan cannot produce: the pacman
-    cache, journal, coredumps, orphan packages and Flatpak runtimes (gated), the
-    AUR caches, uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt. Each
+    and System & apps artboards draw rows the Scan cannot produce: the journal,
+    coredumps, orphan packages and Flatpak runtimes (gated), uv, pip, Go, Gradle,
+    Maven and NuGet, Podman and libvirt. The pacman cache and the AUR caches
+    (paru, yay) now exist (D213, D216), and differ from the artboard: the pacman
+    row is emerald with the amber lock, not amber, and shows
+    `CleanMethod::display()`, `/usr/bin/paccache -r -k 1 && /usr/bin/paccache -r
+    -u -k 0`, not `paccache -rk1 && paccache -ruk0`; the AUR rows show
+    `rm -rf --one-file-system -- <path>`, and none starts ticked, so the
+    artboard's "Orphaned: yay is no longer installed" row is not built. Each
     screen shows only the Items its Category's results hold, and draws no sample
     or placeholder row for the rest. Each missing detector is a deletion path or
     a privileged op, so adding one is a Gate of its own. Until one exists, the
@@ -1185,12 +1208,17 @@ Where the app knowingly differs from the canvas:
     toggle, so the Docker card has none, and seeding never selects one (D192).
     Selection stays keyed by path; giving each Docker Item its own identity needs
     a backend change.
-42. **rustup toolchain rows cannot be selected.** The artboard draws them as amber
+42. **rustup toolchain rows, and the pacman cache without `paccache`, cannot be
+    selected.** The artboard draws them as amber
     rows to opt in to. `rustup` is not yet a program a Plan may run (D59), so a
     ticked toolchain would make Review plan fail. Each toolchain row is shown with its
     `rustup toolchain uninstall <name>` command, stays amber, and has a disabled
     toggle whose reason, that Leteo cannot run `rustup toolchain uninstall` yet, is
-    read out. Allowing it adds a deletion path, so it waits for approval.
+    read out. Allowing it adds a deletion path, so it waits for approval. The pacman
+    cache row is shown, not selectable, the same way on a host without `paccache`:
+    the Scan sets the Item's `unavailable`, and its reason, the pacman-contrib hint
+    "paccache is not installed. Install pacman-contrib to trim the pacman cache.",
+    is read out on the disabled toggle (D215). The artboard has no such state.
 43. **No "no project pins this" flag yet.** The Package caches artboard flags
     unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
     The flag needs its own ticket: mapping toolchain directory names to a tool and

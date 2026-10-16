@@ -223,6 +223,11 @@ pub enum PlanError {
     UnknownItem(ItemId),
     /// An Item's path is not valid UTF-8, so it cannot be shown exactly.
     NonUtf8ItemPath(ItemId),
+    /// A selected Item cannot be selected, such as one whose tool is missing.
+    Unavailable {
+        /// The Item.
+        item: ItemId,
+    },
     /// An Item's command is an empty argv.
     EmptyArgv {
         /// The Item.
@@ -345,6 +350,7 @@ impl fmt::Display for PlanError {
             Self::EmptySelection => write!(f, "no Item is selected"),
             Self::UnknownItem(id) => write!(f, "Item {} is not in this Scan", id.0),
             Self::NonUtf8ItemPath(id) => write!(f, "Item {} has a path that is not UTF-8", id.0),
+            Self::Unavailable { item } => write!(f, "Item {} cannot be selected", item.0),
             Self::EmptyArgv { item } => write!(f, "Item {} has an empty command", item.0),
             Self::ShellString { item, argv } => {
                 write!(
@@ -512,6 +518,9 @@ fn check_scan_context(scan: &ScanResult) -> Result<(), PlanError> {
 fn validate(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(), PlanError> {
     if item.path.to_str().is_none() {
         return Err(PlanError::NonUtf8ItemPath(id));
+    }
+    if item.unavailable.is_some() {
+        return Err(PlanError::Unavailable { item: id });
     }
     if let CleanMethod::Privileged { op } = &item.clean {
         op.validate()
@@ -1337,6 +1346,7 @@ mod tests {
             recurrence_tip: None,
             note: None,
             owner: None,
+            unavailable: None,
         }
     }
 
@@ -1649,6 +1659,39 @@ mod tests {
             Plan::from_selection(&scan, &ids(&[0, 9, 7])),
             Err(PlanError::UnknownItem(ItemId(7)))
         );
+    }
+
+    #[test]
+    fn an_unavailable_item_is_refused() {
+        let pacman = |unavailable| Item {
+            unavailable,
+            ..item(
+                "/var/cache/pacman/pkg",
+                Category::PackageCaches,
+                4096,
+                privileged(PrivilegedOp::PaccacheTrim {
+                    keep: 2,
+                    keep_uninstalled: 0,
+                }),
+            )
+        };
+        let target = || {
+            item(
+                "/home/ana/p/target",
+                Category::BuildArtifacts,
+                100,
+                tree("/home/ana/p/target"),
+            )
+        };
+
+        // Control: the same Item plans when it is available.
+        let available = scan(vec![target(), pacman(None)]);
+        assert!(Plan::from_selection(&available, &ids(&[0, 1])).is_ok());
+
+        let missing = scan(vec![target(), pacman(Some("Install the tool."))]);
+        let refused = Plan::from_selection(&missing, &ids(&[0, 1]));
+        assert_eq!(refused, Err(PlanError::Unavailable { item: ItemId(1) }));
+        assert!(Plan::from_selection(&missing, &ids(&[0])).is_ok());
     }
 
     #[test]
@@ -2927,6 +2970,57 @@ mod tests {
         // npm also takes its pin as `--cache=<p>`.
         let joined = ["npm", "cache", "clean", "--force", "--cache=/home/ana/.npm"];
         assert!(plan_with(tool(&joined)).is_ok());
+    }
+
+    /// The Item `detector` makes of a bare directory at `path`, under
+    /// [`HOME`], on a host with its own tool installed.
+    fn detector_item(detector: &'static crate::detectors::Detector, path: &str) -> Item {
+        use crate::detectors::{Candidate, Claim};
+        use crate::domain::{DirEvidence, HostContext, ProjectContext};
+
+        let dir = DirEvidence {
+            path: PathBuf::from(path),
+            ..DirEvidence::default()
+        };
+        let host = HostContext {
+            commands: BTreeSet::from([detector.id.to_string()]),
+            ..HostContext::default()
+        };
+        let claim = Claim {
+            detector,
+            candidate: Candidate {
+                dir: &dir,
+                parent: None,
+                project: &ProjectContext::default(),
+                home: Path::new(HOME),
+                host: &host,
+            },
+        };
+        claim.item(10)
+    }
+
+    #[test]
+    fn paru_and_yay_plan_as_user_level_rm_steps() {
+        use crate::detectors::{paru, yay};
+
+        let scan = scan(vec![
+            detector_item(&paru::DETECTOR, "/home/ana/.cache/paru/clone"),
+            detector_item(&yay::DETECTOR, "/home/ana/.cache/yay"),
+        ]);
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1])).unwrap();
+        assert_eq!(plan.steps().len(), 2);
+        for step in plan.steps() {
+            assert!(!step.needs_root(), "{step:?}");
+        }
+        let mut displays: Vec<&str> = plan.steps().iter().map(Step::display).collect();
+        displays.sort_unstable();
+        assert_eq!(
+            displays,
+            [
+                "rm -rf --one-file-system -- /home/ana/.cache/paru/clone",
+                "rm -rf --one-file-system -- /home/ana/.cache/yay",
+            ]
+        );
     }
 
     #[test]

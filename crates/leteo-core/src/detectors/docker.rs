@@ -41,7 +41,8 @@ use super::scan::Findings;
 use super::{never_orphaned, Candidate, Detector, ProbeRun, Signature, StalenessSignal};
 use crate::adapters::docker::{classify_failure, parse_system_df, DfKind, DfRow, Failure};
 use crate::domain::{
-    Category, CleanMethod, DeniedReason, Item, PrivilegedOp, ProbeReading, Safety, Staleness,
+    Category, CleanMethod, DeniedReason, HostContext, Item, PrivilegedOp, ProbeReading, Safety,
+    Staleness,
 };
 use std::path::PathBuf;
 
@@ -170,7 +171,7 @@ fn prune_as_root(_: &Candidate<'_>) -> CleanMethod {
 /// other non-zero exit or any other failure is the Category's error; a missing
 /// `docker` is no error. In those cases no Item is listed, and the walk's Item
 /// at the data root, if any, is kept as a [`leftover`] reading.
-fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>) -> Findings {
+fn read(run: ProbeRun<'_>, walked: Vec<(Item, bool)>, _host: &HostContext) -> Findings {
     let error = match run {
         ProbeRun::Printed { stdout } => match parse_system_df(stdout) {
             Ok(rows) => {
@@ -262,6 +263,7 @@ fn gated(walked: &[(Item, bool)]) -> (Item, bool) {
         recurrence_tip: None,
         note: Some(GATED_NOTE),
         owner: None,
+        unavailable: None,
     };
     (item, complete)
 }
@@ -283,6 +285,7 @@ fn item(p: &Prune, size_bytes: u64) -> Item {
         recurrence_tip: None,
         note: p.note,
         owner: None,
+        unavailable: None,
     }
 }
 
@@ -293,8 +296,7 @@ mod tests {
     use crate::detectors::scan::{category_result, known_roots};
     use crate::detectors::REGISTRY;
     use crate::domain::{
-        CategoryResult, DirEvidence, HostContext, ItemId, Plan, ProjectContext, ScanResult,
-        Settings,
+        CategoryResult, DirEvidence, ItemId, Plan, ProjectContext, ScanResult, Settings,
     };
     use std::path::Path;
 
@@ -308,7 +310,11 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     fn printed(stdout: &str, walked: Vec<(Item, bool)>) -> Findings {
-        read(ProbeRun::Printed { stdout }, walked)
+        read(
+            ProbeRun::Printed { stdout },
+            walked,
+            &HostContext::default(),
+        )
     }
 
     fn exited(stderr: &str, walked: Vec<(Item, bool)>) -> Findings {
@@ -318,6 +324,7 @@ mod tests {
                 message: "docker exited with status 1",
             },
             walked,
+            &HostContext::default(),
         )
     }
 
@@ -358,7 +365,7 @@ mod tests {
     }
 
     fn not_installed(walked: Vec<(Item, bool)>) -> Findings {
-        read(ProbeRun::NotInstalled, walked)
+        read(ProbeRun::NotInstalled, walked, &HostContext::default())
     }
 
     fn failed(walked: Vec<(Item, bool)>) -> Findings {
@@ -367,6 +374,7 @@ mod tests {
                 message: "docker timed out",
             },
             walked,
+            &HostContext::default(),
         )
     }
 

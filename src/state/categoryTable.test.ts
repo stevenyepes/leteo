@@ -29,6 +29,7 @@ function item(path: string, sizeBytes: number, changes: Partial<ScanItem> = {}):
     label: path,
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected: false,
     protected: false,
     sizeComplete: true,

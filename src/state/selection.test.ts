@@ -37,6 +37,7 @@ function item(
     label: 'Cargo target',
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected,
     protected: isProtected,
     sizeComplete: true,
@@ -87,10 +88,17 @@ const amber = item('/home/u/vm/disk.qcow2', 'your-call', false);
 const otherSafe = item('/home/u/c/target', 'regenerates', true);
 // Core never preselects a protected Item, but the store must not trust that either.
 const protectedPre = item('/home/u/work/target', 'regenerates', true, true);
+// Core never preselects an unavailable Item, but the store must not trust that either.
+const unavailablePre: ScanItem = {
+  ...item('/var/cache/pacman/pkg', 'regenerates', true),
+  unavailable: 'Install pacman-contrib to trim the pacman cache.',
+};
+const pacmanSibling = item('/home/u/.cache/yay', 'regenerates', true);
 
 const mixed = result('mixed', [safePre, safeNotPre, amberPre, amber]);
 const other = result('other', [otherSafe]);
 const guarded = result('guarded', [protectedPre, safeNotPre]);
+const toolless = result('toolless', [unavailablePre, pacmanSibling]);
 
 afterEach(() => {
   act(() => resetSelection());
@@ -119,6 +127,11 @@ describe('seedSelection', () => {
     seedSelection(report([guarded, other]));
     expect(getSelection().has(protectedPre.path)).toBe(false);
     expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('never seeds an unavailable Item, even a preselected emerald one', () => {
+    seedSelection(report([toolless]));
+    expect([...getSelection()]).toEqual([pacmanSibling.path]);
   });
 
   it('never seeds a path several Items share, even a preselected emerald one', () => {
@@ -189,6 +202,14 @@ describe('reseedSelectionDelta', () => {
     expect(getSelection().size).toBe(0);
   });
 
+  it('never adds an unavailable Item flipped on', () => {
+    const flippedOff = { ...unavailablePre, preselected: false };
+    const before = report([result('toolless', [flippedOff])]);
+    seedSelection(before);
+    reseedSelectionDelta(before, report([result('toolless', [unavailablePre])]));
+    expect(getSelection().size).toBe(0);
+  });
+
   it('never adds a path several Items share when one of them flips on', () => {
     const shared = item('/var/lib/docker', 'regenerates', false);
     const sharedAmber = item('/var/lib/docker', 'your-call', false);
@@ -230,6 +251,11 @@ describe('setCategorySelected', () => {
     expect([...getSelection()]).toEqual([safeNotPre.path]);
   });
 
+  it('skips an unavailable Item when selecting a result', () => {
+    setCategorySelected(toolless, true);
+    expect([...getSelection()]).toEqual([pacmanSibling.path]);
+  });
+
   it('clears a protected Item that is somehow already selected', () => {
     // Selected while unprotected, then a rescan marked the same path protected.
     setItemSelected({ ...protectedPre, protected: false }, true);
@@ -247,6 +273,11 @@ describe('setItemsSelected', () => {
     expect([...getSelection()].sort()).toEqual(
       [otherSafe.path, safeNotPre.path, safePre.path].sort(),
     );
+  });
+
+  it('skips an unavailable emerald Item and selects its emerald sibling', () => {
+    setItemsSelected([unavailablePre, pacmanSibling], true);
+    expect([...getSelection()]).toEqual([pacmanSibling.path]);
   });
 
   it('skips an Item under a path protected since', () => {
@@ -307,6 +338,20 @@ describe('setItemSelected', () => {
     setItemSelected({ ...protectedPre, protected: false }, true);
     setItemSelected(protectedPre, false);
     expect(getSelection().has(protectedPre.path)).toBe(false);
+  });
+
+  it('leaves the selection unchanged when opting an unavailable Item in', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    setItemSelected(unavailablePre, true);
+    expect(getSelection()).toBe(before);
+  });
+
+  it('clears an unavailable Item that is somehow already selected', () => {
+    // Selected while its tool was installed, then a rescan found it gone.
+    setItemSelected({ ...unavailablePre, unavailable: null }, true);
+    setItemSelected(unavailablePre, false);
+    expect(getSelection().has(unavailablePre.path)).toBe(false);
   });
 });
 

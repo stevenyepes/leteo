@@ -22,6 +22,7 @@ function scanItem(path: string, sizeBytes: number, changes: Partial<ScanItem> = 
     label: 'Output',
     recurrenceTip: null,
     note: null,
+    unavailable: null,
     preselected: false,
     protected: false,
     sizeComplete: true,
@@ -250,6 +251,26 @@ describe('CategoryTable', () => {
       expect(toggle).toHaveAccessibleDescription(NOT_YET);
       expect(toggleFor(ZETA)).toBeEnabled();
       expect(toggleFor(ZETA)).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('disables a row the Scan marks unavailable and says why, before the instance reason', () => {
+      const HINT = 'Install pacman-contrib to clean the pacman cache';
+      const list = items.map((item) =>
+        item.path === ALPHA ? { ...item, unavailable: HINT } : item,
+      );
+      renderTable(list, [], () => {}, { unavailableReasonFor: () => NOT_YET });
+      const toggle = toggleFor(ALPHA);
+      expect(toggle).toBeDisabled();
+      expect(toggle).toHaveAccessibleDescription(HINT);
+      expect(screen.getByText(HINT)).toBeInTheDocument();
+      expect(toggleFor(MID)).toHaveAccessibleDescription(NOT_YET);
+    });
+
+    it('disables a row the Scan marks unavailable without an instance reason', () => {
+      const HINT = 'Install pacman-contrib to clean the pacman cache';
+      renderTable([scanItem(ZETA, 1_000, { unavailable: HINT })]);
+      expect(toggleFor(ZETA)).toBeDisabled();
+      expect(toggleFor(ZETA)).toHaveAccessibleDescription(HINT);
     });
 
     it('disables a row whose path is ambiguous and says why', () => {

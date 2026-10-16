@@ -35,6 +35,7 @@ const category: CategoryResult = {
       label: 'Cargo target',
       recurrenceTip: null,
       note: null,
+      unavailable: null,
       preselected: true,
       protected: false,
       sizeComplete: false,
@@ -240,6 +241,17 @@ describe('isCachedScan', () => {
     expect(isCachedScan(value)).toBe(true);
   });
 
+  it('accepts an unavailable Item', () => {
+    const value: CachedScan = {
+      ...cached,
+      report: {
+        ...report,
+        categories: [{ ...category, items: [{ ...item, unavailable: 'Install pacman-contrib.' }] }],
+      },
+    };
+    expect(isCachedScan(value)).toBe(true);
+  });
+
   it.each([
     ['null', null],
     ['an array', [cached]],
@@ -318,6 +330,8 @@ describe('isCachedScan', () => {
       [
         ['without orphaned', { orphaned: undefined }],
         ['with an orphaned that is not a boolean', { orphaned: 'no' }],
+        ['without unavailable, as a v2 cache holds', { unavailable: undefined }],
+        ['with an unavailable that is not a string', { unavailable: true }],
         ['without staleness', { staleness: undefined }],
         ['with a staleness that is null', { staleness: null }],
         ['with a staleness of an unknown kind', { staleness: { kind: 'atime', at: 1_000 } }],
