@@ -503,8 +503,14 @@ note shows under its command, such as "Close Firefox first." on the Firefox row.
 The canvas's "Needs admin rights" section holds the journal
 (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the `pacman -Qdtq`
 list as a `pacman -Rns` command) and unused Flatpak runtimes, each a gated Step
-through its helper op (amber). The Scan has a detector for none of them, so today
-that Section never appears (Departure 40). The canvas also draws a root-owned Item
+through its helper op (amber). The Scan has detectors for orphan packages and
+unused Flatpak runtimes, not yet for the journal or coredumps (Departure 40).
+Orphan packages are one amber row per package, never pre-selected, each its own
+gated `pacman -Rn` (Departure 15), listed at the package's entry under
+`/var/lib/pacman/local` (D215). Unused Flatpak runtimes are one emerald row per
+installation: the system one gated, under "Needs admin rights", the user's
+`flatpak uninstall --user --unused -y` under "Your account". Flatpak has no dry
+run, so both show an unknown size (D216). The canvas also draws a root-owned Item
 under `$HOME` as permission denied, with the command and a Copy button (cyan); that
 row is not built, and a denied detector is listed as not measured instead (see
 [States](#states)).
@@ -1176,12 +1182,12 @@ Where the app knowingly differs from the canvas:
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
     and System & apps artboards draw rows the Scan cannot produce: the pacman
-    cache, journal, coredumps, orphan packages and Flatpak runtimes (gated), the
-    AUR caches, uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt. Each
-    screen shows only the Items its Category's results hold, and draws no sample
-    or placeholder row for the rest. Each missing detector is a deletion path or
-    a privileged op, so adding one is a Gate of its own. Until one exists, the
-    "Needs admin rights" Section of System & apps does not appear.
+    cache, journal and coredumps (gated), the AUR caches, uv, pip, Go, Gradle,
+    Maven and NuGet, Podman and libvirt. Each screen shows only the Items its
+    Category's results hold, and draws no sample or placeholder row for the rest.
+    Each missing detector is a deletion path or a privileged op, so adding one is
+    a Gate of its own. The "Needs admin rights" Section of System & apps appears
+    only when the Scan finds orphan packages or system Flatpak runtimes.
 41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
     artboard draws each prune with its own toggle. Every Docker Item has the same
     path, and selection is keyed by path (D97), so ticking one would tick all of

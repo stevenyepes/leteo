@@ -1,0 +1,23 @@
+Nom                      : libfoo
+Version                  : 1.2.3-1
+Description              : A library for doing foo
+Architecture             : x86_64
+URL                      : https://example.org/libfoo
+Licences                 : MIT
+Groupes                  : Aucun
+Fournit                  : libfoo.so=1-64
+Dépend de                : glibc
+Dépendances opt.         : python: for the bindings
+                           perl: for the helper scripts [installé]
+Requis par               : Aucun
+Optionnel pour           : Aucun
+Est en conflit avec      : Aucun
+Remplace                 : Aucun
+Taille installée         : 1,50 MiB
+Paqueteur                : Jane Doe <jane@example.org>
+Compilé le               : lun. 01 janv. 2024 12:00:00
+Installé le              : mar. 02 janv. 2024 08:30:00
+Motif d’installation     : Installé comme dépendance d’un autre paquet
+Script d’installation    : Non
+Validé par               : Signature
+

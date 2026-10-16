@@ -9,8 +9,11 @@
 //!   the walk that tells whether a source device sits on LUKS.
 //! - [`volumes`]: the assembler that groups findmnt and lsblk rows into
 //!   Volumes.
-//! - [`pacman`]: the parser for `pacman -Qdtq` output into the set of
-//!   orphan package names.
+//! - [`pacman`]: the parsers for `pacman -Qdtq` output into the set of
+//!   orphan package names, and for `pacman -Qi` output into each package's
+//!   name, version and installed size.
+//! - [`flatpak`]: the parser for `flatpak list --runtime` rows and their
+//!   decimal sizes.
 //! - [`cargo_config`]: the parser for a cargo config file into its
 //!   `build.target-dir`, resolved against home.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
@@ -33,6 +36,7 @@ pub mod cargo_config;
 pub mod df;
 pub mod docker;
 pub mod findmnt;
+pub mod flatpak;
 pub mod git;
 pub mod lsblk;
 pub mod mountinfo;

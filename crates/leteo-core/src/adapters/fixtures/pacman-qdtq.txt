@@ -1,0 +1,3 @@
+libfoo
+python-bar
+gtk+

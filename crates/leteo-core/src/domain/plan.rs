@@ -603,8 +603,9 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
-/// cache rm` names no tree and takes nothing after it. `cargo` must pin its
-/// build dir with `--config`, to its `--target-dir` (D93, D194).
+/// cache rm` names no tree and takes nothing after it, nor does `flatpak
+/// uninstall --user --unused -y` (D216). `cargo` must pin its build dir with
+/// `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
 const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
@@ -678,6 +679,14 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
     (
         "docker",
         &["--host", DOCKER_SOCKET, "volume", "prune", "-f"],
+        Tail::Empty,
+    ),
+    // The user installation's unused Flatpak runtimes, exactly as the
+    // flatpak-user detector emits it, so no flag such as `--delete-data` or
+    // another installation can widen it (D216).
+    (
+        "flatpak",
+        &["uninstall", "--user", "--unused", "-y"],
         Tail::Empty,
     ),
 ];
@@ -808,8 +817,9 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its `--store-dir` and
 /// a `yarn` its `--cache-folder`: without one, the tool takes the tree from
 /// config files and the environment, which the Plan does not pin (D67). The
-/// other listed argvs, `gio trash --empty`, `bun pm cache rm` and the five
-/// `docker --host … prune` (D106, D107), take no operand and pass.
+/// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
+/// `docker --host … prune` (D106, D107) and `flatpak uninstall --user
+/// --unused -y` (D216), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -859,8 +869,8 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 /// `cargo clean`, the `--cache-dir` of `uv`, the `--cache` of `npm`, the
 /// `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
-/// other program, of which only `gio trash --empty`, `bun pm cache rm` and
-/// the `docker … prune`s are listed. `Err` for a `RemoveTree` path that is
+/// other program, of which only `gio trash --empty`, `bun pm cache rm`, the
+/// `docker … prune`s and `flatpak uninstall --user --unused -y` are listed. `Err` for a `RemoveTree` path that is
 /// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `npm`, `pnpm`
 /// or `yarn` that names no tree or leaves a flag without its value
 /// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
@@ -3122,6 +3132,70 @@ mod tests {
         for argv in refused {
             assert_eq!(
                 plan_with(tool(&argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_user_flatpak_uninstall_plans_as_a_user_level_step() {
+        for program in ["/usr/bin/flatpak", "flatpak"] {
+            let argv = [program, "uninstall", "--user", "--unused", "-y"];
+            let plan = plan_with(tool(&argv)).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"));
+            let want = StepKind::UserCommand {
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+            };
+            let step = plan.steps().iter().find(|s| *s.kind() == want);
+            assert!(step.is_some_and(|s| !s.needs_root()), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_flatpak_uninstall_with_any_other_argument_or_program_path_is_unlisted() {
+        let refused: [&[&str]; 9] = [
+            &[
+                "/usr/bin/flatpak",
+                "uninstall",
+                "--user",
+                "--unused",
+                "-y",
+                "--delete-data",
+            ],
+            &[
+                "/usr/bin/flatpak",
+                "uninstall",
+                "--user",
+                "--unused",
+                "-y",
+                "org.gnome.Platform",
+            ],
+            &["/usr/bin/flatpak", "uninstall", "--user", "--all", "-y"],
+            &[
+                "/usr/bin/flatpak",
+                "uninstall",
+                "--system",
+                "--unused",
+                "-y",
+            ],
+            &["/usr/bin/flatpak", "uninstall", "--unused", "-y"],
+            &["/usr/bin/flatpak", "uninstall", "--user", "-y", "--unused"],
+            &["/usr/bin/flatpak", "uninstall", "--user", "--unused"],
+            &["/usr/bin/flatpak", "remove", "--user", "--unused", "-y"],
+            &[
+                "/home/ana/.local/bin/flatpak",
+                "uninstall",
+                "--user",
+                "--unused",
+                "-y",
+            ],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
                 Err(PlanError::UnlistedProgram {
                     item: ItemId(1),
                     argv: argv.iter().map(|a| a.to_string()).collect(),
