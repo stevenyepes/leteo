@@ -3,7 +3,7 @@
 //!
 //! Read as [`flatpak_user`](super::flatpak_user) reads the user installation,
 //! from `flatpak list --system --runtime`, into one unsized, emerald Item for
-//! the unused runtimes (D214). The system installation belongs to root, so the
+//! the unused runtimes (D216). The system installation belongs to root, so the
 //! clean is the gated
 //! [`FlatpakUninstallUnused`](PrivilegedOp::FlatpakUninstallUnused), run
 //! through polkit.

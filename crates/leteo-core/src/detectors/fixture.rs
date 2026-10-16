@@ -514,7 +514,7 @@ mod tests {
     use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash, vscode, yarn,
+        firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash, vscode, yarn, zen,
         Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
@@ -879,6 +879,8 @@ mod tests {
                 ".cache/mozilla/firefox/abc.default-release/startupCache/y",
                 70,
             )
+            .file(".cache/zen/abc.Default (release)/cache2/entries/z", 650)
+            .file(".cache/zen/abc.Default (release)/startupCache/w", 60)
             .file(".cache/chromium/Default/Cache/data_1", 700)
             .file_with(".mozilla/firefox/abc.default-release/places.sqlite", "db")
     }
@@ -906,6 +908,10 @@ mod tests {
                     "firefox"
                 ),
                 ("/home/ana/.cache/thumbnails".into(), "thumbnails"),
+                (
+                    "/home/ana/.cache/zen/abc.Default (release)/cache2".into(),
+                    "zen"
+                ),
                 ("/home/ana/.config/Code/Cache".into(), "vscode"),
                 ("/home/ana/.config/Code/CachedData".into(), "vscode"),
                 ("/home/ana/.local/share/Trash".into(), "trash"),
@@ -918,13 +924,19 @@ mod tests {
                 "{}",
                 item.path.display()
             );
-            let browser = [firefox::DETECTOR.id, chromium::DETECTOR.id].contains(&item.detector);
+            let browser = [
+                firefox::DETECTOR.id,
+                zen::DETECTOR.id,
+                chromium::DETECTOR.id,
+            ]
+            .contains(&item.detector);
             assert_eq!(item.note.is_some(), browser, "{}", item.path.display());
         }
         let size = |id: &str| items.iter().find(|i| i.detector == id).unwrap().size_bytes;
         assert_eq!(size(thumbnails::DETECTOR.id), 100);
         assert_eq!(size(trash::DETECTOR.id), 250);
         assert_eq!(size(firefox::DETECTOR.id), 600);
+        assert_eq!(size(zen::DETECTOR.id), 650);
     }
 
     #[test]

@@ -48,7 +48,9 @@ pub use plan::{
 pub use preselect::preselected;
 pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use project_group::ProjectGroup;
-pub use reconciliation::{may_still_be_settling, reconcile, touched_mounts, Reconciliation};
+pub use reconciliation::{
+    compresses, may_be_compressed, may_still_be_settling, reconcile, touched_mounts, Reconciliation,
+};
 pub use run::{
     blocking_dependency, protected_reason, NotRunReason, OutputStream, PreflightResult, Protected,
     RunEvent, RunReport, StepOutcome, StepPreflight, StepResult, FLOOR_DIRS,

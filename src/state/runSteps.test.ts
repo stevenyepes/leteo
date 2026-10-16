@@ -308,6 +308,7 @@ function reconciliation(overrides: Partial<Reconciliation>): Reconciliation {
     notYetReturnedBytes: 1_000_000_000,
     measuredAt: 1_760_000_000,
     mayStillBeSettling: false,
+    mayBeCompressed: false,
     ...overrides,
   };
 }
@@ -403,6 +404,18 @@ describe('reconciliationLabel', () => {
       /; may still be settling$/,
     );
     expect(reconciliationLabel(reconciliation({}))).not.toContain('settling');
+  });
+
+  it('says Deleted is the uncompressed size only when the Volume compresses, after settling', () => {
+    expect(
+      reconciliationLabel(reconciliation({ mayStillBeSettling: true, mayBeCompressed: true })),
+    ).toMatch(
+      /; may still be settling; Deleted is the uncompressed size, so part of not yet returned may be compression$/,
+    );
+    expect(reconciliationLabel(reconciliation({ mayBeCompressed: true }))).toMatch(
+      /not yet returned \S+ \S+; Deleted is the uncompressed size/,
+    );
+    expect(reconciliationLabel(reconciliation({}))).not.toContain('uncompressed');
   });
 });
 

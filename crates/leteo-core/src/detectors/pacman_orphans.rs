@@ -2,7 +2,7 @@
 //!
 //! The probe is `pacman -Qdti`, the `-Qi` block of every orphan, so one
 //! command gives both the names `pacman -Qdtq` would list and each one's
-//! `Installed Size` (D213). pacman exits 1 with no output when there are no
+//! `Installed Size` (D215). pacman exits 1 with no output when there are no
 //! orphans, which is no error.
 //!
 //! One Item per package, each the user's call and never pre-selected: an

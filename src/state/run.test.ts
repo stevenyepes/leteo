@@ -50,6 +50,7 @@ const report: RunReport = {
     notYetReturnedBytes: 0,
     measuredAt: 1_790_000_000,
     mayStillBeSettling: false,
+    mayBeCompressed: false,
   },
 };
 

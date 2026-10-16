@@ -604,7 +604,7 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
 /// cache rm` names no tree and takes nothing after it, nor does `flatpak
-/// uninstall --user --unused -y` (D214). `cargo` must pin its build dir with
+/// uninstall --user --unused -y` (D216). `cargo` must pin its build dir with
 /// `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
@@ -683,7 +683,7 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
     ),
     // The user installation's unused Flatpak runtimes, exactly as the
     // flatpak-user detector emits it, so no flag such as `--delete-data` or
-    // another installation can widen it (D214).
+    // another installation can widen it (D216).
     (
         "flatpak",
         &["uninstall", "--user", "--unused", "-y"],
@@ -819,7 +819,7 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// config files and the environment, which the Plan does not pin (D67). The
 /// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
 /// `docker --host … prune` (D106, D107) and `flatpak uninstall --user
-/// --unused -y` (D214), take no operand and pass.
+/// --unused -y` (D216), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.

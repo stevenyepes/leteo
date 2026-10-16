@@ -4,7 +4,7 @@
 //! The probe lists the installation's runtimes, `flatpak list --user
 //! --runtime`. Only flatpak knows which of them no installed app needs, and
 //! `flatpak uninstall --unused` has no dry run, so the probe never runs it
-//! (D214). When the installation has any runtime, one Item stands for "the
+//! (D216). When the installation has any runtime, one Item stands for "the
 //! unused ones", unsized: what it frees is known only after the Run. It is
 //! emerald, since flatpak pulls a runtime again when an app needs it, and
 //! never pre-selected, since its staleness is unknown.

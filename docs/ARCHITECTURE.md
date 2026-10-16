@@ -151,7 +151,7 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
+│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137), compresses, may_be_compressed (D214)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -162,6 +162,7 @@ crate.
 │           │   ├── jetbrains.rs       ~/.cache/JetBrains/*, one Item per IDE version
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
+│           │   ├── zen.rs             each Zen Browser profile's cache2 (D213)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
@@ -1132,7 +1133,11 @@ not-yet-returned are `null` only when one side has no reading at all. A refused 
 takes no reading.
 The space actually freed can be smaller than the space deleted, because btrfs
 snapshots can pin deleted data and btrfs frees space after a commit. A Run on btrfs
-is flagged `mayStillBeSettling`; it does not wait for the space to settle. The
+is flagged `mayStillBeSettling`; it does not wait for the space to settle. Deleted
+is the Scan's `st_blocks` size, which btrfs reports uncompressed, so a Run on btrfs
+whose read mount points carry `compress` or `compress-force` is also flagged
+`mayBeCompressed`: the gap may be compression rather than space still to come
+(D214). Neither flag changes the arithmetic. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
 

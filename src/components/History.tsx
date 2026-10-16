@@ -3,6 +3,7 @@ import { type AuditEntry, listPrivilegedActions } from '../lib/audit';
 import { formatBytes, formatDate, messageOf } from '../lib/format';
 import { listRuns, type PlannedStep, type RunRecord, stepsRan } from '../lib/history';
 import type { StepResult } from '../lib/run';
+import { COMPRESSED_HINT } from '../state/runSteps';
 import { shortDate, signedBytes, trendOf } from '../state/trend';
 import { Header } from './Header';
 import {
@@ -120,6 +121,7 @@ function RunSteps({ run, id, date }: { run: RunRecord; id: string; date: string 
             space at its next commit.
           </p>
         )}
+        {run.reconciliation.mayBeCompressed && <p className="history__hint">{COMPRESSED_HINT}</p>}
       </td>
     </tr>
   );

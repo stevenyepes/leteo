@@ -714,6 +714,7 @@ describe('App', () => {
           notYetReturnedBytes: 30_000_000,
           measuredAt: 0,
           mayStillBeSettling: false,
+          mayBeCompressed: false,
         },
       }),
     );
@@ -891,6 +892,7 @@ describe('App', () => {
           notYetReturnedBytes: 0,
           measuredAt: 0,
           mayStillBeSettling: false,
+          mayBeCompressed: false,
         },
       }),
     );
@@ -945,6 +947,7 @@ describe('App', () => {
             notYetReturnedBytes: null,
             measuredAt: 0,
             mayStillBeSettling: false,
+            mayBeCompressed: false,
           },
         };
       return defaultInvoke?.(cmd, args);
@@ -979,6 +982,7 @@ describe('App', () => {
             notYetReturnedBytes: 0,
             measuredAt: 0,
             mayStillBeSettling: false,
+            mayBeCompressed: false,
           },
         };
       return defaultInvoke?.(cmd, args);
@@ -1067,6 +1071,7 @@ describe('App', () => {
           notYetReturnedBytes: 30_000_000,
           measuredAt: 0,
           mayStillBeSettling: false,
+          mayBeCompressed: false,
         },
       };
       vi.mocked(invoke).mockImplementation(async (cmd, args) => {

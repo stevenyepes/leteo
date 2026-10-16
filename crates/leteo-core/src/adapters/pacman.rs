@@ -4,7 +4,7 @@
 //!
 //! The pacman-orphans [detector](crate::detectors::pacman_orphans::DETECTOR)
 //! probes `pacman -Qdti`, which prints the `-Qi` block of every orphan, and
-//! reads it with [`package_info`] (D213). The helper re-checks the names it is
+//! reads it with [`package_info`] (D215). The helper re-checks the names it is
 //! asked to remove against [`orphans`].
 
 use std::collections::BTreeSet;
