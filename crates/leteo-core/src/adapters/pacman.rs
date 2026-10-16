@@ -296,9 +296,9 @@ pub fn reclaimable(files: &[(String, u64)]) -> u64 {
 /// One package's block of `pacman -Qi` output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageInfo {
-    /// The package name: the block's first field.
+    /// The package name: the block's `Name` field.
     pub name: String,
-    /// The installed version, such as `1.2.3-1`: the block's second field.
+    /// The installed version, such as `1.2.3-1`: the block's `Version` field.
     pub version: String,
     /// The `Installed Size`, in bytes, when the block has that English label
     /// and its value parses.
@@ -310,7 +310,7 @@ pub struct PackageInfo {
 pub enum ParseReason {
     /// A line that starts a field but holds no `:`.
     NotAField,
-    /// A block with fewer than two fields, so no name and version.
+    /// A block without a `Name` or a `Version` field.
     MissingNameOrVersion,
 }
 
@@ -337,6 +337,12 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// The label pacman gives the package name, in English.
+const NAME: &str = "Name";
+
+/// The label pacman gives the installed version, in English.
+const VERSION: &str = "Version";
+
 /// The label pacman gives the installed size, in English.
 const INSTALLED_SIZE: &str = "Installed Size";
 
@@ -348,13 +354,14 @@ const INSTALLED_SIZE: &str = "Installed Size";
 /// trimmed. A line that starts with whitespace continues the field above it,
 /// such as the second optional dependency, and is skipped.
 ///
-/// Labels are translated under a non-English locale, so the name and version
-/// are read by position: pacman always prints them first and second. The size
-/// is read from the `Installed Size` label only, with [`parse_installed_size`];
-/// a block without it, or whose value does not parse, has no size rather than
-/// failing, so the package is still listed. A field line without `:`, or a
-/// block with fewer than two fields, is an error. Empty output gives no
-/// packages.
+/// Fields are read by their English labels, never by position: pacman 7.1
+/// prints `Installed From` before `Name`, and the probe runs under the C
+/// locale so the labels are never translated (D222). The size is read with
+/// [`parse_installed_size`]; a block without `Installed Size`, or whose value
+/// does not parse, has no size rather than failing, so the package is still
+/// listed. A field line without `:`, or a block without a `Name` or a
+/// `Version`, such as one whose labels were translated, is an error. Empty
+/// output gives no packages.
 pub fn package_info(qi: &str) -> Result<Vec<PackageInfo>, ParseError> {
     let mut packages = Vec::new();
     let mut fields: Vec<(&str, &str)> = Vec::new();
@@ -387,16 +394,19 @@ pub fn package_info(qi: &str) -> Result<Vec<PackageInfo>, ParseError> {
 
 /// The [`PackageInfo`] of one block's fields, which start at `line`.
 fn block(fields: &[(&str, &str)], line: usize) -> Result<PackageInfo, ParseError> {
-    let [(_, name), (_, version), ..] = fields else {
+    let field = |wanted: &str| {
+        fields
+            .iter()
+            .find(|(label, _)| *label == wanted)
+            .map(|(_, value)| *value)
+    };
+    let (Some(name), Some(version)) = (field(NAME), field(VERSION)) else {
         return Err(ParseError {
             line,
             reason: ParseReason::MissingNameOrVersion,
         });
     };
-    let installed_bytes = fields
-        .iter()
-        .find(|(label, _)| *label == INSTALLED_SIZE)
-        .and_then(|(_, value)| parse_installed_size(value));
+    let installed_bytes = field(INSTALLED_SIZE).and_then(parse_installed_size);
     Ok(PackageInfo {
         name: name.to_string(),
         version: version.to_string(),
@@ -621,11 +631,20 @@ mod tests {
     }
 
     #[test]
-    fn translated_labels_keep_the_name_and_version_but_lose_the_size() {
+    fn translated_labels_are_an_error_not_a_guess() {
         assert_eq!(
             package_info(QI_LOCALISED),
-            Ok(vec![info("libfoo", "1.2.3-1", None)])
+            Err(ParseError {
+                line: 1,
+                reason: ParseReason::MissingNameOrVersion
+            })
         );
+    }
+
+    #[test]
+    fn name_and_version_are_read_by_label_not_position() {
+        let qi = "Installed From : cachyos-v3\nDescription : x\nVersion : 1-1\nName : a\n";
+        assert_eq!(package_info(qi), Ok(vec![info("a", "1-1", None)]));
     }
 
     #[test]

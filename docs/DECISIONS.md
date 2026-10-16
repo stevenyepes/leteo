@@ -5097,3 +5097,34 @@ Rejected:
   inflates "free after plan".
 - **Sizing the Item at the sum of all runtimes**, which is what is installed, not
   what would go.
+
+## 2026-10-16 — D222: tools run under `LC_ALL=C.UTF-8`, and `pacman -Qi` is read by label (amends D220)
+
+pacman 7.1 prints `Installed From : <repo>` as the first field of every `-Qi` block,
+before `Name`. D220 read the name and version by position, so on such a machine every
+orphan was listed under its repository (`extra`, `multilib`, `cachyos-v3`) with its
+real name as the version. The helper's `-Qdtq` re-check would have refused those
+names, but the Plan still showed commands for packages that do not exist, and a
+repository named like an installed orphan would have passed it.
+
+`process::run`, which runs every probe and `findmnt`, `lsblk` and `df`, now sets
+`LC_ALL=C.UTF-8` on the child, as the helper already sets `LC_ALL=C` (D10). glibc
+reads `C.UTF-8` as the C locale, so `LANGUAGE` is ignored too: this was checked with
+`LANGUAGE=fr`, which translates pacman's labels under `en_US.UTF-8` but not under
+`LC_ALL=C.UTF-8`. Sizes also come out with a `.` decimal point. Unlike plain `C`, its character set
+stays UTF-8.
+
+`package_info` reads `Name`, `Version` and `Installed Size` by their English labels,
+in any order. A block without `Name` or `Version`, as translated output would be, is
+the Category's error, never a guess. The `pacman-qi.txt` fixture now has
+`Installed From` lines on two of its three blocks, and the parser was also run
+against a real pacman 7.1 `-Qdti` output of 53 orphans.
+
+Rejected:
+
+- **Positional reading that skips `Installed From`.** That label is untranslated
+  even under `LANGUAGE=fr`, so skipping it by name would work today, but it ties
+  the parser to pacman's field order, which has now changed once.
+- **Setting the locale on the pacman probe only.** A probe has one static argv
+  (D220). Running every read-only tool in one known locale is what the parsers
+  assume anyway.

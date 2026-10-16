@@ -190,7 +190,7 @@ crate.
 │               ├── findmnt.rs         findmnt -P -b output into mount rows
 │               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
-│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names; listing(), package_file(), vercmp(), reclaimable(): the cache listing (D213)
+│               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names; package_info(): pacman -Qi blocks read by English label (D222); listing(), package_file(), vercmp(), reclaimable(): the cache listing (D213)
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
@@ -220,7 +220,7 @@ crate.
 │       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
-│       │   ├── process.rs     run(): one tool, absolute path, no shell, deadline and cancel flag
+│       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
@@ -385,8 +385,8 @@ from `leteo-core`'s `ports/` when a domain rule needs one. The first is
 path, with a fixed argv and no shell, and passes their text unparsed to the pure
 `leteo_core::adapters::volumes::volumes`. It needs no port, because no domain rule
 calls back into it. Its bounded runner is `src-tauri/src/adapters/process.rs`:
-absolute path, fixed argv, no shell, stdin closed, each pipe drained on its own
-thread, a deadline and an optional cancel flag that kill the tool. The Scan's
+absolute path, fixed argv, no shell, stdin closed, `LC_ALL=C.UTF-8` so output
+is never translated (D222), each pipe drained on its own thread, a deadline and an optional cancel flag that kill the tool. The Scan's
 probes run through it too. The Scan engine, `src-tauri/src/adapters/scan/`, is
 the second I/O adapter, and needs no port for the same reason (D78).
 
