@@ -314,12 +314,19 @@ crate.
 ├── scripts/
 │   ├── checks.sh              the gate: npm run checks
 │   ├── checks.test.mjs        probes checks.sh's own control flow
+│   ├── check-bundle.sh        build.yml's deb/rpm check: helper, policy, tmpfiles, root:root 0755
+│   ├── check-bundle.test.mjs  probes check-bundle.sh with stub tools; policy and files maps agree with gate.rs
 │   ├── check-versions.mjs
 │   ├── check-core-purity.mjs  leteo-core source and dependency gate
 │   ├── check-core-purity.test.mjs
 │   ├── check-ipc-rule.test.mjs  probes biome.jsonc's IPC import rule
 │   ├── release-version.mjs    Promote Release's version policy
 │   └── release-version.test.mjs
+├── packaging/                 files the deb and rpm install beside the app (tauri.conf.json `files`)
+│   ├── polkit/
+│   │   └── com.stvcloud.leteo.helper.policy  the helper's polkit action, auth_admin_keep
+│   └── tmpfiles/
+│       └── leteo.conf         /var/log/leteo, root-owned 0755, the helper's audit-log directory
 ├── .githooks/
 │   ├── commit-msg             commitlint
 │   └── pre-push               scripts/checks.sh
@@ -1244,8 +1251,13 @@ files and symlinks. These are checked by hand on an installed package, not by
 - after authentication `pkexec` runs as root, so the user's side cannot signal it,
   which is why a Stop waits for it (D174);
 - the environment the launch keeps reaches the session's polkit agent;
-- the helper at `/usr/lib/leteo/leteo-helper` and its polkit `.policy` file are
-  installed, root-owned, by packaging, which this repository does not build yet.
+- the deb and rpm install the helper at `/usr/lib/leteo/leteo-helper`, its polkit
+  `.policy` file and the tmpfiles entry root-owned, from the `bundle.linux.deb` and
+  `bundle.linux.rpm` `files` maps in `tauri.conf.json`. build.yml's "Check deb and rpm
+  contents" step runs `scripts/check-bundle.sh` on the built packages; `npm run checks`
+  only probes that script with stub tools, so the real packages are checked in
+  build.yml, and the install itself by hand (D222). The AppImage carries no working
+  helper, so a Gate there ends `gate-skipped` (`helper-missing`).
 
 The history is tested through `start_reading` with a recorder that appends to a
 scratch data dir, and `run_history`'s own tests write scratch files: torn tails,
@@ -1504,10 +1516,12 @@ still grants `core:default` only. Its full contract is in the `//!` docs of
 The Run engine is the only thing in the app that launches the helper: once the user
 authenticates a Gate, it spawns
 `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` and writes the
-Step's op to its stdin (see [Runs](#runs), D172). Installing the helper at that path,
-with its polkit `.policy` file, comes with packaging; until then, and always in the
-AppImage, the probe finds no helper and a Gate ends `gate-skipped` (`helper-missing`)
-without waiting (D175, D183, D187).
+Step's op to its stdin (see [Runs](#runs), D172). The deb and rpm install the helper
+at that path, root-owned with mode 0755, with its polkit `.policy` file from
+`packaging/polkit/` and the `/var/log/leteo` tmpfiles entry from `packaging/tmpfiles/`
+(D222). The AppImage carries no working helper: the probe refuses under `APPIMAGE`,
+so a Gate there ends `gate-skipped` (`helper-missing`) without waiting, as it does
+wherever the helper is missing (D175, D183, D187).
 
 ## Versions
 

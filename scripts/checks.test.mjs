@@ -36,6 +36,7 @@ const GATE_SCRIPTS = [
   'check-core-purity.mjs',
   'check-versions.mjs',
   'checks.test.mjs',
+  'check-bundle.test.mjs',
 ];
 
 // Git exports GIT_DIR and friends to its hooks; under pre-push they would aim

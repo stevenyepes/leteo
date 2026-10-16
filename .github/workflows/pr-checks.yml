@@ -70,7 +70,12 @@ jobs:
             librsvg2-dev \
             patchelf \
             libssl-dev \
-            pkg-config
+            pkg-config \
+            libxml2-utils
+
+      # Why --nonet, and why a policy that does not parse matters: build.yml.
+      - name: Validate polkit policy
+        run: xmllint --noout --nonet packaging/polkit/com.stvcloud.leteo.helper.policy
 
       # Installing `@stable` and letting rust-toolchain.toml override it at the
       # first cargo call downloads two toolchains. Reading the channel out of the

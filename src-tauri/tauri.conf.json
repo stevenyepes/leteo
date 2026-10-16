@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && cargo build --release --locked -p leteo-helper",
     "frontendDist": "../dist"
   },
   "app": {
@@ -35,6 +35,22 @@
       "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/leteo/leteo-helper": "../target/release/leteo-helper",
+          "/usr/share/polkit-1/actions/com.stvcloud.leteo.helper.policy": "../packaging/polkit/com.stvcloud.leteo.helper.policy",
+          "/usr/lib/tmpfiles.d/leteo.conf": "../packaging/tmpfiles/leteo.conf"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/leteo/leteo-helper": "../target/release/leteo-helper",
+          "/usr/share/polkit-1/actions/com.stvcloud.leteo.helper.policy": "../packaging/polkit/com.stvcloud.leteo.helper.policy",
+          "/usr/lib/tmpfiles.d/leteo.conf": "../packaging/tmpfiles/leteo.conf"
+        }
+      }
+    }
   }
 }
