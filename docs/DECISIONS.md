@@ -4834,3 +4834,20 @@ Rejected:
 - **Shrinking bars to fit every Run**, which makes bars too thin to read or
   hover after a few dozen Runs.
 - **A scrolling or paged chart**, which duplicates the table.
+
+## 2026-10-16 — D213: Zen Browser's cache is its own detector
+
+Zen, a Firefox fork, keeps each profile's disk cache at
+`~/.cache/zen/<profile>/cache2`, with no `firefox/` level, so the Firefox
+pattern missed it and the whole `~/.cache/zen` fell to the remainder (D38) as an
+amber "Cache entry" — profile directory and `startupCache` included, and with no
+warning that a running Zen keeps writing to it, which made its Step fail with
+"Directory not empty". The `zen` detector claims `~/.cache/zen/*/cache2` only,
+emerald like Firefox's, labelled "Zen cache", with the note "Close Zen first.".
+
+Rejected:
+
+- **Adding the pattern to `firefox`**, which would show "Close Firefox first."
+  on a Zen row: a detector's note is one constant.
+- **A generic "Browser cache" label for every Gecko fork**, as `chromium` does,
+  which means renaming Firefox's label and note for a fork with one path.

@@ -162,6 +162,7 @@ crate.
 │           │   ├── jetbrains.rs       ~/.cache/JetBrains/*, one Item per IDE version
 │           │   ├── vscode.rs          Code, Code - OSS and VSCodium caches
 │           │   ├── firefox.rs         each profile's cache2
+│           │   ├── zen.rs             each Zen Browser profile's cache2 (D213)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)

@@ -492,7 +492,7 @@ manage belong to Large files & games.
 **System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
 rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
 as on the rail (Departure 45). It lists what the Scan found in the user's account:
-thumbnails, JetBrains, VS Code, Firefox and Chromium caches, directories holding a
+thumbnails, JetBrains, VS Code, Firefox, Zen and Chromium caches, directories holding a
 `CACHEDIR.TAG`, and "Other cache entries", the small rest of `~/.cache` (emerald),
 plus Trash and each large `~/.cache` entry no detector claimed (amber). The badge,
 under the heading "Kind", is the Item's label. The toolbar groups by Section
