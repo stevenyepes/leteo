@@ -4834,3 +4834,64 @@ Rejected:
 - **Shrinking bars to fit every Run**, which makes bars too thin to read or
   hover after a few dozen Runs.
 - **A scrolling or paged chart**, which duplicates the table.
+
+## 2026-10-16 — D213: orphan packages are one `pacman -Qdti` probe, one Item per package
+
+The pacman-orphans detector probes `/usr/bin/pacman -Qdti`: the `-Qi` block of
+every orphan, so one command gives both the names `pacman -Qdtq` lists and each
+package's `Installed Size`. A probe has one static argv, and `-Qi <names>` needs
+the names first. pacman exits 1 with nothing on stderr when there are no orphans;
+`read` treats that as an empty result, not an error.
+
+Each orphan is its own Item, amber and never pre-selected, since an orphan may be
+an optional dependency kept on purpose. Each is removed by its own gated
+`RemoveOrphans { packages: [name] }`, shown as `/usr/bin/pacman -Rn --noconfirm --
+<name>` (D34, Departure 15: `-Rn`, not the request's `-Rns`). Selection is keyed by
+path (D97), so each Item is listed at the package's local database entry,
+`/var/lib/pacman/local/<name>-<version>`, which names it and is never removed
+directly. The detector claims `/var/lib/pacman/local` to tie the probe to its Volume
+(D105); the walked directory is dropped, and its own clean names no package, so a
+Plan refuses it as an invalid op.
+
+The `-Qi` labels are translated under a non-English locale. The name and version
+are read by position, the first two fields pacman prints; the size is read from the
+English `Installed Size` label only, and a block without it lists the package at an
+incomplete size of 0 rather than failing. The probe does not set `LC_ALL=C`; that
+is an engine change left for later. Selecting N orphans gives N gated Steps, one
+polkit approval each, since the Plan merges privileged Items only when their
+commands are equal. The fixtures were written by hand in pacman's format: neither
+pacman nor flatpak was available where they were made.
+
+Rejected:
+
+- **Two probes, `-Qdtq` then `-Qi <names>`**, which needs a probe whose argv is built
+  from another's output: an engine change for no gain, since `-Qdti` prints the same
+  blocks.
+- **Listing every orphan at `/var/lib/pacman/local`**, which shares one path, so no
+  orphan could be selected alone (Departure 41).
+
+## 2026-10-16 — D214: unused Flatpak runtimes are one unsized Item per installation
+
+Only flatpak knows which runtimes no installed app needs, and `flatpak uninstall
+--unused` has no dry run that could be verified here. No probe ever runs
+`flatpak uninstall`: without `-y` it prompts, and what it does on a closed stdin is
+not something to rely on. So the probes are `flatpak list --user|--system --runtime
+--columns=application,branch,size`, and when an installation has any runtime, one
+emerald Item stands for its unused ones, listed at the installation's directory
+(`~/.local/share/flatpak`, `/var/lib/flatpak`, which the detectors claim, D105) at
+0 bytes and an incomplete size, as Docker's dangling images are. What it freed is
+known from the Run's Reconciliation.
+
+The user clean is `flatpak uninstall --user --unused -y`, as the feature asks, and
+an exact `Tail::Empty` row of the Plan's allowlist, so `--delete-data`, a ref or
+another installation cannot be added. The system clean is the existing gated
+`FlatpakUninstallUnused` (`--system --unused --noninteractive`, D47). Both rows
+regenerate: flatpak pulls a runtime again when an app needs it.
+
+Rejected:
+
+- **Estimating "unused" from the runtime column of `flatpak list --app`**, which
+  misses extensions (`.GL.*`, `.Locale`), SDKs and pins, and an overestimate
+  inflates "free after plan".
+- **Sizing the Item at the sum of all runtimes**, which is what is installed, not
+  what would go.

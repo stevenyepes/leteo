@@ -50,9 +50,12 @@ pub mod docker;
 pub mod firefox;
 #[cfg(test)]
 mod fixture;
+pub mod flatpak_system;
+pub mod flatpak_user;
 pub mod jetbrains;
 pub mod node_modules;
 pub mod npm;
+pub mod pacman_orphans;
 pub mod pnpm;
 pub mod rustup;
 pub mod scan;
@@ -450,6 +453,9 @@ pub static REGISTRY: &[Detector] = &[
     yarn::DETECTOR,
     bun::DETECTOR,
     docker::DETECTOR,
+    pacman_orphans::DETECTOR,
+    flatpak_user::DETECTOR,
+    flatpak_system::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -963,6 +969,21 @@ mod tests {
 
     fn winner(registry: &'static [Detector], c: Candidate<'_>) -> Option<&'static str> {
         classify_with(registry, c).map(|claim| claim.detector.id)
+    }
+
+    #[test]
+    fn no_probe_runs_a_removal() {
+        for d in REGISTRY {
+            if let Signature::Probe { argv, .. } = d.signature {
+                assert!(
+                    !argv
+                        .iter()
+                        .any(|a| *a == "uninstall" || a.starts_with("-R") || *a == "prune"),
+                    "{}: {argv:?}",
+                    d.id
+                );
+            }
+        }
     }
 
     #[test]
