@@ -541,6 +541,14 @@ describe('base stylesheet', () => {
     });
   });
 
+  it('moves nothing in the trend chart or the Privileged actions list', () => {
+    const moving = stylesheetRules(appCss)
+      .filter((rule) => /\.(trend|audit)(__[\w-]+)?\b/.test(rule.selector))
+      .filter((rule) => /(?:^|;)\s*(animation|transition)(-[\w-]+)?\s*:/.test(rule.body))
+      .map((rule) => rule.selector);
+    expect(moving).toEqual([]);
+  });
+
   it('reads every value through a token', () => {
     expect(appCss).toMatch(/background(-color)?:\s*var\(--bg-app\)/);
     expect(appCss).toMatch(/font-family:\s*var\(--font-sans\)/);

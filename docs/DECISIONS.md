@@ -4731,3 +4731,106 @@ subtree until the probe's whole claimed root is excluded.
 
 Rejected: **clearing readings whenever any excluded path lies under the claimed
 root**, which would hide every Docker total for one excluded volume directory.
+
+## 2026-10-15 — D207: an audit entry links to the Run whose time window holds it
+
+History's Privileged actions panel links each audit entry to a Run in the
+webview, with `runOf` in `src/lib/audit.ts`: the Run whose window holds the
+entry's `timestamp`, `startedAt <= timestamp <= endedAt`, inclusive at both ends.
+Of several, the shortest window wins, then the later `startedAt`, so a short Run
+nested inside a long one keeps its own entries. An entry outside every window
+reads "No matching Run". A Run window with no entry is normal and flags nothing:
+most Runs have no Gate.
+
+The audit log is system-wide, so an entry another user's helper run, or another
+app instance's, wrote inside a Run's window links to that Run. The entry shows
+its `pkexecUid`, which is how the user can tell. That uid is what pkexec
+reported: attribution, not authentication.
+
+Rejected:
+
+- **Linking only when the Run had a gated Step and the uid matches the app's**,
+  which needs a new command, since the webview does not know its uid today.
+- **Recording a Run id in the audit line**, which would change the helper's line
+  format and what it trusts from its caller.
+- **Linking in Rust**, which would put a display rule behind the IPC that the
+  webview can apply to the two lists it already holds.
+
+## 2026-10-15 — D208: the audit log reader skips lines it cannot read, and never logs their content
+
+`src-tauri/src/adapters/audit_log.rs` reads the helper's audit log as
+`run_history` reads the Run history (D149): line by line, a whitespace-only line
+passed over, and a line that is not JSON, is torn, lacks one of the ten keys,
+holds a wrong type or has a `result` other than `ok`, `failed` or `refused`
+skipped and counted, never an error. Any skipped line is logged once as
+`[leteo] audit log <path>: <n> unreadable line(s) skipped`, never with its
+content: argv, args and reasons stay in the file. Unknown extra keys are ignored,
+so an additive helper change does not blank the list. `args` is kept as compact
+JSON text, or verbatim when the helper wrote it as a truncated string. A missing
+file is an empty list; any other open or read error is the command's error.
+
+Rejected: **failing the whole read on one bad line**, which would let one torn
+line, from a full disk or a crash mid-append, hide every privileged action.
+
+## 2026-10-15 — D209: the rotated audit log is read before the current one
+
+`audit_log::list` reads `audit.jsonl.1`, then `audit.jsonl`, then returns every
+entry newest first by `timestamp`; on an equal timestamp the line read later
+comes first. The helper may rotate between the two reads, renaming the current
+file over `.1` and starting a new one. In this order the old `.1` has already
+been read, and the second read sees only the lines written after the rotation,
+so the lines that were renamed are missing from this one view, but no line is
+ever shown twice. History reads the log again each time it opens.
+
+Rejected: **reading the current file first**, which on a rotation between the
+reads shows its lines twice, once from each file.
+
+## 2026-10-15 — D210: the audit log path is fixed in leteo-core, never taken over IPC
+
+`AUDIT_LOG` (`/var/log/leteo/audit.jsonl`) and `AUDIT_LOG_ROTATED` are `pub
+const`s in `leteo-core`'s `domain/gate.rs`, beside the helper's other fixed
+paths. `list_privileged_actions` takes no argument and passes them to
+`audit_log::list`; only the adapter takes paths, so its tests can use temp
+files. A path argument would let any script in the webview read any file the
+user can. A helper test fails if its own `AUDIT_DIR` and file names stop
+matching the two constants, so the reader cannot drift from the writer.
+`src-tauri` still does not depend on `leteo-helper`. The read needs no
+capability: it is the app's own command and the file is read in Rust.
+
+Rejected:
+
+- **A path argument**, for the arbitrary-read reason above.
+- **`@tauri-apps/plugin-fs`**, a new dependency and a capability change for one
+  read-only file.
+
+## 2026-10-15 — D211: total freed is the signed sum of every measured Run
+
+History's header reads `N Runs since <oldest start> · <total> freed`. The total
+is the sum of `gainedBytes` over **every** recorded Run, not only the ones the
+chart draws, negatives included, shown signed as the Freed column shows a Run
+(`+301 GB`, `−1.2 GB`). A Run whose `gainedBytes` is `null` adds nothing and is
+never summed as `0`; the chart's summary counts the drawn ones that were not
+measured instead ("2 not measured"). `trendOf` in `src/state/trend.ts` computes
+it once for the header and the chart.
+
+Rejected:
+
+- **Clamping negatives to 0**, which would over-report what Leteo freed: a Run
+  during which the Volume lost space is part of the record.
+- **Summing deleted bytes**, which is what was removed, not what came back
+  (the Reconciliation's point).
+
+## 2026-10-15 — D212: the trend chart draws the newest 12 Runs
+
+The chart draws at most `TREND_MAX_RUNS` = 12 Runs, the newest, oldest left to
+right, with a fixed bar width, and its summary says "last 12 of N Runs" when
+there are more. The Runs table below stays the full view, and the header's total
+still covers every Run (D211). This feeds OPEN_QUESTIONS §12: the chart needs
+only recent Runs, but the total needs every Run's `gainedBytes`, so a history
+that reads only the newest Runs would have to keep a running total.
+
+Rejected:
+
+- **Shrinking bars to fit every Run**, which makes bars too thin to read or
+  hover after a few dozen Runs.
+- **A scrolling or paged chart**, which duplicates the table.

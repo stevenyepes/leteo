@@ -20,6 +20,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info::get_app_info,
             commands::history::list_runs,
+            commands::history::list_privileged_actions,
             commands::run::build_plan,
             commands::run::preflight,
             commands::run::start_run,

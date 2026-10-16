@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AuditEntry } from '../lib/audit';
 import type { RunRecord } from '../lib/history';
 import type { Reconciliation, StepOutcome, StepResult } from '../lib/run';
 import { History } from './History';
@@ -72,10 +73,29 @@ function record(
   };
 }
 
-function mockRuns(runs: RunRecord[]) {
-  vi.mocked(invoke).mockImplementation(async (cmd, args) =>
-    cmd === 'list_runs' ? runs : defaultInvoke?.(cmd, args),
-  );
+/* One helper run at `timestamp`, as the audit log records it. */
+function auditEntry(timestamp: number): AuditEntry {
+  return {
+    timestamp,
+    pkexecUid: 1000,
+    op: 'pacman-clean-cache',
+    args: '{"keep":2}',
+    argv: [['paccache', '-rk2']],
+    statuses: [0],
+    result: 'ok',
+    exit: 0,
+    durationMs: 1_200,
+    reason: null,
+  };
+}
+
+/* `list_runs` answers `runs`; `list_privileged_actions` answers `audit` when given. */
+function mockRuns(runs: RunRecord[], audit?: () => Promise<AuditEntry[]>) {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === 'list_runs') return runs;
+    if (cmd === 'list_privileged_actions' && audit !== undefined) return audit();
+    return defaultInvoke?.(cmd, args);
+  });
 }
 
 /* The body rows of the Runs table, each as its cells' text. */
@@ -148,7 +168,7 @@ describe('History', () => {
   it('shows a loading status until the Runs arrive', async () => {
     mockRuns([record(localSecs(2026, 10, 5, 18, 40))]);
     render(<History />);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading Runs…');
+    expect(screen.getByText('Loading Runs…')).toHaveAttribute('role', 'status');
     await screen.findByRole('table');
     expect(screen.queryByText('Loading Runs…')).not.toBeInTheDocument();
   });
@@ -189,10 +209,10 @@ describe('History', () => {
       }),
     ]);
     render(<History />);
-    await screen.findByRole('table');
-    expect(screen.getByText('+88 GB')).toHaveClass('history__freed');
-    expect(screen.getByText('4.0 GB')).toHaveClass('history__not-yet');
-    expect(screen.getByText('0 B')).not.toHaveClass('history__not-yet');
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText('+88 GB')).toHaveClass('history__freed');
+    expect(table.getByText('4.0 GB')).toHaveClass('history__not-yet');
+    expect(table.getByText('0 B')).not.toHaveClass('history__not-yet');
   });
 
   it('shows not measured instead of zero when a reading is missing', async () => {
@@ -204,9 +224,11 @@ describe('History', () => {
     render(<History />);
     const [row] = await bodyRows();
     expect(row?.slice(4)).toEqual(['not measured', 'not measured']);
-    expect(screen.queryByText('+0 B')).not.toBeInTheDocument();
-    expect(screen.queryByText('0 B')).not.toBeInTheDocument();
-    for (const cell of screen.getAllByText('not measured')) {
+    /* The trend draws its own `0 B` tick and `not measured` label; these are the table's cells. */
+    const table = within(screen.getByRole('table'));
+    expect(table.queryByText('+0 B')).not.toBeInTheDocument();
+    expect(table.queryByText('0 B')).not.toBeInTheDocument();
+    for (const cell of table.getAllByText('not measured')) {
       expect(cell).toHaveClass('history__not-measured');
       expect(cell).not.toHaveClass('history__freed');
       expect(cell).not.toHaveClass('history__not-yet');
@@ -373,6 +395,76 @@ describe('History', () => {
     expect(screen.queryByText(/may still have been settling/)).not.toBeInTheDocument();
   });
 
+  it('heads the screen with the Runs since the oldest and the signed total freed', async () => {
+    mockRuns([
+      record(localSecs(2026, 9, 30, 20, 31), { rec: { gainedBytes: -2_000_000_000 } }),
+      record(localSecs(2026, 8, 3, 9, 15), { rec: { gainedBytes: 12_000_000_000 } }),
+      record(localSecs(2026, 10, 5, 18, 40), { rec: { gainedBytes: 88_000_000_000 } }),
+      record(localSecs(2026, 9, 14, 7, 5), { rec: { gainedBytes: null } }),
+    ]);
+    const { container } = render(<History />);
+    expect(await screen.findByText('4 Runs since 3 Aug 2026 · +98 GB freed')).toHaveClass(
+      'page-header__meta',
+    );
+    expect(container.querySelectorAll('.page-header__meta')).toHaveLength(1);
+  });
+
+  it('signs a total that lost space with a minus', async () => {
+    mockRuns([
+      record(localSecs(2026, 10, 5, 18, 40), { rec: { gainedBytes: -1_200_000_000 } }),
+      record(localSecs(2026, 10, 6, 8, 0), { rec: { gainedBytes: null } }),
+    ]);
+    render(<History />);
+    expect(await screen.findByText('2 Runs since 5 Oct 2026 · −1.2 GB freed')).toBeInTheDocument();
+  });
+
+  it('draws the trend in its own panel above the Runs table', async () => {
+    mockRuns([
+      record(localSecs(2026, 10, 5, 18, 40)),
+      record(localSecs(2026, 9, 30, 20, 31), { rec: { gainedBytes: null } }),
+    ]);
+    render(<History />);
+    const chart = await screen.findByRole('img', { name: /Space freed per Run/ });
+    const panel = screen.getByRole('region', { name: 'Space freed over time' });
+    expect(panel).toContainElement(chart);
+    expect(within(panel).getByText('Freed')).toBeInTheDocument();
+    expect(within(panel).getByText('Not yet returned')).toBeInTheDocument();
+    const runs = screen.getByRole('region', { name: 'Runs' });
+    expect(panel.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('draws no trend and no total while loading, on failure or with no Runs', async () => {
+    let answer: (runs: RunRecord[]) => void = () => {};
+    let refuse: (reason: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation((cmd, args) =>
+      cmd === 'list_runs'
+        ? new Promise((resolve, reject) => {
+            answer = resolve;
+            refuse = reject;
+          })
+        : (defaultInvoke?.(cmd, args) ?? Promise.resolve(undefined)),
+    );
+    const { container } = render(<History />);
+    /* With nothing to say, the header keeps only its blank, hidden placeholder. */
+    const meta = () => container.querySelector('.page-header__meta');
+    const chart = () => screen.queryByRole('img', { name: /Space freed per Run/ });
+
+    expect(screen.getByText('Loading Runs…')).toHaveAttribute('role', 'status');
+    expect(meta()).toHaveAttribute('aria-hidden', 'true');
+    expect(chart()).not.toBeInTheDocument();
+
+    refuse('history file unreadable');
+    await screen.findByRole('alert');
+    expect(meta()).toHaveAttribute('aria-hidden', 'true');
+    expect(chart()).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    answer([]);
+    await screen.findByText('No Runs yet');
+    expect(meta()).toHaveAttribute('aria-hidden', 'true');
+    expect(chart()).not.toBeInTheDocument();
+  });
+
   it('shows the empty state when there are no Runs', async () => {
     mockRuns([]);
     const { container } = render(<History />);
@@ -403,10 +495,78 @@ describe('History', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(calls()).toBe(before + 1);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading Runs…');
+    expect(screen.getByText('Loading Runs…')).toHaveAttribute('role', 'status');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(await bodyRows()).toHaveLength(1);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows the audit failure with Retry beside a working Runs table', async () => {
+    let fail = true;
+    mockRuns([record(localSecs(2026, 10, 5, 18, 40))], async () => {
+      if (fail) throw 'audit log unreadable: permission denied';
+      return [];
+    });
+    render(<History />);
+    const aside = screen.getByRole('complementary', { name: 'Privileged actions' });
+    expect(await within(aside).findByRole('alert')).toHaveTextContent(
+      'Audit log unreadable: permission denied',
+    );
+    expect(await bodyRows()).toHaveLength(1);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    const calls = () =>
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'list_privileged_actions').length;
+    const before = calls();
+
+    fail = false;
+    fireEvent.click(within(aside).getByRole('button', { name: 'Retry' }));
+    expect(calls()).toBe(before + 1);
+    expect(await within(aside).findByText('No privileged actions logged')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(await bodyRows()).toHaveLength(1);
+  });
+
+  it('shows the Privileged actions when the history cannot be read', async () => {
+    const startedAt = localSecs(2026, 10, 5, 18, 40);
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_runs') throw 'history file unreadable';
+      if (cmd === 'list_privileged_actions') return [auditEntry(startedAt + 10)];
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<History />);
+    const aside = screen.getByRole('complementary', { name: 'Privileged actions' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('History file unreadable');
+    expect(await within(aside).findAllByRole('listitem')).toHaveLength(1);
+    /* With no Runs read, no entry can link to one. */
+    expect(within(aside).getByText('No matching Run')).toBeInTheDocument();
+    expect(within(aside).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it("opens and focuses an entry's Run, and a second click keeps it open", async () => {
+    const recent = localSecs(2026, 10, 5, 18, 40);
+    const older = localSecs(2026, 9, 30, 14, 2);
+    mockRuns([record(older), record(recent)], async () => [
+      auditEntry(recent + 10),
+      auditEntry(localSecs(2026, 10, 1, 9, 0)),
+    ]);
+    render(<History />);
+    const aside = screen.getByRole('complementary', { name: 'Privileged actions' });
+    const link = await within(aside).findByRole('button', {
+      name: 'Show the Run of 2026-10-05 18:40',
+    });
+    expect(within(aside).getAllByText('No matching Run')).toHaveLength(1);
+    const toggle = screen.getByRole('button', { name: 'Steps of the Run on 2026-10-05 18:40' });
+    const other = screen.getByRole('button', { name: 'Steps of the Run on 2026-09-30 14:02' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(link);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle).toHaveFocus();
+    expect(stepItems(toggle)).toHaveLength(3);
+
+    fireEvent.click(link);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(other).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('keeps several Runs open at once', async () => {
@@ -465,7 +625,7 @@ describe('History', () => {
             : (defaultInvoke?.(cmd, args) ?? Promise.resolve(undefined)),
         );
         const { unmount } = render(<History />);
-        expect(screen.getByRole('status')).toHaveTextContent('Loading Runs…');
+        expect(screen.getByText('Loading Runs…')).toHaveAttribute('role', 'status');
         unmount();
         if (settle === 'resolve') answer([record(localSecs(2026, 10, 5, 18, 40))]);
         else refuse('history file unreadable');

@@ -42,7 +42,8 @@ depend on nothing outside `leteo-core`, and adapters implement the traits in
 Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
 commands (`build_plan`, `preflight`, `start_run`, `stop_run` and `answer_gate`),
 the settings commands (`get_settings`, `list_detectors` and one per setting, see
-[Settings](#settings)) and the history command (`list_runs`).
+[Settings](#settings)) and the history commands (`list_runs` and
+`list_privileged_actions`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
 parses it into `domain::Volume`s. The Scan commands call the engine in
@@ -58,7 +59,11 @@ call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 `settings.json` and has the pure `Settings` setters, such as
 `Settings::add_protected_path`, validate each change (see [Settings](#settings)). `list_runs` calls
 `src-tauri/src/adapters/run_history.rs`, which reads back the pure
-`domain::RunRecord`s a Run appended (see [Runs](#runs)). These adapters call pure
+`domain::RunRecord`s a Run appended (see [Runs](#runs)). `list_privileged_actions`
+takes no arguments and calls `src-tauri/src/adapters/audit_log.rs` on the fixed
+`AUDIT_LOG` and `AUDIT_LOG_ROTATED` paths from `leteo-core`, which reads the
+helper's audit log back into the pure `domain::AuditEntry` (see [Runs](#runs)).
+These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
 a port only when a domain rule needs one.
 
@@ -145,8 +150,9 @@ crate.
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
-│           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
+│           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
 │           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137)
+│           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify, classify_enabled, DetectorInfo, detector_infos
@@ -218,6 +224,7 @@ crate.
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
 │       │   ├── run_history.rs append(), list(): one JSON line per finished Run, appended and synced (D149)
+│       │   ├── audit_log.rs   list(): the helper's audit log and its rotated copy, read-only, bad lines skipped (D208, D209)
 │       │   ├── scan/          the Scan engine
 │       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -233,7 +240,7 @@ crate.
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
-│           ├── history.rs     list_runs
+│           ├── history.rs     list_runs, list_privileged_actions
 │           ├── run.rs         build_plan, preflight, start_run, stop_run, answer_gate
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
@@ -256,7 +263,11 @@ crate.
 │   │   ├── Containers.tsx     Containers screen: Docker readings, Docker error, gated prune, grouped by Kind
 │   │   ├── Containers.test.tsx
 │   │   ├── SystemApps.tsx     System & apps screen: app caches and Trash, grouped by Section
-│   │   └── SystemApps.test.tsx
+│   │   ├── SystemApps.test.tsx
+│   │   ├── TrendChart.tsx     History's inline SVG trend of space freed per Run
+│   │   ├── TrendChart.test.tsx
+│   │   ├── PrivilegedActions.tsx  History's aside: audit entries, loading, failure, empty and the Run link
+│   │   └── PrivilegedActions.test.tsx
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts
@@ -270,7 +281,9 @@ crate.
 │   │   ├── settings.test.ts
 │   │   ├── history.ts         RunRecord types, stepsRan() and the typed wrapper for list_runs
 │   │   ├── history.test.ts
-│   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them
+│   │   ├── audit.ts           AuditEntry types, the typed wrapper for list_privileged_actions and runOf() (D207)
+│   │   ├── audit.test.ts
+│   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them; formatDate(), messageOf()
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
@@ -282,7 +295,9 @@ crate.
 │   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation
 │   │   ├── run.test.ts
 │   │   ├── runSteps.ts        pure Step state mapping, Reconciliation bar and output scroll helpers
-│   │   └── runSteps.test.ts
+│   │   ├── runSteps.test.ts
+│   │   ├── trend.ts           pure trend chart derivation: bars, ticks, total freed, summary (D211, D212)
+│   │   └── trend.test.ts
 │   ├── styles/
 │   │   ├── tokens.css         design tokens; the only place hex colours live
 │   │   ├── fonts.css          @font-face rules
@@ -904,6 +919,9 @@ the review changes the Plan, so its fingerprint catches it.
   the Gate flow below, D176).
 - `list_runs()`, in `src-tauri/src/commands/history.rs`, returns the recorded Runs,
   newest first (see the history below). Read-only.
+- `list_privileged_actions()`, in the same file, takes no arguments and returns
+  the helper's audit log entries, newest first (see the audit log below).
+  Read-only.
 
 **The user's protected paths are read fresh** (D138). `preflight` and `start_run`
 load `settings.json` with `settings_store::load` on every call, on the blocking
@@ -1162,6 +1180,28 @@ as a path.
 - **Display only.** A `RunRecord`, or any type read back from the file, is never
   fed into a Plan, a preflight or a Run.
 
+**The audit log, read back** (D207–D210). History also lists the helper's
+privileged actions. `list_privileged_actions` takes **no arguments**: it passes
+`leteo-core`'s fixed `AUDIT_LOG` and `AUDIT_LOG_ROTATED` to `audit_log::list` on a
+blocking thread, so the webview can never name a file to read. The files are
+root-owned and mode 0644 (see [The root helper](#the-root-helper)), so this needs
+no privilege and no capability.
+
+- **Read.** `.1` first, then the current file, line by line. A missing file is
+  empty and nothing is created. A blank line is passed over; a line that is not
+  JSON, is torn, lacks one of the ten keys, has a wrong type or an unknown
+  `result` is skipped, counted and logged once as
+  `[leteo] audit log <path>: <n> unreadable line(s) skipped`, never with its
+  content. Unknown extra keys are ignored. `args` becomes compact JSON text, or
+  the helper's truncated string verbatim. The entries come back newest first by
+  `timestamp`, the later-read line first on a tie. A rotation between the two
+  reads can drop lines from one view but never repeats one (D209). A file that
+  exists but cannot be opened or read is the command's error.
+- **Linked in the webview.** `runOf` in `src/lib/audit.ts` links an entry to the
+  Run whose `startedAt`–`endedAt` window holds its `timestamp`, the shortest
+  window first (D207). Nothing is written back, and an `AuditEntry` is never fed
+  into a Plan, a preflight or a Run.
+
 **What the tests cannot show.** `src-tauri/src/adapters/run/tests.rs` runs real
 programs (`/usr/bin/sleep`, `/usr/bin/false`, `/usr/bin/rm`, `/usr/bin/pwd`,
 `/usr/bin/find`) on fixtures under the temp directory, with a test home and mount
@@ -1330,8 +1370,8 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
 `stopRun()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
-and one wrapper per settings setter, such as `addProtectedPath()`, and `src/lib/history.ts`,
-exporting `listRuns()`), and the UI imports that. A command that streams, as the Scan's progress
+and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/history.ts`,
+exporting `listRuns()`, and `src/lib/audit.ts`, exporting `listPrivilegedActions()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 

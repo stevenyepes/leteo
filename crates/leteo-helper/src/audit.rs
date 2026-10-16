@@ -1245,4 +1245,17 @@ mod tests {
             .is_symlink());
         assert_eq!(names(&dir), BTreeSet::from([AUDIT_FILE.into()]));
     }
+
+    #[test]
+    fn the_audit_paths_match_the_ones_history_reads() {
+        let dir = Path::new(AUDIT_DIR);
+        assert_eq!(
+            dir.join(AUDIT_FILE),
+            Path::new(leteo_core::domain::AUDIT_LOG)
+        );
+        assert_eq!(
+            dir.join(AUDIT_ROTATED),
+            Path::new(leteo_core::domain::AUDIT_LOG_ROTATED)
+        );
+    }
 }
