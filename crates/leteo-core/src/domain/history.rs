@@ -192,6 +192,7 @@ mod tests {
             not_yet_returned_bytes: Some(110),
             measured_at: 1_791_470_430,
             may_still_be_settling: true,
+            may_be_compressed: true,
         }
     }
 
@@ -405,6 +406,8 @@ mod tests {
         );
         let record = serde_json::from_str::<RunRecord>(line).unwrap();
         assert_eq!(record.schema_version, RUN_HISTORY_SCHEMA_VERSION);
+        // Written before D214: no `mayBeCompressed`, which reads as false.
+        assert!(!record.reconciliation.may_be_compressed);
         assert_eq!(
             record.steps[0].outcome,
             StepOutcome::NotRun {

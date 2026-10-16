@@ -26,6 +26,12 @@ pub struct Reconciliation {
     /// True on btrfs, which returns freed space only at its next transaction
     /// commit (`commit=`); the numbers may still change.
     pub may_still_be_settling: bool,
+    /// True on btrfs when a touched mount compresses what it writes
+    /// (`compress` or `compress-force`): `deleted_bytes` is the uncompressed
+    /// size, so part of not-yet-returned may never have been on disk (D214).
+    /// Absent from records written before it, which read as `false`.
+    #[serde(default)]
+    pub may_be_compressed: bool,
 }
 
 /// Reconciles `deleted_bytes` against the availability readings taken before
@@ -41,6 +47,7 @@ pub fn reconcile(
     after: &[Option<u64>],
     measured_at: i64,
     may_still_be_settling: bool,
+    may_be_compressed: bool,
 ) -> Reconciliation {
     let avail_before_bytes = before.iter().find_map(|reading| *reading);
     let avail_after_bytes = after.iter().find_map(|reading| *reading);
@@ -63,6 +70,7 @@ pub fn reconcile(
         not_yet_returned_bytes,
         measured_at,
         may_still_be_settling,
+        may_be_compressed,
     }
 }
 
@@ -108,6 +116,36 @@ pub fn may_still_be_settling(volume: &Volume) -> bool {
     volume.fs_type == "btrfs"
 }
 
+/// Whether btrfs mount `options` compress what is written. The last
+/// `compress` or `compress-force` option decides, bare or with a value
+/// (`compress=zstd:3`), and a value starting `no` turns compression off, as
+/// btrfs reads it. Any other option, `compression=` included, is ignored.
+pub fn compresses(options: &[String]) -> bool {
+    options.iter().fold(false, |on, option| {
+        let (key, value) = match option.split_once('=') {
+            Some((key, value)) => (key, Some(value)),
+            None => (option.as_str(), None),
+        };
+        match key {
+            "compress" | "compress-force" => !value.is_some_and(|v| v.starts_with("no")),
+            _ => on,
+        }
+    })
+}
+
+/// Whether a Run's Deleted on `volume` may count bytes that were never on
+/// disk: on btrfs, a mount at one of `targets` (the mount points the Run
+/// read) [`compresses`], so Deleted, measured from `st_blocks`, is the
+/// uncompressed size while Free space gained is what the disk got back (D214).
+/// The Run flags this; it does not measure the compressed size.
+pub fn may_be_compressed(volume: &Volume, targets: &[String]) -> bool {
+    volume.fs_type == "btrfs"
+        && volume
+            .mounts
+            .iter()
+            .any(|mount| targets.contains(&mount.target) && compresses(&mount.options))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,7 +178,7 @@ mod tests {
 
     #[test]
     fn gained_less_than_deleted_leaves_the_rest_not_yet_returned() {
-        let r = reconcile(100, &[Some(1000)], &[Some(1060)], 0, false);
+        let r = reconcile(100, &[Some(1000)], &[Some(1060)], 0, false, false);
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, Some(1060));
         assert_eq!(r.gained_bytes, Some(60));
@@ -149,21 +187,28 @@ mod tests {
 
     #[test]
     fn gained_more_than_deleted_leaves_nothing_not_yet_returned() {
-        let r = reconcile(100, &[Some(1000)], &[Some(1250)], 0, false);
+        let r = reconcile(100, &[Some(1000)], &[Some(1250)], 0, false, false);
         assert_eq!(r.gained_bytes, Some(250));
         assert_eq!(r.not_yet_returned_bytes, Some(0));
     }
 
     #[test]
     fn negative_gained_makes_not_yet_returned_exceed_deleted() {
-        let r = reconcile(100, &[Some(1000)], &[Some(990)], 0, false);
+        let r = reconcile(100, &[Some(1000)], &[Some(990)], 0, false, false);
         assert_eq!(r.gained_bytes, Some(-10));
         assert_eq!(r.not_yet_returned_bytes, Some(110));
     }
 
     #[test]
     fn a_missing_after_reading_reports_the_before_reading_and_no_gained() {
-        let r = reconcile(100, &[Some(1000), Some(2000)], &[None, None], 0, false);
+        let r = reconcile(
+            100,
+            &[Some(1000), Some(2000)],
+            &[None, None],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, None);
         assert_eq!(r.gained_bytes, None);
@@ -172,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_missing_before_reading_reports_the_after_reading_and_no_gained() {
-        let r = reconcile(100, &[None], &[Some(1060)], 0, false);
+        let r = reconcile(100, &[None], &[Some(1060)], 0, false, false);
         assert_eq!(r.avail_before_bytes, None);
         assert_eq!(r.avail_after_bytes, Some(1060));
         assert_eq!(r.gained_bytes, None);
@@ -181,7 +226,7 @@ mod tests {
 
     #[test]
     fn no_readings_at_all_report_nothing() {
-        let r = reconcile(100, &[], &[], 0, false);
+        let r = reconcile(100, &[], &[], 0, false, false);
         assert_eq!(r.avail_before_bytes, None);
         assert_eq!(r.avail_after_bytes, None);
         assert_eq!(r.gained_bytes, None);
@@ -196,6 +241,7 @@ mod tests {
             &[Some(1060), Some(1060)],
             0,
             false,
+            false,
         );
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, Some(1060));
@@ -205,7 +251,14 @@ mod tests {
 
     #[test]
     fn readings_at_different_indices_still_give_gained() {
-        let r = reconcile(100, &[Some(1000), None], &[None, Some(1060)], 0, false);
+        let r = reconcile(
+            100,
+            &[Some(1000), None],
+            &[None, Some(1060)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, Some(1060));
         assert_eq!(r.gained_bytes, Some(60));
@@ -220,6 +273,7 @@ mod tests {
             &[Some(1090), Some(1060)],
             0,
             false,
+            false,
         );
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, Some(1090));
@@ -229,27 +283,37 @@ mod tests {
 
     #[test]
     fn a_gain_beyond_i64_clamps_to_i64_max_without_panicking() {
-        let r = reconcile(100, &[Some(0)], &[Some(u64::MAX)], 0, false);
+        let r = reconcile(100, &[Some(0)], &[Some(u64::MAX)], 0, false, false);
         assert_eq!(r.gained_bytes, Some(i64::MAX));
         assert_eq!(r.not_yet_returned_bytes, Some(0));
     }
 
     #[test]
     fn a_loss_beyond_i64_clamps_to_i64_min_and_not_yet_to_u64_max() {
-        let r = reconcile(u64::MAX, &[Some(u64::MAX)], &[Some(0)], 0, false);
+        let r = reconcile(u64::MAX, &[Some(u64::MAX)], &[Some(0)], 0, false, false);
         assert_eq!(r.gained_bytes, Some(i64::MIN));
         assert_eq!(r.not_yet_returned_bytes, Some(u64::MAX));
     }
 
     #[test]
-    fn deleted_measured_at_and_the_settling_flag_are_copied_through() {
-        let r = reconcile(7, &[None], &[None], 1_760_000_000, true);
+    fn deleted_measured_at_and_both_flags_are_copied_through() {
+        let r = reconcile(7, &[None], &[None], 1_760_000_000, true, false);
         assert_eq!(r.deleted_bytes, 7);
         assert_eq!(r.measured_at, 1_760_000_000);
         assert!(r.may_still_be_settling);
-        let r = reconcile(7, &[Some(1)], &[Some(2)], -1, false);
+        assert!(!r.may_be_compressed);
+        let r = reconcile(7, &[Some(1)], &[Some(2)], -1, false, true);
         assert_eq!(r.measured_at, -1);
         assert!(!r.may_still_be_settling);
+        assert!(r.may_be_compressed);
+    }
+
+    #[test]
+    fn the_compression_flag_leaves_the_arithmetic_alone() {
+        let plain = reconcile(162, &[Some(1000)], &[Some(1046)], 0, true, false);
+        let compressed = reconcile(162, &[Some(1000)], &[Some(1046)], 0, true, true);
+        assert_eq!(compressed.gained_bytes, plain.gained_bytes);
+        assert_eq!(compressed.not_yet_returned_bytes, Some(116));
     }
 
     #[test]
@@ -317,9 +381,128 @@ mod tests {
         assert!(!may_still_be_settling(&volume("ext4", &["/"])));
     }
 
+    fn options(options: &[&str]) -> Vec<String> {
+        options.iter().map(|o| (*o).to_owned()).collect()
+    }
+
+    fn with_options(mut volume: Volume, index: usize, opts: &[&str]) -> Volume {
+        volume.mounts[index].options = options(opts);
+        volume
+    }
+
+    fn targets(targets: &[&str]) -> Vec<String> {
+        options(targets)
+    }
+
+    #[test]
+    fn every_btrfs_compression_option_compresses() {
+        for option in [
+            "compress",
+            "compress=zstd",
+            "compress=zstd:3",
+            "compress=lzo",
+            "compress=zlib:9",
+            "compress-force",
+            "compress-force=zstd:1",
+        ] {
+            assert!(
+                compresses(&options(&["rw", "noatime", option, "ssd"])),
+                "{option}"
+            );
+        }
+    }
+
+    #[test]
+    fn options_without_compression_do_not_compress() {
+        assert!(!compresses(&[]));
+        assert!(!compresses(&options(&[
+            "rw",
+            "noatime",
+            "ssd",
+            "space_cache=v2",
+            "subvol=/@home",
+        ])));
+        assert!(!compresses(&options(&[
+            "compression=zstd",
+            "compressed",
+            "nocompress"
+        ])));
+        assert!(!compresses(&options(&["subvol=/compress=zstd"])));
+    }
+
+    #[test]
+    fn a_value_starting_no_turns_compression_off() {
+        assert!(!compresses(&options(&["compress=no"])));
+        assert!(!compresses(&options(&["compress-force=no"])));
+        assert!(!compresses(&options(&["compress=none"])));
+    }
+
+    #[test]
+    fn the_last_compression_option_decides() {
+        assert!(!compresses(&options(&["compress=zstd", "compress=no"])));
+        assert!(compresses(&options(&[
+            "compress=no",
+            "compress-force=zstd"
+        ])));
+        assert!(compresses(&options(&["compress=zstd", "noatime"])));
+    }
+
+    #[test]
+    fn a_compressed_btrfs_mount_the_run_read_may_be_compressed() {
+        let v = with_options(
+            volume("btrfs", &["/", "/home"]),
+            1,
+            &["rw", "compress=zstd:3"],
+        );
+        assert!(may_be_compressed(&v, &targets(&["/home"])));
+        assert!(may_be_compressed(&v, &targets(&["/", "/home"])));
+    }
+
+    #[test]
+    fn a_compressed_mount_the_run_did_not_read_does_not_count() {
+        let v = with_options(
+            volume("btrfs", &["/", "/home"]),
+            1,
+            &["rw", "compress=zstd:3"],
+        );
+        assert!(!may_be_compressed(&v, &targets(&["/"])));
+        assert!(!may_be_compressed(&v, &[]));
+    }
+
+    #[test]
+    fn either_mount_on_a_shared_target_may_compress() {
+        let mut v = with_options(volume("btrfs", &["/home", "/home"]), 1, &["compress"]);
+        v.mounts[1].fsroot = "/other".into();
+        assert!(may_be_compressed(&v, &targets(&["/home"])));
+    }
+
+    #[test]
+    fn only_btrfs_may_be_compressed() {
+        let v = with_options(volume("ext4", &["/"]), 0, &["rw", "compress=zstd"]);
+        assert!(!may_be_compressed(&v, &targets(&["/"])));
+        let v = volume("btrfs", &["/"]);
+        assert!(!may_be_compressed(&v, &targets(&["/"])));
+    }
+
+    #[test]
+    fn a_record_without_the_compression_flag_reads_as_false() {
+        let json = serde_json::json!({
+            "deletedBytes": 100,
+            "availBeforeBytes": 1000,
+            "availAfterBytes": 990,
+            "gainedBytes": -10,
+            "notYetReturnedBytes": 110,
+            "measuredAt": 1_760_000_000,
+            "mayStillBeSettling": true,
+        });
+        let r: Reconciliation = serde_json::from_value(json).unwrap();
+        assert!(!r.may_be_compressed);
+        assert!(r.may_still_be_settling);
+    }
+
     #[test]
     fn serialises_to_camel_case_json() {
-        let r = reconcile(100, &[Some(1000)], &[Some(990)], 1_760_000_000, true);
+        let r = reconcile(100, &[Some(1000)], &[Some(990)], 1_760_000_000, true, true);
         assert_eq!(
             serde_json::to_value(&r).unwrap(),
             serde_json::json!({
@@ -330,9 +513,10 @@ mod tests {
                 "notYetReturnedBytes": 110,
                 "measuredAt": 1_760_000_000,
                 "mayStillBeSettling": true,
+                "mayBeCompressed": true,
             })
         );
-        let r = reconcile(0, &[None], &[None], 0, false);
+        let r = reconcile(0, &[None], &[None], 0, false, false);
         assert_eq!(
             serde_json::to_value(&r).unwrap(),
             serde_json::json!({
@@ -343,6 +527,7 @@ mod tests {
                 "notYetReturnedBytes": null,
                 "measuredAt": 0,
                 "mayStillBeSettling": false,
+                "mayBeCompressed": false,
             })
         );
     }

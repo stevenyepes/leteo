@@ -4851,3 +4851,54 @@ Rejected:
   on a Zen row: a detector's note is one constant.
 - **A generic "Browser cache" label for every Gecko fork**, as `chromium` does,
   which means renaming Firefox's label and note for a fork with one path.
+
+## 2026-10-16 — D214: a compressed btrfs Volume says Deleted is the uncompressed size
+
+A Scan sizes Items from `st_blocks`, which btrfs reports **uncompressed**. On a
+Volume mounted with `compress` or `compress-force`, Deleted can therefore exceed
+what the files held on disk, and Not yet returned (`deleted − gained`) counts the
+difference as space still to come. It never comes: a Run of Rust `target/` trees
+on `compress=zstd:3`, with no snapshot, reported Deleted 162 GB, Free space gained
++46 GB and Not yet returned 116 GB, and free space never moved again.
+
+The Reconciliation now explains this instead of measuring it.
+`Reconciliation::may_be_compressed` (`mayBeCompressed`) is true when the Volume is
+btrfs and a mount at one of the targets the Run read with `df` (D138), the
+fallback first mount included, carries a compression option. The pure
+`compresses` in `domain/reconciliation.rs` reads a mount's options: the last
+`compress` or `compress-force` option decides, bare or with a value
+(`compress=zstd:3`), and a value starting `no` turns it off, as btrfs parses it.
+`may_be_compressed(volume, targets)` applies it; `start_reading` passes the result
+to `reconcile` beside `may_still_be_settling`. The options are those the Scan
+recorded with the Volume (D40), from `findmnt`'s `OPTIONS`, which include btrfs's
+superblock options. The arithmetic is unchanged: the flag only says how to read it.
+
+The Run screen adds a cyan line under the Reconciliation bar, after the settling
+one, and the bar's `aria-label` a matching clause. History adds a cyan hint under
+the Run's Steps, as it does for `mayStillBeSettling`. Deleted, Free space gained
+and Not yet returned keep their labels, numbers and colours.
+
+`RUN_HISTORY_SCHEMA_VERSION` stays 1, as in D177: the field is
+`#[serde(default)]`, so every record written before it reads as `false`, and an
+older build ignores the field it does not know. This amends D148's "bumped
+whenever the serialised shape changes" for a field added with a default.
+
+Known gap: compression can also be set per file or directory (`chattr +c`,
+`btrfs property set … compression`) on a Volume mounted without the option, and
+an option added after the data was written does not compress it. The flag
+follows the mount options only, so it can miss the first case and over-warn in
+the second; the copy says "may".
+
+Rejected:
+
+- **Measuring the compressed size**, as `compsize` does: it needs
+  `BTRFS_IOC_TREE_SEARCH`, which is root-only, so every Scan would become a Gate
+  (or run through the helper) to size what is only a hint.
+- **Relabelling Deleted** ("Deleted (uncompressed)") or computing it from
+  another source: Deleted is the Scan's size the user approved in the Plan, and
+  the Run screen, History and the trend must keep showing the same figure.
+- **Recolouring or renaming Not yet returned when compressed**: the gap can
+  still hold space pinned by snapshots or waiting on a commit, and the flag cannot
+  split it, so the figure stays as measured and the hint says what part may be.
+- **Bumping the schema version**, which would drop every Run recorded so far
+  for a field that defaults safely.
