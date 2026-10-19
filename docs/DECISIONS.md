@@ -74,6 +74,9 @@ later crate, which keeps the core free of I/O.
 publishes no GitHub Release. The brief asks for upload on tags and does not ask
 for releases.
 
+> **Superseded by D19** (2026-10-02): tagged builds now also publish a GitHub
+> Release; build.yml implements it as of D227.
+
 ## 2026-09-30 — D8: the Tauri identifier is `com.stvcloud.leteo`
 
 It mirrors Demeteo's `com.stvcloud.demeteo`.
@@ -5225,3 +5228,27 @@ Rejected:
   a gate that cannot run locally fails.
 - **A hand-written well-formedness check in the probe**: a partial XML parser that
   xmllint already replaces in CI.
+
+## 2026-10-19 — D227: tagged builds publish a GitHub Release from a separate job (implements D19, supersedes D7)
+
+On a `v*.*.*` tag, build.yml's new `release` job publishes a GitHub Release for the
+tag with the `.deb`, `.rpm`, `.AppImage` and a `SHA256SUMS` file. It is build.yml that
+publishes, not Promote Release: Promote Release pushes the tag with `RELEASE_PAT`, and
+that push triggers build.yml. This clarifies D19's "Promote Release will publish".
+
+- `SHA256SUMS` is `sha256sum` over the basenames of exactly one of each bundle, so
+  `sha256sum -c SHA256SUMS` works where the assets were downloaded. Any other count
+  fails the job.
+- The job has `permissions: contents: write`; the workflow default stays
+  `contents: read`. Actions has no step-level permissions, and a separate job keeps the
+  write token away from `npm ci`, the bundler and main pushes.
+- The `build` job's workflow artifacts stay, as the handoff between the two jobs.
+- `gh release create --verify-tag` never creates a tag. A re-run after a successful
+  create fails on the existing Release rather than overwriting its assets.
+
+Rejected:
+
+- **`contents: write` on the `build` job**: the token would run alongside `npm ci`,
+  the bundler and the cache actions, on main pushes as well.
+- **A third-party release action**: a new dependency for what `gh`, preinstalled on
+  the runner, already does.
