@@ -5098,7 +5098,38 @@ Rejected:
 - **Sizing the Item at the sum of all runtimes**, which is what is installed, not
   what would go.
 
-## 2026-10-16 — D222: the deb and rpm ship the root helper, its polkit policy and a tmpfiles entry
+## 2026-10-16 — D222: tools run under `LC_ALL=C.UTF-8`, and `pacman -Qi` is read by label (amends D220)
+
+pacman 7.1 prints `Installed From : <repo>` as the first field of every `-Qi` block,
+before `Name`. D220 read the name and version by position, so on such a machine every
+orphan was listed under its repository (`extra`, `multilib`, `cachyos-v3`) with its
+real name as the version. The helper's `-Qdtq` re-check would have refused those
+names, but the Plan still showed commands for packages that do not exist, and a
+repository named like an installed orphan would have passed it.
+
+`process::run`, which runs every probe and `findmnt`, `lsblk` and `df`, now sets
+`LC_ALL=C.UTF-8` on the child, as the helper already sets `LC_ALL=C` (D10). glibc
+reads `C.UTF-8` as the C locale, so `LANGUAGE` is ignored too: this was checked with
+`LANGUAGE=fr`, which translates pacman's labels under `en_US.UTF-8` but not under
+`LC_ALL=C.UTF-8`. Sizes also come out with a `.` decimal point. Unlike plain `C`, its character set
+stays UTF-8.
+
+`package_info` reads `Name`, `Version` and `Installed Size` by their English labels,
+in any order. A block without `Name` or `Version`, as translated output would be, is
+the Category's error, never a guess. The `pacman-qi.txt` fixture now has
+`Installed From` lines on two of its three blocks, and the parser was also run
+against a real pacman 7.1 `-Qdti` output of 53 orphans.
+
+Rejected:
+
+- **Positional reading that skips `Installed From`.** That label is untranslated
+  even under `LANGUAGE=fr`, so skipping it by name would work today, but it ties
+  the parser to pacman's field order, which has now changed once.
+- **Setting the locale on the pacman probe only.** A probe has one static argv
+  (D220). Running every read-only tool in one known locale is what the parsers
+  assume anyway.
+
+## 2026-10-16 — D223: the deb and rpm ship the root helper, its polkit policy and a tmpfiles entry
 
 This crosses the §6 root Gate: the deb and rpm now install
 `/usr/lib/leteo/leteo-helper`, root-owned with mode 0755, which runs as root through
@@ -5151,9 +5182,9 @@ Rejected:
   symlink or the AppImage, to make a package pass: the probe is what keeps a Gate from
   launching a helper someone other than root could have replaced.
 
-## 2026-10-16 — D223: the bundle check reads the deb's numeric owner 0/0 as root:root
+## 2026-10-16 — D224: the bundle check reads the deb's numeric owner 0/0 as root:root
 
-`scripts/check-bundle.sh` (D222) required the deb listing to show the helper, the
+`scripts/check-bundle.sh` (D223) required the deb listing to show the helper, the
 policy and the tmpfiles entry as `root root`. `dpkg-deb -c` prints the owner as GNU
 tar does: the uid/gid when the tar header carries no user or group name, and Tauri
 writes the deb's data with deterministic headers, uid/gid 0 and no names, so the real
@@ -5163,9 +5194,9 @@ the upload steps. So in the deb listing a user or group of exactly `0` is read a
 in a non-root group still fail. The rpm listing is left as it is, since
 `FILEUSERNAME` and `FILEGROUPNAME` are names.
 
-## 2026-10-16 — D224: beforeBuildCommand builds the root helper
+## 2026-10-16 — D225: beforeBuildCommand builds the root helper
 
-This supersedes D222's "`build.beforeBuildCommand` stays `npm run build`, so a local
+This supersedes D223's "`build.beforeBuildCommand` stays `npm run build`, so a local
 `npx tauri build` needs the helper built first". The deb and rpm `files` maps ship
 `../target/release/leteo-helper` as it stands, so a hand-built bundle either failed or
 quietly shipped a stale root helper from an earlier build. `build.beforeBuildCommand`
@@ -5178,9 +5209,9 @@ build.yml keeps its "Build root helper" step before "Build Tauri bundles": a hel
 compile error still fails once, outside the retry loop, and the build that
 `beforeBuildCommand` repeats inside the loop is an incremental no-op.
 
-## 2026-10-16 — D225: the polkit policy is also checked with xmllint on every PR
+## 2026-10-16 — D226: the polkit policy is also checked with xmllint on every PR
 
-D222 runs `xmllint --noout --nonet` on the policy in build.yml only, which has no PR
+D223 runs `xmllint --noout --nonet` on the policy in build.yml only, which has no PR
 trigger, so a policy that does not parse was caught only after merge to main. polkitd
 skips such a policy, and every Gate is then refused on the installed system. The
 `gate.rs` agreement tests in `scripts/check-bundle.test.mjs` match substrings and pass

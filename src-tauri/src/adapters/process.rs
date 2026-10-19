@@ -1,8 +1,10 @@
 //! Runs a tool with a deadline and an optional cancel flag.
 //!
-//! The tool runs by absolute path, with a fixed argv, no shell and stdin
-//! closed. Its stdout comes back as text, unparsed: what it means is for the
-//! caller, and in the end `leteo_core`, to decide.
+//! The tool runs by absolute path, with a fixed argv, no shell, stdin closed
+//! and `LC_ALL=C.UTF-8`, so its labels and numbers are in the English shape
+//! the parsers read whatever the user's locale (D222). Its stdout comes back
+//! as text, unparsed: what it means is for the caller, and in the end
+//! `leteo_core`, to decide.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -101,7 +103,8 @@ impl std::error::Error for ToolError {
 /// Runs `program` with `args` and returns its stdout, giving up after
 /// `timeout` or as soon as `cancel` is seen set.
 ///
-/// `program` is run directly, never through a shell, with stdin closed. Each
+/// `program` is run directly, never through a shell, with stdin closed and
+/// `LC_ALL=C.UTF-8`, which glibc reads as C, so `LANGUAGE` is ignored. Each
 /// pipe is drained on its own thread, so a large output cannot stall the tool
 /// on a full pipe buffer. The cancel flag is checked every
 /// [`POLL_INTERVAL`] while the tool runs. A tool that misses the deadline or
@@ -124,6 +127,7 @@ pub fn run(
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let mut child = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -338,6 +342,18 @@ mod tests {
             None,
         );
         assert_eq!(result.expect("echo failed"), "leteo\n");
+    }
+
+    #[test]
+    fn the_tool_runs_in_the_c_utf8_locale() {
+        let result = run(
+            "printenv",
+            "/usr/bin/printenv",
+            &["LC_ALL"],
+            Duration::from_secs(5),
+            None,
+        );
+        assert_eq!(result.expect("printenv failed"), "C.UTF-8\n");
     }
 
     #[test]

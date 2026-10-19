@@ -361,8 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn a_translated_size_lists_the_package_at_an_incomplete_size() {
-        let found = printed(QI_LOCALISED);
+    fn a_block_without_a_size_lists_the_package_at_an_incomplete_size() {
+        let found = printed("Name : libfoo\nVersion : 1.2.3-1\n");
         assert_eq!(found.error, None);
         let sizes: Vec<_> = found
             .items
@@ -376,6 +376,29 @@ mod tests {
                 0,
                 false
             )]
+        );
+    }
+
+    #[test]
+    fn translated_labels_are_the_categorys_error_and_list_nothing() {
+        let found = printed(QI_LOCALISED);
+        assert!(found.items.is_empty());
+        assert_eq!(
+            found.error.as_deref(),
+            Some(
+                "could not read pacman -Qdti: pacman -Qi line 1: \
+                 a package without a name and version"
+            )
+        );
+    }
+
+    #[test]
+    fn the_repository_a_package_was_installed_from_is_never_its_name() {
+        let qi = "Installed From : extra\nName : libfoo\nVersion : 1.2.3-1\n";
+        let paths: Vec<_> = printed(qi).items.into_iter().map(|(i, _)| i.path).collect();
+        assert_eq!(
+            paths,
+            [PathBuf::from("/var/lib/pacman/local/libfoo-1.2.3-1")]
         );
     }
 
