@@ -125,6 +125,12 @@ step "Frontend tests (vitest run)"
 step "Gate self-test (scripts/checks.test.mjs)"
 node --test scripts/checks.test.mjs
 
+# check-bundle.sh itself only runs in build.yml, on packages the bundler really
+# built, which no PR does. Its probe runs it against stub dpkg-deb and rpm here,
+# so a bundle check that has stopped failing closed fails the gate instead.
+step "Bundle check self-test (scripts/check-bundle.test.mjs)"
+node --test scripts/check-bundle.test.mjs
+
 fi
 
 if [ "$RUN_RUST" = "1" ]; then

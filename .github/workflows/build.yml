@@ -81,8 +81,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # rpm provides rpmbuild for the rpm bundle; the rest are Tauri's webkit
-      # build deps, as in pr-checks.yml.
+      # rpm provides rpmbuild for the rpm bundle and the `rpm -qp` that
+      # scripts/check-bundle.sh runs (dpkg-deb ships with the image);
+      # libxml2-utils provides xmllint for the polkit policy. The rest are
+      # Tauri's webkit build deps, as in pr-checks.yml.
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -93,7 +95,15 @@ jobs:
             patchelf \
             libssl-dev \
             pkg-config \
-            rpm
+            rpm \
+            libxml2-utils
+
+      # Well-formedness only, not DTD validation: --nonet stops xmllint
+      # fetching the freedesktop.org DTD the DOCTYPE names. polkitd skips a
+      # policy it cannot parse, which would leave the helper's action unknown
+      # and every Gate refused on the installed system.
+      - name: Validate polkit policy
+        run: xmllint --noout --nonet packaging/polkit/com.stvcloud.leteo.helper.policy
 
       # Install the pinned channel directly rather than `@stable`, which
       # rust-toolchain.toml then overrides at the first cargo call — that
@@ -126,6 +136,15 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      # tauri.conf.json's deb/rpm `files` maps ship ../target/release/leteo-helper,
+      # which `tauri build` does not build (it builds only the app crate).
+      # beforeBuildCommand also builds it, so a local `npx tauri build` never
+      # ships a stale helper; built here as well, outside the bundling retry
+      # loop, so a helper compile error fails once instead of three times. The
+      # second build, inside the loop, is an incremental no-op.
+      - name: Build root helper
+        run: cargo build --release --locked -p leteo-helper
 
       # ── Version override (main pushes only) ─────────────────────────
       # Tauri is built with a runtime config override (-c) that injects the
@@ -166,6 +185,14 @@ jobs:
             fi
           done
           exit 1
+
+      # Proves the deb and rpm ship the helper, its polkit policy and the
+      # tmpfiles entry, and that the helper is root:root with mode 0755 — a
+      # helper anyone but root can write is a privilege escalation through
+      # pkexec. Unconditional: main pushes discard the bundles but must still
+      # fail on a bad one before it reaches a tag.
+      - name: Check deb and rpm contents
+        run: scripts/check-bundle.sh
 
       # ── Upload artifacts (tags only) ────────────────────────────────
       - name: Upload deb

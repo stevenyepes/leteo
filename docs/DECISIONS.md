@@ -5128,3 +5128,100 @@ Rejected:
 - **Setting the locale on the pacman probe only.** A probe has one static argv
   (D220). Running every read-only tool in one known locale is what the parsers
   assume anyway.
+
+## 2026-10-16 — D223: the deb and rpm ship the root helper, its polkit policy and a tmpfiles entry
+
+This crosses the §6 root Gate: the deb and rpm now install
+`/usr/lib/leteo/leteo-helper`, root-owned with mode 0755, which runs as root through
+`pkexec --disable-internal-agent` under the polkit action `com.stvcloud.leteo.helper`
+(`allow_any` and `allow_inactive` no, `allow_active` `auth_admin_keep`, D11). The
+`bundle.linux.deb` and `bundle.linux.rpm` `files` maps in `tauri.conf.json` install
+it, `packaging/polkit/com.stvcloud.leteo.helper.policy` and
+`packaging/tmpfiles/leteo.conf`. Shipping a root-run binary needs the user's
+approval; this entry names the Gate and does not record that approval, which belongs
+with the PR that ships it. On a deb or rpm install `helper_installed()` now finds the
+helper, so a Gate asks polkit instead of ending `helper-missing`; the probe in
+`gate.rs` is unchanged.
+
+`tauri build` builds only the app crate, so build.yml's "Build root helper" step runs
+`cargo build --release --locked -p leteo-helper` before "Build Tauri bundles", outside
+its retry loop. `build.beforeBuildCommand` stays `npm run build`, so a local
+`npx tauri build` needs the helper built first. "Validate polkit policy" runs
+`xmllint --noout --nonet` on the policy: well-formedness only, since `--nonet` keeps
+xmllint from fetching the DTD, so the action id, the defaults and the exec path are
+asserted by `scripts/check-bundle.test.mjs` against `gate.rs` instead.
+
+Neither package has a post-install script. `/var/log/leteo` is created by
+systemd-tmpfiles at the next boot, or by the helper itself on its first run, which
+already creates the directory root-owned with mode 0755 when it is missing.
+
+Nothing is added to `bundle.linux.appimage`. Whether Tauri's AppImage bundler copies
+the deb's data, and so the helper and policy, into the AppImage has not been checked
+(Q3); if it does they are inert, because the probe refuses under `APPIMAGE`, so a Gate
+there ends `gate-skipped` (`helper-missing`) either way.
+
+build.yml's "Check deb and rpm contents" step runs `scripts/check-bundle.sh` on the
+built packages: each must carry the three files, and the helper must be a regular
+`root:root` file with mode 0755, since a helper anyone but root can write is a
+privilege escalation through pkexec. Real packages exist only in build.yml, which
+never runs on a PR, so `npm run checks` cannot run the script on them; it probes the
+script with stub `dpkg-deb` and `rpm` tools instead, so a missing file, a wrong mode or
+owner, a bad glob or a missing tool is shown to fail. Whether the bundler really
+writes root and 0755 is proved only by the first build.yml run.
+
+Rejected:
+
+- **A post-install `systemd-tmpfiles --create`**, which is another code path run as
+  root at install time and would need its own Gate; the helper creates the directory
+  anyway.
+- **An `org.freedesktop.policykit.exec.allow_gui` annotation**, which the helper does
+  not need: it opens no window.
+- **Building the helper inside the `tauri build` retry loop**, where a compile error
+  would fail three times instead of once.
+- **Loosening the `gate.rs` probe**, to accept a helper that is not root-owned, a
+  symlink or the AppImage, to make a package pass: the probe is what keeps a Gate from
+  launching a helper someone other than root could have replaced.
+
+## 2026-10-16 — D224: the bundle check reads the deb's numeric owner 0/0 as root:root
+
+`scripts/check-bundle.sh` (D223) required the deb listing to show the helper, the
+policy and the tmpfiles entry as `root root`. `dpkg-deb -c` prints the owner as GNU
+tar does: the uid/gid when the tar header carries no user or group name, and Tauri
+writes the deb's data with deterministic headers, uid/gid 0 and no names, so the real
+deb is expected to list `0/0`. The check would then fail every build.yml run before
+the upload steps. So in the deb listing a user or group of exactly `0` is read as
+`root`. uid and gid 0 are root, so nothing is loosened: `1000`, `00` or a root user
+in a non-root group still fail. The rpm listing is left as it is, since
+`FILEUSERNAME` and `FILEGROUPNAME` are names.
+
+## 2026-10-16 — D225: beforeBuildCommand builds the root helper
+
+This supersedes D223's "`build.beforeBuildCommand` stays `npm run build`, so a local
+`npx tauri build` needs the helper built first". The deb and rpm `files` maps ship
+`../target/release/leteo-helper` as it stands, so a hand-built bundle either failed or
+quietly shipped a stale root helper from an earlier build. `build.beforeBuildCommand`
+is now `npm run build && cargo build --release --locked -p leteo-helper`, so every
+`tauri build` packages a helper built from the current tree. `-p` resolves from
+anywhere in the workspace, so the command does not depend on the directory Tauri runs
+it from. `scripts/check-bundle.test.mjs` asserts the value.
+
+build.yml keeps its "Build root helper" step before "Build Tauri bundles": a helper
+compile error still fails once, outside the retry loop, and the build that
+`beforeBuildCommand` repeats inside the loop is an incremental no-op.
+
+## 2026-10-16 — D226: the polkit policy is also checked with xmllint on every PR
+
+D223 runs `xmllint --noout --nonet` on the policy in build.yml only, which has no PR
+trigger, so a policy that does not parse was caught only after merge to main. polkitd
+skips such a policy, and every Gate is then refused on the installed system. The
+`gate.rs` agreement tests in `scripts/check-bundle.test.mjs` match substrings and pass
+a file that is not well-formed. So pr-checks.yml's `rust` job now installs
+`libxml2-utils` and runs the same "Validate polkit policy" step, and the test file
+asserts that both workflows carry the command. build.yml's step is unchanged.
+
+Rejected:
+
+- **An xmllint gate in `scripts/checks.sh`**: xmllint is not a project dependency, and
+  a gate that cannot run locally fails.
+- **A hand-written well-formedness check in the probe**: a partial XML parser that
+  xmllint already replaces in CI.
