@@ -339,7 +339,7 @@ crate.
 │   └── workflows/
 │       ├── pr-checks.yml      runs scripts/checks.sh
 │       ├── lint-commits.yml   commit messages and PR title
-│       ├── build.yml          Linux bundles (deb, rpm, AppImage)
+│       ├── build.yml          Linux bundles (deb, rpm, AppImage); GitHub Release on v* tags
 │       └── promote.yml        manual release promotion
 └── docs/
     ├── ARCHITECTURE.md        this file

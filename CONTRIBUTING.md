@@ -229,8 +229,9 @@ action**: ask the maintainer before running it. A run:
 4. commits `chore(release): bump to vX.Y.Z (<bump>)`, or `chore(release): vX.Y.Z (initial)`
    on the first release, tags `vX.Y.Z`, and pushes `main` and then the tag.
 
-The tag push triggers [`build.yml`](.github/workflows/build.yml), which keeps the Linux
-bundles for that tag as workflow artifacts.
+The tag push triggers [`build.yml`](.github/workflows/build.yml), which builds the Linux
+bundles and publishes a GitHub Release for the tag with the `.deb`, `.rpm`, `.AppImage`
+and a `SHA256SUMS` file. The AUR package `leteo-bin` repackages that `.deb` (D19).
 
 ### The `RELEASE_PAT` secret
 
