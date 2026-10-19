@@ -17,6 +17,10 @@ pub const PNPM_STORE: &str = "pnpm-store";
 /// cache dir` reports it.
 pub const YARN_CACHE: &str = "yarn-cache";
 
+/// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
+/// `hub` directory under `$HF_HOME` when the user set it.
+pub const HF_HUB: &str = "huggingface-hub";
+
 /// What a directory entry is, as reported without following symlinks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -310,5 +314,6 @@ mod tests {
     fn the_tool_path_keys_are_kebab_case() {
         assert_eq!(PNPM_STORE, "pnpm-store");
         assert_eq!(YARN_CACHE, "yarn-cache");
+        assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

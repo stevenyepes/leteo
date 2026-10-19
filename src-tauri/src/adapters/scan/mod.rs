@@ -42,12 +42,13 @@ use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
 use leteo_core::detectors::{
-    claimed_by_disabled, detector_in, Candidate, Detector, ProbeRun, Signature, REGISTRY,
+    claimed_by_disabled, detector_in, hugging_face, Candidate, Detector, ProbeRun, Signature,
+    REGISTRY,
 };
 use leteo_core::domain::{
     is_excluded, walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry,
     HostContext, Item, Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem,
-    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, Volume,
+    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, Volume, HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -397,7 +398,10 @@ pub fn run_scan(
     refuse_ignored(volume_id, settings)?;
     let (volume, roots, skip) = scan_target(volumes::detect()?, volume_id)?;
     let home = home();
-    let host = host_context(env::var_os("PATH").as_deref());
+    let host = host_context(
+        env::var_os("PATH").as_deref(),
+        env::var_os("HF_HOME").as_deref().map(Path::new),
+    );
     let input = ScanInput {
         volume,
         roots,
@@ -447,7 +451,10 @@ pub fn run_rescan(
         home,
         ..
     } = session.last_scan().ok_or(ScanError::NoPreviousScan)?;
-    let host = host_context(env::var_os("PATH").as_deref());
+    let host = host_context(
+        env::var_os("PATH").as_deref(),
+        env::var_os("HF_HOME").as_deref().map(Path::new),
+    );
     let input = ScanInput {
         volume,
         roots,
@@ -525,7 +532,10 @@ fn home() -> PathBuf {
 /// The commands on `path`, a `PATH` value: the names of the executable
 /// files in its absolute directories. A relative entry would depend on the
 /// working directory and is ignored, as is a directory that cannot be read.
-fn host_context(path: Option<&OsStr>) -> HostContext {
+///
+/// With `hf_home`, the value of `HF_HOME`, the Hugging Face hub cache under it
+/// is the [`HF_HUB`] tool path. Nothing is run to find it.
+fn host_context(path: Option<&OsStr>, hf_home: Option<&Path>) -> HostContext {
     let commands = path
         .into_iter()
         .flat_map(env::split_paths)
@@ -536,8 +546,13 @@ fn host_context(path: Option<&OsStr>) -> HostContext {
         .filter(|entry| is_executable(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
+    let tool_paths = hugging_face::hub_dir(hf_home)
+        .map(|hub| (HF_HUB.to_owned(), hub))
+        .into_iter()
+        .collect();
     HostContext {
         commands,
+        tool_paths,
         ..HostContext::default()
     }
 }

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, detector_ids, docker, firefox, jetbrains, node_modules, npm, paru,
-    pnpm, rustup, thumbnails, trash, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun,
-    Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, lm_studio,
+    node_modules, npm, paru, pnpm, rustup, thumbnails, trash, vscode, yarn, yay, zen, Candidate,
+    Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
@@ -42,6 +42,8 @@ static WALK_REGISTRY: &[Detector] = &[
     pnpm::DETECTOR,
     yarn::DETECTOR,
     bun::DETECTOR,
+    hugging_face::DETECTOR,
+    lm_studio::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -1428,13 +1430,20 @@ fn the_host_has_the_executables_of_its_absolute_path_dirs() {
     fs::create_dir_all(bin.join("subdir")).unwrap();
     let path = env::join_paths([bin.clone(), root.join("absent"), PathBuf::from("bin")]).unwrap();
 
-    let host = host_context(Some(&path));
+    let host = host_context(Some(&path), None);
 
     assert_eq!(
         host.commands,
         BTreeSet::from(["gio".to_owned(), "gio-link".to_owned()])
     );
-    assert_eq!(host_context(None), HostContext::default());
+    assert_eq!(host_context(None, None), HostContext::default());
+}
+
+#[test]
+fn the_host_has_the_hugging_face_hub_under_hf_home_when_set() {
+    let host = host_context(None, Some(Path::new("/data/hf")));
+    assert_eq!(host.tool_path(HF_HUB), Some(Path::new("/data/hf/hub")));
+    assert_eq!(host_context(None, None).tool_path(HF_HUB), None);
 }
 
 #[test]

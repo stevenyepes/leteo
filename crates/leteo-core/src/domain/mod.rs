@@ -30,7 +30,7 @@ pub use category::Category;
 pub use clean_method::CleanMethod;
 pub(crate) use clean_method::{cargo_build_dir_config, is_unsafe_display_char};
 pub use evidence::{
-    DirEvidence, Entry, EntryKind, HostContext, ProjectContext, MAX_READ_BYTES, PNPM_STORE,
+    DirEvidence, Entry, EntryKind, HostContext, ProjectContext, HF_HUB, MAX_READ_BYTES, PNPM_STORE,
     YARN_CACHE,
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
