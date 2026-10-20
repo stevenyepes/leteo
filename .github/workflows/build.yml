@@ -3,7 +3,7 @@ name: Build
 # Linux only: there is no macOS or Windows leg. Every push to main proves the
 # bundles still build and discards them. A v*.*.* tag (pushed by promote.yml)
 # uploads them as workflow artifacts, and the release job publishes them as a
-# GitHub Release with SHA256SUMS (D19, D227).
+# GitHub Release with SHA256SUMS (D19, D228).
 on:
   push:
     branches: [main]
@@ -225,7 +225,7 @@ jobs:
   # ════════════════════════════════════════════════════════════════════
   # release — tag pushes only. Publishes the bundles the build job uploaded
   # as a GitHub Release, with SHA256SUMS, so leteo-bin can download the .deb
-  # (D19, D227). Its own job because permissions cannot be set per step, and
+  # (D19, D228). Its own job because permissions cannot be set per step, and
   # this keeps the write token away from npm ci and the bundler.
   # ════════════════════════════════════════════════════════════════════
   release:

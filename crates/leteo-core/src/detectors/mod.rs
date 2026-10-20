@@ -53,9 +53,13 @@ pub mod firefox;
 mod fixture;
 pub mod flatpak_system;
 pub mod flatpak_user;
+pub mod hugging_face;
 pub mod jetbrains;
+pub mod lm_studio;
 pub mod node_modules;
 pub mod npm;
+pub mod ollama;
+pub mod ollama_system;
 pub mod pacman_cache;
 pub mod pacman_orphans;
 pub mod paru;
@@ -168,6 +172,19 @@ pub enum Signature {
         /// home.
         default: &'static str,
     },
+    /// A directory directly inside the path a [`ToolPath`](Signature::ToolPath)
+    /// with the same `key` and `default` would match, whose name `accept`
+    /// takes. The tool's directory itself and anything deeper are never
+    /// matched.
+    ToolPathChild {
+        /// The [`HostContext::tool_paths`] key.
+        key: &'static str,
+        /// The path used when the host supplied none; a leading `~` expands to
+        /// home.
+        default: &'static str,
+        /// Whether a child with this name is one this detector claims.
+        accept: fn(&str) -> bool,
+    },
     /// Space only a tool can report, read from its output rather than from a
     /// directory. Matches only the directory it [`claims`](Signature::Probe::claims),
     /// if any.
@@ -196,6 +213,7 @@ impl Signature {
     /// directory, the highest wins. [`KnownPath`](Signature::KnownPath),
     /// [`PathPattern`](Signature::PathPattern),
     /// [`ToolPath`](Signature::ToolPath),
+    /// [`ToolPathChild`](Signature::ToolPathChild),
     /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) and
     /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside),
     /// [`DirNamed`](Signature::DirNamed) and
@@ -207,6 +225,7 @@ impl Signature {
             Self::KnownPath { .. }
             | Self::PathPattern { .. }
             | Self::ToolPath { .. }
+            | Self::ToolPathChild { .. }
             | Self::ConfiguredTargetDir
             | Self::Probe { .. } => 3,
             Self::MarkerBeside { .. } | Self::DirNamed { .. } | Self::NamedTag { .. } => 2,
@@ -247,7 +266,8 @@ pub use crate::domain::ProbeReading;
 
 /// Where a [`Detector`] finds out when its Item was last used. Each signal
 /// looks in the directory first, then in its parent, except
-/// [`NewestMtime`](StalenessSignal::NewestMtime), which reads the directory
+/// [`NewestMtime`](StalenessSignal::NewestMtime) and
+/// [`ChildDirMtime`](StalenessSignal::ChildDirMtime), which read the directory
 /// only.
 #[derive(Debug)]
 pub enum StalenessSignal {
@@ -285,6 +305,12 @@ pub enum StalenessSignal {
         /// [`DirEvidence::nested_dir_mtimes`]. The Item reports that key as
         /// its file.
         nested_dirs: &'static [&'static str],
+    },
+    /// The modification time of one named child directory, read from the
+    /// claimed directory only, never its parent.
+    ChildDirMtime {
+        /// The child directory whose mtime is read.
+        dir: &'static str,
     },
     /// The evidence cannot tell.
     Unknown,
@@ -345,6 +371,14 @@ impl Detector {
             Signature::ToolPath { key, default } => {
                 c.dir.path == resolved_tool_path(key, default, c.home, c.host)
             }
+            Signature::ToolPathChild {
+                key,
+                default,
+                accept,
+            } => {
+                c.dir.path.parent() == Some(&resolved_tool_path(key, default, c.home, c.host))
+                    && c.dir.name().is_some_and(accept)
+            }
             Signature::Probe { claims, .. } => {
                 claims.is_some_and(|p| c.dir.path == expand_home(p, c.home))
             }
@@ -355,7 +389,8 @@ impl Detector {
     /// [`StalenessSignal`]: from the directory, else from its parent, else
     /// [`Staleness::Unknown`]. [`StalenessSignal::NewestMtime`] reads the
     /// directory alone: the newest of its candidates, the first one listed
-    /// winning a tie.
+    /// winning a tie. [`StalenessSignal::ChildDirMtime`] reads the directory
+    /// alone too.
     pub fn staleness_of(&self, c: &Candidate<'_>) -> Staleness {
         let dir_then_parent = || std::iter::once(c.dir).chain(c.parent);
         let found = match self.staleness {
@@ -386,6 +421,12 @@ impl Detector {
                 child_dirs,
                 nested_dirs,
             } => newest_mtime(c.dir, files, child_dirs, nested_dirs),
+            StalenessSignal::ChildDirMtime { dir } => {
+                c.dir.dir_mtime(dir).map(|at| Staleness::EvidenceMtime {
+                    file: dir.to_string(),
+                    at,
+                })
+            }
             StalenessSignal::Unknown => None,
         };
         found.unwrap_or(Staleness::Unknown)
@@ -466,6 +507,10 @@ pub static REGISTRY: &[Detector] = &[
     pacman_orphans::DETECTOR,
     flatpak_user::DETECTOR,
     flatpak_system::DETECTOR,
+    hugging_face::DETECTOR,
+    ollama::DETECTOR,
+    ollama_system::DETECTOR,
+    lm_studio::DETECTOR,
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
@@ -694,7 +739,8 @@ fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// The path a [`Signature::ToolPath`] matches: the one the host reported
+/// The path a [`Signature::ToolPath`] matches, and the parent of what a
+/// [`Signature::ToolPathChild`] matches: the one the host reported
 /// under `key`, if it is usable, else `default` with `~` expanded to `home`.
 ///
 /// A reported path is usable when it is absolute, valid UTF-8, holds no `..`
@@ -1688,6 +1734,155 @@ mod tests {
         let c = candidate(&dir, Some(&parent), &project);
         assert_eq!(winner(TOOL_FIRST, c), Some("tool"));
         assert_eq!(winner(KNOWN_FIRST, c), Some("known"));
+    }
+
+    fn starts_with_models(name: &str) -> bool {
+        name.starts_with("models--")
+    }
+
+    const TOOL_CHILD: Detector = detector(
+        "tool-child",
+        Signature::ToolPathChild {
+            key: PNPM_STORE,
+            default: "~/.local/share/pnpm/store",
+            accept: starts_with_models,
+        },
+    );
+
+    #[test]
+    fn a_tool_path_child_matches_an_accepted_child_of_the_resolved_path() {
+        let project = ProjectContext::default();
+        let host = host_with("/srv/pnpm/store");
+        let on = |path: &str, host: &HostContext| {
+            TOOL_CHILD.matches(&Candidate {
+                host,
+                ..candidate(&at(path), None, &project)
+            })
+        };
+        let none = HostContext::default();
+        assert!(on("/home/ana/.local/share/pnpm/store/models--a", &none));
+        assert!(on("/srv/pnpm/store/models--a", &host));
+        assert!(!on("/home/ana/.local/share/pnpm/store/models--a", &host));
+        assert!(!on("/srv/pnpm/store/models--a", &none));
+        for refused in [
+            "/home/ana/.local/share/pnpm/store",
+            "/home/ana/.local/share/pnpm/store/models--a/blobs",
+            "/home/ana/.local/share/pnpm/store/.locks",
+            "/home/ana/.local/share/pnpm/models--a",
+        ] {
+            assert!(!on(refused, &none), "{refused}");
+        }
+        assert_eq!(TOOL_CHILD.signature.specificity(), 3);
+    }
+
+    #[test]
+    fn a_tool_path_child_falls_back_to_the_default_for_an_unusable_host_path() {
+        let project = ProjectContext::default();
+        for unusable in ["pnpm/store", "/srv/../store", "/", "/home"] {
+            let host = host_with(unusable);
+            let on = |path: &str| {
+                TOOL_CHILD.matches(&Candidate {
+                    host: &host,
+                    ..candidate(&at(path), None, &project)
+                })
+            };
+            assert!(
+                on("/home/ana/.local/share/pnpm/store/models--a"),
+                "{unusable}"
+            );
+            assert!(!on(&format!("{unusable}/models--a")), "{unusable}");
+        }
+    }
+
+    const CHILD_DIR: Detector = Detector {
+        staleness: StalenessSignal::ChildDirMtime { dir: "refs" },
+        ..detector("child-dir", Signature::CacheDirTag)
+    };
+
+    #[test]
+    fn child_dir_mtime_reads_the_named_child_dir_of_the_dir_only() {
+        let project = ProjectContext::default();
+        let dir = with_times(&[("refs", 50)], &[("refs", 100), ("blobs", 900)]);
+        let parent = with_times(&[], &[("refs", 800)]);
+        assert_eq!(
+            CHILD_DIR.staleness_of(&candidate(&dir, Some(&parent), &project)),
+            evidence("refs", 100)
+        );
+        let bare = with_times(&[("refs", 50)], &[("blobs", 900)]);
+        assert_eq!(
+            CHILD_DIR.staleness_of(&candidate(&bare, Some(&parent), &project)),
+            Staleness::Unknown
+        );
+        assert_eq!(
+            CHILD_DIR.staleness_of(&candidate(&bare, None, &project)),
+            Staleness::Unknown
+        );
+    }
+
+    /// Every Item an AI model detector makes is amber, in Large files &
+    /// games, and never pre-selected, even orphaned and long unused.
+    #[test]
+    fn model_items_are_the_users_call_and_never_preselected() {
+        for d in REGISTRY
+            .iter()
+            .filter(|d| d.category == Category::LargeFilesGames)
+        {
+            assert_eq!(d.safety, Safety::YourCall, "{}", d.id);
+        }
+
+        let host = HostContext::default();
+        let project = ProjectContext::default();
+        let walked = |path: &str, d: &'static Detector| {
+            let dir = DirEvidence {
+                dir_mtimes: BTreeMap::from([("refs".into(), 0)]),
+                ..at(path)
+            };
+            Claim {
+                detector: d,
+                candidate: Candidate {
+                    host: &host,
+                    ..candidate(&dir, None, &project)
+                },
+            }
+            .item(1_000_000_000)
+        };
+        let mut items = vec![
+            walked(
+                "/home/ana/.cache/huggingface/hub/models--a--b",
+                &hugging_face::DETECTOR,
+            ),
+            walked("/home/ana/.lmstudio/models/pub/model", &lm_studio::DETECTOR),
+        ];
+        let stdout = include_str!("../adapters/fixtures/ollama-list.txt");
+        let Signature::Probe { read, .. } = ollama::DETECTOR.signature else {
+            panic!("ollama is a probe");
+        };
+        let models = walked("/home/ana/.ollama/models", &ollama::DETECTOR);
+        let found = read(ProbeRun::Printed { stdout }, vec![(models, true)], &host);
+        items.extend(found.items.into_iter().map(|(i, _)| i));
+        assert_eq!(items.len(), 7);
+
+        let mut found = scan::Findings::default();
+        for mut item in items {
+            assert_eq!(item.safety, Safety::YourCall, "{:?}", item.path);
+            assert_eq!(item.category, Category::LargeFilesGames, "{:?}", item.path);
+            item.orphaned = true;
+            item.staleness = Staleness::Explicit { at: 0 };
+            found.items.push((item, true));
+        }
+        let settings = crate::domain::Settings::default();
+        let result = scan::category_result(
+            "large-files",
+            Category::LargeFilesGames,
+            "Large files",
+            found,
+            1_800_000_000,
+            &settings,
+        );
+        assert_eq!(result.items.len(), 7);
+        for i in &result.items {
+            assert!(!i.preselected, "{:?}", i.item.path);
+        }
     }
 
     const NAMED: Detector = detector(

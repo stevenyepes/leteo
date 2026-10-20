@@ -140,7 +140,7 @@ crate.
 │           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, HF_HUB)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
@@ -171,6 +171,10 @@ crate.
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
+│           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
+│           │   ├── ollama.rs          ollama list into one amber Item per model, ollama rm <model>; claims ~/.ollama/models (D227)
+│           │   ├── ollama_system.rs   /usr/share/ollama/.ollama as a denied reading naming ollama rm (D227)
+│           │   ├── lm_studio.rs       each LM Studio publisher/model dir, one amber Item each (D227)
 │           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D85)
 │           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D85)
 │           │   ├── rustup.rs          ~/.rustup/toolchains/*, one amber Item per toolchain (D91)
@@ -195,6 +199,7 @@ crate.
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
 │               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
 │               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
@@ -205,7 +210,7 @@ crate.
 │               │   ├── python_version.rs  .python-version (python)
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, df-avail*.txt
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, ollama-*.txt, df-avail*.txt
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
@@ -351,7 +356,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker`, `ollama` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127), the settings store and the Run history use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -486,15 +491,18 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    for themselves, such as `pnpm store path` under `PNPM_STORE`; and
    `cargo_target_dirs`, the directories configured as cargo's shared target dir.
    The core never reads `PATH`, a cargo config or the environment, or runs a tool
-   itself (D39, D89, D111). No probe fills `tool_paths` yet, so a `ToolPath`
-   detector matches its default.
+   itself (D39, D89, D111). No probe fills `tool_paths` yet; the engine sets only
+   `HF_HUB`, from `$HF_HOME` (D227), so every other `ToolPath` detector matches
+   its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
-   `KnownPath`, `PathPattern`, `ToolPath`, `ConfiguredTargetDir` and a `Probe`
-   that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
+   `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
+   and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
    `CacheDirTag` (1). A tie goes to the detector listed first in `REGISTRY` (D29).
    A `PathPattern` is a list of paths in which a `*` component stands for exactly
    one name (D37). A `ToolPath` matches the path the host resolved under its key,
-   when usable, else its default, never both (D111). A `DirNamed` matches a
+   when usable, else its default, never both (D111). A `ToolPathChild` matches a
+   directory directly inside that same resolved path whose name its `accept`
+   function takes (D227). A `DirNamed` matches a
    directory by name when its `accept` function holds, whatever sits beside it, so
    its detector can report an orphan (D109). A `NamedTag` matches a
    directory with the given name that holds a valid `CACHEDIR.TAG` containing the

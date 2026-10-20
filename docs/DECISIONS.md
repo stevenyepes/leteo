@@ -75,7 +75,7 @@ publishes no GitHub Release. The brief asks for upload on tags and does not ask
 for releases.
 
 > **Superseded by D19** (2026-10-02): tagged builds now also publish a GitHub
-> Release; build.yml implements it as of D227.
+> Release; build.yml implements it as of D228.
 
 ## 2026-09-30 — D8: the Tauri identifier is `com.stvcloud.leteo`
 
@@ -5229,7 +5229,60 @@ Rejected:
 - **A hand-written well-formedness check in the probe**: a partial XML parser that
   xmllint already replaces in CI.
 
-## 2026-10-19 — D227: tagged builds publish a GitHub Release from a separate job (implements D19, supersedes D7)
+## 2026-10-19 — D227: AI model detectors — Hugging Face, Ollama and LM Studio
+
+Downloaded models are the user's call: pulling one again can take hours, and only the
+user knows which they still use. So every model Item is amber (`YourCall`) in Large
+files & games and is never pre-selected, even when orphaned or stale. A test over the
+registry pins that every Large files & games detector is `YourCall`.
+
+- **Hugging Face**: one Item per repo directory of the hub cache
+  (`models--*`, `datasets--*`, `spaces--*`), removed as one tree. A repo's blobs are
+  never shared with another repo, and `huggingface-cli delete-cache` is interactive.
+  Staleness is the mtime of the repo's `refs/` directory, which changes when a ref is
+  created; rewriting `refs/main` in place does not touch it, so it may understate
+  recent use. The cache lives under `$HF_HOME/hub` when the user set `HF_HOME`: the
+  engine reads that variable, runs nothing, and passes the path as the `HF_HUB` tool
+  path. The new `Signature::ToolPathChild` claims a direct child of that resolved path
+  whose name `accept` takes, so `.locks/` and `version.txt` are never claimed. A rescan
+  lists it as the pattern `<hub>/*`. `HF_HUB_CACHE` and `XDG_CACHE_HOME` are not read
+  yet.
+- **Ollama, user install**: a model is a manifest naming layers, and layers are blobs
+  shared between models. So the probe reads `ollama list` and lists one Item per model,
+  removed by `/usr/bin/ollama rm <model>`, which frees a layer only once no model uses
+  it. No Item names a blob. Each Item's path is the model's manifest,
+  `manifests/<host>/<namespace>/<model>/<tag>`, so every path is unique (D129, D190).
+  The size is the one `ollama list` rounds to, and counts shared layers once per model;
+  the Item's note says so, and the Reconciliation reports what was really freed. The
+  detector claims `~/.ollama/models`, which ties the probe to its Volume (D105); when
+  the server is not running or `ollama` is missing, the walked directory is kept as a
+  reading and nothing is plannable. The CLI talks to whichever server is running, so if
+  the system service answers, its models are listed under `~/.ollama/models`; the probe
+  runs only when that directory is on the scanned Volume, which limits this.
+- **`ollama rm` is not allowlisted.** Adding a program to the Plan's `USER_PROGRAMS`
+  is a new deletion path, an AGENTS.md §6 Gate. Until the user approves it, the Ollama
+  Items are listed but the Plan refuses them as `UnlistedProgram`, as it refuses
+  `rustup toolchain uninstall` (D190). A test pins the refusal; approval flips it.
+- **Ollama, system install**: `/usr/share/ollama/.ollama`, where the upstream install
+  script keeps models for the `ollama` service, is claimed and shown as one reading
+  that names `ollama rm <model>`, with a permission denial. It lists no Item, so
+  nothing is plannable and nothing runs as root. Arch's `ollama` package keeps its
+  models in `/var/lib/ollama` instead, which is not claimed yet.
+- **LM Studio**: one Item per `publisher/model` directory under `~/.lmstudio/models`
+  and the older `~/.cache/lm-studio/models`, removed as one tree, staleness unknown. A
+  single-Category rescan expands one `*` level only, so it re-checks the model
+  directories already listed and finds no new ones.
+
+Rejected:
+
+- **Deleting Ollama blobs**: a blob can belong to several models, so removing one breaks
+  every model that shares it.
+- **Adding `ollama` to the allowlist in this change**: a new deletion path is the user's
+  decision (AGENTS.md §6).
+- **A `PathPattern` for Hugging Face**: `~/.cache/huggingface/hub/*` would claim
+  `.locks/` too, and could not follow `$HF_HOME`.
+
+## 2026-10-19 — D228: tagged builds publish a GitHub Release from a separate job (implements D19, supersedes D7)
 
 On a `v*.*.*` tag, build.yml's new `release` job publishes a GitHub Release for the
 tag with the `.deb`, `.rpm`, `.AppImage` and a `SHA256SUMS` file. It is build.yml that

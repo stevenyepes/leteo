@@ -37,7 +37,9 @@ pub struct KnownRoots {
 /// [`ToolPath`](Signature::ToolPath)'s path as `host` resolves it, and each
 /// [`PathPattern`](Signature::PathPattern) pattern with no `*` component, go
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
-/// [`patterns`](KnownRoots::patterns), in the order the detector lists them.
+/// [`patterns`](KnownRoots::patterns), in the order the detector lists them,
+/// as does a [`ToolPathChild`](Signature::ToolPathChild)'s resolved path
+/// followed by `*`.
 /// [`MarkerBeside`](Signature::MarkerBeside),
 /// [`DirNamed`](Signature::DirNamed) and
 /// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
@@ -54,6 +56,9 @@ pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots 
         Signature::ToolPath { key, default } => roots
             .exact
             .push(resolved_tool_path(key, default, home, host)),
+        Signature::ToolPathChild { key, default, .. } => roots
+            .patterns
+            .push(resolved_tool_path(key, default, home, host).join("*")),
         Signature::PathPattern { patterns } => {
             for pattern in patterns.iter().map(|p| expand_home(p, home)) {
                 let wild = pattern
@@ -94,6 +99,7 @@ pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
         Signature::KnownPath { .. }
         | Signature::PathPattern { .. }
         | Signature::ToolPath { .. }
+        | Signature::ToolPathChild { .. }
         | Signature::MarkerBeside { .. }
         | Signature::DirNamed { .. }
         | Signature::CacheDirTag
@@ -914,6 +920,32 @@ mod tests {
         let roots = known_roots(&d, home, &host);
         assert_eq!(roots.exact, [PathBuf::from("/srv/pnpm/store/v10")]);
         assert!(roots.patterns.is_empty());
+    }
+
+    #[test]
+    fn known_roots_of_a_tool_path_child_is_a_pattern_under_the_resolved_path() {
+        let d = detector(
+            "c",
+            Signature::ToolPathChild {
+                key: PNPM_STORE,
+                default: "~/.cache/huggingface/hub",
+                accept: |_| true,
+            },
+        );
+        let home = Path::new("/home/ana");
+        let roots = known_roots(&d, home, &HostContext::default());
+        assert!(roots.exact.is_empty());
+        assert_eq!(
+            roots.patterns,
+            [PathBuf::from("/home/ana/.cache/huggingface/hub/*")]
+        );
+        let host = HostContext {
+            tool_paths: BTreeMap::from([(PNPM_STORE.to_string(), PathBuf::from("/data/hf/hub"))]),
+            ..HostContext::default()
+        };
+        let roots = known_roots(&d, home, &host);
+        assert_eq!(roots.patterns, [PathBuf::from("/data/hf/hub/*")]);
+        assert!(!probe_runs(&d, &[sized("/data/hf/hub/x", 1)]));
     }
 
     #[test]
