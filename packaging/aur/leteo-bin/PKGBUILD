@@ -1,0 +1,41 @@
+# leteo-bin: repackages the deb published with each GitHub Release of Leteo.
+# scripts/aur-bump.mjs rewrites pkgver, pkgrel and sha256sums; keep each of
+# those lines (and _debname) on one line of its own. See CONTRIBUTING.md.
+
+pkgname=leteo-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Disk-space cleaner that shows exactly what it would remove before freeing it'
+arch=('x86_64')
+url=https://github.com/stevenyepes/leteo
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'polkit')
+optdepends=('pacman-contrib: paccache, to clean the package cache'
+            'snapper: to list btrfs snapshots that pin deleted data')
+provides=('leteo')
+conflicts=('leteo')
+options=('!strip' '!debug')
+_debname="Leteo_${pkgver}_amd64.deb"
+source=("leteo-$pkgver.deb::$url/releases/download/v$pkgver/$_debname"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/stevenyepes/leteo/v$pkgver/LICENSE")
+# The deb entry is a placeholder until v0.1.0 is released; aur-bump.mjs fills it in.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000' '1b22af9b4e31e0bfe4b868a8fa5a1b323ba834c85bcd0cec7db496c7a1912ce9')
+
+# makepkg has already extracted the deb into $srcdir. Its payload is one
+# data.tar.*, unpacked with ownership and modes kept (package() runs under
+# fakeroot). Written with explicit guards so it fails without errexit too.
+package() {
+  local data=("$srcdir"/data.tar.*)
+  if (( ${#data[@]} != 1 )) || [[ ! -f ${data[0]} ]]; then
+    echo "expected exactly one data.tar.* in the deb" >&2; return 1
+  fi
+  tar -xpf "${data[0]}" -C "$pkgdir" || return 1
+  local f
+  for f in usr/lib/leteo/leteo-helper \
+           usr/share/polkit-1/actions/com.stvcloud.leteo.helper.policy \
+           usr/lib/tmpfiles.d/leteo.conf; do
+    [[ -f $pkgdir/$f ]] || { echo "missing /$f in the deb" >&2; return 1; }
+  done
+  chmod 0755 "$pkgdir/usr/lib/leteo/leteo-helper" || return 1
+  install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE" || return 1
+}

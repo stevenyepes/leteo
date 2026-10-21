@@ -131,6 +131,12 @@ node --test scripts/checks.test.mjs
 step "Bundle check self-test (scripts/check-bundle.test.mjs)"
 node --test scripts/check-bundle.test.mjs
 
+# makepkg is not on CI, so the leteo-bin PKGBUILD is never built here. Its probe
+# sources it in bash and runs package() against a fake deb payload instead, so a
+# recipe whose fields or install list drifted fails the gate.
+step "Packaging self-test (scripts/aur-bump.test.mjs)"
+node --test scripts/aur-bump.test.mjs
+
 fi
 
 if [ "$RUN_RUST" = "1" ]; then

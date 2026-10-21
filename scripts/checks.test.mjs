@@ -37,6 +37,7 @@ const GATE_SCRIPTS = [
   'check-versions.mjs',
   'checks.test.mjs',
   'check-bundle.test.mjs',
+  'aur-bump.test.mjs',
 ];
 
 // Git exports GIT_DIR and friends to its hooks; under pre-push they would aim

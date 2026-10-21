@@ -64,6 +64,8 @@ green run locally means a green run on the PR. It covers:
   dependency but `serde`);
 - the version check (`package.json`, `tauri.conf.json`, `Cargo.toml` and the
   first-party `Cargo.lock` entries agree);
+- the packaging self-test (`scripts/aur-bump.test.mjs`: the `leteo-bin` PKGBUILD and
+  `.SRCINFO` agree, and `scripts/aur-bump.mjs` bumps them from a fixture `SHA256SUMS`);
 - commitlint over `origin/main..HEAD`.
 
 Running a subset (`cargo test` alone, say) will not tell you whether CI is green. A gate
@@ -232,6 +234,61 @@ action**: ask the maintainer before running it. A run:
 The tag push triggers [`build.yml`](.github/workflows/build.yml), which builds the Linux
 bundles and publishes a GitHub Release for the tag with the `.deb`, `.rpm`, `.AppImage`
 and a `SHA256SUMS` file. The AUR package `leteo-bin` repackages that `.deb` (D19).
+
+### Updating `leteo-bin` on the AUR
+
+The recipe lives in [`packaging/aur/leteo-bin/`](packaging/aur/leteo-bin/): a `PKGBUILD`
+and its `.SRCINFO`. The AUR itself is a separate git repository,
+`ssh://aur@aur.archlinux.org/leteo-bin.git`, cloned outside this one.
+
+**Pushing to the AUR is the maintainer's action. Agents and CI never push to the AUR.**
+No workflow or script here runs `git` or `ssh` against it; `scripts/aur-bump.mjs` only
+rewrites the two files in this repo.
+
+After each release:
+
+1. Wait for the GitHub Release `vX.Y.Z` to be published, with its `SHA256SUMS`.
+2. On an Arch host (the script needs `makepkg`), run:
+
+   ```sh
+   node scripts/aur-bump.mjs X.Y.Z
+   ```
+
+   It downloads the release's `SHA256SUMS`, rewrites `pkgver`, `pkgrel` and
+   `sha256sums` in the `PKGBUILD`, and regenerates `.SRCINFO` with
+   `makepkg --printsrcinfo`. On any error it writes nothing.
+3. Review the line it prints, `✔ leteo-bin <old>→<new>: <debname> <oldhash>→<newhash>`,
+   and the `git diff`. The new hash must be the `.deb`'s line in the release's
+   `SHA256SUMS`.
+4. Copy `PKGBUILD` into a scratch directory outside the repo, or straight into the AUR
+   clone, and there run `namcap PKGBUILD`, build with `makepkg`, and run `namcap` on the
+   built package (`leteo-bin-X.Y.Z-1-x86_64.pkg.tar.*`). Never build inside the repo.
+5. Copy `PKGBUILD` and `.SRCINFO` into the AUR clone.
+6. Commit there, with the version in the message, and push.
+
+Commit the bumped `PKGBUILD` and `.SRCINFO` to this repo too, in a PR like any other
+change.
+
+The `PKGBUILD`'s `pkgver` intentionally trails the manifests: it moves only when this
+flow runs, after the release is built. It is not part of the version check
+([`scripts/check-versions.mjs`](scripts/check-versions.mjs)), and Promote Release does
+not touch it.
+
+**The first release.** Until `v0.1.0` exists there is no `.deb` to hash, so the
+committed `PKGBUILD` carries a placeholder: the `.deb`'s `sha256sums` entry is 64 zeros.
+makepkg's integrity check fails on it until `node scripts/aur-bump.mjs 0.1.0` runs after
+`v0.1.0` is published. The committed `.SRCINFO` was written by hand in makepkg's layout,
+not generated, so before the first push regenerate it on Arch from the unbumped recipe
+and check that nothing changed:
+
+```sh
+cd packaging/aur/leteo-bin
+makepkg --printsrcinfo > .SRCINFO
+git diff --exit-code .SRCINFO
+```
+
+A non-empty diff means the hand-written layout is wrong: keep makepkg's output and fix
+the packaging self-test to match it before bumping.
 
 ### The `RELEASE_PAT` secret
 
