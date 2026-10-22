@@ -132,6 +132,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         }
     }
 

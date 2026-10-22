@@ -1357,6 +1357,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         }
     }
 
@@ -2405,6 +2406,26 @@ mod tests {
                 "-delete",
             ],
             &["find", "-xdev", "-mindepth", "1", "-delete"],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn toolchain_uninstall_commands_are_unlisted_programs() {
+        // Allowlisting these is a new deletion path, so it waits for a Gate.
+        let refused: &[&[&str]] = &[
+            &["mise", "uninstall", "node@20.11.0"],
+            &["asdf", "uninstall", "nodejs", "20.11.0"],
+            &["pyenv", "uninstall", "-f", "3.11.9"],
         ];
         for argv in refused {
             assert_eq!(

@@ -8,7 +8,7 @@ use super::{Category, Item, PinIndex, Volume};
 /// The version of the on-disk scan cache: the serialised [`ScanReport`] and
 /// the envelope that wraps it. Bump it whenever the serialised shape of either
 /// changes. A cache file with any other version is discarded, never migrated.
-pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 3;
+pub const SCAN_CACHE_SCHEMA_VERSION: u32 = 4;
 
 /// How a Scan of one Volume ended.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -218,6 +218,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         }
     }
 

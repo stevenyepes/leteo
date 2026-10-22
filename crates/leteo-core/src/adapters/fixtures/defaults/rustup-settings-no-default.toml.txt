@@ -1,0 +1,5 @@
+version = "12"
+profile = "minimal"
+
+[overrides]
+"/home/ana/src/leteo" = "1.82.0-x86_64-unknown-linux-gnu"

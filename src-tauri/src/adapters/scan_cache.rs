@@ -523,6 +523,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         };
         let command = item.clean.display();
         let mut report = report(UUID, 1);
@@ -574,7 +575,7 @@ mod tests {
         // SCAN_CACHE_SCHEMA_VERSION, update the version asserted here, and
         // update the TS `isCachedScan` guard in src/lib/scan.ts to match.
         // Otherwise an old cache file is shown as if it had the new shape.
-        assert_eq!(SCAN_CACHE_SCHEMA_VERSION, 3);
+        assert_eq!(SCAN_CACHE_SCHEMA_VERSION, 4);
         assert_eq!(
             keys(&json),
             [
@@ -634,6 +635,7 @@ mod tests {
                 "sizeBytes",
                 "sizeComplete",
                 "staleness",
+                "toolchain",
                 "unavailable",
             ]
         );

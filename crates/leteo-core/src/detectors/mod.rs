@@ -17,6 +17,11 @@
 //!    `~/.cache` no detector claimed into Items of its own, and
 //!    [`cargo_target::scope_recurrence_tip`] keeps the shared-target-dir tip
 //!    only on Rust build output that several checkouts of one repo build.
+//! 5. Last, [`scan::report`] runs the toolchain flag pass,
+//!    [`toolchains::flag_unpinned`], once over every detector's Items: an
+//!    installed toolchain version is flagged unpinned only when no pin in the
+//!    Scan's pin index and no read global default protects it, and nothing
+//!    is flagged when a pin could not be told or a default was not read.
 //!
 //! The engine decides descent and sizing through [`walk`]: [`walk::visit`]
 //! says whether a directory is claimed and sized whole or descended into, and
@@ -39,6 +44,7 @@
 //!
 //! `detectors/` may import from `domain/`; `domain/` never imports from here.
 
+pub mod asdf;
 pub mod bun;
 pub mod cache_remainder;
 pub mod cachedir_tag;
@@ -56,17 +62,22 @@ pub mod flatpak_user;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod lm_studio;
+pub mod mise;
 pub mod node_modules;
 pub mod npm;
+pub mod nvm;
 pub mod ollama;
 pub mod ollama_system;
 pub mod pacman_cache;
 pub mod pacman_orphans;
 pub mod paru;
 pub mod pnpm;
+pub mod pyenv;
 pub mod rustup;
 pub mod scan;
+pub mod sdkman;
 pub mod thumbnails;
+pub mod toolchains;
 pub mod trash;
 pub mod vscode;
 pub mod walk;
@@ -462,7 +473,9 @@ impl Claim<'_> {
     /// method and orphan status come from the detector's functions; the
     /// Category, safety, id, label, tip and note are copied from it; the
     /// project group comes from the candidate's [`ProjectContext`]. A Build
-    /// artifacts Item also gets its [`Owner`] from the candidate's project.
+    /// artifacts Item also gets its [`Owner`] from the candidate's project,
+    /// and a toolchain detector's Item its [`Toolchain`](crate::domain::Toolchain)
+    /// from `toolchains::identity`.
     pub fn item(&self, size_bytes: u64) -> Item {
         let d = self.detector;
         let path = &self.candidate.dir.path;
@@ -483,6 +496,7 @@ impl Claim<'_> {
                 .then(|| Owner::of(self.candidate.project, path))
                 .flatten(),
             unavailable: None,
+            toolchain: toolchains::identity(d.id, &self.candidate),
         }
     }
 }
@@ -514,6 +528,11 @@ pub static REGISTRY: &[Detector] = &[
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
+    nvm::DETECTOR,
+    sdkman::DETECTOR,
+    pyenv::DETECTOR,
+    asdf::DETECTOR,
+    mise::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
     paru::DETECTOR,
@@ -1882,6 +1901,22 @@ mod tests {
         assert_eq!(result.items.len(), 7);
         for i in &result.items {
             assert!(!i.preselected, "{:?}", i.item.path);
+        }
+    }
+
+    /// Every toolchain version detector is in the registry and amber.
+    #[test]
+    fn every_toolchain_detector_is_your_call() {
+        for id in [
+            "mise-install",
+            "asdf-install",
+            "nvm-node",
+            "pyenv-version",
+            "sdkman-candidate",
+            "rustup-toolchain",
+        ] {
+            let d = REGISTRY.iter().find(|d| d.id == id);
+            assert_eq!(d.map(|d| d.safety), Some(Safety::YourCall), "{id}");
         }
     }
 

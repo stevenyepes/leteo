@@ -45,9 +45,13 @@ fn clean(c: &Candidate<'_>) -> CleanMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detectors::fixture::{item_at, matches_at};
-    use crate::domain::{preselected, DirEvidence, HostContext, Settings, Staleness};
-    use std::path::PathBuf;
+    use crate::detectors::fixture::{item_at, matches_at, Tree, HOME};
+    use crate::detectors::REGISTRY;
+    use crate::domain::{
+        preselected, DirEvidence, HostContext, ProjectContext, Settings, Staleness, Toolchain,
+        ToolchainManager,
+    };
+    use std::path::{Path, PathBuf};
 
     const TOOLCHAINS: &str = "/home/ana/.rustup/toolchains";
 
@@ -120,5 +124,58 @@ mod tests {
         assert!(!preselected(&item, 1_800_000_000, &Settings::default()));
         item.orphaned = true;
         assert!(!preselected(&item, 1_800_000_000, &Settings::default()));
+    }
+
+    #[test]
+    fn a_scanned_toolchain_is_a_rust_toolchain_installed_at_its_dir_mtime() {
+        const STABLE: &str = "stable-x86_64-unknown-linux-gnu";
+        let tree = Tree::new(HOME)
+            .file(&format!(".rustup/toolchains/{STABLE}/bin/rustc"), 100)
+            .mtime(&format!(".rustup/toolchains/{STABLE}"), 1_700_000_000);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &HostContext::default(),
+        );
+        let ours: Vec<_> = items
+            .iter()
+            .filter(|i| i.detector == DETECTOR.id)
+            .map(|i| (i.clean.clone(), i.toolchain.clone()))
+            .collect();
+        assert_eq!(
+            ours,
+            [(
+                CleanMethod::ToolCommand {
+                    argv: vec![
+                        "rustup".into(),
+                        "toolchain".into(),
+                        "uninstall".into(),
+                        STABLE.into(),
+                    ]
+                },
+                Some(Toolchain {
+                    manager: ToolchainManager::Rustup,
+                    tool: "rust".into(),
+                    version: STABLE.into(),
+                    installed_at: Some(1_700_000_000),
+                    unpinned: false,
+                })
+            )]
+        );
+    }
+
+    #[test]
+    fn a_toolchain_without_a_recorded_mtime_has_no_install_time() {
+        let item = item_named("1.97.0-x86_64-unknown-linux-gnu");
+        assert_eq!(
+            item.toolchain
+                .map(|t| (t.manager, t.version, t.installed_at)),
+            Some((
+                ToolchainManager::Rustup,
+                "1.97.0-x86_64-unknown-linux-gnu".to_owned(),
+                None
+            ))
+        );
     }
 }

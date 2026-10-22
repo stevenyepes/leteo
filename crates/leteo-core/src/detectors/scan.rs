@@ -3,7 +3,8 @@
 //! The scan engine in `src-tauri` walks, sizes and probes; everything after
 //! that is pure and lives here: which paths a rescan starts from
 //! ([`known_roots`]), pre-selection, sorting and totals per Category
-//! ([`category_result`]), the report itself ([`report`]), and swapping one
+//! ([`category_result`]), the report itself ([`report`]) with its toolchain
+//! flag pass ([`toolchains::flag_unpinned`]), and swapping one
 //! Category's fresh result into it ([`replace_category`]).
 //!
 //! It lives in `detectors` rather than `domain` because it reads the registry.
@@ -12,12 +13,12 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    cache_remainder, detector_in, expand_home, resolved_tool_path, Detector, ProbeReading,
-    Signature,
+    cache_remainder, detector_in, expand_home, resolved_tool_path, toolchains, Detector,
+    ProbeReading, Signature,
 };
 use crate::domain::{
     preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
-    Item, PinIndex, ScanItem, ScanReport, Settings, Volume,
+    Item, PinIndex, ScanItem, ScanReport, Settings, ToolchainDefaults, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -202,6 +203,10 @@ pub struct ReportInput<'a> {
     pub settings: &'a Settings,
     /// The pin index the walk built, moved into the report unchanged.
     pub pins: PinIndex,
+    /// Each version manager's global default, for the toolchain flag pass.
+    pub toolchain_defaults: ToolchainDefaults,
+    /// The user's home directory, which tells which `denied` paths hid pins.
+    pub home: &'a Path,
 }
 
 /// The report of a completed Scan.
@@ -216,6 +221,11 @@ pub struct ReportInput<'a> {
 /// at zero. Probe readings are not subtracted: a probe measures space the walk
 /// may not have counted (S5). That rule of D79 extends to every Item of a
 /// [`Probe`](Signature::Probe) detector, for the same reason.
+///
+/// Before any Category is assembled, [`toolchains::flag_unpinned`] sets
+/// `unpinned` on every toolchain Item from `pins`, `toolchain_defaults`,
+/// `denied` and `home`. It runs once over the Items of every detector, so an
+/// alias pin resolves against the versions any manager installed.
 pub fn report(input: ReportInput<'_>) -> ScanReport {
     let ReportInput {
         volume,
@@ -228,7 +238,10 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         now,
         settings,
         pins,
+        toolchain_defaults,
+        home,
     } = input;
+    flag_toolchains(&mut found, &pins, &toolchain_defaults, &denied, home);
     let mut categories: Vec<CategoryResult> = registry
         .iter()
         .filter(|d| settings.detector_enabled(d.id))
@@ -261,6 +274,27 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         scanned_at: now,
         snapper_configured: false,
         pins,
+    }
+}
+
+/// Runs [`toolchains::flag_unpinned`] once over the Items of every detector in
+/// `found`, leaving each where it was.
+fn flag_toolchains(
+    found: &mut BTreeMap<&'static str, Findings>,
+    pins: &PinIndex,
+    defaults: &ToolchainDefaults,
+    denied: &[DeniedPath],
+    home: &Path,
+) {
+    let lens: Vec<usize> = found.values().map(|f| f.items.len()).collect();
+    let (mut items, complete): (Vec<Item>, Vec<bool>) = found
+        .values_mut()
+        .flat_map(|f| std::mem::take(&mut f.items))
+        .unzip();
+    toolchains::flag_unpinned(&mut items, pins, defaults, denied, home);
+    let mut flagged = items.into_iter().zip(complete);
+    for (findings, len) in found.values_mut().zip(lens) {
+        findings.items = flagged.by_ref().take(len).collect();
     }
 }
 
@@ -307,7 +341,8 @@ mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
     use crate::domain::{
-        CleanMethod, HostContext, Pin, PrivilegedOp, Safety, Staleness, VolumeMount, PNPM_STORE,
+        CleanMethod, HostContext, Pin, PrivilegedOp, Safety, Staleness, Toolchain,
+        ToolchainManager, VolumeMount, PNPM_STORE,
     };
 
     const NOW: i64 = 1_800_000_000;
@@ -370,6 +405,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         }
     }
 
@@ -424,6 +460,8 @@ mod tests {
             now: NOW,
             settings,
             pins: PinIndex::default(),
+            toolchain_defaults: ToolchainDefaults::default(),
+            home: Path::new("/home/u"),
         }
     }
 
@@ -1135,5 +1173,140 @@ mod tests {
         assert!(replace_category(&mut report, fresh));
         assert_eq!(report.pins, before);
         assert_eq!(report.categories[0].items.len(), 1);
+    }
+
+    fn installed(manager: ToolchainManager, tool: &str, version: &str) -> (Item, bool) {
+        let (mut item, complete) = sized(&format!("/home/u/{tool}/{version}"), 10);
+        item.toolchain = Some(Toolchain {
+            manager,
+            tool: tool.into(),
+            version: version.into(),
+            installed_at: None,
+            unpinned: false,
+        });
+        (item, complete)
+    }
+
+    fn unpinned(report: &ScanReport) -> Vec<(&'static str, &str)> {
+        report
+            .categories
+            .iter()
+            .flat_map(|c| c.items.iter().map(move |i| (c.id, &i.item)))
+            .filter(|(_, i)| i.toolchain.as_ref().is_some_and(|t| t.unpinned))
+            .map(|(id, i)| (id, i.toolchain.as_ref().map_or("", |t| t.version.as_str())))
+            .collect()
+    }
+
+    fn toolchain_input(settings: &Settings) -> ReportInput<'_> {
+        let mut input = input(settings);
+        input.found.insert(
+            "known",
+            found(vec![
+                installed(ToolchainManager::Nvm, "node", "v18.20.0"),
+                installed(ToolchainManager::Nvm, "node", "v20.11.1"),
+            ]),
+        );
+        input.found.insert(
+            "tagged",
+            found(vec![installed(ToolchainManager::Mise, "python", "3.12.1")]),
+        );
+        input
+    }
+
+    #[test]
+    fn report_with_unread_defaults_flags_nothing() {
+        let settings = Settings::default();
+        let mut input = toolchain_input(&settings);
+        input.pins.insert(
+            Path::new("/home/u/p"),
+            [Pin::Version {
+                tool: "node".into(),
+                version: "20.11.1".into(),
+            }],
+        );
+        let report = report(input);
+        let toolchains = report
+            .categories
+            .iter()
+            .flat_map(|c| &c.items)
+            .filter(|i| i.item.toolchain.is_some())
+            .count();
+        assert_eq!(toolchains, 3);
+        assert_eq!(unpinned(&report), Vec::<(&str, &str)>::new());
+    }
+
+    #[test]
+    fn report_flags_before_assembling_the_categories() {
+        let settings = Settings::default();
+        let mut input = toolchain_input(&settings);
+        input.toolchain_defaults.nvm = Some(Vec::new());
+        input.found.get_mut("known").unwrap().items[0].1 = false;
+        let report = report(input);
+        assert_eq!(
+            unpinned(&report),
+            vec![("known", "v18.20.0"), ("known", "v20.11.1")]
+        );
+        let known = &report.categories[0];
+        assert_eq!(known.items.len(), 2);
+        assert_eq!(
+            known
+                .items
+                .iter()
+                .map(|i| (i.item.path.to_str().unwrap(), i.size_complete))
+                .collect::<Vec<_>>(),
+            vec![
+                ("/home/u/node/v18.20.0", false),
+                ("/home/u/node/v20.11.1", true)
+            ]
+        );
+        assert_eq!(report.categories[1].items.len(), 1);
+    }
+
+    #[test]
+    fn report_flags_from_the_pins_and_the_denied_paths() {
+        let settings = Settings::default();
+        let mut input = toolchain_input(&settings);
+        input.pins.insert(
+            Path::new("/home/u/p"),
+            [Pin::Version {
+                tool: "node".into(),
+                version: "20.11.1".into(),
+            }],
+        );
+        input.toolchain_defaults.nvm = Some(Vec::new());
+        input.toolchain_defaults.mise = Some(Vec::new());
+        let flagged = report(input);
+        assert_eq!(
+            unpinned(&flagged),
+            vec![("known", "v18.20.0"), ("tagged", "3.12.1")]
+        );
+
+        let mut input = toolchain_input(&settings);
+        input.toolchain_defaults.nvm = Some(Vec::new());
+        input.denied = vec![denied("/home/u/src")];
+        assert_eq!(unpinned(&report(input)), Vec::<(&str, &str)>::new());
+    }
+
+    #[test]
+    fn an_alias_pin_resolves_against_every_managers_versions() {
+        let settings = Settings::default();
+        let mut input = toolchain_input(&settings);
+        input.pins.insert(
+            Path::new("/home/u/p"),
+            [Pin::Version {
+                tool: "node".into(),
+                version: "latest".into(),
+            }],
+        );
+        input.found.get_mut("tagged").unwrap().items.push(installed(
+            ToolchainManager::Mise,
+            "node",
+            "latest",
+        ));
+        input.toolchain_defaults.nvm = Some(Vec::new());
+        assert_eq!(
+            unpinned(&report(input)),
+            vec![("known", "v18.20.0"), ("known", "v20.11.1")]
+        );
     }
 }

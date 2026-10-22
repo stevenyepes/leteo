@@ -147,6 +147,7 @@ crate.
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
+│           │   ├── toolchain.rs       Toolchain, ToolchainManager, ToolchainDefaults, UNPINNED_TOOLTIP: an installed version and its flag (D230)
 │           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
@@ -178,6 +179,12 @@ crate.
 │           │   ├── cargo_registry.rs  ~/.cargo/registry, rm of its cache subdirs (D85)
 │           │   ├── cargo_git.rs       ~/.cargo/git, rm of its cache subdirs (D85)
 │           │   ├── rustup.rs          ~/.rustup/toolchains/*, one amber Item per toolchain (D91)
+│           │   ├── nvm.rs             ~/.nvm/versions/node/*, one amber Item per Node version, always rm (D230)
+│           │   ├── sdkman.rs          ~/.sdkman/candidates/*/*, one amber Item per candidate version, always rm (D230)
+│           │   ├── pyenv.rs           ~/.pyenv/versions/*, one amber Item per Python version, pyenv uninstall -f (D230)
+│           │   ├── asdf.rs            ~/.asdf/installs/*/*, one amber Item per tool version, asdf uninstall (D230)
+│           │   ├── mise.rs            ~/.local/share/mise/installs/*/*, one amber Item per tool version, mise uninstall tool@version (D230)
+│           │   ├── toolchains.rs      identity(), flag_unpinned(): a version dir's tool and version, and the post-walk unpinned flag (D230)
 │           │   ├── cargo_shared_target.rs  the configured shared target dir (D84)
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
@@ -202,6 +209,7 @@ crate.
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
 │               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
+│               ├── toolchain_defaults.rs  rustup_settings(), sdkman_current(): the managers' global defaults into Pins (D230)
 │               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
 │               │   ├── mod.rs         PIN_FILES, pins_of(): one directory's evidence into its pins (D118); indexes_pins_at() (D123)
 │               │   ├── tool_versions.rs  .tool-versions (asdf, mise)
@@ -211,6 +219,7 @@ crate.
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
 │               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, ollama-*.txt, df-avail*.txt
+│                   ├── defaults/      hand-written rustup settings files for toolchain_defaults
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
 │   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
@@ -694,12 +703,17 @@ full Scan reads the `PIN_FILES` with the bounded reader (`Wanted::for_scan`).
 whose pins core's `indexes_pins_at` keeps, on the worker that listed it, and
 reports the pins with the directory's other result. The coordinator folds them
 into one `PinIndex` under the directory's path. A claimed Item's own pin files
-and those below it are not indexed. Neither are those below a `node_modules`,
+and those below it are not indexed, so the toolchain detectors' version
+directories give none (D230). Neither are those below a `node_modules`,
 `site-packages`, `dist-packages` or `.git` component, or under a home toolchain
 install root, though the walk still descends into and measures those trees
 (D123). A symlinked, unread or truncated pin file is an unknown pin (D116, D118).
 `report` moves the index into `ScanReport::pins` unchanged. It covers only the
-scanned Volume (D121).
+scanned Volume (D121). Before that, `report` runs `toolchains::flag_unpinned` once
+over every detector's Items, with the index, the denied list, the home directory
+and `ReportInput::toolchain_defaults` (D230). The engine passes
+`ToolchainDefaults::default()`, since it reads no default file yet, so a real Scan
+flags no version unpinned.
 
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
 the coordinator after a directory is listed, at most once per 100 ms
@@ -734,7 +748,7 @@ plus `staleAfterSecs` from the loaded settings' `scan_stale_after_secs()` and
 `staleAfterDays`, which the webview re-applies to the report's pre-selection
 (D199), so a corrupt settings file fails it too. A file that is missing, unreadable or of another
 `SCAN_CACHE_SCHEMA_VERSION` or Volume is no cache, never an error. The schema is
-version 3, since `Item` gained `unavailable` (D220); an older file is discarded, not
+version 4, since `Item` gained `toolchain` (D230); an older file is discarded, not
 migrated, and the webview's `isScanItem` rejects an Item without `protected` or
 `unavailable`. The engine
 itself (`run_scan`) knows nothing of the cache. A cached load fills no

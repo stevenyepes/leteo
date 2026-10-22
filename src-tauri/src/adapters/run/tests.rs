@@ -60,6 +60,7 @@ fn item(path: &Path, size_bytes: u64) -> Item {
         owner: None,
         project: None,
         unavailable: None,
+        toolchain: None,
     }
 }
 

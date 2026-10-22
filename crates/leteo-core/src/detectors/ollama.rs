@@ -131,6 +131,7 @@ fn items_of(models: &Path, listed: &[Model]) -> Vec<(Item, bool)> {
                 note: Some(NOTE),
                 owner: None,
                 unavailable: None,
+                toolchain: None,
             };
             (item, true)
         })

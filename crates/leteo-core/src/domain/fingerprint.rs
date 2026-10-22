@@ -158,6 +158,7 @@ mod tests {
             owner: None,
             project: None,
             unavailable: None,
+            toolchain: None,
         };
         let scan = ScanResult::new(
             PathBuf::from("/home/ana"),

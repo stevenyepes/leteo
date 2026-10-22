@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{Category, CleanMethod, Owner, ProjectGroup, Safety, Staleness};
+use super::{Category, CleanMethod, Owner, ProjectGroup, Safety, Staleness, Toolchain};
 
 /// A hint for keeping a kind of space from growing back, with a snippet the
 /// user can copy.
@@ -49,6 +49,9 @@ pub struct Item {
     /// missing tool. `None` for an Item that may be selected. An unavailable Item
     /// is never pre-selected and a Plan refuses it.
     pub unavailable: Option<&'static str>,
+    /// The installed toolchain version this Item is, if it is one: set only for
+    /// a version directory under a toolchain manager's install tree.
+    pub toolchain: Option<Toolchain>,
 }
 
 impl Item {
@@ -62,7 +65,7 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{OwnerKind, PrivilegedOp};
+    use crate::domain::{OwnerKind, PrivilegedOp, ToolchainManager};
 
     fn item(clean: CleanMethod) -> Item {
         Item {
@@ -80,6 +83,7 @@ mod tests {
             note: None,
             owner: None,
             unavailable: None,
+            toolchain: None,
         }
     }
 
@@ -122,6 +126,33 @@ mod tests {
         assert_eq!(
             json["owner"],
             serde_json::json!({"kind": "repo", "group": "/r", "worktree": null})
+        );
+    }
+
+    #[test]
+    fn serialises_the_toolchain_as_null_or_a_camel_case_object() {
+        let mut it = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/x"),
+        });
+        let json = serde_json::to_string(&it).unwrap();
+        assert!(json.contains(r#""toolchain":null"#), "{json}");
+        it.toolchain = Some(Toolchain {
+            manager: ToolchainManager::Nvm,
+            tool: "node".to_owned(),
+            version: "v20.11.0".to_owned(),
+            installed_at: None,
+            unpinned: false,
+        });
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(
+            json["toolchain"],
+            serde_json::json!({
+                "manager": "nvm",
+                "tool": "node",
+                "version": "v20.11.0",
+                "installedAt": null,
+                "unpinned": false,
+            })
         );
     }
 

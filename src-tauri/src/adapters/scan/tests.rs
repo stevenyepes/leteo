@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
-    bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
+    asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, lm_studio,
-    node_modules, npm, paru, pnpm, rustup, thumbnails, trash, vscode, yarn, yay, zen, Candidate,
-    Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    mise, node_modules, npm, nvm, paru, pnpm, pyenv, rustup, sdkman, thumbnails, trash, vscode,
+    yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
@@ -47,6 +47,11 @@ static WALK_REGISTRY: &[Detector] = &[
     cargo_registry::DETECTOR,
     cargo_git::DETECTOR,
     rustup::DETECTOR,
+    nvm::DETECTOR,
+    sdkman::DETECTOR,
+    pyenv::DETECTOR,
+    asdf::DETECTOR,
+    mise::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
     paru::DETECTOR,
@@ -2107,6 +2112,7 @@ fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Fi
                 note: None,
                 owner: None,
                 unavailable: None,
+                toolchain: None,
             };
             (item, true)
         })

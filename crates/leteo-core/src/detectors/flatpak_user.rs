@@ -129,6 +129,7 @@ fn unused(walked: &Item, detector: &'static Detector, clean: CleanMethod) -> Ite
         note: Some(NOTE),
         owner: None,
         unavailable: None,
+        toolchain: None,
     }
 }
 
