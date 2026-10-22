@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Scanning
+
+- List each toolchain version installed by nvm, SDKMAN!, pyenv, asdf or mise as its own amber Package caches Item, never pre-selected (D230). nvm and SDKMAN! versions are removed with `rm` of the exact directory; pyenv, asdf and mise show their `uninstall` command, which a Plan refuses until those programs are approved.
+- Compute the "no project pins this" flag in `leteo-core` after the walk, from the pin index and each manager's global default. It fails closed on unread defaults, unknown or unresolvable pins, unmapped mise backends and denied project directories, and is not shown yet.
+- Bump the Scan cache schema to 4, so older cached Scans are discarded.
+
 ### Packaging
 
 - Add the `leteo-bin` AUR recipe under `packaging/aur/leteo-bin/`, which installs the release `.deb`, and `scripts/aur-bump.mjs` for the maintainer's bump after each release (D229). The `.deb` hash is a placeholder until v0.1.0 is published, and the AUR push stays the maintainer's.

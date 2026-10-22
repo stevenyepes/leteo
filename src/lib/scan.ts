@@ -60,6 +60,22 @@ export interface Owner {
   worktree: WorktreeActivity | null;
 }
 
+/** Which version manager installed a toolchain. */
+export type ToolchainManager = 'mise' | 'asdf' | 'nvm' | 'pyenv' | 'sdkman' | 'rustup';
+
+/** One installed toolchain version, and whether any project pins it. */
+export interface Toolchain {
+  manager: ToolchainManager;
+  /** Canonical tool name, e.g. "node", "python", "rust", "java". */
+  tool: string;
+  /** The version directory's name, as on disk (e.g. "v20.11.0"). */
+  version: string;
+  /** The version directory's mtime, Unix seconds; `null` when not known. */
+  installedAt: number | null;
+  /** No project on the scanned Volume pins it, and it is not the global default. */
+  unpinned: boolean;
+}
+
 /** A hint for keeping a kind of space from growing back. */
 export interface RecurrenceTip {
   text: string;
@@ -94,6 +110,11 @@ export interface Item {
    * pre-selected and a Plan refuses it.
    */
   unavailable: string | null;
+  /**
+   * Set only for a toolchain version directory. Optional: Scans cached by older
+   * builds lack it.
+   */
+  toolchain?: Toolchain | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */

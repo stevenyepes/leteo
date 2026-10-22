@@ -28,6 +28,9 @@
 //!   and where a listed model's manifest sits.
 //! - [`pins`]: the parsers for toolchain pin files (`.tool-versions`, …)
 //!   into the pins a project holds.
+//! - [`toolchain_defaults`]: the parsers for the version managers' global
+//!   defaults (rustup's `settings.toml`, SDKMAN!'s `current` link text) into
+//!   the pins they hold.
 //! - [`df`]: the parser for `df -B1 --output=avail` output into the bytes
 //!   available on each filesystem named.
 //!
@@ -50,4 +53,5 @@ pub mod pairs;
 pub mod pins;
 pub mod snapshots;
 mod toml_subset;
+pub mod toolchain_defaults;
 pub mod volumes;

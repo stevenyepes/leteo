@@ -48,7 +48,7 @@ use leteo_core::detectors::{
 use leteo_core::domain::{
     is_excluded, walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry,
     HostContext, Item, Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem,
-    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, Volume, HF_HUB,
+    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, ToolchainDefaults, Volume, HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -781,6 +781,8 @@ fn scan_with_clock(
         now: input.now,
         settings: input.settings,
         pins,
+        toolchain_defaults: ToolchainDefaults::default(),
+        home: input.home,
     });
     Ok(ScanOutcome::Completed {
         report: Box::new(report),

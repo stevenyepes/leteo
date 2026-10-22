@@ -22,6 +22,7 @@ mod scan;
 mod scan_result;
 mod settings;
 mod staleness;
+mod toolchain;
 mod volume;
 
 pub use app_info::AppInfo;
@@ -66,4 +67,5 @@ pub use settings::{
     ExcludedPathError, ProtectedPathError, Settings, ThresholdError, VolumeIdError,
 };
 pub use staleness::Staleness;
+pub use toolchain::{Toolchain, ToolchainDefaults, ToolchainManager, UNPINNED_TOOLTIP};
 pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};

@@ -5364,3 +5364,123 @@ Rejected:
 - **Shipping both a source and a `-bin` package**: two recipes for one maintainer.
 - **Repackaging the AppImage**: it carries no working helper (D183), so Gates would
   never run, and it bundles libraries Arch already provides.
+
+## 2026-10-22 — D230: installed toolchain versions are Items, flagged unpinned after the walk (implements D15; amends D122–D125)
+
+Five detectors claim one version directory each as an amber (`YourCall`) Item in
+Package caches, beside rustup's toolchains (D91). None is ever pre-selected, even
+when orphaned, and a test over the registry pins that all six are `YourCall`. A
+pure pass then sets each Item's `toolchain.unpinned`, the "no project pins this"
+flag of D15. The pass lives in `leteo-core`; nothing in the shell feeds it yet, and
+no screen shows it (Departure 43).
+
+- **Directory to tool and version.** The version is the directory's name as on
+  disk, and `installed_at` is its mtime from the parent's evidence:
+
+  | Manager | Claimed directory | Tool |
+  |---|---|---|
+  | mise | `~/.local/share/mise/installs/<tool>/<version>` | `canonical_tool(<tool>)` |
+  | asdf | `~/.asdf/installs/<plugin>/<version>` | `canonical_tool(<plugin>)` |
+  | nvm | `~/.nvm/versions/node/<version>` | `node` |
+  | pyenv | `~/.pyenv/versions/<version>` | `python` |
+  | SDKMAN! | `~/.sdkman/candidates/<candidate>/<version>` | `canonical_tool(<candidate>)` |
+  | rustup | `~/.rustup/toolchains/<name>` | `rust` |
+
+  A directory is still claimed but has no toolchain, so it is never flagged, when
+  its version name starts with `.`, when it is SDKMAN!'s `current`, when a mise
+  tool directory holds `-` or `@` (an escaped backend tool, whose escaping was not
+  checked offline), or when either name is not UTF-8. Symlinks, such as
+  `current` or a pyenv virtualenv link, are never claimed, because a Scan never
+  follows them.
+- **Matching a pin to a version.** A rust pin `p` keeps `v` when `v == p` or `v`
+  starts with `p-`, so `stable` keeps `stable-x86_64-unknown-linux-gnu` and `1.75`
+  does not keep `1.75.0-x86_64-…`. Any other pin is matched after one leading `v`
+  is stripped from each side: equal; `v` continues `p` with `-`; or `p` is
+  dot-separated digits and `v` continues it with `.`. So `20` keeps `v20.11.0`,
+  `3.12` keeps `3.12.1` and not `3.120.0`. Pins in the index keep a version from
+  any manager; a manager's default keeps only that manager's versions.
+- **Aliases (amends D122).** An alias is a non-rust pin that, after one leading
+  `v` is stripped, does not start with a digit: `lts/*`, `latest`, `node`,
+  `system`. It resolves only to an installed version named exactly as it is, from
+  any manager. One that resolves to none is an unknown pin for its tool, so no
+  version of that tool is flagged. A numeric prefix that matches nothing, such as
+  `18` with no 18 installed, keeps nothing and suppresses nothing.
+- **Global defaults.** Each manager's default counts as pinned for that manager.
+  rustup: `default_toolchain` in `~/.rustup/settings.toml`. SDKMAN!: the link
+  text of each `candidates/<c>/current`, read as text and never followed. nvm:
+  `~/.nvm/alias/default`, read as an `.nvmrc`. pyenv: `~/.pyenv/version`, read as
+  a `.python-version`. asdf: `~/.tool-versions`. mise:
+  `~/.config/mise/config.toml`, read with the `mise.toml` parser, which D122 left
+  out of the index; it is read here as mise's default only. Parsing is pure
+  (`adapters::toolchain_defaults` and the pin parsers); reading the files is the
+  shell's follow-up.
+- **A default that was not read flags nothing.** `ToolchainDefaults` holds one
+  `Option` per manager: `None` (not read) means none of that manager's Items is
+  flagged, and `Some(vec![])` means read, with no default. Production passes
+  `ToolchainDefaults::default()` today, so a real Scan flags nothing. An
+  unreadable default pin for a tool, a tool-less one, or one under a backend key
+  that names no tool suppresses that manager's flags for the tools it could be.
+- **D124, option 1: suppression.** A `DeniedPath` under the home directory, not
+  the home directory itself, whose pins `indexes_pins_at` would have indexed is
+  an any-tool unknown, so no flag is shown on the Scan. `/root` on a `/` Scan, or
+  a denied directory inside an install root, suppresses nothing.
+- **D125, strict.** `asdf:x` and `vfox:x` name `canonical_tool(x)`, and
+  `aqua:a/…/b` names `canonical_tool(b)`. Every other backend key, and an
+  `asdf:`/`vfox:` key holding `/` or an `aqua:` key with no `/`, names no tool, so
+  a pin under it, read or unknown, is an any-tool unknown. One `npm:prettier` pin
+  anywhere on the Volume hides every flag.
+- **One pass over every detector's Items.** `report()` runs `flag_unpinned` once
+  over all of them, so an alias resolves against versions from any manager. The
+  `~/.cache` remainder's Items never carry a toolchain and are left out.
+- **nvm and SDKMAN! are removed with `rm`.** `nvm` and `sdk` are shell functions,
+  not programs on `PATH`, so no Item's argv starts with either. Their Items are
+  always `RemoveTree` of the exact version directory, through the existing `rm`
+  path.
+- **mise, asdf and pyenv argv stay unlisted (Gate).** When the program is on the
+  host, the Item's command is `mise uninstall <tool>@<version>`,
+  `asdf uninstall <plugin> <version>` (the plugin directory's raw name, such as
+  `nodejs`) or `pyenv uninstall -f <version>`. Otherwise, or when a name it uses
+  starts with `-`, or for mise when the tool directory holds `-` or `@`, it is
+  `RemoveTree` of the exact directory. None of the three is added to
+  `USER_PROGRAMS`, a new deletion path that is an AGENTS.md §6 Gate, so a Plan
+  refuses those Items as `UnlistedProgram`, as it refuses rustup's (D190). A test
+  pins the refusal. rustup's clean is unchanged: it ignores whether `rustup` is on
+  the host and falls back only for a name starting with `-` (D91).
+- **Environment overrides are not followed.** The install roots and default files
+  are the fixed home paths above; `NVM_DIR`, `PYENV_ROOT`, `ASDF_DATA_DIR`,
+  `ASDF_DEFAULT_TOOL_VERSIONS_FILENAME`, `MISE_DATA_DIR`, `MISE_GLOBAL_CONFIG_FILE`,
+  `XDG_DATA_HOME`, `SDKMAN_DIR` and `RUSTUP_HOME` are not read. Versions installed
+  elsewhere are not claimed and stay in whatever Category claims them, if any.
+- **Install roots stay out of the pin index (D123).** The detectors now claim the
+  version directories, so their pin files are no longer offered. `INSTALL_ROOTS`
+  and `indexes_pins_at` are unchanged and still cover what is not claimed: the
+  roots themselves, nvm's `versions/io.js`, a disabled detector's tree, and
+  `go/pkg/mod`.
+- **The Scan cache schema is 4.** `Item` gained `toolchain`, so older caches are
+  not read back.
+
+Not built here: reading the default files in the shell, re-applying the flag on a
+single-Category rescan, filling `dir_mtimes` in the real walker (so `installed_at`
+is `None` in production), and showing the flag with `UNPINNED_TOOLTIP`. Until the UI
+work lands, mise, asdf and pyenv rows can be ticked and the Plan refuses them.
+
+Rejected:
+
+- **D124 option 2, naming the denied directories in the tooltip**: the tooltip is
+  not built, and a long list of paths would bury the one sentence the user needs.
+  Suppression never makes a version look deletable.
+- **Loosening D125 now**, by ignoring package-only backends such as `npm:` and
+  `cargo:`: deciding which backends can never install a toolchain needs mise's
+  backend list, and a wrong guess shows a false flag.
+- **Running `nvm uninstall` or `sdk uninstall`**: they exist only after the user's
+  shell sources their scripts, so Leteo would have to run that shell code.
+- **Allowlisting `mise`, `asdf`, `pyenv` or `rustup` uninstall in this change**: a
+  new deletion path is the user's decision (AGENTS.md §6).
+- **Computing the flag in a detector or in `Claim::item`**: neither sees the pin
+  index, which is complete only after the walk.
+- **Reading an unread default as "no default"**: it would flag the version the
+  user's shell uses every day.
+- **Adding the default files to a detector's `files_to_read`**: the walk would read
+  every file of that name on the Volume, not the one in the home directory.
+- **One flag pass per detector**: an alias pinned for one manager could not
+  resolve against another manager's installed versions.

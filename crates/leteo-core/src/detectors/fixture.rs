@@ -512,14 +512,16 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
+    use crate::detectors::scan::{report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        firefox, jetbrains, node_modules, npm, pnpm, rustup, thumbnails, trash, vscode, yarn, zen,
-        Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        firefox, jetbrains, node_modules, npm, nvm, pnpm, rustup, thumbnails, trash, vscode, yarn,
+        zen, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
-        Safety, ScanResult, Settings, Staleness, PNPM_STORE, YARN_CACHE,
+        Safety, ScanReport, ScanResult, Settings, Staleness, ToolchainDefaults, Volume,
+        VolumeMount, PNPM_STORE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -1687,9 +1689,12 @@ mod tests {
             .file_with("e/cache/CACHEDIR.TAG", &tag())
             .file_with("e/cache/.nvmrc", "22.0.0\n");
         let claimed = scan(&tree, REGISTRY);
+        // `.nvm/versions/node/v18` is an installed Node version, which
+        // `nvm-node` claims; its `.nvmrc` stays out of the index either way.
         assert_eq!(
             by_path(&claimed),
             [
+                ("/home/ana/.nvm/versions/node/v18".into(), nvm::DETECTOR.id),
                 ("/home/ana/e/cache".into(), "cachedir-tag"),
                 (
                     "/home/ana/proj/node_modules".into(),
@@ -1722,6 +1727,289 @@ mod tests {
             assert!(!pins.pinned()["node"].contains_key(version), "{version}");
         }
         assert!(!pins.pinned().contains_key("python"));
+    }
+
+    /// The report of a Scan of `tree` over [`REGISTRY`], with the pins its
+    /// walk indexed and the given defaults, as the scan engine assembles it.
+    fn report_of(tree: &Tree, defaults: ToolchainDefaults) -> ScanReport {
+        let (project, home, host) = (
+            ProjectContext::default(),
+            Path::new(HOME),
+            HostContext::default(),
+        );
+        let mut found: BTreeMap<&'static str, Findings> = BTreeMap::new();
+        for item in tree.scan(REGISTRY, &project, home, &host) {
+            found
+                .entry(item.detector)
+                .or_default()
+                .items
+                .push((item, true));
+        }
+        let volume = Volume {
+            uuid: "u".into(),
+            fs_type: "ext4".into(),
+            encrypted: false,
+            size_bytes: 1000,
+            used_bytes: 500,
+            avail_bytes: 500,
+            mounts: vec![VolumeMount {
+                target: "/".into(),
+                fsroot: "/".into(),
+                subvolume: None,
+                options: vec!["rw".into()],
+            }],
+            contains_home: true,
+        };
+        report(ReportInput {
+            volume,
+            registry: REGISTRY,
+            found,
+            cache_items: Vec::new(),
+            denied: Vec::new(),
+            counted_bytes: 0,
+            duration_ms: 0,
+            now: 0,
+            settings: &Settings::default(),
+            pins: tree.pins(REGISTRY, &project, home, &host),
+            toolchain_defaults: defaults,
+            home,
+        })
+    }
+
+    /// Each toolchain Item in `report`, as its path and its `unpinned` flag.
+    fn toolchain_flags(report: &ScanReport) -> Vec<(String, bool)> {
+        report
+            .categories
+            .iter()
+            .flat_map(|c| &c.items)
+            .filter_map(|i| {
+                let t = i.item.toolchain.as_ref()?;
+                Some((i.item.path.display().to_string(), t.unpinned))
+            })
+            .collect()
+    }
+
+    /// Node 16 and 20 installed by nvm, and a project pinning `20`.
+    fn node_16_and_20_tree() -> Tree {
+        Tree::new(HOME)
+            .file(".nvm/versions/node/v16.20.2/bin/node", 10)
+            .file(".nvm/versions/node/v20.11.0/bin/node", 10)
+            .file_with("code/app/.nvmrc", "20\n")
+    }
+
+    fn nvm_default_18() -> ToolchainDefaults {
+        ToolchainDefaults {
+            nvm: Some(vec![version("node", "18")]),
+            ..ToolchainDefaults::default()
+        }
+    }
+
+    #[test]
+    fn only_node_16_is_flagged_when_20_is_pinned_and_18_is_the_default() {
+        let report = report_of(&node_16_and_20_tree(), nvm_default_18());
+        assert_eq!(
+            toolchain_flags(&report),
+            [
+                ("/home/ana/.nvm/versions/node/v16.20.2".into(), true),
+                ("/home/ana/.nvm/versions/node/v20.11.0".into(), false),
+            ]
+        );
+        let items = report.categories.iter().flat_map(|c| &c.items);
+        assert!(
+            items.clone().all(|i| !i.item.path.ends_with("v18")
+                && i.item.toolchain.as_ref().is_none_or(|t| t.version != "18")),
+            "no Item for the default 18"
+        );
+        let flagged = items
+            .filter(|i| i.item.toolchain.as_ref().is_some_and(|t| t.unpinned))
+            .count();
+        assert_eq!(flagged, 1);
+    }
+
+    #[test]
+    fn an_unknown_node_pin_suppresses_every_node_flag() {
+        let lts = include_str!("../adapters/fixtures/pins/nvmrc-lts-commented.txt");
+        let tree = node_16_and_20_tree().file_with("code/legacy/.nvmrc", lts);
+        let report = report_of(&tree, nvm_default_18());
+        assert_eq!(
+            toolchain_flags(&report),
+            [
+                ("/home/ana/.nvm/versions/node/v16.20.2".into(), false),
+                ("/home/ana/.nvm/versions/node/v20.11.0".into(), false),
+            ]
+        );
+    }
+
+    /// One version dir for each toolchain manager: its path under `HOME`,
+    /// its subtree size and its mtime.
+    const TOOLCHAIN_DIRS: [(&str, u64, i64); 6] = [
+        (
+            ".local/share/mise/installs/node/20.11.0",
+            1100,
+            1_700_000_001,
+        ),
+        (".asdf/installs/nodejs/20.11.0", 1200, 1_700_000_002),
+        (".nvm/versions/node/v16.20.2", 1300, 1_700_000_003),
+        (".pyenv/versions/3.11.9", 1400, 1_700_000_004),
+        (".sdkman/candidates/java/21.0.2-tem", 1500, 1_700_000_005),
+        (
+            ".rustup/toolchains/stable-x86_64-unknown-linux-gnu",
+            1600,
+            1_700_000_006,
+        ),
+    ];
+
+    fn six_managers_tree() -> Tree {
+        TOOLCHAIN_DIRS
+            .iter()
+            .fold(Tree::new(HOME), |tree, &(rel, size, at)| {
+                tree.file(&format!("{rel}/bin/tool"), size - 100)
+                    .file(&format!("{rel}/lib/data"), 100)
+                    .mtime(rel, at)
+            })
+    }
+
+    fn host_running(commands: &[&str]) -> HostContext {
+        HostContext {
+            commands: commands.iter().map(|c| c.to_string()).collect(),
+            ..HostContext::default()
+        }
+    }
+
+    /// The Items of a Scan of the six-manager tree on `host`, one per
+    /// version dir, in [`TOOLCHAIN_DIRS`] order.
+    fn toolchain_items(host: &HostContext) -> Vec<Item> {
+        let items =
+            six_managers_tree().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), host);
+        assert_eq!(items.len(), TOOLCHAIN_DIRS.len(), "{items:?}");
+        TOOLCHAIN_DIRS
+            .iter()
+            .map(|(rel, ..)| item_of(&items, &format!("{HOME}/{rel}")).clone())
+            .collect()
+    }
+
+    #[test]
+    fn every_toolchain_item_is_your_call_and_never_preselected() {
+        let settings = Settings::default();
+        let items = toolchain_items(&HostContext::default());
+        for (item, &(rel, size, at)) in items.iter().zip(&TOOLCHAIN_DIRS) {
+            assert_eq!(item.safety, Safety::YourCall, "{rel}");
+            assert!(!preselected(item, NOW, &settings), "{rel}");
+            let orphaned = Item {
+                orphaned: true,
+                ..item.clone()
+            };
+            assert!(!preselected(&orphaned, NOW, &settings), "{rel}");
+            let toolchain = item.toolchain.as_ref().expect(rel);
+            assert_eq!(toolchain.installed_at, Some(at), "{rel}");
+            assert_eq!(item.size_bytes, size, "{rel}");
+        }
+    }
+
+    #[test]
+    fn nvm_and_sdkman_items_remove_their_exact_version_dir() {
+        let items = toolchain_items(&host_running(&["nvm", "sdk"]));
+        for path in [
+            "/home/ana/.nvm/versions/node/v16.20.2",
+            "/home/ana/.sdkman/candidates/java/21.0.2-tem",
+        ] {
+            assert_eq!(
+                item_of(&items, path).clean,
+                CleanMethod::RemoveTree {
+                    path: PathBuf::from(path)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn no_item_argv_starts_with_nvm_or_sdk() {
+        let host = host_running(&["mise", "asdf", "nvm", "pyenv", "sdk", "rustup"]);
+        let argv0: Vec<String> = toolchain_items(&host)
+            .into_iter()
+            .filter_map(|item| match item.clean {
+                CleanMethod::ToolCommand { argv } => argv.into_iter().next(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(argv0, ["mise", "asdf", "pyenv", "rustup"]);
+    }
+
+    fn tool_command(argv: &[&str]) -> CleanMethod {
+        CleanMethod::ToolCommand {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
+    fn removes_tree(path: &str) -> CleanMethod {
+        CleanMethod::RemoveTree {
+            path: PathBuf::from(path),
+        }
+    }
+
+    #[test]
+    fn toolchain_clean_commands_use_the_manager_argv() {
+        let items = toolchain_items(&host_running(&["mise", "asdf", "pyenv", "rustup"]));
+        let clean_of = |rel: &str| item_of(&items, &format!("{HOME}/{rel}")).clean.clone();
+        assert_eq!(
+            clean_of(".local/share/mise/installs/node/20.11.0"),
+            tool_command(&["mise", "uninstall", "node@20.11.0"])
+        );
+        assert_eq!(
+            clean_of(".asdf/installs/nodejs/20.11.0"),
+            tool_command(&["asdf", "uninstall", "nodejs", "20.11.0"])
+        );
+        assert_eq!(
+            clean_of(".pyenv/versions/3.11.9"),
+            tool_command(&["pyenv", "uninstall", "-f", "3.11.9"])
+        );
+        assert_eq!(
+            clean_of(".rustup/toolchains/stable-x86_64-unknown-linux-gnu"),
+            tool_command(&[
+                "rustup",
+                "toolchain",
+                "uninstall",
+                "stable-x86_64-unknown-linux-gnu"
+            ])
+        );
+    }
+
+    #[test]
+    fn toolchain_clean_falls_back_to_remove_tree() {
+        // Without its program on the host. rustup's clean is unchanged and
+        // does not ask the host, so only a dash name makes it fall back.
+        let items = toolchain_items(&HostContext::default());
+        for rel in [
+            ".local/share/mise/installs/node/20.11.0",
+            ".asdf/installs/nodejs/20.11.0",
+            ".pyenv/versions/3.11.9",
+        ] {
+            let path = format!("{HOME}/{rel}");
+            assert_eq!(item_of(&items, &path).clean, removes_tree(&path), "{rel}");
+        }
+
+        // With every program on the host, but a used name that could be
+        // read as an option, or a mise tool dir holding `-` or `@`.
+        let unsafe_names = [
+            ".local/share/mise/installs/node/-20.11.0",
+            ".local/share/mise/installs/-node/20.11.0",
+            ".local/share/mise/installs/npm-prettier/3.3.3",
+            ".local/share/mise/installs/node@lts/20.11.0",
+            ".asdf/installs/nodejs/-20.11.0",
+            ".asdf/installs/-nodejs/20.11.0",
+            ".pyenv/versions/-3.11.9",
+            ".rustup/toolchains/-stable",
+        ];
+        let tree = unsafe_names.iter().fold(Tree::new(HOME), |tree, rel| {
+            tree.file(&format!("{rel}/bin/tool"), 10)
+        });
+        let host = host_running(&["mise", "asdf", "pyenv", "rustup"]);
+        let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        assert_eq!(items.len(), unsafe_names.len(), "{items:?}");
+        for rel in unsafe_names {
+            let path = format!("{HOME}/{rel}");
+            assert_eq!(item_of(&items, &path).clean, removes_tree(&path), "{rel}");
+        }
     }
 
     fn node_modules_items(items: &[Item]) -> Vec<&Item> {

@@ -57,7 +57,10 @@
 //! been cut short.
 //!
 //! [`indexes_pins_at`] says whether a directory's pins are indexed at all:
-//! not inside third-party code or a toolchain install tree (D123).
+//! not inside third-party code or a toolchain install tree (D123). The
+//! toolchain detectors now claim each installed version directory (D230), and
+//! a claimed directory's pins are never offered, so the install roots mostly
+//! repeat that rule; they still cover what no detector claims.
 
 pub mod mise_toml;
 pub mod nvmrc;
@@ -95,6 +98,12 @@ pub const THIRD_PARTY_DIRS: &[&str] = &["node_modules", "site-packages", "dist-p
 /// The toolchain install roots, relative to the home directory, at or below
 /// which no pin file is indexed: what a version manager installed, not a
 /// project of the user's (D123).
+///
+/// The toolchain detectors claim the version directories below most of these
+/// (D230), so their pins are not offered anyway. The roots still drop the pins
+/// of what is not claimed: the roots themselves and the directories between a
+/// root and its versions, trees no pattern matches, such as
+/// `.nvm/versions/io.js` or `go/pkg/mod`, and a disabled detector's tree.
 pub const INSTALL_ROOTS: &[&str] = &[
     ".local/share/mise/installs",
     ".asdf/installs",
@@ -227,7 +236,7 @@ pub fn pins_of(dir: &DirEvidence) -> Vec<Pin> {
 
 /// Whether `token` is a valid tool or version token: non-empty, with no
 /// whitespace, no unsafe display character and no U+FFFD.
-fn is_valid_token(token: &str) -> bool {
+pub(crate) fn is_valid_token(token: &str) -> bool {
     !token.is_empty()
         && !token.chars().any(|c| {
             c.is_whitespace() || is_unsafe_display_char(c) || c == char::REPLACEMENT_CHARACTER

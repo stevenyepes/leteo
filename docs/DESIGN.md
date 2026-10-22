@@ -435,7 +435,14 @@ starts ticked; Select all ticks them. Each installed rustup toolchain is its own
 pre-selected: a project that pins it would download it again (D91). A toolchain row
 is shown with its command but cannot be selected: its toggle is disabled, and the
 reason read out is that Leteo cannot run `rustup toolchain uninstall` yet
-(Departure 42).
+(Departure 42). Each version installed by nvm, SDKMAN!, pyenv, asdf or mise is its
+own amber row too, never pre-selected (D230). nvm and SDKMAN! rows remove the exact
+version directory with `rm`; pyenv, asdf and mise rows show `pyenv uninstall -f
+<version>`, `asdf uninstall <plugin> <version>` or `mise uninstall
+<tool>@<version>` when the program is installed, and an `rm` of the directory
+otherwise. Those three programs are not ones a Plan may run, so a ticked row with
+its program's command makes Review plan fail; unlike the rustup rows, their toggles
+are not disabled yet.
 
 The pacman cache (`/var/cache/pacman/pkg`) is one emerald gated row through
 `paccache-trim`, with the amber lock on its badge (D213). Its command is
@@ -458,8 +465,9 @@ The canvas also draws rows the Scan has no detector for, and the screen draws no
 of them (Departure 40): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
 caches. It flags toolchains that no project pins "no project pins this"
 (D15); like the Maven repository, which can hold artifacts no remote has, they stay
-amber. The flag is not built (Departure 43). When it is, its tooltip says what the
-pin index does not cover: other Volumes (D121), directories the Scan could not list
+amber. The flag is computed in core, on each version's `toolchain.unpinned`, but
+not yet shown (Departure 43). When it is, its tooltip, `UNPINNED_TOOLTIP`, says
+what the pin index does not cover: other Volumes (D121), directories the Scan could not list
 (D124), and third-party trees such as `node_modules` and toolchain install trees
 (D123); and a tool with an unknown pin, one the Scan could not read or could not
 resolve, shows no flag on any of its versions (D118, D122).
@@ -1237,11 +1245,12 @@ Where the app knowingly differs from the canvas:
     is read out on the disabled toggle (D220). The artboard has no such state.
 43. **No "no project pins this" flag yet.** The Package caches artboard flags
     unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
-    The flag needs its own ticket: mapping toolchain directory names to a tool and
-    version, aliases, mise backend names and the Scan's denied directories (D118,
-    D122–D125), with the pin index's status mirrored in TypeScript. Package
-    caches passes no flag, so no toolchain is labelled unpinned and none is ticked
-    because of it.
+    Core now computes the flag after the walk, as each version Item's
+    `toolchain.unpinned`, resolving directory names, aliases, mise backend names
+    and the Scan's denied directories (D230). It is not shown: the Scan reads no
+    manager's global default yet, so every flag is `false`, and Package caches
+    passes none. No toolchain is labelled unpinned and none is ticked because of
+    it.
 44. **Group labels come from the screen.** The Build artifacts artboard groups by
     Project, and the other artboards draw no grouping control. The Category table's
     middle Group by option and its fallback group take their labels from the
