@@ -5305,3 +5305,62 @@ Rejected:
   the bundler and the cache actions, on main pushes as well.
 - **A third-party release action**: a new dependency for what `gh`, preinstalled on
   the runner, already does.
+
+## 2026-10-20 — D229: leteo-bin extracts the release deb; the AUR push is the maintainer's (implements D19)
+
+`packaging/aur/leteo-bin/` holds the AUR recipe D19 chose: a `PKGBUILD` that installs
+the `.deb` from the GitHub Release (D228), and its `.SRCINFO`. After a release, the
+maintainer runs `scripts/aur-bump.mjs X.Y.Z` on an Arch host, reviews the diff and
+pushes to the AUR. Agents, CI and the script never push; the script rewrites the two
+files in this repo and runs neither `git` nor `ssh`. CONTRIBUTING.md has the flow.
+
+- **`package()` extracts with GNU `tar`.** makepkg unpacks the `.deb` (an `ar`
+  archive) into `$srcdir`, and `package()` unpacks its one `data.tar.*` into `$pkgdir`
+  with `tar -xpf`, keeping modes. Arch's `base` includes `tar`, and GNU `tar` lets
+  `scripts/aur-bump.test.mjs` run `package()` on the Ubuntu CI runner. It fails unless
+  there is exactly one `data.tar.*` and the helper, its polkit policy and the tmpfiles
+  entry are all present, then sets the helper to 0755. A test pins those three paths to
+  the keys of `tauri.conf.json` `bundle.linux.deb.files`.
+- **The deb's name is a template, checked against `SHA256SUMS`.** The `PKGBUILD` sets
+  `_debname="Leteo_${pkgver}_amd64.deb"`. The bump script never guesses the name: it
+  requires exactly one `*.deb` line in the release's `SHA256SUMS`, with a 64-hex hash,
+  whose basename equals `_debname` for the new version. Otherwise it fails and writes
+  nothing.
+- **The MIT licence is a second source, pinned to the tag**:
+  `LICENSE-$pkgver` from `raw.githubusercontent.com/stevenyepes/leteo/v$pkgver/LICENSE`,
+  installed to `/usr/share/licenses/leteo-bin/LICENSE`. The bump script hashes the
+  repo's own `LICENSE`; if the file changed between the tag and HEAD, makepkg's
+  integrity check fails. The deb's hash comes only from `SHA256SUMS`.
+- **`options=('!strip' '!debug')`.** The package ships the release build's binaries
+  as they are, the same bytes `SHA256SUMS` covers; makepkg neither strips them nor
+  splits out a debug package.
+- **The first commit carries a placeholder hash.** No release exists yet, so the
+  `.deb`'s `sha256sums` entry is 64 zeros, never `'SKIP'`, which would fail open.
+  makepkg's integrity check fails on it until `aur-bump.mjs 0.1.0` runs after v0.1.0 is
+  published. `pkgver=0.1.0`, the manifest version.
+- **The committed `.SRCINFO` was hand-written** in `makepkg --printsrcinfo` format, not
+  produced by makepkg, which cannot run on the development host or in CI. A test pins
+  it to the `PKGBUILD`'s values as bash expands them, in makepkg's key order. The
+  maintainer regenerates it with `makepkg --printsrcinfo` on Arch before the first AUR
+  push; after that, the bump script regenerates it on every bump.
+- **`pkgver` stays out of `scripts/check-versions.mjs` and `promote.yml`.** It can only
+  name a published release, so it trails the manifests and moves when the bump runs.
+  Checking it would fail every release commit, since no Release exists when Promote
+  Release runs.
+- **No signing.** There is no `validpgpkeys` and releases are not signed; the bump
+  trusts the `SHA256SUMS` served over HTTPS for the exact `v$ver` tag, and prints the
+  old and new hash for review. Signing is out of scope.
+- **`depends` is mapped from Tauri's deb defaults**, `libwebkit2gtk-4.1-0` and
+  `libgtk-3-0`, to `webkit2gtk-4.1` and `gtk3`, plus `polkit` for `pkexec`. It was not
+  checked against a real control file, since no deb has been released yet.
+- **Not tested here:** `namcap` (on neither the host nor CI), makepkg's own extraction
+  and `--printsrcinfo` output, the network fetch, and installing on Arch. The maintainer
+  runs `namcap` and `makepkg` during the bump.
+
+Rejected:
+
+- **A source package**: D19's reason stands; it needs webkit2gtk, Rust and Node, and
+  takes minutes per update.
+- **Shipping both a source and a `-bin` package**: two recipes for one maintainer.
+- **Repackaging the AppImage**: it carries no working helper (D183), so Gates would
+  never run, and it bundles libraries Arch already provides.

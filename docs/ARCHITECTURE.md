@@ -325,9 +325,15 @@ crate.
 │   ├── check-core-purity.mjs  leteo-core source and dependency gate
 │   ├── check-core-purity.test.mjs
 │   ├── check-ipc-rule.test.mjs  probes biome.jsonc's IPC import rule
+│   ├── aur-bump.mjs           the maintainer's leteo-bin bump: pkgver, sha256sums, .SRCINFO (D229)
+│   ├── aur-bump.test.mjs      runs the PKGBUILD's package() and the bump with a stub makepkg
 │   ├── release-version.mjs    Promote Release's version policy
-│   └── release-version.test.mjs
-├── packaging/                 files the deb and rpm install beside the app (tauri.conf.json `files`)
+│   ├── release-version.test.mjs
+│   └── fixtures/
+│       └── aur-bump/          SHA256SUMS, a release's checksum file for the bump tests
+├── packaging/                 files the deb and rpm install beside the app (tauri.conf.json `files`), and the AUR recipe
+│   ├── aur/
+│   │   └── leteo-bin/         PKGBUILD and .SRCINFO; installs the release deb (D229)
 │   ├── polkit/
 │   │   └── com.stvcloud.leteo.helper.policy  the helper's polkit action, auth_admin_keep
 │   └── tmpfiles/
@@ -1527,7 +1533,8 @@ authenticates a Gate, it spawns
 Step's op to its stdin (see [Runs](#runs), D172). The deb and rpm install the helper
 at that path, root-owned with mode 0755, with its polkit `.policy` file from
 `packaging/polkit/` and the `/var/log/leteo` tmpfiles entry from `packaging/tmpfiles/`
-(D223). The AppImage carries no working helper: the probe refuses under `APPIMAGE`,
+(D223). The AUR's `leteo-bin` carries the helper too: it installs the release deb's
+files, and its `package()` fails if any of those three is missing (D229). The AppImage carries no working helper: the probe refuses under `APPIMAGE`,
 so a Gate there ends `gate-skipped` (`helper-missing`) without waiting, as it does
 wherever the helper is missing (D175, D183, D187).
 

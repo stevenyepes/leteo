@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Packaging
+
+- Add the `leteo-bin` AUR recipe under `packaging/aur/leteo-bin/`, which installs the release `.deb`, and `scripts/aur-bump.mjs` for the maintainer's bump after each release (D229). The `.deb` hash is a placeholder until v0.1.0 is published, and the AUR push stays the maintainer's.
+
 ### Documentation
 
 - Record decisions D10–D24 in `docs/DECISIONS.md`: the polkit `leteo-helper` and its closed op allowlist, audit log, snapshot listing, `leteo-bin` packaging (supersedes D7), selection defaults, Reconciliation in M2 and the 1.0.0 major override.
