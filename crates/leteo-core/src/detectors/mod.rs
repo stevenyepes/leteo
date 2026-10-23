@@ -17,6 +17,10 @@
 //!    `~/.cache` no detector claimed into Items of its own, and
 //!    [`cargo_target::scope_recurrence_tip`] keeps the shared-target-dir tip
 //!    only on Rust build output that several checkouts of one repo build.
+//!    [`libvirt::session`], [`libvirt::system`] and [`vm_image::images`] are
+//!    passes of the same kind over the regular files the walk reached, as
+//!    [`FileEntry`]s: a detector classifies directories only, and a disk image
+//!    is a file. No engine feeds them yet (D238).
 //! 5. Last, [`scan::report`] runs the toolchain flag pass,
 //!    [`toolchains::flag_unpinned`], once over every detector's Items: an
 //!    installed toolchain version is flagged unpinned only when no pin in the
@@ -61,6 +65,7 @@ pub mod flatpak_system;
 pub mod flatpak_user;
 pub mod hugging_face;
 pub mod jetbrains;
+pub mod libvirt;
 pub mod lm_studio;
 pub mod mise;
 pub mod node_modules;
@@ -73,6 +78,7 @@ pub mod pacman_orphans;
 pub mod paru;
 pub mod pip;
 pub mod pnpm;
+pub mod podman;
 pub mod pyenv;
 pub mod python_pycache;
 pub mod python_venv;
@@ -84,6 +90,7 @@ pub mod thumbnails;
 pub mod toolchains;
 pub mod trash;
 pub mod uv;
+pub mod vm_image;
 pub mod vscode;
 pub mod walk;
 pub mod yarn;
@@ -97,6 +104,16 @@ use crate::domain::{
     is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, Owner,
     ProjectContext, ProjectGroup, RecurrenceTip, Safety, Staleness,
 };
+
+/// One regular file the walk reached, sized by its own length: the input of
+/// the post-passes over files, [`libvirt`] and [`vm_image`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    /// The file's path.
+    pub path: PathBuf,
+    /// Its size, in bytes.
+    pub size_bytes: u64,
+}
 
 /// The file a [`Signature::CacheDirTag`] looks for.
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
@@ -548,6 +565,7 @@ pub static REGISTRY: &[Detector] = &[
     pip::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
+    podman::DETECTOR,
     pacman_orphans::DETECTOR,
     flatpak_user::DETECTOR,
     flatpak_system::DETECTOR,
