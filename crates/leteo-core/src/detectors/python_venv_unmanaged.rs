@@ -8,8 +8,8 @@
 //! Items are never pre-selected, whatever their age. A venv beside a manifest
 //! is `python-venv`'s, so no venv is claimed by both. Neither claims an
 //! installed tool's venv under pipx or `uv tool`, a protected root such as a
-//! repository root, or a directory holding a manifest itself, which is a
-//! project venv'd in place rather than a venv (D235).
+//! repository root, or a directory that is not shaped like a venv, such as a
+//! folder of scripts venv'd in place (D235, D237).
 //!
 //! A `.tox` or `.nox` venv has no manifest beside it either, so it shows
 //! amber although tox or nox rebuilds it; telling those apart waits for Tier 2.
@@ -17,7 +17,7 @@
 //! Its staleness is `python-venv`'s proxy: the newest mtime of `pyvenv.cfg`
 //! and of the venv's child directories.
 
-use super::python_venv::{self, has_manifest_beside, holds_manifest, is_tool_install, PYVENV_CFG};
+use super::python_venv::{self, has_manifest_beside, is_tool_install, is_venv_shaped, PYVENV_CFG};
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature};
 use crate::domain::{Category, Safety};
 
@@ -41,10 +41,10 @@ pub const DETECTOR: Detector = Detector {
     note: Some("May hold packages installed by hand."),
 };
 
-/// Whether the venv is no project's: no manifest sits beside it or in it,
-/// and it is not an installed tool's.
+/// Whether the venv is no project's: no manifest sits beside it, it is
+/// shaped like a venv, and it is not an installed tool's.
 fn unmanaged(c: &Candidate<'_>) -> bool {
-    !has_manifest_beside(c) && !holds_manifest(c) && !is_tool_install(c)
+    !has_manifest_beside(c) && is_venv_shaped(c) && !is_tool_install(c)
 }
 
 #[cfg(test)]

@@ -5690,3 +5690,41 @@ Rejected: **seeding from the repository root and walking it for `__pycache__`**:
 that is a Scan of the whole repository, not a rescan of what the Category showed.
 A `__pycache__` that appeared since the Scan is found by the next full Scan, as a
 new Item of any other Category is.
+
+## 2026-10-23 — D237: a venv is judged by its shape (amends D235)
+
+D235's second guard rested on a false premise: that a project venv'd in place holds a
+manifest, "with or without `.git`". `python -m venv .` run in a folder of scripts, or
+in a sub-folder of a monorepo, leaves `pyvenv.cfg` beside the user's `.py` files in a
+folder with no manifest and no `.git` of its own. Such a folder is not a protected root
+(D35) and holds no manifest, so it was still claimed whole: as `python-venv` (emerald,
+`rm -rf`) when a manifest sat beside it, such as `~/requirements.txt` beside
+`~/scripts` or the repository root's `pyproject.toml` beside `mono/tools`, and as
+`python-venv-unmanaged` otherwise. The staleness proxy reads only `pyvenv.cfg` and the
+child directories' mtimes, never the user's files at the venv root, and a directory's
+mtime does not change when a file in it is edited. So once the venv parts were old, the
+emerald Item was pre-selected: user files under "Safe — the space regenerates",
+the breach of AGENTS §2 D235 meant to close.
+
+Neither venv detector now claims a directory that is not shaped like a venv. Every
+entry at its root must be one that `venv`, `virtualenv` or `uv venv` creates there, or
+that an install adds beside them:
+
+- directories `bin`, `Scripts`, `lib`, `lib64`, `include`, `share`, `etc`;
+- files `pyvenv.cfg`, `.gitignore`, `CACHEDIR.TAG`, `.lock`, `pip-selfcheck.json`;
+- a symlink by any of those names, such as `lib64 -> lib`.
+
+Any other entry refuses the candidate, whatever its kind: a `.py` file, a manifest
+(so the shape rule includes D235's second guard), a `src/` directory or a socket. The
+walk then descends into it, as for a protected root, so its own `__pycache__` is found.
+
+Rejected:
+
+- **Refusing only unknown regular files**: a folder whose scripts sit in a sub-folder
+  would still be claimed. A real venv with an unknown directory, such as the `src/`
+  where `pip install -e git+…` clones a package, is refused too. That is the safer
+  error: it costs one venv Item, while claiming a folder deletes the user's files, and
+  a clone in `src/` may hold edits.
+- **Keeping such a folder out of `python-venv` only**: it would stay a
+  `python-venv-unmanaged` Item, never pre-selected but still offered whole and
+  mislabelled as a venv, and the walk would still skip its `__pycache__`.

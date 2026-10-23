@@ -166,8 +166,8 @@ crate.
 │           │   ├── zen.rs             each Zen Browser profile's cache2 (D218)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
-│           │   ├── python_venv.rs     a venv (any dir holding pyvenv.cfg) beside a project manifest, emerald (D231, D232)
-│           │   ├── python_venv_unmanaged.rs  a venv with no manifest beside it, amber, never pre-selected (D231)
+│           │   ├── python_venv.rs     a venv-shaped dir holding pyvenv.cfg beside a project manifest, emerald (D231, D232, D237)
+│           │   ├── python_venv_unmanaged.rs  a venv with no manifest beside it, amber, never pre-selected (D231, D237)
 │           │   ├── python_pycache.rs  each repository's __pycache__ dirs, and aggregate(): one rm Item per repository root (D233)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
 │           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)

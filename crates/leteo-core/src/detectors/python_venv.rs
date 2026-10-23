@@ -6,9 +6,12 @@
 //! `pip install -r`, so the Item regenerates. A venv with no manifest beside
 //! it is `python-venv-unmanaged`'s to claim. Neither claims an installed
 //! tool's venv under pipx or `uv tool`, a protected root such as a repository
-//! root, or a directory holding a manifest itself: a real venv never holds
-//! one, while a project venv'd in place with `python -m venv .` does, and
-//! claiming it would remove the project's source (D235).
+//! root, or a directory that is not shaped like a venv: one holding any entry
+//! other than those `venv`, `virtualenv` and `uv venv` create at a venv's
+//! root. `python -m venv .` run in a folder of scripts, or in a sub-folder of
+//! a repository, leaves `pyvenv.cfg` beside the user's own files with no
+//! manifest or `.git` in that folder; claiming it would remove them (D235,
+//! D237).
 //!
 //! Its staleness is a proxy: the newest mtime of `pyvenv.cfg` and of the
 //! venv's child directories, such as `bin/`, which an install touches. The
@@ -23,6 +26,20 @@ use crate::domain::{Category, DirEvidence, EntryKind, Safety};
 
 /// The file every venv holds at its root.
 pub(super) const PYVENV_CFG: &str = "pyvenv.cfg";
+
+/// The directories `venv`, `virtualenv` and `uv venv` create at a venv's
+/// root, and those installs add beside them (`share/` and `etc/` hold
+/// packages' data files).
+const VENV_DIRS: &[&str] = &["bin", "Scripts", "lib", "lib64", "include", "share", "etc"];
+
+/// The files those tools create at a venv's root, besides `pyvenv.cfg`.
+const VENV_FILES: &[&str] = &[
+    PYVENV_CFG,
+    ".gitignore",
+    "CACHEDIR.TAG",
+    ".lock",
+    "pip-selfcheck.json",
+];
 
 /// The manifests with a fixed name that rebuild a venv beside them.
 const MANIFESTS: &[&str] = &["pyproject.toml", "uv.lock", "poetry.lock"];
@@ -61,10 +78,10 @@ pub const DETECTOR: Detector = Detector {
     note: None,
 };
 
-/// Whether the venv is a project's: a manifest sits beside it, none sits in
-/// it, and it is not an installed tool's.
+/// Whether the venv is a project's: a manifest sits beside it, it is shaped
+/// like a venv, and it is not an installed tool's.
 fn managed(c: &Candidate<'_>) -> bool {
-    has_manifest_beside(c) && !holds_manifest(c) && !is_tool_install(c)
+    has_manifest_beside(c) && is_venv_shaped(c) && !is_tool_install(c)
 }
 
 /// Whether the venv's parent holds a manifest ([`holds_any_manifest`]). A
@@ -73,10 +90,22 @@ pub(super) fn has_manifest_beside(c: &Candidate<'_>) -> bool {
     c.parent.is_some_and(holds_any_manifest)
 }
 
-/// Whether the candidate itself holds a manifest ([`holds_any_manifest`]):
-/// it is a project venv'd in place, not a venv.
-pub(super) fn holds_manifest(c: &Candidate<'_>) -> bool {
-    holds_any_manifest(c.dir)
+/// Whether every entry of the candidate is one a venv holds at its root:
+/// a directory named in [`VENV_DIRS`], or a file or symlink (such as
+/// `lib64 -> lib`) named in [`VENV_DIRS`] or [`VENV_FILES`]. Anything else,
+/// a `.py` file, a manifest or a `src/` directory, makes it a folder venv'd
+/// in place, not a venv, and the walk descends into it instead (D237).
+pub(super) fn is_venv_shaped(c: &Candidate<'_>) -> bool {
+    c.dir.entries.iter().all(|e| {
+        let name = e.name.as_str();
+        match e.kind {
+            EntryKind::Dir => VENV_DIRS.contains(&name),
+            EntryKind::File | EntryKind::Symlink => {
+                VENV_FILES.contains(&name) || VENV_DIRS.contains(&name)
+            }
+            EntryKind::Other => false,
+        }
+    })
 }
 
 /// Whether `dir` holds a regular file named `pyproject.toml`, `uv.lock` or
@@ -240,6 +269,52 @@ mod tests {
             &[("pyproject.toml", EntryKind::File)],
         );
         assert!(matches(&venv(other), &parent));
+    }
+
+    #[test]
+    fn a_venv_holding_only_what_venv_tools_create_is_claimed() {
+        let dir = with(
+            VENV,
+            &[
+                (PYVENV_CFG, EntryKind::File),
+                (".gitignore", EntryKind::File),
+                ("CACHEDIR.TAG", EntryKind::File),
+                (".lock", EntryKind::File),
+                ("pip-selfcheck.json", EntryKind::File),
+                ("bin", EntryKind::Dir),
+                ("Scripts", EntryKind::Dir),
+                ("lib", EntryKind::Dir),
+                ("lib64", EntryKind::Symlink),
+                ("include", EntryKind::Dir),
+                ("share", EntryKind::Dir),
+                ("etc", EntryKind::Dir),
+            ],
+        );
+        assert!(matches(&dir, &beside("pyproject.toml")));
+    }
+
+    #[test]
+    fn a_folder_venvd_in_place_is_not_a_venv() {
+        for (name, kind) in [
+            ("tool.py", EntryKind::File),
+            ("README.md", EntryKind::File),
+            ("pyproject.toml", EntryKind::File),
+            ("requirements.txt", EntryKind::File),
+            ("src", EntryKind::Dir),
+            ("notes", EntryKind::Symlink),
+            ("fifo", EntryKind::Other),
+        ] {
+            let dir = with(
+                VENV,
+                &[
+                    (PYVENV_CFG, EntryKind::File),
+                    ("bin", EntryKind::Dir),
+                    ("lib", EntryKind::Dir),
+                    (name, kind),
+                ],
+            );
+            assert!(!matches(&dir, &beside("pyproject.toml")), "{name}");
+        }
     }
 
     /// The Item made of a venv beside `pyproject.toml`, with `pyvenv.cfg`

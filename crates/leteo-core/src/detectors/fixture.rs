@@ -2267,6 +2267,71 @@ mod tests {
         );
     }
 
+    /// `tree` with `dir` venv'd in place beside the user's `tool.py`, every
+    /// part of it last modified long ago.
+    fn venvd_in_place_folder(tree: Tree, dir: &str) -> Tree {
+        let old = NOW - 400 * DAY;
+        let files = [
+            "pyvenv.cfg",
+            "bin/python",
+            "lib/python3.12/site-packages/x.py",
+            "tool.py",
+        ];
+        let mut tree = files
+            .iter()
+            .fold(tree, |tree, file| tree.file(&format!("{dir}/{file}"), 10));
+        for rel in files.iter().chain(&[
+            "bin",
+            "lib",
+            "lib/python3.12",
+            "lib/python3.12/site-packages",
+        ]) {
+            tree = tree.mtime(&format!("{dir}/{rel}"), old);
+        }
+        tree.mtime(dir, old)
+    }
+
+    /// Asserts that no venv Item is claimed in `items` and none is
+    /// pre-selected.
+    fn assert_no_venv_and_none_preselected(items: &[Item]) {
+        assert!(items.iter().all(|item| !is_venv(item)), "{items:?}");
+        assert!(
+            items
+                .iter()
+                .all(|item| !preselected(item, NOW, &Settings::default())),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_scripts_venvd_in_place_beside_a_manifest_is_never_a_venv() {
+        let tree = venvd_in_place_folder(Tree::new(HOME).file("requirements.txt", 10), "scripts");
+        assert_no_venv_and_none_preselected(&scan(&tree, REGISTRY));
+        let alone = venvd_in_place_folder(Tree::new(HOME), "scripts");
+        assert_no_venv_and_none_preselected(&scan(&alone, REGISTRY));
+    }
+
+    #[test]
+    fn a_monorepo_sub_folder_venvd_in_place_is_never_a_venv_but_its_pycache_is_found() {
+        let tree = Tree::new(HOME)
+            .project("mono", repo("/home/ana/mono"))
+            .dir("mono/.git")
+            .file("mono/pyproject.toml", 10);
+        let tree = venvd_in_place_folder(tree, "mono/tools");
+        assert_no_venv_and_none_preselected(&scan(&tree, REGISTRY));
+        let items = scan(
+            &tree.file("mono/tools/__pycache__/tool.cpython-312.pyc", 30),
+            REGISTRY,
+        );
+        assert!(items.iter().all(|item| !is_venv(item)), "{items:?}");
+        assert!(
+            items
+                .iter()
+                .any(|item| item.detector == python_pycache::DETECTOR.id),
+            "{items:?}"
+        );
+    }
+
     #[test]
     fn a_venv_under_pyenv_versions_is_still_a_pyenv_version() {
         let tree = Tree::new(HOME)
