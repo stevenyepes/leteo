@@ -7,6 +7,7 @@
 - List each toolchain version installed by nvm, SDKMAN!, pyenv, asdf or mise as its own amber Package caches Item, never pre-selected (D230). nvm and SDKMAN! versions are removed with `rm` of the exact directory; pyenv, asdf and mise show their `uninstall` command, which a Plan refuses until those programs are approved.
 - Compute the "no project pins this" flag in `leteo-core` after the walk, from the pin index and each manager's global default. It fails closed on unread defaults, unknown or unresolvable pins, unmapped mise backends and denied project directories, and is not shown yet.
 - Bump the Scan cache schema to 4, so older cached Scans are discarded.
+- Find Python's reclaimable space (D231–D234): each venv as a Build artifacts Item, emerald beside a project manifest and amber, never pre-selected, without one; each repository's `__pycache__` directories as one Item whose `rm` lists every path; and the uv and pip caches in Package caches, cleaned with `uv cache clean` or `pip cache purge` with `--cache-dir` pinned, which the Plan now admits for pip.
 
 ### Packaging
 

@@ -17,6 +17,14 @@ pub const PNPM_STORE: &str = "pnpm-store";
 /// cache dir` reports it.
 pub const YARN_CACHE: &str = "yarn-cache";
 
+/// The [`HostContext::tool_paths`] key for the uv cache directory, as `uv
+/// cache dir` reports it.
+pub const UV_CACHE: &str = "uv-cache";
+
+/// The [`HostContext::tool_paths`] key for the pip cache directory, as `pip
+/// cache dir` reports it.
+pub const PIP_CACHE: &str = "pip-cache";
+
 /// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
 /// `hub` directory under `$HF_HOME` when the user set it.
 pub const HF_HUB: &str = "huggingface-hub";
@@ -314,6 +322,8 @@ mod tests {
     fn the_tool_path_keys_are_kebab_case() {
         assert_eq!(PNPM_STORE, "pnpm-store");
         assert_eq!(YARN_CACHE, "yarn-cache");
+        assert_eq!(UV_CACHE, "uv-cache");
+        assert_eq!(PIP_CACHE, "pip-cache");
         assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

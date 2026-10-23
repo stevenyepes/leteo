@@ -410,6 +410,16 @@ sits between Selected and Will run, under "Stop this from coming back", once per
 snippet, with a **Copy** button and the snippet as selectable mono text
 (Departure 32, D171).
 
+A Python venv (any directory holding a `pyvenv.cfg`) is one row, removed with
+`rm -rf --one-file-system -- <path>`. It is emerald when a project manifest
+(`pyproject.toml`, `uv.lock`, `poetry.lock` or a `requirements*.txt`) sits beside
+it, since that rebuilds it, and amber otherwise, never pre-selected: nothing says
+what a venv with no manifest holds (D231). A repository's `__pycache__`
+directories are one emerald row at the repository root, not one row each. Its
+command is `rm -rf --one-file-system -- <p1> … <pN>`, so the Step lists every
+path it removes; a collapsible list of those paths is not built. Its age is
+unknown, so it never starts ticked (D233).
+
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
 beside a "Selected" panel, a "Will run" preview and "Update plan". An amber row has
@@ -420,10 +430,13 @@ place of the box marks a protected Item. One row on each artboard is drawn with 
 keyboard focus ring, and a key legend sits under each table.
 
 **Package caches.** Built, and drawn in `docs/design/package-caches.dc.html`. It
-lists the user-global tool caches the Scan found: npm, pnpm, yarn and bun, the
+lists the user-global tool caches the Scan found: npm, pnpm, yarn, bun, uv and pip, the
 cargo registry and cargo git, each installed rustup toolchain, the pacman cache and
 the paru and yay caches. Each row shows
-its own command, such as `npm cache clean --force --cache …`. The badge, under the
+its own command, such as `npm cache clean --force --cache …`, or
+`uv cache clean --cache-dir …` and `pip cache purge --cache-dir …` for the uv and
+pip caches, emerald rows that, like npm's, fall back to an `rm` of the path when
+the program is not installed (D234). The badge, under the
 heading "Tool", is the Item's label, emerald when the cache regenerates and amber
 when it is the user's call, and the toolbar groups by Tool (the same label) where
 Build artifacts groups by Project (Departure 44). The cargo registry
@@ -462,7 +475,7 @@ from System & apps to this screen, and `~/.cache/paru` leaves the `~/.cache`
 remainder, so paru's other subdirectories are no longer listed.
 
 The canvas also draws rows the Scan has no detector for, and the screen draws none
-of them (Departure 40): uv, pip, Go (`go clean -modcache`), Gradle, Maven and NuGet
+of them (Departure 40): Go (`go clean -modcache`), Gradle, Maven and NuGet
 caches. It flags toolchains that no project pins "no project pins this"
 (D15); like the Maven repository, which can hold artifacts no remote has, they stay
 amber. The flag is computed in core, on each version's `toolchain.unpinned`, but
@@ -1207,7 +1220,10 @@ Where the app knowingly differs from the canvas:
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
     and System & apps artboards draw rows the Scan cannot produce: the journal and
-    coredumps (gated), uv, pip, Go, Gradle, Maven and NuGet, Podman and libvirt.
+    coredumps (gated), Go, Gradle, Maven and NuGet, Podman and libvirt.
+    The uv and pip caches now exist (D234), and differ from the artboard: their
+    commands pin `--cache-dir <path>`, not bare `uv cache clean` and
+    `pip cache purge`, and their age is unknown, so neither starts ticked.
     The pacman cache and the AUR caches (paru, yay) now exist (D213, D221), and
     differ from the artboard: the pacman row is emerald with the amber lock, not
     amber, and shows `CleanMethod::display()`, `/usr/bin/paccache -r -k 1 &&
