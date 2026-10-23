@@ -5728,3 +5728,49 @@ Rejected:
 - **Keeping such a folder out of `python-venv` only**: it would stay a
   `python-venv-unmanaged` Item, never pre-selected but still offered whole and
   mislabelled as a venv, and the walk would still skip its `__pycache__`.
+
+## 2026-10-23 — D238: Podman mirrors Docker; libvirt and loose VM images are file post-passes
+
+Podman is a Probe detector shaped like `docker` (D103): it claims rootless storage,
+`~/.local/share/containers/storage`, runs `/usr/bin/podman system df` and lists one
+Containers Item per reclaimable kind — dangling images (emerald, unsized), unused
+images, stopped containers and volumes (amber) — each with its own `podman … prune`.
+`podman system df` prints the same rows and go-units sizes as docker, so the adapter
+reuses docker's row parser and only names itself in errors. Rootless podman has no
+root-only socket, so there is no gated prune and no denial; a failed probe is an error
+and the walked storage stays a reading. The walked storage is never removed as a tree:
+it holds files owned by the user's subordinate ids. `podman` is not added to the Plan's
+allowlist — that is an AGENTS.md §6 Gate — so the Items are listed and refused, as
+Ollama's are (D190).
+
+libvirt images and loose VM images are files, and a detector classifies directories
+only, so both are pure post-passes over `FileEntry`s (path and size), like the cache
+remainder (D38):
+
+- `libvirt::session` lists each file directly inside `~/.local/share/libvirt/images`,
+  amber. One that `virsh -q vol-list --pool default` lists is removed with
+  `/usr/bin/virsh --connect qemu:///session vol-delete <path>`, which the Plan refuses
+  until `virsh` is allowlisted; any other with `rm`.
+- `libvirt::system` lists each file directly inside `/var/lib/libvirt/images` as an
+  unavailable Item whose clean method is the command the user may run themselves,
+  `sudo virsh --connect qemu:///system vol-delete <path>`, and marks the Category
+  denied for permission. It is never a `PrivilegedOp` and never runs: the Plan refuses
+  it because it is unavailable, and again because `sudo` is a wrapper the shell rule
+  rejects. No password is ever asked for.
+- `vm_image::images` lists each `.qcow2`, `.vdi`, `.vmdk`, `.vhd` or `.vhdx` file
+  strictly over 1 GiB (exactly 1 GiB is not listed), outside both libvirt directories,
+  as an amber `rm` Item under **Large files & games**, where DESIGN.md puts loose VM
+  images and where Move… will live (D17). libvirt's images stay under Containers.
+
+Nothing feeds the file passes from the real walk yet, and nothing runs `virsh vol-list`;
+that wiring is the scan engine's, in `src-tauri`, and is a follow-up. Until then their
+ids are not in `detector_infos()`, so Settings shows no toggle that does nothing.
+
+Rejected:
+
+- **A `CleanMethod::UserRun` variant for the system command**: more explicit, but it
+  touches serialisation, the Run engine and the TypeScript types for one Item kind.
+- **A `PrivilegedOp` for `virsh vol-delete` on the system pool**: deleting as root is a
+  §6 Gate, and a VM image is never the kind of space Leteo should free with root.
+- **VM images under Containers**: the feature named that screen, but DESIGN.md puts
+  images libvirt does not manage beside the other large files the user decides on.

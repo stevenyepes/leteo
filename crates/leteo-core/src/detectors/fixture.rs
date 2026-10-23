@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_enabled, Visit};
-use super::{nested_dirs, union_over, Candidate, Claim, Detector};
+use super::{nested_dirs, union_over, Candidate, Claim, Detector, FileEntry};
 use crate::adapters::pins::{indexes_pins_at, pins_of, PIN_FILES};
 use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, PinIndex, ProjectContext};
 
@@ -320,6 +320,29 @@ impl Tree {
                 size_bytes: self.size_of(path),
             })
             .collect()
+    }
+
+    /// One [`FileEntry`] per regular file a walk from the root reaches,
+    /// sized as declared, in path order: what the scan engine would hand the
+    /// post-passes over files. Like a walk, it never follows a symlink and
+    /// never enters a directory on another device.
+    pub fn files(&self) -> Vec<FileEntry> {
+        let mut files = Vec::new();
+        self.files_below(Path::new(""), &mut files);
+        files
+    }
+
+    fn files_below(&self, rel: &Path, files: &mut Vec<FileEntry>) {
+        for (path, node) in self.children(rel) {
+            match node {
+                Node::File { size, .. } => files.push(FileEntry {
+                    path: self.absolute(path),
+                    size_bytes: *size,
+                }),
+                _ if self.may_enter(rel, node) => self.files_below(path, files),
+                _ => {}
+            }
+        }
     }
 
     fn insert(mut self, rel: &str, node: Node) -> Self {
@@ -3026,6 +3049,31 @@ mod tests {
         assert_eq!(
             items[0].clean,
             pycache_argv(&["/home/ana/.cache/x/repo/pkg/__pycache__"])
+        );
+    }
+
+    #[test]
+    fn files_lists_every_reachable_regular_file_but_not_across_a_link_or_device() {
+        let tree = Tree::new(HOME)
+            .file("a.qcow2", 10)
+            .file("vms/b.vdi", 20)
+            .dir("vms/empty")
+            .dir_on("mnt", 2)
+            .file("mnt/c.vmdk", 30)
+            .file("real/d.vhd", 40)
+            .symlink("link", "real");
+        let files: Vec<_> = tree
+            .files()
+            .into_iter()
+            .map(|f| (f.path, f.size_bytes))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (PathBuf::from("/home/ana/a.qcow2"), 10),
+                (PathBuf::from("/home/ana/real/d.vhd"), 40),
+                (PathBuf::from("/home/ana/vms/b.vdi"), 20),
+            ]
         );
     }
 }

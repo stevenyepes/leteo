@@ -1,0 +1,3 @@
+ arch.qcow2     /home/ana/.local/share/libvirt/images/arch.qcow2
+ win 11.qcow2   /home/ana/.local/share/libvirt/images/win 11.qcow2
+
