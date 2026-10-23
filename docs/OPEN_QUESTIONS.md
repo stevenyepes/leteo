@@ -423,3 +423,55 @@ holds them until the app quits, with Stop unable to end it.
 **What would decide it.** Whether users leave a Run waiting long enough to be
 surprised that Scan is unavailable, and whether any helper op is seen to hang in
 practice.
+
+## 16. What the Python detectors leave to the shell and to later tiers
+
+**For the Python detectors** ([D231](DECISIONS.md)–[D234](DECISIONS.md)). Core
+describes the venv, `__pycache__`, uv and pip Items and runs nothing. These
+follow-ups need the shell, a walker change or a decision core cannot make. Each
+one that is settled goes into DECISIONS.md and leaves this list.
+
+- **Nothing fills `UV_CACHE` or `PIP_CACHE`.** Until the shell fills them, from
+  `UV_CACHE_DIR` and `PIP_CACHE_DIR` or by running `uv cache dir` and
+  `pip cache dir`, the detectors claim only `~/.cache/uv` and `~/.cache/pip`. A
+  cache moved by config or environment is not found. This is the same gap as the
+  `pnpm store path` and `yarn cache dir` probes in §7, and needs the same bounded
+  runner and the same decision on a failed or slow probe.
+- **Nothing reads `PIPX_HOME` or `UV_TOOL_DIR`.** Neither venv detector claims a
+  direct child of `~/.local/share/pipx/venvs`, the legacy `~/.local/pipx/venvs`
+  or `~/.local/share/uv/tools`, because removing an installed tool's venv breaks
+  its command. `PIPX_HOME` and `UV_TOOL_DIR` move those roots, and only the shell
+  can read the environment. A tool venv under a moved root is claimed as an
+  ordinary venv, amber by `python-venv-unmanaged` unless a manifest sits beside
+  it. Removing it breaks the command. Fixing it needs a tool-path key per root, filled by the
+  shell the same way as `UV_CACHE` and `PIP_CACHE`.
+- **A `uv` or `pip` outside `/usr/bin`.** The Run spawns every Step with
+  `PATH=/usr/bin` ([D133](DECISIONS.md)). A uv installed by its own script in
+  `~/.local/bin`, or a pip only in an activated venv, is on the app's `PATH`, so
+  the Scan's host context lists it and the Item gets the tool command. It is not
+  on the Run's `PATH`, so the Step fails to start. Nothing is removed, but the Step
+  shows as failed. Every tool Step has this failure today. Either the host probe
+  records where the program lives and the detector falls back to `RemoveTree` when
+  it is not in `/usr/bin`, or the Run reports the failure as it is.
+- **What pip reads besides `--cache-dir`.** pip reads `pip.conf` files,
+  `PIP_CONFIG_FILE`, `PIP_CACHE_DIR` and `PIP_NO_CACHE_DIR`, and the Run removes
+  none of these variables ([D133](DECISIONS.md)). It was not checked here that
+  `--cache-dir` on the argv wins over every one of them, nor what `pip cache purge`
+  does when `PIP_NO_CACHE_DIR` or a config disables the cache. The likely outcome,
+  pip refusing to purge, fails safe. Settling it means checking pip's option
+  precedence and either removing the variables in the Run, as it does for uv, or
+  listing pip beside uv in §7.
+- **The exact staleness of a venv.** A venv's staleness is the newest mtime of
+  `pyvenv.cfg` and its child directories ([D231](DECISIONS.md)). The signal the
+  brief asked for, the newest entry in `lib/python*/site-packages`, needs the walk
+  to record mtimes below a claimed directory under a pattern, not a fixed name. That
+  is a walker and evidence change.
+- **Very large `__pycache__` Items.** A repository's folded Item lists every
+  `__pycache__` path in its argv ([D233](DECISIONS.md)). Past about 2 MiB of argv
+  and environment, `execve` fails and the Step does not start. Splitting one
+  repository's Item into several past a byte budget is deferred until a real
+  repository comes near it.
+- **`.tox` and `.nox` venvs are amber.** They have no manifest beside them, so
+  `python-venv-unmanaged` claims them as the user's call, although tox or nox
+  rebuilds them. They are never wrongly pre-selected; they wait for Tier 2, which
+  can recognise them by the tool's config in the directory above.

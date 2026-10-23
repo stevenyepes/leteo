@@ -140,7 +140,7 @@ crate.
 │           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, HF_HUB)
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, HF_HUB)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
@@ -166,10 +166,15 @@ crate.
 │           │   ├── zen.rs             each Zen Browser profile's cache2 (D218)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
+│           │   ├── python_venv.rs     a venv (any dir holding pyvenv.cfg) beside a project manifest, emerald (D231, D232)
+│           │   ├── python_venv_unmanaged.rs  a venv with no manifest beside it, amber, never pre-selected (D231)
+│           │   ├── python_pycache.rs  each repository's __pycache__ dirs, and aggregate(): one rm Item per repository root (D233)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
 │           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)
 │           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D111, D112)
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
+│           │   ├── uv.rs              ~/.cache/uv, cleaned by uv cache clean with --cache-dir pinned (D234)
+│           │   ├── pip.rs             ~/.cache/pip, cleaned by pip cache purge with --cache-dir pinned (D234)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
@@ -189,8 +194,8 @@ crate.
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
 │           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
-│           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
-│           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
+│           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38); occupied() reads a grouped Item's rm operands (D233)
+│           │   ├── scan.rs            known_roots, category_result (folds python-pycache per repository, D233), report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
 │           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
 │           ├── ports/
@@ -511,7 +516,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
-   and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
+   and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed`, `NamedTag` and `HoldsFile` (2) >
    `CacheDirTag` (1). A tie goes to the detector listed first in `REGISTRY` (D29).
    A `PathPattern` is a list of paths in which a `*` component stands for exactly
    one name (D37). A `ToolPath` matches the path the host resolved under its key,
@@ -522,7 +527,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    its detector can report an orphan (D109). A `NamedTag` matches a
    directory with the given name that holds a valid `CACHEDIR.TAG` containing the
    given text, whatever sits beside it; `cargo-target` uses it for a `target/`
-   holding cargo's tag (D83, D92). A tag-less `target/` beside `Cargo.toml` is not
+   holding cargo's tag (D83, D92). A `HoldsFile` matches a directory of any name
+   that holds a regular file with the given name when its `accept` function holds;
+   the two venv detectors use it for `pyvenv.cfg` (D232). A tag-less `target/` beside `Cargo.toml` is not
    claimed, since `cargo clean --target-dir` refuses it; the walk descends into
    it. The `Cargo.toml` beside a claimed `target/` decides only its clean method
    and whether it is an orphan. With it, the command is `cargo clean
@@ -564,7 +571,13 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    never pre-selected. Before that, `detectors::scan::category_result` sets
    `ScanItem.protected` when the Item's path is, is under, or holds an entry of
    `Settings::protected_paths` (`protecting_entry`, D137), and a protected Item is
-   never pre-selected, whatever `preselected` says.
+   never pre-selected, whatever `preselected` says. For `python-pycache`,
+   `category_result` first folds each repository's `__pycache__` Items into one
+   Item at the repository root, `rm -rf --one-file-system -- <p1> … <pN>`, with
+   `python_pycache::aggregate`, after the `~/.cache` remainder has read them
+   unfolded. That Item's protection is judged over its operands, which
+   `cache_remainder::occupied` returns as it does for the remainder's grouped
+   Item, not over the repository root (D233).
 6. The walk sizes each unclaimed directory directly inside `~/.cache` as a
    `CacheEntry`. After the walk, the engine calls `cache_remainder::remainder(home, entries, claimed)` with
    every Item the walk claimed. An entry that holds a claimed Item or lies inside one

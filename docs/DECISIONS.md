@@ -5484,3 +5484,209 @@ Rejected:
   every file of that name on the Volume, not the one in the home directory.
 - **One flag pass per detector**: an alias pinned for one manager could not
   resolve against another manager's installed versions.
+
+## 2026-10-22 — D231: a Python venv is two detectors, split by the manifest beside it
+
+A venv is any directory holding a regular-file `pyvenv.cfg`, whatever it is called:
+`.venv`, `venv`, `env` or anything else. Whether it regenerates depends on what
+sits beside it, but `Detector::safety` is one fixed value per detector, so the
+venv is claimed by two detectors with complementary `accept` rules, as
+`flatpak_user`/`flatpak_system` and `cargo_target`/`cargo_shared_target` split
+before it. Both are in Build artifacts and remove the venv as one tree.
+
+- **`python-venv` (emerald, `Regenerates`)**: the venv's parent holds a regular
+  file named `pyproject.toml`, `uv.lock` or `poetry.lock`, or one whose name starts
+  with `requirements` and ends with `.txt`. `uv sync`, `poetry install` or
+  `pip install -r` rebuilds it from that manifest. A directory or symlink by one of
+  those names is not a manifest, and neither is `requirements.in` or
+  `pyproject.toml.bak`.
+- **`python-venv-unmanaged` (amber, `YourCall`)**: no manifest beside it. Nothing
+  says what it holds, so it may hold packages installed by hand that nothing
+  rebuilds; its note says so. Marking it the user's call is a judgement made when
+  the feature was decomposed, not something the evidence proves. Its Items are
+  never pre-selected, whatever their age.
+- **Scope guard.** Neither detector claims a direct child of
+  `~/.local/share/pipx/venvs` or `~/.local/share/uv/tools`: those are installed
+  tools' venvs, and nothing in a project rebuilds them. Outside those roots the two
+  rules are exact complements, so every venv is claimed by exactly one of them,
+  unless a more specific detector wins, as pyenv's `PathPattern` does under
+  `~/.pyenv/versions/*` (D230, D232).
+- **Staleness is a proxy**: the newest mtime of `pyvenv.cfg` and of the venv's
+  child directories (`NewestMtime { files: ["pyvenv.cfg"], child_dirs: true }`).
+  An install touches `bin/`, so a venv created long ago but installed into
+  recently is not stale. The brief's signal, the newest `lib/python*/site-packages`
+  entry, cannot be read in core: the walk never descends into a claimed directory,
+  and `nested_dirs` matches only fixed names. Recorded in OPEN_QUESTIONS §16.
+- **`.tox` and `.nox` venvs** have no manifest beside them, so they show amber
+  although tox or nox rebuilds them. That errs toward asking; telling them apart
+  waits for Tier 2.
+
+Rejected:
+
+- **Making `safety` a function of the candidate**: it would ripple into
+  `DetectorInfo`, Settings and the TypeScript mirror of `DetectorInfo`.
+- **One `YourCall` detector for every venv**: a project's `.venv` regenerates from
+  its lock file, and amber would hide that it is safe to remove.
+- **One `Regenerates` detector for every venv**: a hand-built venv would be
+  pre-selected once stale (AGENTS §2).
+
+## 2026-10-22 — D232: `Signature::HoldsFile` claims a directory by a file it holds
+
+`HoldsFile { file, accept }` matches a directory of any name that holds a regular
+file named `file` (never a symlink or directory by that name) and for which
+`accept` holds. No existing signature fit a venv: `MarkerBeside` and `DirNamed`
+both need a fixed directory name.
+
+- **Specificity 2**, beside `MarkerBeside`, `DirNamed` and `NamedTag`. It outranks
+  `CacheDirTag` (1), so a venv holding a `CACHEDIR.TAG` stays a venv, and loses to
+  `PathPattern`, `ToolPath` and `KnownPath` (3), so `pyenv-version` still claims
+  `~/.pyenv/versions/<v>` when that holds a `pyvenv.cfg`.
+- **No known roots, no probe.** `known_roots` gives none and `probe_runs` is false:
+  the walk finds a match only by visiting the directory, as it does for
+  `node_modules`.
+
+Rejected: **a name list for venvs** (`.venv`, `venv`, `env`): `python -m venv` takes
+any name, and a list would both miss venvs and claim directories that are not one.
+
+## 2026-10-22 — D233: a repository's `__pycache__` directories are one Item, removed by their exact paths
+
+`python-pycache` claims each `__pycache__` directory inside a repository, as a
+`Regenerates` Item in Build artifacts: Python rewrites a `.pyc` the next time its
+module is imported. A repository holds one per package directory, often dozens of a
+few KiB each, and one row per directory would bury every other Item in the
+Category. So each repository's `__pycache__` Items are folded into one Item.
+
+- **Scope.** Never under a `site-packages`, `dist-packages` or `node_modules`
+  component, even inside a repository: a package manager installed that code, and
+  owns its bytecode. Never outside a repository. Under a dot-directory of home, the
+  repository must be rooted strictly below that dot-directory and not be a plugin
+  manager's clone, as for `node_modules`, so a dotfiles repository at home does not
+  open up `~/.local/lib/python3.12/…`.
+- **The folded Item.** Its `path` is the repository root. Its size is the
+  saturating sum of its members, complete only if every member is. Its clean method
+  is `rm -rf --one-file-system -- <p1> … <pN>`, the members' paths sorted and
+  deduplicated. Its staleness is Unknown and it is never orphaned. One Item per
+  repository, in root order.
+- **The operands after `--` are the detail list.** The Step shows the command
+  verbatim, so every path that will be removed is shown before anything is
+  (AGENTS §2). `Item` has no detail-list field and gains none: adding one would
+  change the serialized shape and bump the Scan cache schema. A collapsible list
+  on screen is later UI work.
+- **Not `find <root> -name __pycache__ -exec rm …`.** The Plan refuses `-exec`,
+  `-execdir`, `-ok` and `-okdir`, and admits `find` only with the suffix
+  `-xdev -mindepth 1 -delete` (D64, D66). That row stays closed. A `find` over the
+  root would also remove `__pycache__` directories the Scan never showed, such as
+  those under `site-packages`. The `rm` row already admits exact paths, so the
+  Plan accepts the folded Item with no allowlist change.
+- **Where the fold runs.** Only in `scan::category_result`, so a Scan and a
+  single-Category rescan both fold, and always after `cache_remainder::remainder`
+  has read the unfolded Items (D38). Folded first, an Item at a repository under
+  `~/.cache` would read as a claim on the whole repository.
+- **Protection and `occupied` read the operands.** `cache_remainder::occupied`
+  returns the paths after `--` for a `python-pycache` Item, as it already did for
+  the remainder's grouped Items, and `category_result` judges protection over them:
+  a protected path that is, is under or holds an operand protects the whole Item.
+  Judged by its repository-root `path`, the Item would be protected whenever
+  anything in the repository is, and for a dotfiles repository it would occupy all
+  of home.
+- **Argv size.** One `execve` takes about 2 MiB of argv and environment. A
+  repository with many thousands of `__pycache__` directories could pass it, and
+  the Step would fail to start. Splitting one repository's Item into several past
+  a byte budget is deferred (OPEN_QUESTIONS §16).
+- **Overlap cost.** The Plan's overlap check compares every pair of trees across
+  two Steps, so several repositories with thousands of operands each mean many
+  millions of prefix comparisons when a Plan is built. That is accepted for now;
+  sorting the operands and searching by prefix is the fix if it shows.
+
+Rejected:
+
+- **One Item per `__pycache__`**: dozens of tiny rows per repository.
+- **A detail-list field on `Item`**: a serialized-shape change for what the command
+  already shows.
+- **Folding in the walk or the engine**: the remainder pass would see the folded
+  Item and drop the repository's whole tree from `~/.cache`'s remainder.
+
+## 2026-10-22 — D234: uv and pip caches are tool paths, cleaned with `--cache-dir` pinned (implements D111, D112)
+
+`uv` claims `~/.cache/uv` and `pip` claims `~/.cache/pip`, each as one `Regenerates`
+Item in Package caches with Unknown staleness, beside npm, pnpm, yarn and bun.
+
+- **Tool-path keys.** Each is a `ToolPath` with its own key, `UV_CACHE`
+  (`uv-cache`) and `PIP_CACHE` (`pip-cache`), and the default above. When the host
+  fills the key, the detector claims that path and not the default (D111). Nothing
+  fills either key yet, so a cache moved by config or environment is not found
+  (OPEN_QUESTIONS §16). At specificity 3, `uv` wins `~/.cache/uv` over
+  `cachedir-tag`, although uv writes a `CACHEDIR.TAG` there, and over the remainder.
+- **The command pins its tree** (D112). With the program on the host, the Item's
+  clean method is `uv cache clean --cache-dir <path>` or
+  `pip cache purge --cache-dir <path>`, the path the Item shows. Without it, the
+  Item falls back to `rm -rf` of that path (D39). A bare `uv cache clean` or
+  `pip cache purge` cleans whatever cache the tool's config resolves, which may not
+  be the one shown.
+- **The `pip` allowlist row (Gate, approved).** `USER_PROGRAMS` gains
+  `pip cache purge` with `--cache-dir` required and the only flag allowed, mirroring
+  `uv`'s row, and `command_trees` reads its `--cache-dir` as the removed tree, so the
+  tree is path-checked and overlap-checked. Adding a deletion path is an AGENTS §6
+  Gate; the feature brief named `pip cache purge` as the clean method, which is the
+  user's approval of this row. No other pip subcommand is admitted, and `pip` is
+  not an interpreter in the Plan's sense. Tests refuse `pip cache purge` with no
+  `--cache-dir`, `pip cache remove`, `pip install`, any extra flag, a home
+  `--cache-dir`, and `--cache-dir` before `cache purge`. If the approval is withdrawn, the row goes and
+  pip falls back to `RemoveTree`.
+
+Rejected:
+
+- **Bare `uv cache clean` or `pip cache purge`**: the removed tree would come from
+  config the Plan never saw.
+- **Running `uv cache dir` or `pip cache dir` in core**: core runs nothing (AGENTS
+  §2). The shell probes are a follow-up, as pnpm's and yarn's still are.
+
+## 2026-10-23 — D235: a venv'd-in-place project is never a venv (amends D231, D232)
+
+`python -m venv .` or `virtualenv .` run inside a project leaves `pyvenv.cfg` beside
+the user's source. Under D231 and D232 that project directory, a repository root
+included, was claimed whole as a venv: as `python-venv` (emerald, removed with
+`rm -rf`, and pre-selected once its `pyvenv.cfg` and child directories were older
+than the staleness threshold) when its parent held a manifest, as
+`python-venv-unmanaged` otherwise. That pre-selects user source under the
+"regenerates" colour, which AGENTS §2 forbids. Two guards close it:
+
+- **`HoldsFile` refuses a protected root** (D35): the scan root, a Volume root,
+  home or an ancestor of it, a directory holding `.git` (directory or file), and the
+  project's `repo_root`. D35's reason applies word for word: the file is just a file
+  anyone can drop or commit, so it never turns one of those into what it marks.
+  Refusing lets the walk descend, so the project's real build artifacts, such as its
+  `__pycache__` directories, are still found.
+- **Neither venv detector claims a directory holding a manifest itself**
+  (`pyproject.toml`, `uv.lock`, `poetry.lock` or `requirements*.txt`, the same rule
+  as the manifest beside it). A real venv never holds one; a project venv'd in place
+  does, with or without `.git`.
+
+The two venv rules are therefore no longer exact complements outside the tool
+roots: a protected root or a directory holding its own manifest is claimed by
+neither, and the walk descends into it like any other directory.
+
+Rejected: **refusing in each venv detector's `accept` only**: any later `HoldsFile`
+detector would have to remember the guard; putting it in the signature means none
+can skip D35, as `valid_tag` does for the tag-driven signatures.
+
+## 2026-10-23 — D236: a rescan seeds a grouped Item from its operands (settles OPEN_QUESTIONS §16)
+
+A folded `python-pycache` Item (D233) sits at its repository root. `rescan_roots`
+seeded a detector's rescan from each Item's `path`, and no detector wins a
+repository root, so rescanning the Category returned it empty.
+
+The rescan now seeds from `cache_remainder::occupied`, the paths an Item occupies.
+For every Item that is not grouped that is its own path, so no other Category's
+rescan changes. For the aggregate it is the `__pycache__` operands after `--`.
+Each is classified again with the project context the walk would reach it in, and
+`category_result` folds the accepted directories back into one Item per
+repository, with the same sorted operands and size as the full Scan. The rescan
+already read the other Categories' Items through `occupied` to stay out of them.
+
+The bullet leaves OPEN_QUESTIONS §16.
+
+Rejected: **seeding from the repository root and walking it for `__pycache__`**:
+that is a Scan of the whole repository, not a rescan of what the Category showed.
+A `__pycache__` that appeared since the Scan is found by the next full Scan, as a
+new Item of any other Category is.

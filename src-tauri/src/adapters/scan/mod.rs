@@ -803,7 +803,9 @@ enum Accepted {
 ///
 /// It starts from the directories the Category can claim:
 ///
-/// - for a detector: the paths its Items had in `last`, and its
+/// - for a detector: the paths its Items occupied in `last`
+///   ([`cache_remainder::occupied`]: a folded `python-pycache` Item's
+///   `__pycache__` operands, not the repository root it sits at), and its
 ///   [`known_roots`](core_scan::known_roots), each pattern's `*` expanded by
 ///   listing the directory above it;
 /// - for `cache-remainder`: every directory directly inside `home/.cache`.
@@ -1040,6 +1042,13 @@ fn keep_owner(dir: &Dir<'_>) -> Visit<()> {
 /// see [`rescan`]. Those at or under one of `input.settings.excluded_paths`
 /// are already dropped. `detector` is `id`'s detector, `None` for
 /// `cache-remainder`.
+///
+/// A detector's Items are seeded by the paths they occupy, which is each
+/// Item's own path except for a grouped Item. A folded `python-pycache` Item
+/// sits at its repository root, which no detector wins, so seeding from that
+/// path would give an empty Category; its `__pycache__` operands are each
+/// won again, and [`category_result`](core_scan::category_result) folds them
+/// back into one Item per repository.
 fn rescan_roots(
     input: &ScanInput<'_>,
     last: &ScanReport,
@@ -1049,7 +1058,13 @@ fn rescan_roots(
     let mut paths = BTreeSet::new();
     if let Some(detector) = detector {
         if let Some(found) = last.categories.iter().find(|c| c.id == id) {
-            paths.extend(found.items.iter().map(|i| i.item.path.clone()));
+            paths.extend(
+                found
+                    .items
+                    .iter()
+                    .flat_map(|i| cache_remainder::occupied(&i.item))
+                    .map(Path::to_path_buf),
+            );
         }
         let known = core_scan::known_roots(detector, input.home, input.host);
         paths.extend(known.exact);

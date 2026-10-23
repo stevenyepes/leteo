@@ -13,12 +13,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, lm_studio,
-    mise, node_modules, npm, nvm, paru, pnpm, pyenv, rustup, sdkman, thumbnails, trash, vscode,
-    yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    mise, node_modules, npm, nvm, paru, pip, pnpm, pyenv, python_pycache, python_venv,
+    python_venv_unmanaged, rustup, sdkman, thumbnails, trash, uv, vscode, yarn, yay, zen,
+    Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
-    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Pin, ProbeReading, Safety,
-    ScanItem, ScanReport, Staleness, VolumeMount,
+    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
+    PlanError, ProbeReading, Safety, ScanItem, ScanReport, ScanResult, Staleness, VolumeMount,
 };
 
 use super::*;
@@ -38,10 +39,15 @@ static WALK_REGISTRY: &[Detector] = &[
     zen::DETECTOR,
     chromium::DETECTOR,
     node_modules::DETECTOR,
+    python_venv::DETECTOR,
+    python_venv_unmanaged::DETECTOR,
+    python_pycache::DETECTOR,
     npm::DETECTOR,
     pnpm::DETECTOR,
     yarn::DETECTOR,
     bun::DETECTOR,
+    uv::DETECTOR,
+    pip::DETECTOR,
     hugging_face::DETECTOR,
     lm_studio::DETECTOR,
     cargo_registry::DETECTOR,
@@ -418,7 +424,10 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     write(&root.join("home/proj/cache/CACHEDIR.TAG"), CACHEDIR_TAG);
     write(&root.join("home/proj/src/main.rs"), b"fn main() {}\n");
     let cache = run.home.join(".cache");
-    write(&cache.join("pip/wheel"), &vec![b'p'; 24 * 1024]);
+    write(
+        &cache.join("mesa_shader_cache/blob"),
+        &vec![b'p'; 24 * 1024],
+    );
     write(&cache.join("go-build/x/obj"), &vec![b'g'; 8 * 1024]);
     write(&cache.join("loose-file"), b"not an entry");
     write(
@@ -451,7 +460,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     assert_eq!(group.item.path, cache);
     assert_eq!(
         group.item.size_bytes,
-        du(&cache.join("pip")) + du(&cache.join("go-build"))
+        du(&cache.join("mesa_shader_cache")) + du(&cache.join("go-build"))
     );
     assert!(group.size_complete);
     assert!(!group.preselected);
@@ -1102,6 +1111,46 @@ fn rescan_reruns_only_the_named_detector() {
     );
 }
 
+/// A repository's `__pycache__` directories are one Item at its root, which
+/// no detector wins. The rescan starts from the Item's operands instead, and
+/// folds what it finds back into the same Item.
+#[test]
+fn rescan_of_the_pycache_category_folds_it_back_into_one_item() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let proj = run.home.join("proj");
+    fs::create_dir_all(proj.join(".git")).unwrap();
+    for (n, dir) in ["pkg", "pkg/sub", "tests"].iter().enumerate() {
+        write(
+            &proj.join(dir).join("__pycache__/m.pyc"),
+            &noise(8 * 1024, 40 + n as u64),
+        );
+    }
+    let report = run.report(WALK_REGISTRY);
+    let scanned = result(&report, python_pycache::DETECTOR.id);
+    assert_eq!(scanned.items.len(), 1, "{scanned:?}");
+
+    let category = rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        &report,
+        python_pycache::DETECTOR.id,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert_eq!(category.items.len(), 1, "{category:?}");
+    let (before, after) = (&scanned.items[0].item, &category.items[0].item);
+    assert_eq!(after.path, proj);
+    assert_eq!(after.clean, before.clean);
+    let CleanMethod::ToolCommand { argv } = &after.clean else {
+        panic!("not a ToolCommand: {after:?}");
+    };
+    assert_eq!(argv.len(), 4 + 3, "{argv:?}");
+    assert!(argv[4..].is_sorted(), "{argv:?}");
+    assert_eq!(after.size_bytes, before.size_bytes);
+    assert!(category.items[0].size_complete);
+}
+
 #[test]
 fn rescan_keeps_roots_under_a_skipped_walk_root_and_drops_a_nested_mount() {
     let root = fixture();
@@ -1202,7 +1251,7 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
     let root = fixture();
     let run = Run::new(&root);
     let cache = run.home.join(".cache");
-    write(&cache.join("pip/wheel"), &[b'p'; 8192]);
+    write(&cache.join("mesa_shader_cache/blob"), &[b'p'; 8192]);
     write(&cache.join("thumbnails/normal/x.png"), &[b't'; 4096]);
     let input = run.input(WALK_REGISTRY);
     let report = run.report(WALK_REGISTRY);
@@ -1222,7 +1271,7 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
     assert_eq!(category.items[0].item.path, cache);
     assert_eq!(
         category.items[0].item.size_bytes,
-        du(&cache.join("pip")) + du(&cache.join("go-build"))
+        du(&cache.join("mesa_shader_cache")) + du(&cache.join("go-build"))
     );
 }
 
@@ -2218,10 +2267,10 @@ fn a_disabled_thumbnails_directory_is_not_a_cache_remainder_entry() {
     let mut run = Run::new(&root);
     let cache = run.home.join(".cache");
     let thumbs = cache.join("thumbnails");
-    let pip = cache.join("pip");
+    let shaders = cache.join("mesa_shader_cache");
     write(&thumbs.join("normal/x.png"), &noise(16 * 1024, 19));
-    write(&pip.join("wheel"), &noise(8 * 1024, 21));
-    settle(&[thumbs.join("normal/x.png"), pip.join("wheel")]);
+    write(&shaders.join("blob"), &noise(8 * 1024, 21));
+    settle(&[thumbs.join("normal/x.png"), shaders.join("blob")]);
     let enabled = run.report(WALK_REGISTRY);
     let paths: Vec<_> = result(&enabled, "thumbnails")
         .items
@@ -2239,8 +2288,8 @@ fn a_disabled_thumbnails_directory_is_not_a_cache_remainder_entry() {
         .iter()
         .flat_map(|i| cache_remainder::occupied(&i.item))
         .collect();
-    assert_eq!(occupied, vec![pip.as_path()], "{remainder:?}");
-    assert_eq!(remainder.total_bytes, du(&pip));
+    assert_eq!(occupied, vec![shaders.as_path()], "{remainder:?}");
+    assert_eq!(remainder.total_bytes, du(&shaders));
     assert_eq!(
         report.unclaimed_bytes,
         enabled.unclaimed_bytes + du(&thumbs)
@@ -2261,11 +2310,14 @@ fn a_disabled_thumbnails_directory_is_not_a_cache_remainder_entry() {
 fn a_disabled_cache_remainder_has_no_category_and_its_bytes_are_unclaimed() {
     let root = fixture();
     let mut run = Run::new(&root);
-    let pip = run.home.join(".cache/pip");
-    write(&pip.join("wheel"), &noise(8 * 1024, 22));
-    settle(&[pip.join("wheel")]);
+    let shaders = run.home.join(".cache/mesa_shader_cache");
+    write(&shaders.join("blob"), &noise(8 * 1024, 22));
+    settle(&[shaders.join("blob")]);
     let enabled = run.report(WALK_REGISTRY);
-    assert_eq!(result(&enabled, cache_remainder::ID).total_bytes, du(&pip));
+    assert_eq!(
+        result(&enabled, cache_remainder::ID).total_bytes,
+        du(&shaders)
+    );
 
     run.settings.disabled_detectors = disabling(&[cache_remainder::ID]);
     let report = run.report(WALK_REGISTRY);
@@ -2281,7 +2333,10 @@ fn a_rescan_of_a_disabled_category_is_refused() {
         &root.join("home/.local/share/Trash/files/old"),
         &noise(4096, 23),
     );
-    write(&root.join("home/.cache/pip/wheel"), &noise(4096, 24));
+    write(
+        &root.join("home/.cache/mesa_shader_cache/blob"),
+        &noise(4096, 24),
+    );
     let mut run = Run::new(&root);
     let report = run.report(WALK_REGISTRY);
     for id in ["trash", cache_remainder::ID] {
@@ -2430,4 +2485,66 @@ fn a_rescan_lets_an_enabled_detector_win_what_a_disabled_one_would() {
     ));
 
     assert_eq!(category.items, *tagged);
+}
+
+/// A non-UTF-8 `__pycache__` would reach `rm` in its repository's aggregate
+/// only as a lossy operand it silently skips. The walk never claims one, and
+/// [`python_pycache::aggregate`] leaves one it is handed as its own
+/// RemoveTree Item, which the Plan refuses. leteo-core cannot build such a
+/// path, so this is tested here.
+#[test]
+fn a_non_utf8_pycache_stays_out_of_its_repositorys_aggregate() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = fixture();
+    let run = Run::new(&root);
+    let proj = run.home.join("proj");
+    fs::create_dir_all(proj.join(".git")).unwrap();
+    let plain = proj.join("pkg/__pycache__");
+    write(&plain.join("a.pyc"), &noise(8 * 1024, 31));
+    let odd = proj.join(OsStr::from_bytes(b"\xff")).join("__pycache__");
+    write(&odd.join("b.pyc"), &noise(16 * 1024, 32));
+
+    let report = run.report(WALK_REGISTRY);
+    let found = &result(&report, python_pycache::DETECTOR.id).items;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let scanned = &found[0].item;
+    assert_eq!(scanned.path, proj);
+    assert!(items(&report)
+        .iter()
+        .all(|i| i.item.path.to_str().is_some()));
+
+    let member = |path: &Path, size_bytes| Item {
+        path: path.to_path_buf(),
+        clean: CleanMethod::RemoveTree {
+            path: path.to_path_buf(),
+        },
+        size_bytes,
+        ..scanned.clone()
+    };
+    let loose = (member(&odd, 100), true);
+    let out = python_pycache::aggregate(vec![loose.clone(), (member(&plain, 1), true)]);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0], loose);
+    let folded = &out[1].0;
+    assert_eq!(folded.path, proj);
+    assert_eq!(folded.size_bytes, 1);
+    let CleanMethod::ToolCommand { argv } = &folded.clean else {
+        panic!("not a ToolCommand: {folded:?}");
+    };
+    assert!(argv.iter().all(|arg| !arg.contains('\u{FFFD}')), "{argv:?}");
+    assert_eq!(argv[4..], [plain.to_str().unwrap()]);
+
+    let scan = ScanResult::new(
+        run.home.clone(),
+        vec![root.clone()],
+        out.into_iter().map(|(item, _)| item).collect(),
+    );
+    let ids: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
+    assert_eq!(
+        Plan::from_selection(&scan, &ids[..1]),
+        Err(PlanError::NonUtf8ItemPath(ids[0]))
+    );
+    assert!(Plan::from_selection(&scan, &ids[1..]).is_ok());
 }
