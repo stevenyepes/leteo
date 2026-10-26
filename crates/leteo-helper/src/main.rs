@@ -1,7 +1,7 @@
 //! The `leteo-helper` binary, run as root by pkexec. All of its behaviour is
 //! in [`leteo_helper::run`]: this only hands it the process's real arguments,
-//! stdin, stderr, system, runner and audit log, and exits with the code of the
-//! `Exit` it returns.
+//! stdin, stdout, stderr, system, runner and audit log, and exits with the code
+//! of the `Exit` it returns.
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     let exit = leteo_helper::run(
         &args,
         &mut io::stdin().lock(),
+        &mut io::stdout(),
         &mut io::stderr(),
         &RealSystem,
         &mut OpRunner,

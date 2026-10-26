@@ -21,6 +21,7 @@ mod safety;
 mod scan;
 mod scan_result;
 mod settings;
+mod snapshot_query;
 mod staleness;
 mod toolchain;
 mod volume;
@@ -47,7 +48,7 @@ pub use plan::{
     unsafe_remove_path, Plan, PlanError, ScanContextError, Step, StepId, StepKind, UnsafePath,
 };
 pub use preselect::preselected;
-pub use privileged_op::{OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
+pub use privileged_op::{is_valid_config_name, OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use project_group::ProjectGroup;
 pub use reconciliation::{
     compresses, may_be_compressed, may_still_be_settling, reconcile, touched_mounts, Reconciliation,
@@ -65,6 +66,11 @@ pub use scan_result::{ItemId, ScanResult, SelectionError};
 pub use settings::{
     is_excluded, is_protected, matches_root, protecting_entry, AgentRootError, DetectorIdError,
     ExcludedPathError, ProtectedPathError, Settings, ThresholdError, VolumeIdError,
+};
+pub use snapshot_query::{
+    btrfs_mounts_argv, btrfs_snapshot_list_argv, qgroup_show_argv, snapper_list_argv,
+    ConfigListing, FilesystemListing, FilesystemQgroups, Listing, QgroupReading, QuotaCapture,
+    Quotas, SnapshotListing, SNAPPER_LIST_COLUMNS,
 };
 pub use staleness::Staleness;
 pub use toolchain::{Toolchain, ToolchainDefaults, ToolchainManager, UNPINNED_TOOLTIP};

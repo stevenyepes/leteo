@@ -5,14 +5,16 @@
 //! [`PrivilegedOp`](leteo_core::domain::PrivilegedOp) to this helper through
 //! pkexec. The helper checks the op again as root, builds the argvs from
 //! `leteo-core`'s [`commands()`](leteo_core::domain::PrivilegedOp::commands),
-//! runs them and records the run in its audit log. The caller sends intent
-//! only: never a path, an argv or a tool name.
+//! runs them and records the run in its audit log. A read-only query op
+//! instead has its argvs built after discovery as root, captures them and
+//! hands its result back on stdout. The caller sends intent only: never a
+//! path, an argv or a tool name.
 //!
 //! [`run`] does all of it, in a fixed order its docs give. The binary's `main`
-//! holds no logic: it hands `run` the process's arguments, stdin and stderr,
-//! [`RealSystem`](system::RealSystem), [`OpRunner`](runner::OpRunner) and
-//! [`AuditLocation::production`](audit::AuditLocation::production), and exits
-//! with the [`Exit`] it returns. Each of those is a port or a value, so the
+//! holds no logic: it hands `run` the process's arguments, stdin, stdout and
+//! stderr, [`RealSystem`](system::RealSystem), [`OpRunner`](runner::OpRunner)
+//! and [`AuditLocation::production`](audit::AuditLocation::production), and
+//! exits with the [`Exit`] it returns. Each of those is a port or a value, so the
 //! unit tests run the same `run` with fakes and a fixture audit directory.
 //!
 //! # Process contract
@@ -29,12 +31,16 @@
 //! - **Environment.** `PKEXEC_UID` is the only variable read. Nothing else from
 //!   the caller's environment reaches a child: each one starts from an empty
 //!   environment.
-//! - **stdout.** The op children's stdout, relayed live through a pipe the
-//!   helper owns. The helper itself never writes to stdout.
+//! - **stdout.** For an action op, the op children's stdout, relayed live
+//!   through a pipe the helper owns; the helper writes nothing of its own.
+//!   For a query op that ends `Ok`, exactly one compact JSON document and a
+//!   `\n`, in one write, after every capture. A query op that ends any other
+//!   way writes nothing to stdout.
 //! - **stderr.** The op children's stderr, relayed the same way, plus the
 //!   helper's own lines, each prefixed `leteo-helper: `. A caller that stops
 //!   reading either one loses the rest of it, but never kills the op: the
-//!   helper keeps reading the child's pipes and drops what it reads. Before each argv runs it writes
+//!   helper keeps reading the child's pipes and drops what it reads. Before
+//!   each argv runs or is captured it writes
 //!   `leteo-helper: $ <argv joined by spaces>`, and on any exit but `Ok` one
 //!   line giving the reason.
 //! - **Exit code.** One of the table below, never a child's own code.
@@ -52,14 +58,14 @@
 //!
 //! | Code | Variant | Meaning | Audited as |
 //! |---|---|---|---|
-//! | 0 | `Ok` | Every argv of `op.commands()` exited 0 | `ok` |
+//! | 0 | `Ok` | Every argv of an action op's `op.commands()` exited 0, or a query op wrote its document | `ok` |
 //! | 1 | `OpFailed` | An op command exited non-zero or was killed by a signal; later argvs did not run | `failed` |
 //! | 2 | `BadInput` | Arguments were given, or stdin was unreadable, over the cap, not JSON, an unknown op or field, or failed `validate()` | `refused` |
 //! | 3 | `NotRoot` | The effective uid is not 0, or could not be read. Checked first, before stdin is read | not audited |
 //! | 4 | `NoCaller` | `PKEXEC_UID` is unset or is not a decimal `u32` | not audited |
 //! | 5 | `Rejected` | A root-side re-check refused: not an orphan, an unknown snapper config, or a protected snapshot (0, running or default) | `refused` |
-//! | 6 | `ProbeFailed` | A lookup tool could not run, exited unexpectedly, timed out or printed output that does not parse | `refused` |
-//! | 7 | `ToolMissing` | An op's tool could not be started: missing or not executable, or its process, pipes or relay threads could not be created. Argvs before it may have run | `failed` |
+//! | 6 | `ProbeFailed` | A lookup tool could not run, exited unexpectedly, timed out or printed output that does not parse, or a query op's discovery could not be read, or its findmnt exited non-zero or printed output that does not parse | `refused` |
+//! | 7 | `ToolMissing` | An op's tool could not be started: missing or not executable, or its process, pipes or relay threads could not be created. Argvs before it may have run. For a query op, a capture's tool could not be started | `failed` |
 //! | 8 | `AuditFailed` | The audit log could not be prepared (directory, rotation or open). **Nothing was read, probed or run** | not audited |
 //! | 9 | `AuditIncomplete` | The op ran, whatever its result, but its audit line could not be written. Stderr says what the op did | line missing |
 //!
@@ -90,7 +96,7 @@
 //! | `pkexecUid` | integer | The parsed `PKEXEC_UID` |
 //! | `op` | string or null | The kebab-case op name, or `null` when the input did not parse |
 //! | `args` | object, string or null | The op's JSON without its `op` key (`{}` for an op without fields), or `null`. For a refusal whose args' JSON is over 1 KiB ([`AUDIT_FIELD_MAX_BYTES`](audit::AUDIT_FIELD_MAX_BYTES)), a string: the start of that JSON, ending in `…(truncated)` |
-//! | `argv` | array of arrays of strings, or null | `op.commands()` once built, or `null` for a refusal |
+//! | `argv` | array of arrays of strings, or null | `op.commands()` once built, or for a query op the argvs it captured or tried, in order; `null` for a refusal |
 //! | `statuses` | array of (integer or null) | One entry per argv that was started: its exit code, or `null` if a signal killed it. Empty for a refusal |
 //! | `result` | `"ok"`, `"failed"` or `"refused"` | The exit's audited outcome, from the table above |
 //! | `exit` | integer | The helper's exit code for this run |
@@ -106,6 +112,7 @@
 pub mod audit;
 pub mod exit;
 pub mod input;
+mod query;
 pub mod recheck;
 pub mod runner;
 pub mod system;
@@ -226,8 +233,9 @@ impl std::error::Error for Refusal {
 }
 
 /// Runs the helper once: checks who is asking, reads one op from `stdin`,
-/// checks it again as root, runs its commands through `runner` and records the
-/// run in the audit log at `audit`. Returns the [`Exit`] the process ends with.
+/// checks it again as root, runs its commands through `runner`, or for a query
+/// op captures them through `system`, and records the run in the audit log at
+/// `audit`. Returns the [`Exit`] the process ends with.
 ///
 /// It works in this fixed order. A step that refuses ends the run, and no
 /// later step starts:
@@ -246,9 +254,16 @@ impl std::error::Error for Refusal {
 /// 5. **Re-check.** [`recheck`](recheck::recheck) checks the op against the
 ///    live system through `system`. A refusal ends as [`Exit::Rejected`] or
 ///    [`Exit::ProbeFailed`].
-/// 6. **Build.** The op's
+/// 6. **Build.** For an action op, its
 ///    [`commands()`](leteo_core::domain::PrivilegedOp::commands) are built
-///    here and nowhere else. Its one-line `command()` is never run.
+///    here and nowhere else. Its one-line `command()` is never run. A query
+///    op skips steps 6 and 7: it discovers its targets through `system`,
+///    builds each argv with `leteo-core`'s snapshot-query builders and
+///    captures it through `system`, never through `runner`. A target whose
+///    capture exits non-zero is `failed` in the document; a discovery that
+///    cannot be read ends as [`Exit::ProbeFailed`], a capture that cannot
+///    start as [`Exit::ToolMissing`], and one that times out or prints
+///    non-UTF-8 as [`Exit::OpFailed`].
 /// 7. **Run.** Each argv runs through `runner` in turn, until the first that
 ///    cannot start ([`Exit::ToolMissing`]) or does not exit 0
 ///    ([`Exit::OpFailed`]). The argvs after it never run.
@@ -256,14 +271,19 @@ impl std::error::Error for Refusal {
 ///    and for a refusal from steps 3 to 5. If an op ran but its line could not
 ///    be written, the exit becomes [`Exit::AuditIncomplete`]. A refusal keeps
 ///    its own exit.
+/// 9. **Answer.** A query op that ends [`Exit::Ok`] writes its document to
+///    `stdout`: one compact JSON object and a `\n`, in one write.
 ///
-/// Before each argv runs, it writes `leteo-helper: $ <argv joined by spaces>`
-/// to `stderr`. On any exit but [`Exit::Ok`] it then writes one
-/// `leteo-helper: <reason>` line. Errors writing to `stderr` are ignored. It
-/// never writes to stdout.
+/// Before each argv runs or is captured, it writes
+/// `leteo-helper: $ <argv joined by spaces>` to `stderr`. On any exit but
+/// [`Exit::Ok`] it then writes one `leteo-helper: <reason>` line. Errors
+/// writing to `stderr` or `stdout` are ignored. An action op writes nothing of
+/// its own to `stdout`, and a query op that ends any other way than
+/// [`Exit::Ok`] writes nothing to it.
 pub fn run(
     args: &[OsString],
     stdin: &mut dyn Read,
+    stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     system: &dyn System,
     runner: &mut dyn Runner,
@@ -303,6 +323,23 @@ pub fn run(
             refusal: &refusal,
         };
         return record(&mut sink, stderr, timestamp, pkexec_uid, started, &outcome);
+    }
+
+    // 6–7 for a query op: capture, then 8–9: record and answer.
+    if op.is_query() {
+        let query = query::run(&op, system, stderr);
+        let outcome = Outcome::Ran {
+            op: &op,
+            argvs: &query.argvs,
+            execution: &query.execution,
+        };
+        let exit = record(&mut sink, stderr, timestamp, pkexec_uid, started, &outcome);
+        if exit == Exit::Ok {
+            let _ = stdout
+                .write_all(query.document.as_bytes())
+                .and_then(|()| stdout.flush());
+        }
+        return exit;
     }
 
     // 6. Build: the one `commands()` call in the crate (C3).
@@ -449,15 +486,19 @@ mod tests {
     const PACCACHE_TRIM: &str = r#"{"op":"paccache-trim","keep":1,"keepUninstalled":0}"#;
 
     /// Runs the helper with no arguments over `stdin`, with fakes, and returns
-    /// its exit and what it wrote to stderr.
+    /// its exit and what it wrote to stderr. Every caller sends an action op
+    /// or input that is refused, so it asserts that nothing was written to
+    /// stdout.
     fn run_faked(
         stdin: &mut CountingReader,
         system: &FakeSystem,
         runner: &mut FakeRunner,
         audit: &AuditLocation,
     ) -> (Exit, String) {
+        let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let exit = run(&[], stdin, &mut stderr, system, runner, audit);
+        let exit = run(&[], stdin, &mut stdout, &mut stderr, system, runner, audit);
+        assert_eq!(stdout, b"", "{exit:?}");
         (exit, String::from_utf8(stderr).unwrap())
     }
 
@@ -533,10 +574,12 @@ mod tests {
         let system = FakeSystem::safe();
         let (dir, audit) = audit_location();
         let mut runner = FakeRunner::default();
+        let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let exit = run(
             args,
             &mut CountingReader::new(stdin),
+            &mut stdout,
             &mut stderr,
             &system,
             &mut runner,
@@ -544,6 +587,7 @@ mod tests {
         );
 
         assert_eq!(exit, Exit::BadInput, "{case:?}");
+        assert_eq!(stdout, b"", "{case:?}");
         assert!(!matches!(exit.code(), 126 | 127), "{case:?}");
         assert_eq!(runner.calls, Vec::<Vec<String>>::new(), "{case:?}");
         assert_eq!(system.calls(), Vec::<&str>::new(), "{case:?}");
@@ -580,7 +624,7 @@ mod tests {
 
     #[test]
     fn rejects_an_unknown_op_before_building_a_command() {
-        assert_invalid_before_building(&[r#"{"op":"rm-rf"}"#, r#"{"op":"snapshot-list"}"#]);
+        assert_invalid_before_building(&[r#"{"op":"rm-rf"}"#, r#"{"op":"quota-enable"}"#]);
     }
 
     #[test]
@@ -675,11 +719,14 @@ mod tests {
                 PrivilegedOp::DockerPrune { all: true },
             ),
         ];
+        // Action ops only: a query op renders no argv, and the helper builds
+        // its argvs after discovery as root.
+        assert!(cases.iter().all(|(_, op)| !op.is_query()), "{cases:?}");
         let names: BTreeSet<String> = cases
             .iter()
             .map(|(_, op)| serde_json::to_value(op).unwrap()["op"].to_string())
             .collect();
-        assert_eq!(names.len(), 7, "one case of each op: {names:?}");
+        assert_eq!(names.len(), 7, "one case of each action op: {names:?}");
 
         for (json, op) in cases {
             // Every package is an orphan, the config exists, and `/` is the
@@ -689,10 +736,13 @@ mod tests {
             system.orphans = Ok("libfoo\npython-bar\n");
             let (_, audit) = audit_location();
             let mut runner = FakeRunner::default();
+            // An action op writes nothing of its own to stdout: `run_faked`
+            // asserts it.
             let (exit, stderr) =
                 run_faked(&mut CountingReader::new(json), &system, &mut runner, &audit);
 
             assert_eq!(exit, Exit::Ok, "{json}: {stderr}");
+            assert_eq!(system.captured(), Vec::<Vec<String>>::new(), "{json}");
             assert_eq!(runner.calls, op.commands(), "{json}");
             assert_eq!(runner.calls.first(), Some(&op.command()), "{json}");
             for argv in &runner.calls {

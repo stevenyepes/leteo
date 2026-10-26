@@ -18,6 +18,7 @@ leteo-core = { path = "../leteo-core" }
 serde_json = "1"
 
 # The process pkexec runs. src/main.rs only hands `leteo_helper::run` the real
-# stdin, stderr, system and audit log; the library holds the logic and tests.
+# stdin, stdout, stderr, system and audit log; the library holds the logic and
+# tests.
 [[bin]]
 name = "leteo-helper"

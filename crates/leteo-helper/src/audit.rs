@@ -509,7 +509,7 @@ pub(crate) fn line(
 
 /// `text`, or when it is longer than [`AUDIT_FIELD_MAX_BYTES`], its start up to
 /// a character boundary followed by [`TRUNCATED`], all within the bound.
-fn bounded(text: &str) -> String {
+pub(crate) fn bounded(text: &str) -> String {
     if text.len() <= AUDIT_FIELD_MAX_BYTES {
         return text.to_owned();
     }

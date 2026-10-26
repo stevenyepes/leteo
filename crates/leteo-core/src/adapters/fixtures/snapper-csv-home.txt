@@ -1,0 +1,5 @@
+number,date,description,cleanup,type,pre-number
+0,,current,,single,
+1,2026-10-21 10:00:00,timeline,timeline,single,
+2,2026-10-22 10:00:00,timeline,timeline,single,
+3,2026-10-22 16:30:05,before moving photos,,single,

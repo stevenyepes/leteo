@@ -5,7 +5,7 @@
 //! never delete (AGENTS.md §6), and `/tmp` is a tmpfs cleared at boot on Arch.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -21,7 +21,9 @@ use serde_json::Value;
 use crate::audit::{AuditLocation, AUDIT_FILE};
 use crate::exit::Exit;
 use crate::runner::Runner;
-use crate::system::{ProbeError, System};
+use crate::system::{
+    capture_tool, Captured, ProbeError, System, QUERY_TIMEOUT, SNAPPER_CONFIG_LIST,
+};
 
 /// Tells apart the fixtures one test process creates within a nanosecond.
 static N: AtomicU32 = AtomicU32::new(0);
@@ -86,6 +88,10 @@ pub struct Ran {
     pub probes: Vec<&'static str>,
     /// Every argv the runner was asked to run, in order.
     pub argvs: Vec<Vec<String>>,
+    /// Every argv the system captured, in order.
+    pub captured: Vec<Vec<String>>,
+    /// What it wrote to stdout.
+    pub stdout: String,
     /// What it wrote to stderr.
     pub stderr: String,
     /// Its audit directory.
@@ -108,13 +114,24 @@ pub fn run_with(
     loc: &AuditLocation,
 ) -> Ran {
     let mut stdin = CountingReader::new(json);
+    let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let exit = crate::run(&[], &mut stdin, &mut stderr, system, &mut runner, loc);
+    let exit = crate::run(
+        &[],
+        &mut stdin,
+        &mut stdout,
+        &mut stderr,
+        system,
+        &mut runner,
+        loc,
+    );
     Ran {
         exit,
         reads: stdin.reads,
         probes: system.calls(),
         argvs: runner.calls,
+        captured: system.captured(),
+        stdout: String::from_utf8(stdout).unwrap(),
         stderr: String::from_utf8(stderr).unwrap(),
         dir: loc.dir().to_path_buf(),
     }
@@ -189,10 +206,24 @@ impl Runner for FakeRunner {
     }
 }
 
-/// A [`System`] that looks at nothing. Each lookup gives its scripted answer,
-/// and each probe call is logged by its method's name, so a test can tell
-/// which probes ran and in what order. A scripted error is that kind of
-/// [`ProbeError::Spawn`].
+/// How a scripted capture fails: as the real one does when its tool cannot be
+/// started, misses its deadline or prints non-UTF-8.
+#[derive(Debug, Clone, Copy)]
+pub enum CaptureFailure {
+    /// A [`ProbeError::Spawn`] of that kind.
+    Spawn(io::ErrorKind),
+    /// A [`ProbeError::TimedOut`] after the query deadline.
+    TimedOut,
+    /// A [`ProbeError::NotUtf8`].
+    NotUtf8,
+}
+
+/// A [`System`] that looks at nothing and runs nothing. Each lookup gives its
+/// scripted answer, and each probe call is logged by its method's name, so a
+/// test can tell which probes ran and in what order. A scripted error is that
+/// kind of [`ProbeError::Spawn`], except for `snapper_configs`', which is a
+/// [`ProbeError::Read`] as the real one's is. Each capture is recorded by its
+/// argv, in order, and answered from `captures`.
 #[derive(Debug)]
 pub struct FakeSystem {
     /// What `euid` gives.
@@ -206,17 +237,25 @@ pub struct FakeSystem {
     /// What `btrfs subvolume get-default /` prints, or the error its probe
     /// fails with.
     pub default_subvolume: Result<&'static str, io::ErrorKind>,
-    /// The snapper configs that exist, or the error the check fails with.
+    /// The snapper configs that exist, or the error the check and the
+    /// listing fail with. The listing gives them sorted.
     pub configs: Result<Vec<&'static str>, io::ErrorKind>,
+    /// What `snapper_installed` gives.
+    pub snapper_installed: bool,
+    /// What the capture of each argv gives. Capturing an argv that is not
+    /// here panics, so a test never passes on a capture it did not expect.
+    pub captures: HashMap<Vec<String>, Result<Captured, CaptureFailure>>,
     /// The probe methods called, in order.
     calls: RefCell<Vec<&'static str>>,
+    /// Every argv captured, in order.
+    captured: RefCell<Vec<Vec<String>>>,
 }
 
 impl FakeSystem {
     /// A system that protects no snapshot but 0: root, asked by uid 1000,
     /// with `/` mounted from the plain subvolume `/@`, the top level as the
-    /// default subvolume, and the snapper configs `root` and `home`. It has
-    /// no orphan.
+    /// default subvolume, snapper installed and the snapper configs `root`
+    /// and `home`. It has no orphan, and no capture is scripted.
     pub fn safe() -> Self {
         Self {
             euid: Some(0),
@@ -225,13 +264,21 @@ impl FakeSystem {
             fsroot: Ok("/@\n"),
             default_subvolume: Ok("ID 5 (FS_TREE)\n"),
             configs: Ok(vec!["root", "home"]),
+            snapper_installed: true,
+            captures: HashMap::new(),
             calls: RefCell::default(),
+            captured: RefCell::default(),
         }
     }
 
     /// The probe methods called so far, in order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.calls.borrow().clone()
+    }
+
+    /// Every argv captured so far, in order.
+    pub fn captured(&self) -> Vec<Vec<String>> {
+        self.captured.borrow().clone()
     }
 
     /// Logs a call to `method` and gives `answer`, with a scripted error as
@@ -281,5 +328,137 @@ impl System for FakeSystem {
             &self.configs,
         )
         .map(|configs| configs.contains(&config))
+    }
+
+    fn snapper_installed(&self) -> bool {
+        self.calls.borrow_mut().push("snapper_installed");
+        self.snapper_installed
+    }
+
+    fn snapper_configs(&self) -> Result<Vec<String>, ProbeError> {
+        self.calls.borrow_mut().push("snapper_configs");
+        let mut configs: Vec<String> = self
+            .configs
+            .clone()
+            .map_err(|kind| ProbeError::Read {
+                what: SNAPPER_CONFIG_LIST,
+                source: kind.into(),
+            })?
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        configs.sort_unstable();
+        Ok(configs)
+    }
+
+    fn capture(&self, argv: &[String]) -> Result<Captured, ProbeError> {
+        self.captured.borrow_mut().push(argv.to_vec());
+        let Some(answer) = self.captures.get(argv) else {
+            panic!("FakeSystem: no capture is scripted for {argv:?}");
+        };
+        let tool = capture_tool(argv.first().map_or("", String::as_str));
+        answer.clone().map_err(|failure| match failure {
+            CaptureFailure::Spawn(kind) => ProbeError::Spawn {
+                tool,
+                source: kind.into(),
+            },
+            CaptureFailure::TimedOut => ProbeError::TimedOut {
+                tool,
+                after: QUERY_TIMEOUT,
+            },
+            CaptureFailure::NotUtf8 => ProbeError::NotUtf8 { tool },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn a_fake_capture_answers_by_argv_and_records_each_in_order() {
+        let listed = Captured {
+            status: Some(0),
+            stdout: "listed\n".to_string(),
+            stderr: String::new(),
+        };
+        let mut system = FakeSystem::safe();
+        system
+            .captures
+            .insert(argv(&["/usr/bin/btrfs", "a"]), Ok(listed.clone()));
+        system.captures.insert(
+            argv(&["/usr/bin/snapper", "b"]),
+            Err(CaptureFailure::Spawn(io::ErrorKind::NotFound)),
+        );
+        system.captures.insert(
+            argv(&["/usr/bin/btrfs", "c"]),
+            Err(CaptureFailure::TimedOut),
+        );
+        system
+            .captures
+            .insert(argv(&["/usr/bin/findmnt"]), Err(CaptureFailure::NotUtf8));
+
+        assert_eq!(
+            system.capture(&argv(&["/usr/bin/btrfs", "a"])).unwrap(),
+            listed
+        );
+        let spawn = system.capture(&argv(&["/usr/bin/snapper", "b"]));
+        assert!(
+            matches!(&spawn, Err(ProbeError::Spawn { tool: "snapper", source })
+                if source.kind() == io::ErrorKind::NotFound),
+            "{spawn:?}"
+        );
+        let timed_out = system.capture(&argv(&["/usr/bin/btrfs", "c"]));
+        assert!(
+            matches!(timed_out, Err(ProbeError::TimedOut { tool: "btrfs", after })
+                if after == QUERY_TIMEOUT),
+            "{timed_out:?}"
+        );
+        let not_utf8 = system.capture(&argv(&["/usr/bin/findmnt"]));
+        assert!(
+            matches!(not_utf8, Err(ProbeError::NotUtf8 { tool: "findmnt" })),
+            "{not_utf8:?}"
+        );
+        assert_eq!(
+            system.captured(),
+            [
+                argv(&["/usr/bin/btrfs", "a"]),
+                argv(&["/usr/bin/snapper", "b"]),
+                argv(&["/usr/bin/btrfs", "c"]),
+                argv(&["/usr/bin/findmnt"]),
+            ]
+        );
+        assert!(system.calls().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "no capture is scripted")]
+    fn a_fake_capture_of_an_unscripted_argv_panics() {
+        let _ = FakeSystem::safe().capture(&argv(&["/usr/bin/btrfs"]));
+    }
+
+    #[test]
+    fn a_fake_snapper_lookup_gives_its_script() {
+        let system = FakeSystem::safe();
+        assert!(system.snapper_installed());
+        assert_eq!(system.snapper_configs().unwrap(), ["home", "root"]);
+        assert_eq!(system.calls(), ["snapper_installed", "snapper_configs"]);
+
+        let system = FakeSystem {
+            snapper_installed: false,
+            configs: Err(io::ErrorKind::PermissionDenied),
+            ..FakeSystem::safe()
+        };
+        assert!(!system.snapper_installed());
+        let result = system.snapper_configs();
+        assert!(
+            matches!(&result, Err(ProbeError::Read { what: SNAPPER_CONFIG_LIST, source })
+                if source.kind() == io::ErrorKind::PermissionDenied),
+            "{result:?}"
+        );
     }
 }

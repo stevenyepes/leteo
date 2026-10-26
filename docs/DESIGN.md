@@ -1303,8 +1303,10 @@ Where the app knowingly differs from the canvas:
     (`· 131 GB`). An audit line records no size, so the meta line is
     `uid N · exit N` and its exit statuses; the Run the entry links to carries
     the sizes.
-50. **No `snapshot-list` entries.** The artboard lists a `snapshot-list {}` op.
-    No such `PrivilegedOp` exists; the panel shows whatever ops the log holds.
+50. **Query ops are entries like any op.** The artboard lists a `snapshot-list {}`
+    op. The helper now runs `snapshot-list` and `qgroup-show` as read-only queries
+    (D231), and the panel shows the `snapshot-list` and `qgroup-show` entries the
+    audit log holds, like any op, with the argvs each one captured.
 51. **A failed entry is ruby, like a refused one.** The artboard draws only ok
     (emerald) and refused (ruby). A `failed` result is an error too, so its badge
     takes the same ruby tone. A refused entry still shows `exit N`, and its reason
