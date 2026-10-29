@@ -57,6 +57,7 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod coredump;
 pub mod docker;
 pub mod firefox;
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub mod flatpak_system;
 pub mod flatpak_user;
 pub mod hugging_face;
 pub mod jetbrains;
+pub mod journal;
 pub mod libvirt;
 pub mod lm_studio;
 pub mod mise;
@@ -569,6 +571,8 @@ pub static REGISTRY: &[Detector] = &[
     pacman_orphans::DETECTOR,
     flatpak_user::DETECTOR,
     flatpak_system::DETECTOR,
+    journal::DETECTOR,
+    coredump::DETECTOR,
     hugging_face::DETECTOR,
     ollama::DETECTOR,
     ollama_system::DETECTOR,

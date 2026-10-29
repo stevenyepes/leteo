@@ -541,8 +541,11 @@ note shows under its command, such as "Close Firefox first." on the Firefox row.
 The canvas's "Needs admin rights" section holds the journal
 (`journalctl --vacuum-size=500M`), coredumps, orphan packages (the `pacman -Qdtq`
 list as a `pacman -Rns` command) and unused Flatpak runtimes, each a gated Step
-through its helper op (amber). The Scan has detectors for orphan packages and
-unused Flatpak runtimes, not yet for the journal or coredumps (Departure 40).
+through its helper op (amber). The Scan has detectors for all four (D239). The
+journal is one amber row, never pre-selected, sized as the space over its 500 MiB
+target, and its command is `/usr/bin/journalctl --vacuum-size=524288000`, in bytes,
+not `500M` (Departure 40). Coredumps are one emerald row at
+`/var/lib/systemd/coredump`, sized by the walk.
 Orphan packages are one amber row per package, never pre-selected, each its own
 gated `pacman -Rn` (Departure 15), listed at the package's entry under
 `/var/lib/pacman/local` (D220). Unused Flatpak runtimes are one emerald row per
@@ -1219,8 +1222,13 @@ Where the app knowingly differs from the canvas:
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
-    and System & apps artboards draw rows the Scan cannot produce: the journal and
-    coredumps (gated), Go, Gradle, Maven and NuGet, Podman and libvirt.
+    and System & apps artboards draw rows the Scan cannot produce: Go, Gradle,
+    Maven and NuGet, Podman and libvirt.
+    The journal and coredumps now exist (D239), and differ from the artboard: the
+    journal row is amber, the user's call, not a pre-selected Gate, and its command
+    is `/usr/bin/journalctl --vacuum-size=<bytes>`, with the 500 MiB target in
+    bytes, not `--vacuum-size=500M`; a journal at or under its target, or an empty
+    coredump directory, draws no row.
     The uv and pip caches now exist (D234), and differ from the artboard: their
     commands pin `--cache-dir <path>`, not bare `uv cache clean` and
     `pip cache purge`, and their age is unknown, so neither starts ticked.
@@ -1233,8 +1241,8 @@ Where the app knowingly differs from the canvas:
     screen shows only the Items its Category's results hold, and draws no sample
     or placeholder row for the rest. Each missing detector is a deletion path or
     a privileged op, so adding one is a Gate of its own. The "Needs admin rights"
-    Section of System & apps appears only when the Scan finds orphan packages or
-    system Flatpak runtimes.
+    Section of System & apps appears only when the Scan finds orphan packages,
+    system Flatpak runtimes, a journal over its target or core dumps.
 41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
     artboard draws each prune with its own toggle. Every Docker Item has the same
     path, and selection is keyed by path (D97), so ticking one would tick all of
