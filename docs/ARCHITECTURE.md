@@ -180,6 +180,8 @@ crate.
 │           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
 │           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB, Large files & games (D238)
+│           │   ├── journal.rs         journalctl --disk-usage into one amber gated journal-vacuum Item over 500 MiB; retarget(); claims /var/log/journal (D239)
+│           │   ├── coredump.rs        /var/lib/systemd/coredump as the gated coredump-clean Item, coredumpctl list as a zero-byte count (D239)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
 │           │   ├── ollama.rs          ollama list into one amber Item per model, ollama rm <model>; claims ~/.ollama/models (D227)
 │           │   ├── ollama_system.rs   /usr/share/ollama/.ollama as a denied reading naming ollama rm (D227)
@@ -216,6 +218,8 @@ crate.
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
 │               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
+│               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
+│               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
 │               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
@@ -228,7 +232,7 @@ crate.
 │               │   ├── python_version.rs  .python-version (python)
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, podman-*.txt, virsh-vol-list.txt, ollama-*.txt, df-avail*.txt
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, podman-*.txt, virsh-vol-list.txt, ollama-*.txt, df-avail*.txt, journalctl-*.txt, coredumpctl-list.txt
 │                   ├── defaults/      hand-written rustup settings files for toolchain_defaults
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)

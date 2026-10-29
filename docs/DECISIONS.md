@@ -5774,3 +5774,50 @@ Rejected:
   §6 Gate, and a VM image is never the kind of space Leteo should free with root.
 - **VM images under Containers**: the feature named that screen, but DESIGN.md puts
   images libvirt does not manage beside the other large files the user decides on.
+
+## 2026-10-29 — D239: The journal is the user's call; core dumps are a gated, walked Item
+
+Two Probe detectors fill the System & apps "Needs admin rights" Section, each cleaned
+by a `PrivilegedOp` that already existed, so no op, dependency or capability changed.
+
+- **`journal`** claims `/var/log/journal`, so it probes only when the persistent
+  journal is on the scanned Volume (D105). It runs `/usr/bin/journalctl --disk-usage`
+  and lists one Item, sized as the space over the target, removed by the gated
+  `JournalVacuum { max_size_bytes }`. A vacuum removes the oldest logs, which
+  regenerate only in the sense that new ones arrive; logs are evidence, and the old
+  ones are the ones read after something went wrong. So the Item is **YourCall**
+  (amber) and never pre-selected (D16).
+- The default target is **500 MiB**, as the canvas draws it, in bytes
+  (`--vacuum-size=524288000`). `journal::retarget` recomputes the Item for another
+  target and clamps anything under `MIN_JOURNAL_SIZE_BYTES` (16 MiB) up to it, since
+  the helper rejects a smaller one. No command or UI edits the target yet; that is a
+  follow-up.
+- A journal at or under its target lists nothing, rather than a 0-byte row.
+- **A permission denial** (`insufficient permissions` or `Permission denied` on
+  stderr) marks the Category denied, never in error. The vacuum runs as root, so the
+  Item is still listed when the walk sized `/var/log/journal` over the target.
+- A user outside `systemd-journal`, `adm` and `wheel` may see `journalctl` exit 0
+  counting only their own files; its hint goes to stderr, which a successful probe
+  does not carry, so the size is under-reported. This is accepted and documented.
+- `--disk-usage` rounds to one decimal of an IEC unit. The Item is marked
+  size-complete anyway: the Reconciliation reports what the vacuum really freed.
+- **`coredump`** claims `/var/lib/systemd/coredump` and lists the walk's Item there,
+  **Regenerates** (emerald) with unknown age, so it is not pre-selected, cleaned by
+  the gated `CoredumpClean`, which carries no path (D28). Its probe,
+  `/usr/bin/coredumpctl list --no-pager`, only counts the dumps; `Item.label` and
+  `Item.note` are static, so the count is a zero-byte `ProbeReading` ("3 core
+  dumps") that leaves the Category total unchanged. An empty directory lists
+  nothing; `No coredumps found` is no error; a denial keeps the walked Item and marks
+  the Category denied; any other failure is an error and keeps the walked Item.
+
+Rejected:
+
+- **The journal as Regenerates (emerald)**: it would be pre-selected once stale, and
+  logs are the one thing a user may need after a failure.
+- **Rejecting a target under 16 MiB**: the helper already refuses it; clamping
+  gives the nearest valid vacuum instead of no Item.
+- **No journal Item on a denied probe**: stricter, but the vacuum does not need the
+  user's read access, and the walk can still size the directory.
+- **`max(probe, walked size)` for a partially readable journal**: would hide the
+  under-report, but mixes two measurements of different things; left for later.
+- **The coredump count on the Item**: needs a dynamic label or note, a domain change.
