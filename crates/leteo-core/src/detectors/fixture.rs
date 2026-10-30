@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::cache_remainder::CacheEntry;
 use super::walk::{may_enter, visit_enabled, Visit};
-use super::{nested_dirs, union_over, Candidate, Claim, Detector};
+use super::{nested_dirs, union_over, Candidate, Claim, Detector, FileEntry};
 use crate::adapters::pins::{indexes_pins_at, pins_of, PIN_FILES};
 use crate::domain::{DirEvidence, Entry, EntryKind, HostContext, Item, PinIndex, ProjectContext};
 
@@ -322,6 +322,29 @@ impl Tree {
             .collect()
     }
 
+    /// One [`FileEntry`] per regular file a walk from the root reaches,
+    /// sized as declared, in path order: what the scan engine would hand the
+    /// post-passes over files. Like a walk, it never follows a symlink and
+    /// never enters a directory on another device.
+    pub fn files(&self) -> Vec<FileEntry> {
+        let mut files = Vec::new();
+        self.files_below(Path::new(""), &mut files);
+        files
+    }
+
+    fn files_below(&self, rel: &Path, files: &mut Vec<FileEntry>) {
+        for (path, node) in self.children(rel) {
+            match node {
+                Node::File { size, .. } => files.push(FileEntry {
+                    path: self.absolute(path),
+                    size_bytes: *size,
+                }),
+                _ if self.may_enter(rel, node) => self.files_below(path, files),
+                _ => {}
+            }
+        }
+    }
+
     fn insert(mut self, rel: &str, node: Node) -> Self {
         let rel = PathBuf::from(rel);
         self.ensure_dir(rel.parent().unwrap());
@@ -512,11 +535,12 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::detectors::cache_remainder::{self, remainder, THRESHOLD_BYTES};
-    use crate::detectors::scan::{report, Findings, ReportInput};
+    use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        firefox, jetbrains, node_modules, npm, nvm, pnpm, rustup, thumbnails, trash, vscode, yarn,
-        zen, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        firefox, jetbrains, node_modules, npm, nvm, pip, pnpm, pyenv, python_pycache, python_venv,
+        python_venv_unmanaged, rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature,
+        StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
@@ -2139,6 +2163,212 @@ mod tests {
     }
 
     #[test]
+    fn a_venv_beside_any_one_manifest_is_one_regenerating_build_artifact() {
+        for manifest in [
+            "pyproject.toml",
+            "uv.lock",
+            "poetry.lock",
+            "requirements-dev.txt",
+        ] {
+            let tree = Tree::new(HOME)
+                .file(&format!("proj/{manifest}"), 20)
+                .file("proj/.venv/pyvenv.cfg", 10)
+                .file("proj/.venv/bin/python", 5)
+                .file("proj/.venv/lib/python3.12/site-packages/x.py", 100);
+            let items = scan(&tree, REGISTRY);
+            assert_eq!(items.len(), 1, "{manifest}: {items:?}");
+            let item = &items[0];
+            let path = PathBuf::from("/home/ana/proj/.venv");
+            assert_eq!(item.path, path, "{manifest}");
+            assert_eq!(item.detector, python_venv::DETECTOR.id, "{manifest}");
+            assert_eq!(item.category, Category::BuildArtifacts, "{manifest}");
+            assert_eq!(item.safety, Safety::Regenerates, "{manifest}");
+            assert_eq!(item.clean, CleanMethod::RemoveTree { path }, "{manifest}");
+            assert_eq!(item.size_bytes, 115, "{manifest}");
+        }
+    }
+
+    #[test]
+    fn a_venv_with_no_manifest_beside_it_is_the_users_call_however_old() {
+        let paths = [
+            "scratch/venv/pyvenv.cfg",
+            "scratch/venv/bin/python",
+            "scratch/venv/lib/python3.12/site-packages/x.py",
+        ];
+        let mut tree = Tree::new(HOME);
+        for path in paths {
+            tree = tree.file(path, 10);
+        }
+        let old = NOW - 400 * DAY;
+        for path in paths.iter().chain(&[
+            "",
+            "scratch",
+            "scratch/venv",
+            "scratch/venv/bin",
+            "scratch/venv/lib",
+            "scratch/venv/lib/python3.12",
+            "scratch/venv/lib/python3.12/site-packages",
+        ]) {
+            tree = tree.mtime(path, old);
+        }
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(items.len(), 1, "{items:?}");
+        let item = &items[0];
+        assert_eq!(item.path, PathBuf::from("/home/ana/scratch/venv"));
+        assert_eq!(item.detector, python_venv_unmanaged::DETECTOR.id);
+        assert_eq!(item.category, Category::BuildArtifacts);
+        assert_eq!(item.safety, Safety::YourCall);
+        assert_eq!(
+            item.staleness,
+            Staleness::EvidenceMtime {
+                file: "pyvenv.cfg".into(),
+                at: old
+            }
+        );
+        assert!(!preselected(item, NOW, &Settings::default()));
+    }
+
+    /// `~/proj`, a repository venv'd in place with `python -m venv .`.
+    fn venvd_in_place_repository() -> Tree {
+        Tree::new(HOME)
+            .project("proj", repo("/home/ana/proj"))
+            .dir("proj/.git")
+            .file("proj/pyvenv.cfg", 10)
+            .file("proj/bin/python", 5)
+            .file("proj/src/app.py", 20)
+            .file("proj/src/pkg/__pycache__/x.pyc", 30)
+    }
+
+    fn is_venv(item: &Item) -> bool {
+        item.detector == python_venv::DETECTOR.id
+            || item.detector == python_venv_unmanaged::DETECTOR.id
+    }
+
+    #[test]
+    fn a_repository_venvd_in_place_is_never_a_venv_but_its_pycache_is_found() {
+        let tree = venvd_in_place_repository().file("requirements.txt", 10);
+        let items = scan(&tree, REGISTRY);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.path != Path::new("/home/ana/proj") && !is_venv(item)),
+            "{items:?}"
+        );
+        assert_eq!(
+            by_path(&items),
+            [(
+                "/home/ana/proj/src/pkg/__pycache__".into(),
+                python_pycache::DETECTOR.id
+            )]
+        );
+    }
+
+    #[test]
+    fn a_repository_venvd_in_place_with_no_manifest_beside_it_is_never_a_venv() {
+        let items = scan(&venvd_in_place_repository(), REGISTRY);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.path != Path::new("/home/ana/proj") && !is_venv(item)),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_project_holding_its_own_manifest_is_never_a_venv() {
+        let tree = Tree::new(HOME)
+            .file("requirements.txt", 10)
+            .file("tool/pyvenv.cfg", 10)
+            .file("tool/pyproject.toml", 10)
+            .file("tool/bin/python", 5);
+        let items = scan(&tree, REGISTRY);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.path != Path::new("/home/ana/tool") && !is_venv(item)),
+            "{items:?}"
+        );
+    }
+
+    /// `tree` with `dir` venv'd in place beside the user's `tool.py`, every
+    /// part of it last modified long ago.
+    fn venvd_in_place_folder(tree: Tree, dir: &str) -> Tree {
+        let old = NOW - 400 * DAY;
+        let files = [
+            "pyvenv.cfg",
+            "bin/python",
+            "lib/python3.12/site-packages/x.py",
+            "tool.py",
+        ];
+        let mut tree = files
+            .iter()
+            .fold(tree, |tree, file| tree.file(&format!("{dir}/{file}"), 10));
+        for rel in files.iter().chain(&[
+            "bin",
+            "lib",
+            "lib/python3.12",
+            "lib/python3.12/site-packages",
+        ]) {
+            tree = tree.mtime(&format!("{dir}/{rel}"), old);
+        }
+        tree.mtime(dir, old)
+    }
+
+    /// Asserts that no venv Item is claimed in `items` and none is
+    /// pre-selected.
+    fn assert_no_venv_and_none_preselected(items: &[Item]) {
+        assert!(items.iter().all(|item| !is_venv(item)), "{items:?}");
+        assert!(
+            items
+                .iter()
+                .all(|item| !preselected(item, NOW, &Settings::default())),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_of_scripts_venvd_in_place_beside_a_manifest_is_never_a_venv() {
+        let tree = venvd_in_place_folder(Tree::new(HOME).file("requirements.txt", 10), "scripts");
+        assert_no_venv_and_none_preselected(&scan(&tree, REGISTRY));
+        let alone = venvd_in_place_folder(Tree::new(HOME), "scripts");
+        assert_no_venv_and_none_preselected(&scan(&alone, REGISTRY));
+    }
+
+    #[test]
+    fn a_monorepo_sub_folder_venvd_in_place_is_never_a_venv_but_its_pycache_is_found() {
+        let tree = Tree::new(HOME)
+            .project("mono", repo("/home/ana/mono"))
+            .dir("mono/.git")
+            .file("mono/pyproject.toml", 10);
+        let tree = venvd_in_place_folder(tree, "mono/tools");
+        assert_no_venv_and_none_preselected(&scan(&tree, REGISTRY));
+        let items = scan(
+            &tree.file("mono/tools/__pycache__/tool.cpython-312.pyc", 30),
+            REGISTRY,
+        );
+        assert!(items.iter().all(|item| !is_venv(item)), "{items:?}");
+        assert!(
+            items
+                .iter()
+                .any(|item| item.detector == python_pycache::DETECTOR.id),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_venv_under_pyenv_versions_is_still_a_pyenv_version() {
+        let tree = Tree::new(HOME)
+            .file(".pyenv/versions/requirements.txt", 10)
+            .file(".pyenv/versions/tools/pyvenv.cfg", 10)
+            .file(".pyenv/versions/tools/bin/python", 5);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [("/home/ana/.pyenv/versions/tools".into(), pyenv::DETECTOR.id)]
+        );
+    }
+
+    #[test]
     fn global_and_app_node_modules_are_never_claimed() {
         let outside_home = Tree::new("/")
             .file("usr/lib/node_modules/npm/package.json", 10)
@@ -2462,6 +2692,110 @@ mod tests {
     }
 
     #[test]
+    fn the_uv_cache_is_cleaned_by_uv_with_its_cache_pinned_and_plannable() {
+        let tree = Tree::new(HOME).file(".cache/uv/wheels-v5/x", 10);
+        let item = cache_item(&tree, &uv::DETECTOR, &host_with("uv"));
+        assert_eq!(item.path, PathBuf::from("/home/ana/.cache/uv"));
+        assert_eq!(item.detector, "uv");
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(
+            item.clean,
+            CleanMethod::ToolCommand {
+                argv: ["uv", "cache", "clean", "--cache-dir", "/home/ana/.cache/uv"]
+                    .map(String::from)
+                    .to_vec(),
+            }
+        );
+        let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
+        let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
+        assert!(
+            Plan::from_selection(&scan, &ids).is_ok(),
+            "{:?}",
+            Plan::from_selection(&scan, &ids).err()
+        );
+    }
+
+    #[test]
+    fn the_uv_cache_is_claimed_by_uv_not_the_remainder_or_a_cache_tag() {
+        let tree = Tree::new(HOME)
+            .file_with(".cache/uv/CACHEDIR.TAG", &tag())
+            .file(".cache/uv/wheels-v5/x", 10)
+            .file(".cache/foo/blob", 20);
+        for host in [host_with("uv"), HostContext::default()] {
+            let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+            assert_eq!(by_path(&items), [("/home/ana/.cache/uv".into(), "uv")]);
+            let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &items);
+            assert_eq!(
+                rest.iter().map(|i| i.clean.display()).collect::<Vec<_>>(),
+                ["rm -rf --one-file-system -- /home/ana/.cache/foo"]
+            );
+        }
+        let item = cache_item(&tree, &uv::DETECTOR, &HostContext::default());
+        assert_eq!(
+            item.clean,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/.cache/uv")
+            }
+        );
+    }
+
+    #[test]
+    fn the_pip_cache_is_purged_by_pip_with_its_cache_pinned_and_plannable() {
+        let tree = Tree::new(HOME).file(".cache/pip/http-v2/x", 10);
+        let item = cache_item(&tree, &pip::DETECTOR, &host_with("pip"));
+        assert_eq!(item.path, PathBuf::from("/home/ana/.cache/pip"));
+        assert_eq!(item.detector, "pip");
+        assert_eq!(item.category, Category::PackageCaches);
+        assert_eq!(item.safety, Safety::Regenerates);
+        assert_eq!(
+            item.clean,
+            CleanMethod::ToolCommand {
+                argv: [
+                    "pip",
+                    "cache",
+                    "purge",
+                    "--cache-dir",
+                    "/home/ana/.cache/pip"
+                ]
+                .map(String::from)
+                .to_vec(),
+            }
+        );
+        let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
+        let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
+        assert!(
+            Plan::from_selection(&scan, &ids).is_ok(),
+            "{:?}",
+            Plan::from_selection(&scan, &ids).err()
+        );
+    }
+
+    #[test]
+    fn the_pip_cache_is_claimed_by_pip_not_the_remainder_or_a_cache_tag() {
+        let tree = Tree::new(HOME)
+            .file_with(".cache/pip/CACHEDIR.TAG", &tag())
+            .file(".cache/pip/http-v2/x", 10)
+            .file(".cache/foo/blob", 20);
+        for host in [host_with("pip"), HostContext::default()] {
+            let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+            assert_eq!(by_path(&items), [("/home/ana/.cache/pip".into(), "pip")]);
+            let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &items);
+            assert_eq!(
+                rest.iter().map(|i| i.clean.display()).collect::<Vec<_>>(),
+                ["rm -rf --one-file-system -- /home/ana/.cache/foo"]
+            );
+        }
+        let item = cache_item(&tree, &pip::DETECTOR, &HostContext::default());
+        assert_eq!(
+            item.clean,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/.cache/pip")
+            }
+        );
+    }
+
+    #[test]
     fn the_bun_cache_is_cleaned_by_bun() {
         let tree = Tree::new(HOME).file(".bun/install/cache/x", 10);
         let item = cache_item(&tree, &bun::DETECTOR, &host_with("bun"));
@@ -2513,7 +2847,7 @@ mod tests {
 
     #[test]
     fn a_package_cache_without_its_tool_is_removed_as_the_shown_tree() {
-        let cases: [(&Detector, Tree, &str); 4] = [
+        let cases: [(&Detector, Tree, &str); 6] = [
             (
                 &npm::DETECTOR,
                 Tree::new(HOME).file(".npm/_cacache/index-v5/x", 10),
@@ -2534,6 +2868,16 @@ mod tests {
                 Tree::new(HOME).file(".bun/install/cache/x", 10),
                 "/home/ana/.bun/install/cache",
             ),
+            (
+                &uv::DETECTOR,
+                Tree::new(HOME).file(".cache/uv/wheels-v5/x", 10),
+                "/home/ana/.cache/uv",
+            ),
+            (
+                &pip::DETECTOR,
+                Tree::new(HOME).file(".cache/pip/http-v2/x", 10),
+                "/home/ana/.cache/pip",
+            ),
         ];
         for (detector, tree, path) in cases {
             let item = cache_item(&tree, detector, &HostContext::default());
@@ -2553,5 +2897,183 @@ mod tests {
                 detector.id
             );
         }
+    }
+
+    /// The Scan's `python-pycache` Items as the engine lists them: through
+    /// `category_result`, which folds each repository's into one.
+    fn folded_pycache(items: Vec<Item>) -> Vec<Item> {
+        let d = &python_pycache::DETECTOR;
+        let found = Findings {
+            items: items
+                .into_iter()
+                .filter(|item| item.detector == d.id)
+                .map(|item| (item, true))
+                .collect(),
+            ..Findings::default()
+        };
+        category_result(d.id, d.category, d.label, found, NOW, &Settings::default())
+            .items
+            .into_iter()
+            .map(|scanned| scanned.item)
+            .collect()
+    }
+
+    fn pycache_argv(paths: &[&str]) -> CleanMethod {
+        let mut argv = vec!["rm", "-rf", "--one-file-system", "--"];
+        argv.extend(paths);
+        tool_command(&argv)
+    }
+
+    #[test]
+    fn fifty_pycache_dirs_in_one_repository_are_one_plannable_item() {
+        let mut tree = Tree::new(HOME).project("proj", repo("/home/ana/proj"));
+        let mut paths = BTreeSet::new();
+        let mut total = 0;
+        for depth in 0..50u64 {
+            let parents: String = (0..depth).map(|d| format!("p{d}/")).collect();
+            let dir = format!("proj/{parents}__pycache__");
+            let size = 100 + depth;
+            tree = tree.file(&format!("{dir}/m{depth}.cpython-312.pyc"), size);
+            paths.insert(Path::new(HOME).join(&dir));
+            total += size;
+        }
+        assert_eq!(paths.len(), 50);
+
+        let items = folded_pycache(scan(&tree, REGISTRY));
+        assert_eq!(items.len(), 1, "{items:?}");
+        let item = &items[0];
+        assert_eq!(item.size_bytes, total);
+        let mut argv = ["rm", "-rf", "--one-file-system", "--"]
+            .map(String::from)
+            .to_vec();
+        argv.extend(paths.iter().map(|p| p.display().to_string()));
+        assert_eq!(item.clean, CleanMethod::ToolCommand { argv });
+        assert_eq!(item.path, PathBuf::from("/home/ana/proj"));
+        assert_eq!(item.detector, python_pycache::DETECTOR.id);
+        assert_eq!(item.category, Category::BuildArtifacts);
+        assert_eq!(item.safety, Safety::Regenerates);
+
+        let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+        let (id, _) = scan.items().next().unwrap();
+        let plan = Plan::from_selection(&scan, &[id]);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn installed_and_out_of_repository_pycache_dirs_are_never_claimed() {
+        let tree = Tree::new(HOME)
+            .project("proj", repo("/home/ana/proj"))
+            .file("proj/src/__pycache__/m.pyc", 10)
+            .file(
+                "proj/env/lib/python3.12/site-packages/x/__pycache__/a.pyc",
+                20,
+            )
+            .file("proj/deb/dist-packages/y/__pycache__/b.pyc", 30)
+            .file("scratch/__pycache__/c.pyc", 40);
+        let scanned = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&scanned),
+            [(
+                "/home/ana/proj/src/__pycache__".into(),
+                python_pycache::DETECTOR.id
+            )]
+        );
+
+        let items = folded_pycache(scanned);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/proj"));
+        assert_eq!(items[0].size_bytes, 10);
+        assert_eq!(
+            items[0].clean,
+            pycache_argv(&["/home/ana/proj/src/__pycache__"])
+        );
+    }
+
+    #[test]
+    fn two_repositories_give_two_pycache_items() {
+        let tree = Tree::new(HOME)
+            .project("a", repo("/home/ana/a"))
+            .project("b", repo("/home/ana/b"))
+            .file("a/__pycache__/m.pyc", 10)
+            .file("a/pkg/__pycache__/m.pyc", 20)
+            .file("b/__pycache__/m.pyc", 5);
+        let items = folded_pycache(scan(&tree, REGISTRY));
+        let shown: Vec<(String, u64, CleanMethod)> = items
+            .into_iter()
+            .map(|item| (item.path.display().to_string(), item.size_bytes, item.clean))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "/home/ana/a".into(),
+                    30,
+                    pycache_argv(&["/home/ana/a/__pycache__", "/home/ana/a/pkg/__pycache__"])
+                ),
+                (
+                    "/home/ana/b".into(),
+                    5,
+                    pycache_argv(&["/home/ana/b/__pycache__"])
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repository_under_the_cache_keeps_its_entry_out_of_the_remainder() {
+        let tree = Tree::new(HOME)
+            .project(".cache/x/repo", repo("/home/ana/.cache/x/repo"))
+            .file(".cache/x/repo/pkg/__pycache__/m.pyc", 10)
+            .file(".cache/foo/blob", 20);
+        let claimed = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&claimed),
+            [(
+                "/home/ana/.cache/x/repo/pkg/__pycache__".into(),
+                python_pycache::DETECTOR.id
+            )]
+        );
+
+        // The engine runs the remainder on the per-directory Items, before the fold.
+        let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &claimed);
+        assert_eq!(rest.len(), 1, "{rest:?}");
+        assert_eq!(rest[0].path, PathBuf::from("/home/ana/.cache"));
+        assert_eq!(
+            rest[0].clean.display(),
+            "rm -rf --one-file-system -- /home/ana/.cache/foo"
+        );
+
+        let items = folded_pycache(claimed);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].path, PathBuf::from("/home/ana/.cache/x/repo"));
+        assert_eq!(
+            items[0].clean,
+            pycache_argv(&["/home/ana/.cache/x/repo/pkg/__pycache__"])
+        );
+    }
+
+    #[test]
+    fn files_lists_every_reachable_regular_file_but_not_across_a_link_or_device() {
+        let tree = Tree::new(HOME)
+            .file("a.qcow2", 10)
+            .file("vms/b.vdi", 20)
+            .dir("vms/empty")
+            .dir_on("mnt", 2)
+            .file("mnt/c.vmdk", 30)
+            .file("real/d.vhd", 40)
+            .symlink("link", "real");
+        let files: Vec<_> = tree
+            .files()
+            .into_iter()
+            .map(|f| (f.path, f.size_bytes))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (PathBuf::from("/home/ana/a.qcow2"), 10),
+                (PathBuf::from("/home/ana/real/d.vhd"), 40),
+                (PathBuf::from("/home/ana/vms/b.vdi"), 20),
+            ]
+        );
     }
 }

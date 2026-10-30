@@ -220,6 +220,13 @@ fn size(s: &str) -> Result<u64, ParseReason> {
 /// fields, a count or size that does not parse, or a Type seen twice is an
 /// error.
 pub fn parse_system_df(stdout: &str) -> Result<Vec<DfRow>, ParseError> {
+    parse_rows(stdout).map_err(|(line, reason)| reason.at(line))
+}
+
+/// [`parse_system_df`], with a failure given as its 1-based line and reason,
+/// so `podman system df`, which prints the same rows, can place it in its own
+/// [`ParseError`](crate::adapters::podman::ParseError).
+pub(crate) fn parse_rows(stdout: &str) -> Result<Vec<DfRow>, (usize, ParseReason)> {
     let mut rows: Vec<DfRow> = Vec::new();
     for (index, line) in stdout.lines().enumerate() {
         let line_number = index + 1;
@@ -228,26 +235,30 @@ pub fn parse_system_df(stdout: &str) -> Result<Vec<DfRow>, ParseError> {
         }
         let fields: Vec<&str> = line.split('\t').collect();
         let [kind, total_count, active, size_field, reclaimable] = fields[..] else {
-            return Err(ParseReason::FieldCount {
-                found: fields.len(),
-            }
-            .at(line_number));
+            return Err((
+                line_number,
+                ParseReason::FieldCount {
+                    found: fields.len(),
+                },
+            ));
         };
         let Some(kind_value) = DfKind::from_type(kind) else {
             continue;
         };
         if rows.iter().any(|row| row.kind == kind_value) {
-            return Err(ParseReason::DuplicateType {
-                kind: kind.to_string(),
-            }
-            .at(line_number));
+            return Err((
+                line_number,
+                ParseReason::DuplicateType {
+                    kind: kind.to_string(),
+                },
+            ));
         }
         rows.push(DfRow {
             kind: kind_value,
-            total_count: count(total_count).map_err(|r| r.at(line_number))?,
-            active: count(active).map_err(|r| r.at(line_number))?,
-            size_bytes: size(size_field).map_err(|r| r.at(line_number))?,
-            reclaimable_bytes: size(reclaimable).map_err(|r| r.at(line_number))?,
+            total_count: count(total_count).map_err(|r| (line_number, r))?,
+            active: count(active).map_err(|r| (line_number, r))?,
+            size_bytes: size(size_field).map_err(|r| (line_number, r))?,
+            reclaimable_bytes: size(reclaimable).map_err(|r| (line_number, r))?,
         });
     }
     Ok(rows)

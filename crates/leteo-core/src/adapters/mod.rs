@@ -29,6 +29,8 @@
 //!   reflog line's commit time.
 //! - [`docker`]: the parsers for `docker system df` rows and their decimal
 //!   sizes, and the classifier for a failed `docker` command's stderr.
+//! - [`podman`]: the parser for `podman system df` rows, read by docker's
+//!   rules.
 //! - [`ollama`]: the parser for `ollama list` rows and their decimal sizes,
 //!   and where a listed model's manifest sits.
 //! - [`pins`]: the parsers for toolchain pin files (`.tool-versions`, …)
@@ -38,6 +40,10 @@
 //!   the pins they hold.
 //! - [`df`]: the parser for `df -B1 --output=avail` output into the bytes
 //!   available on each filesystem named.
+//! - [`virsh`]: whether a file is a volume `virsh vol-list` lists.
+//! - [`journalctl`]: the parser for `journalctl --disk-usage` into the bytes
+//!   the journals take up, and the classifier for a journal permission denial.
+//! - [`coredumpctl`]: the count of core dumps `coredumpctl list` lists.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -45,19 +51,23 @@
 //! its text to the parsers in this module.
 
 pub mod cargo_config;
+pub mod coredumpctl;
 pub mod df;
 pub mod docker;
 pub mod findmnt;
 pub mod flatpak;
 pub mod git;
+pub mod journalctl;
 pub mod lsblk;
 pub mod mountinfo;
 pub mod ollama;
 pub mod pacman;
 pub mod pairs;
 pub mod pins;
+pub mod podman;
 pub mod snapper;
 pub mod snapshots;
 mod toml_subset;
 pub mod toolchain_defaults;
+pub mod virsh;
 pub mod volumes;

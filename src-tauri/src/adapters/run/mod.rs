@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
     may_be_compressed, may_still_be_settling, reconcile, touched_mounts, Fingerprint, GateDecision,
     ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected, RunEvent,
@@ -148,6 +149,10 @@ pub struct RunStep {
     pub depends_on: Vec<StepId>,
     /// The covered Items' paths.
     pub item_paths: Vec<PathBuf>,
+    /// The paths the covered Items occupy, which the preflight judges
+    /// protection and use by: each Item's own path, but a grouped Item's
+    /// `rm` operands; see [`cache_remainder::occupied`].
+    pub occupied_paths: Vec<PathBuf>,
     /// The trees the Step's argv removes; see [`Step::removed_operands`].
     pub removed_operands: Vec<PathBuf>,
     /// The projects the covered Items belong to; see [`Step::project_roots`].
@@ -158,8 +163,11 @@ pub struct RunStep {
 }
 
 impl RunStep {
-    /// The Run's view of `step`.
-    pub fn of(step: &Step) -> Self {
+    /// The Run's view of `step`, a Step of a Plan built from `scan`.
+    ///
+    /// An Item path `scan` has no Item at, by the Step's
+    /// [`Step::item_ids`], occupies itself, so it is judged as any Item.
+    pub fn of(step: &Step, scan: &ScanResult) -> Self {
         let (argv, op) = match step.kind() {
             StepKind::UserCommand { argv } => (argv.clone(), None),
             StepKind::Privileged { op } => (Vec::new(), Some(op.clone())),
@@ -171,6 +179,18 @@ impl RunStep {
             op,
             depends_on: step.depends_on().to_vec(),
             item_paths: step.item_paths().to_vec(),
+            occupied_paths: step
+                .item_ids()
+                .iter()
+                .zip(step.item_paths())
+                .flat_map(|(&id, path)| match scan.item(id) {
+                    Some(item) if item.path == *path => cache_remainder::occupied(item)
+                        .into_iter()
+                        .map(Path::to_path_buf)
+                        .collect(),
+                    _ => vec![path.clone()],
+                })
+                .collect(),
             removed_operands: step.removed_operands(),
             project_roots: step.project_roots(),
             expected_bytes: step.expected_bytes(),
@@ -254,10 +274,10 @@ fn preflight_selection_reading(
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     helper_installed: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<StepPreflight>, RunError> {
-    let (plan, ctx, _) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
+    let (_, steps, ctx, _) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let mounts = MountPoints::read(&ctx, read_mountinfo);
     Ok(preflight_all(
-        &plan,
+        &steps,
         &ctx,
         &mounts,
         &ProcCwds::read(ctx.own_pid),
@@ -377,8 +397,7 @@ fn start_reading(
     record: &mut dyn FnMut(&RunRecord) -> io::Result<()>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
-    let (plan, ctx, volume) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
-    let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
+    let (plan, steps, ctx, volume) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
     let homes = homes(&ctx.home);
     let mounts = MountPoints::read(&ctx, read_mountinfo);
     if let Some(refused) = steps.iter().find_map(|step| {
@@ -494,14 +513,15 @@ fn read_on_volume(
 }
 
 /// The Plan for `selection` in the last Scan stored in `scans`, once its
-/// fingerprint is shown to be `reviewed`, with the context its Steps'
-/// preflights run in, holding `protected_paths`, and the scanned Volume.
+/// fingerprint is shown to be `reviewed`, with the Run's view of its Steps,
+/// in Plan order, the context their preflights run in, holding
+/// `protected_paths`, and the scanned Volume.
 fn reviewed_plan(
     scans: &ScanSession,
     selection: &[PathBuf],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
-) -> Result<(Plan, PreflightContext, Volume), RunError> {
+) -> Result<(Plan, Vec<RunStep>, PreflightContext, Volume), RunError> {
     // One snapshot, so the recorded devices and the Volume are those of the
     // Scan planned.
     let (scan, ctx, volume) = scans
@@ -514,31 +534,35 @@ fn reviewed_plan(
             (scan, ctx, last.volume.clone())
         })
         .ok_or(RunError::NoScan)?;
-    let (_, plan) = plan_of(scan, selection)?;
+    let (scan, plan) = plan_of(scan, selection)?;
     plan.check_fingerprint(reviewed).map_err(RunError::Plan)?;
-    Ok((plan, ctx, volume))
+    let steps = plan
+        .steps()
+        .iter()
+        .map(|step| RunStep::of(step, &scan))
+        .collect();
+    Ok((plan, steps, ctx, volume))
 }
 
-/// The preflight of every Step of `plan`, in Plan order: its
+/// The preflight of each of `steps`, in order: its
 /// [`preflight_paths`] against `mounts`, then, once those pass, whether a
 /// process in `procs` holds it. Home is resolved once for the pass, and
 /// every Step is checked against the one mount table snapshot `mounts` and
 /// the one `/proc` snapshot `procs`. A Gate's preflight is whether
 /// `helper_installed` says the helper is installed; see [`preflight_paths`].
 fn preflight_all(
-    plan: &Plan,
+    steps: &[RunStep],
     ctx: &PreflightContext,
     mounts: &MountPoints,
     procs: &ProcCwds,
     helper_installed: &mut dyn FnMut() -> bool,
 ) -> Vec<StepPreflight> {
     let homes = homes(&ctx.home);
-    plan.steps()
+    steps
         .iter()
         .map(|step| {
-            let step = RunStep::of(step);
-            let result = match preflight_paths(&step, ctx, &homes, mounts, helper_installed) {
-                PreflightResult::Ok => in_use(&step, procs),
+            let result = match preflight_paths(step, ctx, &homes, mounts, helper_installed) {
+                PreflightResult::Ok => in_use(step, procs),
                 held => held,
             };
             StepPreflight {

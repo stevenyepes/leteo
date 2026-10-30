@@ -95,15 +95,20 @@ pub fn remainder(home: &Path, entries: &[CacheEntry], claimed: &[Item]) -> Vec<I
     items
 }
 
-/// The paths `item` really occupies on disk: its own path, except for the
-/// grouped "Other cache entries" Item [`remainder`] returns, which sits at
-/// `~/.cache` but holds only the entries its clean method lists after `--`.
+/// The paths `item` really occupies on disk: its own path, except for a
+/// grouped Item, which holds only the paths its clean method lists after
+/// `--`. Those are the "Other cache entries" Item [`remainder`] returns,
+/// which sits at `~/.cache`, and a per-repository `__pycache__` aggregate
+/// [`python_pycache::aggregate`](super::python_pycache::aggregate) returns,
+/// which sits at the repository root.
 ///
-/// A rescan must not treat that grouped Item as a claim on all of
-/// `~/.cache`, or every other detector there would find nothing.
+/// A rescan must not treat a grouped Item as a claim on all of `~/.cache`,
+/// on the whole repository, or, for a dotfiles repository, on all of
+/// `$HOME`, or every other detector there would find nothing.
 pub fn occupied(item: &Item) -> Vec<&Path> {
+    let grouped = item.detector == ID || item.detector == super::python_pycache::DETECTOR.id;
     match &item.clean {
-        CleanMethod::ToolCommand { argv } if item.detector == ID => argv
+        CleanMethod::ToolCommand { argv } if grouped => argv
             .iter()
             .skip_while(|a| *a != "--")
             .skip(1)
@@ -284,6 +289,39 @@ mod tests {
             ..claimed("/home/ana/.cache/tool")
         };
         assert_eq!(occupied(&tool), [Path::new("/home/ana/.cache/tool")]);
+    }
+
+    #[test]
+    fn a_pycache_aggregate_occupies_only_its_pycaches() {
+        use crate::domain::{ProjectContext, ProjectGroup};
+
+        // A dotfiles repository at the home: its aggregate sits at `/home/ana`.
+        let project = ProjectGroup::of(&ProjectContext {
+            repo_root: Some(PathBuf::from(HOME)),
+            ..ProjectContext::default()
+        });
+        let member = |path: &str| {
+            let item = Item {
+                detector: super::super::python_pycache::DETECTOR.id,
+                project: project.clone(),
+                ..claimed(path)
+            };
+            (item, true)
+        };
+        let folded = super::super::python_pycache::aggregate(vec![
+            member("/home/ana/b/c/__pycache__"),
+            member("/home/ana/a/__pycache__"),
+        ]);
+        assert_eq!(folded.len(), 1, "{folded:?}");
+        let (aggregate, _) = &folded[0];
+        assert_eq!(aggregate.path, PathBuf::from(HOME));
+        assert_eq!(
+            occupied(aggregate),
+            [
+                Path::new("/home/ana/a/__pycache__"),
+                Path::new("/home/ana/b/c/__pycache__"),
+            ]
+        );
     }
 
     #[test]

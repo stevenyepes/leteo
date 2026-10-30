@@ -121,10 +121,11 @@ impl Step {
 
     /// The trees this Step removes, read from its argv as the Plan's
     /// remove-path refusals read them: the `rm` operands, the `find`
-    /// starting points, the `cargo clean --target-dir` and the
-    /// `uv cache clean --cache-dir`. A `RemoveTree` Item's path shows up as
-    /// its `rm` operand. Empty for a gated Step and for a command that names
-    /// no tree, such as `gio trash --empty` or a `docker … prune`.
+    /// starting points, the `cargo clean --target-dir`, the
+    /// `uv cache clean --cache-dir` and the `pip cache purge --cache-dir`.
+    /// A `RemoveTree` Item's path shows up as its `rm` operand. Empty for a
+    /// gated Step and for a command that names no tree, such as
+    /// `gio trash --empty` or a `docker … prune`.
     pub fn removed_operands(&self) -> Vec<PathBuf> {
         match &self.kind {
             StepKind::UserCommand { argv } => match command_trees(argv) {
@@ -611,8 +612,8 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// The closed allowlist for user-level argvs: a program, the leading
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
-/// `uv`, `npm`, `pnpm` and `yarn` must pin the tree they remove; `bun pm
-/// cache rm` names no tree and takes nothing after it, nor does `flatpak
+/// `uv`, `pip`, `npm`, `pnpm` and `yarn` must pin the tree they remove;
+/// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
 /// uninstall --user --unused -y` (D221). `cargo` must pin its build dir with
 /// `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
@@ -632,6 +633,14 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
     (
         "uv",
         &["cache", "clean"],
+        Tail::Flags {
+            allowed: &["--cache-dir"],
+            required: &["--cache-dir"],
+        },
+    ),
+    (
+        "pip",
+        &["cache", "purge"],
         Tail::Flags {
             allowed: &["--cache-dir"],
             required: &["--cache-dir"],
@@ -822,9 +831,9 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// `cargo clean` that names no such path, a flag left without its value,
 /// and a removed path that is relative, has a `..`, or is `/`, home, an
 /// ancestor of home or a mount point. A `cargo` `--manifest-path` is not
-/// removed, so it must only be absolute and hold no `..`. A `uv` must name
-/// its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its `--store-dir` and
-/// a `yarn` its `--cache-folder`: without one, the tool takes the tree from
+/// removed, so it must only be absolute and hold no `..`. A `uv` or `pip`
+/// must name its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its
+/// `--store-dir` and a `yarn` its `--cache-folder`: without one, the tool takes the tree from
 /// config files and the environment, which the Plan does not pin (D67). The
 /// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
 /// `docker --host … prune` (D106, D107) and `flatpak uninstall --user
@@ -875,13 +884,13 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 
 /// The trees a user-level command removes: the path of a `RemoveTree`, the
 /// operands of `rm`, the starting points of `find`, the `--target-dir` of
-/// `cargo clean`, the `--cache-dir` of `uv`, the `--cache` of `npm`, the
-/// `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
+/// `cargo clean`, the `--cache-dir` of `uv` and `pip`, the `--cache` of
+/// `npm`, the `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
 /// other program, of which only `gio trash --empty`, `bun pm cache rm`, the
 /// `docker … prune`s and `flatpak uninstall --user --unused -y` are listed. `Err` for a `RemoveTree` path that is
-/// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `npm`, `pnpm`
-/// or `yarn` that names no tree or leaves a flag without its value
+/// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `pip`, `npm`,
+/// `pnpm` or `yarn` that names no tree or leaves a flag without its value
 /// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
 /// (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
@@ -904,7 +913,7 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
         "rm" => rm_operands(args).ok_or(UnsafePath::MissingOperand)?,
         "find" => find_start_points(args),
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
-        "uv" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
+        "uv" | "pip" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
         // npm clears only `<cache>/_cacache`, but the whole `--cache` dir is
         // reported: safe for the overlap check, though it would refuse a
         // future Item under `~/.npm/_npx` or `~/.npm/_logs` beside the npm one.
@@ -1340,6 +1349,15 @@ mod tests {
 
     /// The one `uv cache clean` shape the uv row admits: its cache pinned.
     const UV_CLEAN: &[&str] = &["uv", "cache", "clean", "--cache-dir", "/home/ana/.cache/uv"];
+
+    /// The one `pip cache purge` shape the pip row admits: its cache pinned.
+    const PIP_PURGE: &[&str] = &[
+        "pip",
+        "cache",
+        "purge",
+        "--cache-dir",
+        "/home/ana/.cache/pip",
+    ];
 
     fn item(path: &str, category: Category, size: u64, clean: CleanMethod) -> Item {
         Item {
@@ -2439,6 +2457,125 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pip_cache_purge_plans_only_with_its_cache_pinned() {
+        assert!(plan_with(tool(PIP_PURGE)).is_ok());
+        let pip = ["pip", "cache", "purge", "--cache-dir=/home/ana/.cache/pip"];
+        assert!(plan_with(tool(&pip)).is_ok());
+        let refused: &[&[&str]] = &[
+            // A bare `pip cache purge` lets config files and the environment
+            // pick the cache it removes (D67).
+            &["pip", "cache", "purge"],
+            &[
+                "pip",
+                "cache",
+                "remove",
+                "x",
+                "--cache-dir",
+                "/home/ana/.cache/pip",
+            ],
+            &["pip", "install", "x"],
+            // The pin must follow `cache purge`, as the row's flags do.
+            &["pip", "--cache-dir=/home/ana/.cache/pip", "cache", "purge"],
+            &[
+                "pip",
+                "cache",
+                "purge",
+                "--cache-dir",
+                "/home/ana/.cache/pip",
+                "--isolated",
+            ],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            plan_with(tool(&["pip", "cache", "purge", "--cache-dir", HOME])),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            plan_with(tool(&["pip", "cache", "purge", "--cache-dir"])),
+            unsafe_path("", UnsafePath::MissingOperand)
+        );
+    }
+
+    #[test]
+    fn a_pip_step_overlapping_an_rm_step_is_refused() {
+        // An `rm` over the pip cache, then one inside it: either way round,
+        // the pip `--cache-dir` is the tree checked against the `rm` operand.
+        let outer_rm = scan(vec![
+            item(
+                "/home/ana/.cache/pip",
+                Category::PackageCaches,
+                10,
+                tool(PIP_PURGE),
+            ),
+            item(
+                "/home/ana/.cache",
+                Category::PackageCaches,
+                20,
+                tree("/home/ana/.cache"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&outer_rm, &ids(&[0, 1])),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(1),
+                inner: ItemId(0),
+            })
+        );
+        let inner_rm = scan(vec![
+            item(
+                "/home/ana/.cache/pip/http",
+                Category::PackageCaches,
+                10,
+                tool(&[
+                    "rm",
+                    "-rf",
+                    "--one-file-system",
+                    "--",
+                    "/home/ana/.cache/pip/http",
+                ]),
+            ),
+            item(
+                "/home/ana/.cache/pip",
+                Category::PackageCaches,
+                20,
+                tool(PIP_PURGE),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&inner_rm, &ids(&[0, 1])),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(1),
+                inner: ItemId(0),
+            })
+        );
+        // A sibling `rm` does not overlap.
+        let sibling = scan(vec![
+            item(
+                "/home/ana/.cache/pip",
+                Category::PackageCaches,
+                10,
+                tool(PIP_PURGE),
+            ),
+            item(
+                "/home/ana/.cache/x",
+                Category::PackageCaches,
+                20,
+                tree("/home/ana/.cache/x"),
+            ),
+        ]);
+        assert!(Plan::from_selection(&sibling, &ids(&[0, 1])).is_ok());
+    }
+
     /// The Trash detector's own clean method for a Trash holding `files/`
     /// and `info/`, on a host with `commands`.
     fn trash_clean(commands: &[&str]) -> CleanMethod {
@@ -2533,6 +2670,18 @@ mod tests {
             10,
             cargo_clean("/home/ana/p"),
         ));
+        items.push(item(
+            "/home/ana/.cache/uv",
+            Category::PackageCaches,
+            10,
+            tool(UV_CLEAN),
+        ));
+        items.push(item(
+            "/home/ana/.cache/pip",
+            Category::PackageCaches,
+            10,
+            tool(PIP_PURGE),
+        ));
         let scan = scan(items);
         for (id, item) in scan.items() {
             assert!(
@@ -2541,7 +2690,7 @@ mod tests {
                 item.clean
             );
         }
-        assert_eq!(plan_all(&scan).steps().len(), 10);
+        assert_eq!(plan_all(&scan).steps().len(), 12);
     }
 
     /// What `from_selection` gives for one user-level Item with

@@ -145,7 +145,7 @@ crate.
 │           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, HF_HUB)
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, HF_HUB)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
@@ -171,12 +171,22 @@ crate.
 │           │   ├── zen.rs             each Zen Browser profile's cache2 (D218)
 │           │   ├── chromium.rs        Chromium, Chrome and Brave caches
 │           │   ├── node_modules.rs    each project's node_modules, scoped to projects (D109, D114, D115)
+│           │   ├── python_venv.rs     a venv-shaped dir holding pyvenv.cfg beside a project manifest, emerald (D231, D232, D237)
+│           │   ├── python_venv_unmanaged.rs  a venv with no manifest beside it, amber, never pre-selected (D231, D237)
+│           │   ├── python_pycache.rs  each repository's __pycache__ dirs, and aggregate(): one rm Item per repository root (D233)
 │           │   ├── npm.rs             ~/.npm/_cacache, cleaned by npm with --cache pinned (D112)
 │           │   ├── pnpm.rs            the pnpm store, pruned by pnpm with --store-dir pinned (D111, D112)
 │           │   ├── yarn.rs            the yarn cache, cleaned by yarn with --cache-folder pinned (D111, D112)
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
+│           │   ├── uv.rs              ~/.cache/uv, cleaned by uv cache clean with --cache-dir pinned (D234)
+│           │   ├── pip.rs             ~/.cache/pip, cleaned by pip cache purge with --cache-dir pinned (D234)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
+│           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
+│           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
+│           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB, Large files & games (D238)
+│           │   ├── journal.rs         journalctl --disk-usage into one amber gated journal-vacuum Item over 500 MiB; retarget(); claims /var/log/journal (D239)
+│           │   ├── coredump.rs        /var/lib/systemd/coredump as the gated coredump-clean Item, coredumpctl list as a zero-byte count (D239)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
 │           │   ├── ollama.rs          ollama list into one amber Item per model, ollama rm <model>; claims ~/.ollama/models (D227)
 │           │   ├── ollama_system.rs   /usr/share/ollama/.ollama as a denied reading naming ollama rm (D227)
@@ -194,8 +204,8 @@ crate.
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
 │           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
-│           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38)
-│           │   ├── scan.rs            known_roots, category_result, report, replace_category: Scan assembly
+│           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38); occupied() reads a grouped Item's rm operands (D233)
+│           │   ├── scan.rs            known_roots, category_result (folds python-pycache per repository, D233), report, replace_category: Scan assembly
 │           │   ├── fixture.rs         test-only in-memory tree and pure walk
 │           │   └── walk.rs            the descent rule: may_enter, Visit, visit, visit_with
 │           ├── ports/
@@ -212,6 +222,10 @@ crate.
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
+│               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
+│               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
+│               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
+│               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
 │               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
@@ -224,7 +238,7 @@ crate.
 │               │   ├── python_version.rs  .python-version (python)
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, ollama-*.txt, df-avail*.txt, findmnt-btrfs.txt, snapper-csv-*.txt, btrfs-subvolume-list-s.txt, btrfs-qgroup-*.txt
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, podman-*.txt, virsh-vol-list.txt, ollama-*.txt, df-avail*.txt, findmnt-btrfs.txt, snapper-csv-*.txt, btrfs-subvolume-list-s.txt, btrfs-qgroup-*.txt, journalctl-*.txt, coredumpctl-list.txt
 │                   ├── defaults/      hand-written rustup settings files for toolchain_defaults
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
@@ -377,7 +391,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `mountinfo`, `lsblk`, `volumes`, `pacman`, `flatpak`, `snapshots`, `snapper`, `cargo_config`, `git`, `docker`, `ollama`, `df`, `toolchain_defaults` and `pins`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `mountinfo`, `lsblk`, `volumes`, `pacman`, `flatpak`, `snapshots`, `snapper`, `cargo_config`, `git`, `docker`, `podman`, `virsh`, `journalctl`, `coredumpctl`, `ollama`, `df`, `toolchain_defaults` and `pins`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127), the settings store and the Run history use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -465,7 +479,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   `detectors/cachedir_tag.rs`.
 - `detectors/cache_remainder.rs` is not a detector but the `~/.cache` remainder
   post-pass, `remainder()` (D38). `detectors/cargo_target.rs` holds a detector
-  and a second post-pass, `scope_recurrence_tip()` (D90).
+  and a second post-pass, `scope_recurrence_tip()` (D90). `detectors/libvirt.rs`
+  and `detectors/vm_image.rs` are post-passes over the regular files the walk
+  reached, `FileEntry`s, which no engine feeds yet (D238).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.
@@ -526,7 +542,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    its default.
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
-   and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed` and `NamedTag` (2) >
+   and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed`, `NamedTag` and `HoldsFile` (2) >
    `CacheDirTag` (1). A tie goes to the detector listed first in `REGISTRY` (D29).
    A `PathPattern` is a list of paths in which a `*` component stands for exactly
    one name (D37). A `ToolPath` matches the path the host resolved under its key,
@@ -537,7 +553,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    its detector can report an orphan (D109). A `NamedTag` matches a
    directory with the given name that holds a valid `CACHEDIR.TAG` containing the
    given text, whatever sits beside it; `cargo-target` uses it for a `target/`
-   holding cargo's tag (D83, D92). A tag-less `target/` beside `Cargo.toml` is not
+   holding cargo's tag (D83, D92). A `HoldsFile` matches a directory of any name
+   that holds a regular file with the given name when its `accept` function holds;
+   the two venv detectors use it for `pyvenv.cfg` (D232). A tag-less `target/` beside `Cargo.toml` is not
    claimed, since `cargo clean --target-dir` refuses it; the walk descends into
    it. The `Cargo.toml` beside a claimed `target/` decides only its clean method
    and whether it is an orphan. With it, the command is `cargo clean
@@ -579,7 +597,13 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    never pre-selected. Before that, `detectors::scan::category_result` sets
    `ScanItem.protected` when the Item's path is, is under, or holds an entry of
    `Settings::protected_paths` (`protecting_entry`, D137), and a protected Item is
-   never pre-selected, whatever `preselected` says.
+   never pre-selected, whatever `preselected` says. For `python-pycache`,
+   `category_result` first folds each repository's `__pycache__` Items into one
+   Item at the repository root, `rm -rf --one-file-system -- <p1> … <pN>`, with
+   `python_pycache::aggregate`, after the `~/.cache` remainder has read them
+   unfolded. That Item's protection is judged over its operands, which
+   `cache_remainder::occupied` returns as it does for the remainder's grouped
+   Item, not over the repository root (D233).
 6. The walk sizes each unclaimed directory directly inside `~/.cache` as a
    `CacheEntry`. After the walk, the engine calls `cache_remainder::remainder(home, entries, claimed)` with
    every Item the walk claimed. An entry that holds a claimed Item or lies inside one

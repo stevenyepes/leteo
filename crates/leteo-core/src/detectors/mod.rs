@@ -17,6 +17,10 @@
 //!    `~/.cache` no detector claimed into Items of its own, and
 //!    [`cargo_target::scope_recurrence_tip`] keeps the shared-target-dir tip
 //!    only on Rust build output that several checkouts of one repo build.
+//!    [`libvirt::session`], [`libvirt::system`] and [`vm_image::images`] are
+//!    passes of the same kind over the regular files the walk reached, as
+//!    [`FileEntry`]s: a detector classifies directories only, and a disk image
+//!    is a file. No engine feeds them yet (D238).
 //! 5. Last, [`scan::report`] runs the toolchain flag pass,
 //!    [`toolchains::flag_unpinned`], once over every detector's Items: an
 //!    installed toolchain version is flagged unpinned only when no pin in the
@@ -53,6 +57,7 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod coredump;
 pub mod docker;
 pub mod firefox;
 #[cfg(test)]
@@ -61,6 +66,8 @@ pub mod flatpak_system;
 pub mod flatpak_user;
 pub mod hugging_face;
 pub mod jetbrains;
+pub mod journal;
+pub mod libvirt;
 pub mod lm_studio;
 pub mod mise;
 pub mod node_modules;
@@ -71,14 +78,21 @@ pub mod ollama_system;
 pub mod pacman_cache;
 pub mod pacman_orphans;
 pub mod paru;
+pub mod pip;
 pub mod pnpm;
+pub mod podman;
 pub mod pyenv;
+pub mod python_pycache;
+pub mod python_venv;
+pub mod python_venv_unmanaged;
 pub mod rustup;
 pub mod scan;
 pub mod sdkman;
 pub mod thumbnails;
 pub mod toolchains;
 pub mod trash;
+pub mod uv;
+pub mod vm_image;
 pub mod vscode;
 pub mod walk;
 pub mod yarn;
@@ -92,6 +106,16 @@ use crate::domain::{
     is_unsafe_display_char, Category, CleanMethod, DirEvidence, HostContext, Item, Owner,
     ProjectContext, ProjectGroup, RecurrenceTip, Safety, Staleness,
 };
+
+/// One regular file the walk reached, sized by its own length: the input of
+/// the post-passes over files, [`libvirt`] and [`vm_image`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    /// The file's path.
+    pub path: PathBuf,
+    /// Its size, in bytes.
+    pub size_bytes: u64,
+}
 
 /// The file a [`Signature::CacheDirTag`] looks for.
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
@@ -134,6 +158,19 @@ pub enum Signature {
         dir_name: &'static str,
         /// Whether this one may be claimed; refuses directories that are not
         /// the detector's to take, such as an installed tool's.
+        accept: fn(&Candidate<'_>) -> bool,
+    },
+    /// A directory, whatever its name, holding a regular file named `file`
+    /// (never a symlink or directory), for which `accept` holds, unless it is
+    /// a protected root: the scan root, a Volume root, the home directory or
+    /// an ancestor of it, or a repository root (a directory holding `.git`,
+    /// or the project's [`repo_root`](ProjectContext::repo_root)). The file
+    /// is just a file anyone can drop or commit, so it never turns one of
+    /// those into what it marks; the walk descends into it instead (D35).
+    HoldsFile {
+        /// The file it must hold, such as `pyvenv.cfg`.
+        file: &'static str,
+        /// Whether this one may be claimed.
         accept: fn(&Candidate<'_>) -> bool,
     },
     /// A directory under the home directory holding a valid `CACHEDIR.TAG`
@@ -227,7 +264,8 @@ impl Signature {
     /// [`ToolPathChild`](Signature::ToolPathChild),
     /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) and
     /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside),
-    /// [`DirNamed`](Signature::DirNamed) and
+    /// [`DirNamed`](Signature::DirNamed),
+    /// [`HoldsFile`](Signature::HoldsFile) and
     /// [`NamedTag`](Signature::NamedTag) 2,
     /// [`CacheDirTag`](Signature::CacheDirTag) 1. A Probe that claims nothing
     /// never matches, so its rank only matters for a claimed path.
@@ -239,7 +277,10 @@ impl Signature {
             | Self::ToolPathChild { .. }
             | Self::ConfiguredTargetDir
             | Self::Probe { .. } => 3,
-            Self::MarkerBeside { .. } | Self::DirNamed { .. } | Self::NamedTag { .. } => 2,
+            Self::MarkerBeside { .. }
+            | Self::DirNamed { .. }
+            | Self::HoldsFile { .. }
+            | Self::NamedTag { .. } => 2,
             Self::CacheDirTag => 1,
         }
     }
@@ -366,6 +407,9 @@ impl Detector {
                 c.dir.name() == Some(dir_name) && c.parent.is_some_and(|p| p.has_file(marker))
             }
             Signature::DirNamed { dir_name, accept } => c.dir.name() == Some(dir_name) && accept(c),
+            Signature::HoldsFile { file, accept } => {
+                c.dir.has_file(file) && !is_protected_root(c) && accept(c)
+            }
             Signature::CacheDirTag => c.dir.path.starts_with(c.home) && valid_tag(c).is_some(),
             Signature::NamedTag { dir_name, tag_text } => {
                 c.dir.name() == Some(dir_name)
@@ -512,15 +556,23 @@ pub static REGISTRY: &[Detector] = &[
     zen::DETECTOR,
     chromium::DETECTOR,
     node_modules::DETECTOR,
+    python_venv::DETECTOR,
+    python_venv_unmanaged::DETECTOR,
+    python_pycache::DETECTOR,
     npm::DETECTOR,
     pnpm::DETECTOR,
     yarn::DETECTOR,
     bun::DETECTOR,
+    uv::DETECTOR,
+    pip::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
+    podman::DETECTOR,
     pacman_orphans::DETECTOR,
     flatpak_user::DETECTOR,
     flatpak_system::DETECTOR,
+    journal::DETECTOR,
+    coredump::DETECTOR,
     hugging_face::DETECTOR,
     ollama::DETECTOR,
     ollama_system::DETECTOR,
@@ -728,8 +780,9 @@ fn valid_tag<'a>(c: &Candidate<'a>) -> Option<&'a str> {
         .filter(|tag| tag.starts_with(CACHEDIR_TAG_SIGNATURE))
 }
 
-/// Whether the candidate is a directory a tag-driven [`Signature`] must never
-/// claim through its tag, whatever the tag says (D35). It refuses:
+/// Whether the candidate is a directory a tag-driven [`Signature`], or a
+/// [`Signature::HoldsFile`], must never claim through the file it holds,
+/// whatever that file says (D35). It refuses:
 ///
 /// - the scan root, which has no parent;
 /// - a Volume root, on another device than its parent;
@@ -1976,6 +2029,172 @@ mod tests {
         assert!(CACHE.matches(&c) && NAMED.matches(&c));
         assert_eq!(winner(CACHE_FIRST, c), Some("named"));
         assert_eq!(winner(NAMED_FIRST, c), Some("named"));
+    }
+
+    const HOLDS: Detector = detector(
+        "holds",
+        Signature::HoldsFile {
+            file: "pyvenv.cfg",
+            accept: always,
+        },
+    );
+
+    /// `path`, holding `pyvenv.cfg` as `kind` and a valid `CACHEDIR.TAG`.
+    fn venv_at(path: &str, kind: EntryKind) -> DirEvidence {
+        let mut dir = DirEvidence {
+            path: PathBuf::from(path),
+            ..tagged_target()
+        };
+        dir.entries.push(Entry {
+            name: "pyvenv.cfg".into(),
+            kind,
+        });
+        dir
+    }
+
+    #[test]
+    fn a_holds_file_matches_only_a_regular_file_of_that_name() {
+        let (project, parent) = (ProjectContext::default(), at("/home/ana/proj"));
+        let matches =
+            |d: &Detector, dir: &DirEvidence| d.matches(&candidate(dir, Some(&parent), &project));
+        let named_anything = "/home/ana/proj/whatever";
+        assert!(matches(&HOLDS, &venv_at(named_anything, EntryKind::File)));
+        assert!(!matches(
+            &HOLDS,
+            &venv_at(named_anything, EntryKind::Symlink)
+        ));
+        assert!(!matches(&HOLDS, &venv_at(named_anything, EntryKind::Dir)));
+        assert!(!matches(&HOLDS, &at(named_anything)));
+
+        let refusing = detector(
+            "refusing",
+            Signature::HoldsFile {
+                file: "pyvenv.cfg",
+                accept: never,
+            },
+        );
+        assert!(!matches(
+            &refusing,
+            &venv_at(named_anything, EntryKind::File)
+        ));
+    }
+
+    #[test]
+    fn a_holds_file_never_claims_a_protected_root() {
+        let path = "/home/ana/proj";
+        let (parent, plain) = (at("/home/ana"), ProjectContext::default());
+        let venv = venv_at(path, EntryKind::File);
+        assert!(HOLDS.matches(&candidate(&venv, Some(&parent), &plain)));
+        assert!(!HOLDS.matches(&candidate(&venv, None, &plain)));
+
+        let mut with_git = venv_at(path, EntryKind::File);
+        with_git.entries.push(Entry {
+            name: ".git".into(),
+            kind: EntryKind::Dir,
+        });
+        assert!(!HOLDS.matches(&candidate(&with_git, Some(&parent), &plain)));
+        let mut with_git_file = venv_at(path, EntryKind::File);
+        with_git_file.entries.push(file(".git"));
+        assert!(!HOLDS.matches(&candidate(&with_git_file, Some(&parent), &plain)));
+
+        let repo = ProjectContext {
+            repo_root: Some(PathBuf::from(path)),
+            ..ProjectContext::default()
+        };
+        assert!(!HOLDS.matches(&candidate(&venv, Some(&parent), &repo)));
+
+        let volume_root = DirEvidence {
+            dev: 7,
+            ..venv_at(path, EntryKind::File)
+        };
+        assert!(!HOLDS.matches(&candidate(&volume_root, Some(&parent), &plain)));
+
+        let home = venv_at(HOME, EntryKind::File);
+        assert!(!HOLDS.matches(&candidate(&home, Some(&at("/home")), &plain)));
+    }
+
+    #[test]
+    fn a_holds_file_beats_a_cachedir_tag() {
+        static CACHE_FIRST: &[Detector] = &[CACHE, HOLDS];
+        static HOLDS_FIRST: &[Detector] = &[HOLDS, CACHE];
+        assert_eq!(HOLDS.signature.specificity(), 2);
+        let (dir, parent, project) = (
+            venv_at("/home/ana/proj/.venv", EntryKind::File),
+            at("/home/ana/proj"),
+            ProjectContext::default(),
+        );
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(CACHE.matches(&c) && HOLDS.matches(&c));
+        assert_eq!(winner(CACHE_FIRST, c), Some("holds"));
+        assert_eq!(winner(HOLDS_FIRST, c), Some("holds"));
+    }
+
+    #[test]
+    fn a_path_pattern_beats_a_holds_file_under_pyenv_versions() {
+        const PYENV: Detector = detector(
+            "pyenv",
+            Signature::PathPattern {
+                patterns: &["~/.pyenv/versions/*"],
+            },
+        );
+        static HOLDS_FIRST: &[Detector] = &[HOLDS, PYENV];
+        static PYENV_FIRST: &[Detector] = &[PYENV, HOLDS];
+        let (dir, parent, project) = (
+            venv_at("/home/ana/.pyenv/versions/3.12.1", EntryKind::File),
+            at("/home/ana/.pyenv/versions"),
+            ProjectContext::default(),
+        );
+        let c = candidate(&dir, Some(&parent), &project);
+        assert!(PYENV.matches(&c) && HOLDS.matches(&c));
+        assert_eq!(winner(HOLDS_FIRST, c), Some("pyenv"));
+        assert_eq!(winner(PYENV_FIRST, c), Some("pyenv"));
+    }
+
+    #[test]
+    fn no_venv_is_claimed_by_both_venv_detectors() {
+        let venv = |path: &str| DirEvidence {
+            path: PathBuf::from(path),
+            entries: vec![file("pyvenv.cfg")],
+            ..DirEvidence::default()
+        };
+        let beside = |path: &str, names: &[&str]| DirEvidence {
+            path: PathBuf::from(path),
+            entries: names.iter().map(|name| file(name)).collect(),
+            ..DirEvidence::default()
+        };
+        let mut projects: Vec<Vec<&str>> = [
+            "pyproject.toml",
+            "uv.lock",
+            "poetry.lock",
+            "requirements.txt",
+            "requirements-dev.txt",
+        ]
+        .iter()
+        .map(|name| vec![*name])
+        .collect();
+        projects.push(vec![]);
+        projects.push(vec!["notes.txt"]);
+        let tool_roots = [
+            "/home/ana/.local/share/pipx/venvs",
+            "/home/ana/.local/pipx/venvs",
+            "/home/ana/.local/share/uv/tools",
+        ];
+        let project = ProjectContext::default();
+        for names in &projects {
+            for root in ["/home/ana/proj"].iter().chain(&tool_roots) {
+                let (dir, parent) = (venv(&format!("{root}/x")), beside(root, names));
+                let c = candidate(&dir, Some(&parent), &project);
+                let claimed: Vec<&str> = [python_venv::DETECTOR, python_venv_unmanaged::DETECTOR]
+                    .iter()
+                    .filter(|d| d.matches(&c))
+                    .map(|d| d.id)
+                    .collect();
+                let guarded = tool_roots.contains(root);
+                let expected = usize::from(!guarded);
+                assert_eq!(claimed.len(), expected, "{root} beside {names:?}");
+                assert_eq!(winner(REGISTRY, c), claimed.first().copied());
+            }
+        }
     }
 
     #[test]

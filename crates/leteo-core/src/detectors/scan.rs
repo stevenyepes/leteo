@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    cache_remainder, detector_in, expand_home, resolved_tool_path, toolchains, Detector,
-    ProbeReading, Signature,
+    cache_remainder, detector_in, expand_home, python_pycache, resolved_tool_path, toolchains,
+    Detector, ProbeReading, Signature,
 };
 use crate::domain::{
     preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
@@ -42,7 +42,8 @@ pub struct KnownRoots {
 /// as does a [`ToolPathChild`](Signature::ToolPathChild)'s resolved path
 /// followed by `*`.
 /// [`MarkerBeside`](Signature::MarkerBeside),
-/// [`DirNamed`](Signature::DirNamed) and
+/// [`DirNamed`](Signature::DirNamed),
+/// [`HoldsFile`](Signature::HoldsFile) and
 /// [`NamedTag`](Signature::NamedTag) can claim a directory anywhere,
 /// [`CacheDirTag`](Signature::CacheDirTag) anywhere under home, and
 /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) claims paths only
@@ -75,6 +76,7 @@ pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots 
         Signature::Probe { claims, .. } => roots.exact.extend(claims.map(|p| expand_home(p, home))),
         Signature::MarkerBeside { .. }
         | Signature::DirNamed { .. }
+        | Signature::HoldsFile { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
         | Signature::ConfiguredTargetDir => {}
@@ -103,6 +105,7 @@ pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
         | Signature::ToolPathChild { .. }
         | Signature::MarkerBeside { .. }
         | Signature::DirNamed { .. }
+        | Signature::HoldsFile { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
         | Signature::ConfiguredTargetDir => false,
@@ -127,11 +130,18 @@ pub struct Findings {
 
 /// One Category's result from what the engine found for it.
 ///
+/// For `python-pycache`, each repository's Items are first folded into one by
+/// [`python_pycache::aggregate`]. This is the only place the fold runs, so a
+/// Scan and a Category rescan both fold, and always after
+/// [`cache_remainder::remainder`] has read the unfolded Items.
+///
 /// Each Item is marked protected when it is, is under, or holds one of
-/// `settings.protected_paths`; a protected Item is never pre-selected. Any
-/// other is pre-selected or not by [`preselected`] as of `now`, in Unix
-/// seconds. Items are sorted largest first, then by path. The total is the sum
-/// of the Items and the readings, saturating.
+/// `settings.protected_paths`; a `python-pycache` Item is judged by each path
+/// it removes, as [`cache_remainder::occupied`] lists them, rather than by its
+/// repository-root `path`. A protected Item is never pre-selected. Any other
+/// is pre-selected or not by [`preselected`] as of `now`, in Unix seconds.
+/// Items are sorted largest first, then by path. The total is the sum of the
+/// Items and the readings, saturating.
 pub fn category_result(
     id: &'static str,
     category: Category,
@@ -140,11 +150,21 @@ pub fn category_result(
     now: i64,
     settings: &Settings,
 ) -> CategoryResult {
-    let mut items: Vec<ScanItem> = found
-        .items
+    let found_items = if id == python_pycache::DETECTOR.id {
+        python_pycache::aggregate(found.items)
+    } else {
+        found.items
+    };
+    let mut items: Vec<ScanItem> = found_items
         .into_iter()
         .map(|(item, size_complete)| {
-            let protected = protecting_entry(&item.path, &settings.protected_paths).is_some();
+            let protected = if item.detector == python_pycache::DETECTOR.id {
+                cache_remainder::occupied(&item)
+                    .into_iter()
+                    .any(|path| protecting_entry(path, &settings.protected_paths).is_some())
+            } else {
+                protecting_entry(&item.path, &settings.protected_paths).is_some()
+            };
             ScanItem {
                 preselected: !protected
                     && item.unavailable.is_none()
@@ -341,7 +361,7 @@ mod tests {
     use super::*;
     use crate::detectors::{never_orphaned, remove_tree, ProbeRun, StalenessSignal, REGISTRY};
     use crate::domain::{
-        CleanMethod, HostContext, Pin, PrivilegedOp, Safety, Staleness, Toolchain,
+        CleanMethod, HostContext, Pin, PrivilegedOp, ProjectGroup, Safety, Staleness, Toolchain,
         ToolchainManager, VolumeMount, PNPM_STORE,
     };
 
@@ -763,6 +783,112 @@ mod tests {
                 (PathBuf::from("/home/u"), true, false),
                 // Shares only a string prefix with it.
                 (PathBuf::from("/home/u/workbench"), false, true),
+            ]
+        );
+    }
+
+    /// A `python-pycache` Item at `path` in the repository at `/home/ana/proj`.
+    fn pycache(path: &str, size_bytes: u64) -> (Item, bool) {
+        let item = Item {
+            detector: python_pycache::DETECTOR.id,
+            project: Some(ProjectGroup::Repo {
+                repo_root: PathBuf::from("/home/ana/proj"),
+            }),
+            ..item(path, size_bytes, Safety::Regenerates, Staleness::Unknown)
+        };
+        (item, true)
+    }
+
+    fn pycache_found() -> Findings {
+        found(vec![
+            pycache("/home/ana/proj/a/__pycache__", 3),
+            pycache("/home/ana/proj/__pycache__", 5),
+            pycache("/home/ana/proj/a/b/__pycache__", 7),
+        ])
+    }
+
+    fn pycache_result(settings: &Settings) -> CategoryResult {
+        category_result(
+            python_pycache::DETECTOR.id,
+            Category::BuildArtifacts,
+            "Test",
+            pycache_found(),
+            NOW,
+            settings,
+        )
+    }
+
+    #[test]
+    fn a_pycache_category_folds_one_repositorys_items_into_one() {
+        let unfolded = result("known", pycache_found());
+        let r = pycache_result(&Settings::default());
+
+        assert_eq!(r.items.len(), 1);
+        let only = &r.items[0];
+        assert_eq!(only.item.path, Path::new("/home/ana/proj"));
+        assert_eq!(only.item.size_bytes, 15);
+        assert_eq!(
+            only.command,
+            "rm -rf --one-file-system -- /home/ana/proj/__pycache__ \
+             /home/ana/proj/a/__pycache__ /home/ana/proj/a/b/__pycache__"
+        );
+        assert!(!only.protected);
+        assert_eq!(r.total_bytes, unfolded.total_bytes);
+        assert_eq!(r.total_bytes, 15);
+    }
+
+    #[test]
+    fn a_pycache_aggregate_is_protected_by_its_operands_not_its_path() {
+        let protecting = |entry: &str| Settings {
+            protected_paths: vec![PathBuf::from(entry)],
+            ..Settings::default()
+        };
+
+        for entry in [
+            // Equals an operand.
+            "/home/ana/proj/a/__pycache__",
+            // Is under one.
+            "/home/ana/proj/a/b/__pycache__/x.pyc",
+            // Holds one.
+            "/home/ana/proj/a",
+        ] {
+            let r = pycache_result(&protecting(entry));
+            assert!(r.items[0].protected, "{entry}");
+            assert!(!r.items[0].preselected, "{entry}");
+        }
+
+        // Inside the repository, but neither under nor above any operand.
+        let r = pycache_result(&protecting("/home/ana/proj/src"));
+        assert!(!r.items[0].protected);
+    }
+
+    #[test]
+    fn a_non_pycache_category_is_not_folded_and_is_protected_by_its_path() {
+        let settings = Settings {
+            protected_paths: vec![PathBuf::from("/home/ana/proj/src")],
+            ..Settings::default()
+        };
+        let r = category_result(
+            "known",
+            Category::BuildArtifacts,
+            "Test",
+            found(vec![
+                sized("/home/ana/proj", 4),
+                sized("/home/ana/proj/a/target", 2),
+            ]),
+            NOW,
+            &settings,
+        );
+        let marks: Vec<(&Path, bool)> = r
+            .items
+            .iter()
+            .map(|i| (i.item.path.as_path(), i.protected))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (Path::new("/home/ana/proj"), true),
+                (Path::new("/home/ana/proj/a/target"), false),
             ]
         );
     }

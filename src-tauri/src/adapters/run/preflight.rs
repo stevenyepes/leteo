@@ -130,6 +130,15 @@ pub fn homes(home: &Path) -> Vec<PathBuf> {
 ///   [`PreflightResult::DeviceChanged`]. A removed operand has no recorded
 ///   device of its own.
 ///
+/// The two protection checks are skipped for an Item path that is not
+/// among the Step's [`occupied_paths`](RunStep::occupied_paths): a grouped
+/// Item's, such as the `~/.cache` remainder at `~/.cache` or a
+/// `__pycache__` aggregate at its repository root, which removes only its
+/// operands. Those are among its removed operands, so each is judged in
+/// full, and what lies beside them, a protected path or, for a dotfiles
+/// repository, home itself, never refuses the Step. Every other check still
+/// holds for that Item path.
+///
 /// A symlink is reported as one before its device is compared, and a
 /// protected path as protected, which refuses a whole Run, rather than as
 /// moved or as resolving elsewhere.
@@ -158,24 +167,32 @@ pub fn preflight_paths(
         Ok(points) => points,
         Err(unreadable) => return unreadable.clone(),
     };
-    let items = step
-        .item_paths
-        .iter()
-        .map(|path| (path, Some(&ctx.item_devs)));
-    let operands = step.removed_operands.iter().map(|path| (path, None));
+    let items = step.item_paths.iter().map(|path| {
+        let judged = step.occupied_paths.contains(path);
+        (path, Some(&ctx.item_devs), judged)
+    });
+    let operands = step.removed_operands.iter().map(|path| (path, None, true));
     items
         .chain(operands)
-        .map(|(path, devs)| preflight_path(path, devs, homes, mount_points, &user))
+        .map(|(path, devs, judged)| {
+            let user = judged.then_some(&user);
+            preflight_path(path, devs, homes, mount_points, user)
+        })
         .find(|result| *result != PreflightResult::Ok)
         .unwrap_or(PreflightResult::Ok)
 }
 
 /// [`PreflightResult::InUse`] when a process in `procs` works inside one of
-/// `step`'s Items or project roots, each as resolved now, else
-/// [`PreflightResult::Ok`]. Held is not failed.
+/// `step`'s [`occupied_paths`](RunStep::occupied_paths) or project roots,
+/// each as resolved now, else [`PreflightResult::Ok`]. Held is not failed.
+///
+/// A grouped Item is judged by the operands it removes, not by its own
+/// path: a process working beside them, in the repository a `__pycache__`
+/// aggregate sits at or anywhere in a dotfiles home, does not hold it. Any
+/// other Item occupies its own path.
 pub fn in_use(step: &RunStep, procs: &ProcCwds) -> PreflightResult {
     let trees: Vec<PathBuf> = step
-        .item_paths
+        .occupied_paths
         .iter()
         .chain(&step.project_roots)
         .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
@@ -323,13 +340,14 @@ fn gate_protected(step: &RunStep, user: &UserEntries<'_>) -> Option<PreflightRes
 
 /// The preflight of one path, an Item path when `devs` holds the devices
 /// the Scan recorded, against the user's protected paths in `user`: see
-/// [`preflight_paths`].
+/// [`preflight_paths`]. With no `user`, the path is not judged protected at
+/// all, as for a grouped Item's own path.
 fn preflight_path(
     path: &Path,
     devs: Option<&BTreeMap<PathBuf, u64>>,
     homes: &[PathBuf],
     mount_points: &[PathBuf],
-    user: &UserEntries<'_>,
+    user: Option<&UserEntries<'_>>,
 ) -> PreflightResult {
     let unreadable = |e: io::Error| PreflightResult::Unreadable {
         path: path.to_path_buf(),
@@ -355,18 +373,20 @@ fn preflight_path(
     };
     // Every form is checked without the user's entries first, so an unsafe
     // path or a floor directory is the reason before a user entry is.
-    let protected = [&[][..], &user.forms]
-        .into_iter()
-        .find_map(|entries| {
-            [path, resolved.as_path()]
-                .into_iter()
-                .find_map(|candidate| {
-                    homes
-                        .iter()
-                        .find_map(|home| protected_reason(candidate, home, mount_points, entries))
-                })
-        })
-        .map(|protected| user.as_stored(protected));
+    let protected = user.and_then(|user| {
+        [&[][..], &user.forms]
+            .into_iter()
+            .find_map(|entries| {
+                [path, resolved.as_path()]
+                    .into_iter()
+                    .find_map(|candidate| {
+                        homes.iter().find_map(|home| {
+                            protected_reason(candidate, home, mount_points, entries)
+                        })
+                    })
+            })
+            .map(|protected| user.as_stored(protected))
+    });
     if let Some(protected) = protected {
         return PreflightResult::Protected {
             path: path.to_path_buf(),

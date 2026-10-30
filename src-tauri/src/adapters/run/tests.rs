@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use leteo_core::detectors::python_pycache;
 use leteo_core::domain::{
     gate_launch, Category, CategoryResult, CleanMethod, GateDecision, GateSkipReason, Item,
     NotRunReason, OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
@@ -743,8 +744,9 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
     ] {
         let gated = RunStep {
             item_paths: vec![path.clone()],
+            occupied_paths: vec![path.clone()],
             removed_operands: vec![path.clone()],
-            ..RunStep::of(gate)
+            ..RunStep::of(gate, &scan)
         };
         let ungated = RunStep {
             gated: false,
@@ -975,7 +977,7 @@ fn preflight_all_checks_every_step_against_one_proc_snapshot() {
     let session = ScanSession::default();
     session.store(last_scan(&root, vec![category("test", items)]));
     let (_, plan) = plan_for_selection(&session, &paths).unwrap();
-    let (plan, ctx, _) = reviewed_plan(&session, &paths, plan.fingerprint(), &[]).unwrap();
+    let (plan, steps, ctx, _) = reviewed_plan(&session, &paths, plan.fingerprint(), &[]).unwrap();
     let [first, second, third] = plan.steps() else {
         panic!("expected three Steps, got {:?}", plan.steps());
     };
@@ -992,7 +994,7 @@ fn preflight_all_checks_every_step_against_one_proc_snapshot() {
 
     let procs = ProcCwds::read_from(&proc, ctx.own_pid);
     let mounts = MountPoints::read(&ctx, &mut read_mountinfo);
-    let results = preflight_all(&plan, &ctx, &mounts, &procs, &mut || true);
+    let results = preflight_all(&steps, &ctx, &mounts, &procs, &mut || true);
 
     assert_eq!(
         results,
@@ -1035,7 +1037,7 @@ fn step_and_context(
     let (scan, plan) = plan_for_selection(&session, &[path.to_path_buf()]).unwrap();
     let step = RunStep {
         project_roots,
-        ..RunStep::of(&plan.steps()[0])
+        ..RunStep::of(&plan.steps()[0], &scan)
     };
     let ctx = PreflightContext {
         own_pid,
@@ -1138,7 +1140,7 @@ fn preflight_protects_an_item_that_holds_a_mount_made_after_the_scan() {
     let selection = [path.clone()];
     let fingerprint = reviewed(&session, &selection);
     // The Scan's snapshot has no mount inside the Item; only the live table does.
-    let (_, ctx, _) = reviewed_plan(&session, &selection, fingerprint, &[]).unwrap();
+    let (_, _, ctx, _) = reviewed_plan(&session, &selection, fingerprint, &[]).unwrap();
     assert!(!ctx.mount_points.iter().any(|m| m.starts_with(&path)));
     let table = live_table(&[&path]);
 
@@ -1407,7 +1409,7 @@ fn run_steps(root: &Path, paths: &[PathBuf]) -> (Vec<RunStep>, PreflightContext)
                 .iter()
                 .find(|step| step.item_paths() == std::slice::from_ref(path))
                 .unwrap();
-            RunStep::of(step)
+            RunStep::of(step, &scan)
         })
         .collect();
     let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
@@ -1868,7 +1870,7 @@ fn a_step_whose_path_resolves_elsewhere_is_skipped_and_deletes_nothing() {
     let (session, path, other) = scan_then_swap_an_ancestor_for_a_symlink(&root);
     let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&path)).unwrap();
     let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
-    let mut step = RunStep::of(&plan.steps()[0]);
+    let mut step = RunStep::of(&plan.steps()[0], &scan);
     step.argv = rm(&path);
 
     let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
@@ -2254,6 +2256,151 @@ fn preflight_rejects_an_item_that_holds_a_user_protected_path() {
     assert_eq!(fs::read(entry.join("keep")).unwrap(), b"keep");
 }
 
+/// A grouped Item at `path` from `detector`, whose `rm` removes only
+/// `operands`, as the `~/.cache` remainder and a `__pycache__` aggregate do.
+fn grouped_item(detector: &'static str, path: &Path, operands: &[PathBuf]) -> Item {
+    let mut argv: Vec<String> = ["rm", "-rf", "--one-file-system", "--"]
+        .map(String::from)
+        .to_vec();
+    argv.extend(operands.iter().map(|operand| operand.display().to_string()));
+    Item {
+        detector,
+        clean: CleanMethod::ToolCommand { argv },
+        ..item(path, 10)
+    }
+}
+
+/// A stored Scan of `root` with one grouped Item at `path` from `detector`
+/// over `operands`, each made a tree.
+fn scan_of_one_grouped_item(
+    root: &Path,
+    detector: &'static str,
+    path: &Path,
+    operands: &[PathBuf],
+) -> ScanSession {
+    operands.iter().for_each(|operand| tree(operand));
+    let session = ScanSession::default();
+    session.store(last_scan(
+        root,
+        vec![category(
+            "test",
+            vec![grouped_item(detector, path, operands)],
+        )],
+    ));
+    session
+}
+
+#[test]
+fn a_pycache_aggregate_in_a_dotfiles_home_is_neither_protected_nor_held_by_home() {
+    let root = fixture();
+    let home = root.join("home");
+    let pycache = home.join("bin/__pycache__");
+    let notes = home.join("notes");
+    tree(&notes);
+    let session = scan_of_one_grouped_item(
+        &root,
+        python_pycache::DETECTOR.id,
+        &home,
+        std::slice::from_ref(&pycache),
+    );
+    let selection = [home.clone()];
+
+    assert_eq!(preflight_one(&session, &selection), PreflightResult::Ok);
+
+    // Someone working in home, beside the `__pycache__`, does not hold the
+    // Step; someone working inside it does.
+    let (_, steps, ctx, _) =
+        reviewed_plan(&session, &selection, reviewed(&session, &selection), &[]).unwrap();
+    let [step] = steps.as_slice() else {
+        panic!("expected one Step, got {steps:?}");
+    };
+    let proc = root.join("proc");
+    fake_process(&proc, 4242, "vim", &fs::canonicalize(&notes).unwrap());
+    assert_eq!(
+        in_use(step, &ProcCwds::read_from(&proc, ctx.own_pid)),
+        PreflightResult::Ok
+    );
+    let inside = fs::canonicalize(&pycache).unwrap();
+    fake_process(&proc, 4343, "python", &inside);
+    assert_eq!(
+        in_use(step, &ProcCwds::read_from(&proc, ctx.own_pid)),
+        PreflightResult::InUse {
+            pid: 4343,
+            comm: "python".to_owned(),
+            cwd: inside,
+        },
+    );
+
+    let (report, _) = start_selection(&session, &selection, &mut |_| vec![None]);
+
+    assert_eq!(outcomes(&report.steps), [StepOutcome::Done]);
+    assert!(!pycache.exists());
+    assert_eq!(fs::read(notes.join("keep")).unwrap(), b"keep");
+}
+
+#[test]
+fn a_pycache_aggregate_is_judged_by_its_operands_not_by_its_repository() {
+    let root = fixture();
+    let proj = root.join("home/proj");
+    let operands = [proj.join("a/__pycache__"), proj.join("b/__pycache__")];
+    let src = proj.join("src");
+    tree(&src);
+    let session = scan_of_one_grouped_item(&root, python_pycache::DETECTOR.id, &proj, &operands);
+    let selection = [proj.clone()];
+
+    // A protected path in the repository, beside every `__pycache__`.
+    assert_eq!(
+        preflight_one_protecting(&session, &selection, std::slice::from_ref(&src)),
+        PreflightResult::Ok
+    );
+
+    // A protected path inside a listed `__pycache__` still refuses.
+    let entry = operands[0].join("keep");
+    assert_eq!(
+        preflight_one_protecting(&session, &selection, std::slice::from_ref(&entry)),
+        PreflightResult::Protected {
+            path: operands[0].clone(),
+            resolved: fs::canonicalize(&operands[0]).unwrap(),
+            protected: Protected::User {
+                protected_path: entry.clone(),
+            },
+        },
+    );
+
+    // The repository root is still checked as a path: gone is missing.
+    fs::remove_dir_all(&proj).unwrap();
+    assert_eq!(
+        preflight_one(&session, &selection),
+        PreflightResult::Missing { path: proj }
+    );
+}
+
+#[test]
+fn the_cache_remainder_is_judged_by_its_operands_not_by_dot_cache() {
+    let root = fixture();
+    let cache = root.join("home/.cache");
+    let operands = [cache.join("a"), cache.join("b")];
+    let kept = cache.join("kept");
+    tree(&kept);
+    let session = scan_of_one_grouped_item(&root, cache_remainder::ID, &cache, &operands);
+    let selection = [cache.clone()];
+
+    assert_eq!(
+        preflight_one_protecting(&session, &selection, std::slice::from_ref(&kept)),
+        PreflightResult::Ok
+    );
+    assert_eq!(
+        preflight_one_protecting(&session, &selection, &operands[1..]),
+        PreflightResult::Protected {
+            path: operands[1].clone(),
+            resolved: fs::canonicalize(&operands[1]).unwrap(),
+            protected: Protected::User {
+                protected_path: operands[1].clone(),
+            },
+        },
+    );
+}
+
 #[test]
 fn preflight_rejects_an_item_under_a_user_protected_path_stored_through_a_symlinked_ancestor() {
     let root = fixture();
@@ -2627,8 +2774,12 @@ fn a_privileged_step_carries_its_op_and_no_argv() {
         )],
     ));
 
-    let (_, plan) = plan_for_selection(&session, &[dumps.clone(), tree.clone()]).unwrap();
-    let steps: Vec<RunStep> = plan.steps().iter().map(RunStep::of).collect();
+    let (scan, plan) = plan_for_selection(&session, &[dumps.clone(), tree.clone()]).unwrap();
+    let steps: Vec<RunStep> = plan
+        .steps()
+        .iter()
+        .map(|step| RunStep::of(step, &scan))
+        .collect();
 
     let gate = steps.iter().find(|step| step.gated).unwrap();
     assert_eq!(gate.op, Some(PrivilegedOp::CoredumpClean));
@@ -3973,7 +4124,7 @@ fn gated_steps(root: &Path, names: &[&str]) -> (Vec<RunStep>, PreflightContext, 
                 .iter()
                 .find(|step| step.item_paths() == std::slice::from_ref(path))
                 .unwrap();
-            RunStep::of(step)
+            RunStep::of(step, &scan)
         })
         .collect();
     let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
