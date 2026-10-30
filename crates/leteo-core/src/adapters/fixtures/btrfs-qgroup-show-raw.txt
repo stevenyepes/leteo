@@ -1,0 +1,17 @@
+Qgroupid    Referenced    Exclusive   Max exclusive   Path 
+--------    ----------    ---------   -------------   ---- 
+0/5              16384        16384            none   <toplevel> 
+0/256       9214820352    412389376            none   @ 
+0/257      48122183680  31540232192            none   @home 
+0/258            16384        16384            none   @snapshots 
+0/259       8530116608    604110848            none   @snapshots/1/snapshot 
+0/260       8801423360     46133248            none   @snapshots/2/snapshot 
+0/261       8801488896       180224            none   @snapshots/3/snapshot 
+0/262       9020669952    221405184            none   @snapshots/4/snapshot 
+0/263       9198104576     17907712            none   @snapshots/5/snapshot 
+0/264            16384        16384            none   @home/.snapshots 
+0/265      45370638336   2159497216            none   @home/.snapshots/1/snapshot 
+0/266      47912960000     73334784            none   @home/.snapshots/2/snapshot 
+0/268       1073741824   1073741824            none   <stale> 
+0/270       9214836736       327680            none   @backups/before kernel 6.17 
+1/100      44356517888   1089847296            none   <5 member qgroups> 

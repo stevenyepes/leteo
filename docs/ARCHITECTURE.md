@@ -71,8 +71,11 @@ a port only when a domain rule needs one.
 as root, and the app reaches it only by spawning
 `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). The app writes one `PrivilegedOp` as JSON to
 its stdin. It reads back the op's stdout and stderr, streamed live, and the
-helper's own exit code. The helper depends on `leteo-core` for `PrivilegedOp`,
-its `validate()` and `commands()`, and the pure parsers. The Run engine is the
+helper's own exit code. A read-only query op's stdout is instead one JSON
+document the helper writes itself (see [The root helper](#the-root-helper)).
+The helper depends on `leteo-core` for `PrivilegedOp`, its `validate()` and
+`commands()`, the query ops' argv builders and document types, and the pure
+parsers. The Run engine is the
 only caller: it launches the helper for a gated Step once the user authenticates
 its Gate (the Gate flow in [Runs](#runs), D172). `src-tauri` never depends on the
 crate.
@@ -119,7 +122,8 @@ crate.
 │   │   │   ├── exit.rs        Exit: the helper's own exit codes
 │   │   │   ├── input.rs       no arguments; one op from stdin, capped and re-validated
 │   │   │   ├── recheck.rs     root-side re-checks of orphans and snapper snapshots
-│   │   │   ├── system.rs      the System port, RealSystem and its probes (I/O adapters)
+│   │   │   ├── system.rs      the System port, RealSystem, its probes and captures (I/O adapters)
+│   │   │   ├── query.rs       the read-only query ops: root-side discovery, captures, the stdout document
 │   │   │   ├── runner.rs      the Runner port, OpRunner and the && execution loop
 │   │   │   ├── audit.rs       the root-owned audit log: prepare, rotate, append
 │   │   │   └── test_support.rs  test-only fake System, fake Runner and fixtures
@@ -136,6 +140,7 @@ crate.
 │           │   ├── safety.rs          Safety: regenerates (emerald) or your call (amber)
 │           │   ├── staleness.rs       Staleness: when an Item was last used
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
+│           │   ├── snapshot_query.rs  the query ops' argv builders, SnapshotListing, QgroupReading, Quotas: their stdout document (D18)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
 │           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
@@ -212,7 +217,8 @@ crate.
 │               ├── lsblk.rs           lsblk -P -b -s output; is a source on LUKS
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
 │               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names; package_info(): pacman -Qi blocks read by English label (D222); listing(), package_file(), vercmp(), reclaimable(): the cache listing (D213)
-│               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers
+│               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers; parse_subvolume_list(), parse_qgroup_show(), classify_qgroup_show(), exclusive_by_snapshot(): btrfs snapshots and their qgroups
+│               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
@@ -232,7 +238,7 @@ crate.
 │               │   ├── python_version.rs  .python-version (python)
 │               │   ├── rust_toolchain.rs  rust-toolchain.toml and plain rust-toolchain (rust)
 │               │   └── sdkmanrc.rs    .sdkmanrc (SDKMAN! candidates)
-│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, podman-*.txt, virsh-vol-list.txt, ollama-*.txt, df-avail*.txt, journalctl-*.txt, coredumpctl-list.txt
+│               └── fixtures/          findmnt.txt, lsblk.txt (sanitised, hand-written in real lsblk/findmnt shape), docker-*.txt, podman-*.txt, virsh-vol-list.txt, ollama-*.txt, df-avail*.txt, findmnt-btrfs.txt, snapper-csv-*.txt, btrfs-subvolume-list-s.txt, btrfs-qgroup-*.txt, journalctl-*.txt, coredumpctl-list.txt
 │                   ├── defaults/      hand-written rustup settings files for toolchain_defaults
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
@@ -385,7 +391,7 @@ targets it.
 
 | Crate | Path | Owns |
 |---|---|---|
-| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `lsblk`, `volumes`, `pacman`, `snapshots`, `cargo_config`, `git`, `docker`, `podman`, `virsh`, `ollama` and `df`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
+| `leteo-core` | `crates/leteo-core/` | The pure domain: `domain/` types and rules, the `detectors/` registry, `ports/` traits, and pure `adapters/` (parsers, formatters: `pairs`, `findmnt`, `mountinfo`, `lsblk`, `volumes`, `pacman`, `flatpak`, `snapshots`, `snapper`, `cargo_config`, `git`, `docker`, `podman`, `virsh`, `journalctl`, `coredumpctl`, `ollama`, `df`, `toolchain_defaults` and `pins`). Synchronous only. No `async fn`, no async runtime, no filesystem, process or network access. Its only dependency is `serde`. |
 | `leteo` (`leteo_lib`) | `src-tauri/` | The shell: Tauri setup, the `commands/` layer and the I/O `adapters/`, the Scan engine and the Scan cache among them. It depends on `leteo-core`, `tauri` and `serde_json`, which the Scan cache (D127), the settings store and the Run history use. |
 | `leteo-bench` | `crates/leteo-bench/` | Scanner benchmark (OQ1). `publish = false`. **Never an app dependency**: neither `src-tauri` nor `leteo-core` may depend on it, on `jwalk` or on `rayon`. Its std walker won, so `src-tauri/src/adapters/scan/walker.rs` holds a copy of it, not an import (D71). |
 | `leteo-helper` | `crates/leteo-helper/` | The polkit root helper: a library holding `run()` and a binary, `leteo-helper`, launched only as `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184). It runs one `PrivilegedOp`, after checking it again as root, and keeps the audit log. `publish = false`. It depends on `leteo-core` and `serde_json` only, **never on `tauri`**, and the `depends_only_on_leteo_core_and_serde_json` test fails the gate if another dependency appears. It is **never a dependency** of `src-tauri` or `leteo-core`: the app runs it as a process, not a library. |
@@ -437,8 +443,17 @@ the second I/O adapter, and needs no port for the same reason (D78).
 no shell, and returns their text unparsed. `recheck.rs` hands it to the pure
 `leteo_core::adapters::pacman::orphans` and
 `leteo_core::adapters::snapshots::{running_snapshots, default_snapshot}`. The
+same port serves the read-only query ops in `query.rs`: `snapper_installed()`
+says whether `/usr/bin/snapper` is a regular file, `snapper_configs()` lists the
+valid config names in `/etc/snapper/configs` without following a symlink, and
+`capture(argv)` runs one argv from `leteo-core`'s snapshot-query builders and
+returns its exit status, stdout and stderr, with a 30 s deadline
+(`QUERY_TIMEOUT`). `query.rs` hands the findmnt text to the pure
+`leteo_core::adapters::findmnt::parse_findmnt` and a qgroup read's result to
+`leteo_core::adapters::snapshots::classify_qgroup_show`. The
 probes sit behind the helper's own `System` port, not one in `leteo-core`'s
-`ports/`, because the re-check rule that calls them lives in the helper.
+`ports/`, because the re-check rule and the query discovery that call them live
+in the helper.
 
 **Commands stay thin.** A command in `src-tauri/src/commands/` maps IPC arguments to
 `leteo_core` calls and maps the results back. No business logic lives there. It
@@ -1536,11 +1551,45 @@ still grants `core:default` only. Its full contract is in the `//!` docs of
   config, and may not touch snapshot 0, the snapshot mounted as `/` or the btrfs
   default subvolume. A lookup that fails or prints output that does not parse
   refuses the op: the re-check fails closed.
-- **Commands from core only.** The helper runs each argv of `leteo-core`'s
-  `PrivilegedOp::commands()`, never the one-line `command()`, and stops at the first
-  that fails. Every child runs by an absolute `/usr/bin/…` path with no shell, a
-  cleared environment holding only `PATH=/usr/bin:/usr/sbin` and `LC_ALL=C` (plus
-  `HOME=/root` for an op), a null stdin and `/` as its working directory. Probes
+- **A closed allowlist.** The action ops are `paccache-trim`, `journal-vacuum`,
+  `remove-orphans`, `flatpak-uninstall-unused`, `coredump-clean`, `snapper-delete`
+  and `docker-prune`. `snapshot-list` and `qgroup-show` are **read-only queries**:
+  they take no field, so no path, config or mount, and `PrivilegedOp::is_query()`
+  is true for them alone. No path in the app sends either one yet (D18).
+- **Queries discover as root.** A query op runs in `query.rs`, never through the
+  Runner, and `commands()` gives it no argv. The helper finds what to read itself,
+  through the `System` port. `snapshot-list` lists the valid snapper configs when
+  `/usr/bin/snapper` is installed, and captures `snapper --csvout --config <c> list`
+  for each, in sorted order. With no snapper, or no valid config, it falls back to
+  `btrfs subvolume list -s` for each mounted btrfs filesystem. `qgroup-show`
+  captures `btrfs qgroup show --raw -e` for each one, plus `btrfs subvolume list -s`
+  where quotas are on. The filesystems come from root's own `findmnt -t btrfs`
+  capture, one mount per UUID: the mount whose fsroot is `/`, else the shortest
+  target. Every argv comes from `leteo-core`'s `domain/snapshot_query.rs` and is
+  captured with a 30 s deadline. Leteo never enables quotas: a filesystem with
+  quotas off is `off` in the document, a result rather than a failure, and no op
+  enables quotas, rescans qgroups or syncs. A listing that exits non-zero is
+  `failed` in the document and the run is still `Ok`. A findmnt that exits 1 and
+  prints nothing has found no btrfs mount, and the document lists no filesystem.
+  A discovery that cannot be read, a findmnt that exits non-zero otherwise or
+  prints output that does not parse ends `ProbeFailed`, a tool that cannot start
+  `ToolMissing`, and a capture that times out or prints non-UTF-8 `OpFailed`.
+- **stdout.** An action op's stdout is its children's, relayed live; the helper
+  writes nothing of its own there. A query op that ends `Ok` writes exactly one
+  compact JSON document and a `\n`, in one write, after every capture and after
+  its audit line: a `SnapshotListing` (`"source":"snapper"` with `configs`, or
+  `"source":"btrfs"` with `filesystems`) or a `QgroupReading` (`filesystems`, each
+  with `mount`, `uuid` and `quotas`; a `failed` quotas entry names its
+  `capture`, `qgroups` or `subvolumes`). The tools' output goes in unparsed, for the
+  pure parsers in `adapters/snapper.rs` and `adapters/snapshots.rs`. A query op
+  that ends any other way writes nothing to stdout. Its audit line's `argv` holds
+  the argvs it captured or tried, in order.
+- **Commands from core only.** For an action op, the helper runs each argv of
+  `leteo-core`'s `PrivilegedOp::commands()`, never the one-line `command()`, and
+  stops at the first that fails. Every child runs by an absolute `/usr/bin/…`
+  path with no shell, a cleared environment holding only `PATH=/usr/bin:/usr/sbin`
+  and `LC_ALL=C` (plus `HOME=/root` for an op), a null stdin and `/` as its
+  working directory. Probes
   also get a 10 s deadline. An op child's stdout and stderr are pipes the helper
   owns and relays live, so a caller that stops reading never kills a root tool
   with `SIGPIPE` part way through.

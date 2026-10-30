@@ -2636,6 +2636,8 @@ mod tests {
                 | PrivilegedOp::CoredumpClean
                 | PrivilegedOp::SnapperDelete { .. }
                 | PrivilegedOp::DockerPrune { .. } => {}
+                // Query ops only read, so no clean method uses them.
+                PrivilegedOp::SnapshotList | PrivilegedOp::QgroupShow => {}
             }
         }
         let gio = trash_clean(&["gio"]);

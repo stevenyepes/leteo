@@ -19,7 +19,12 @@
 //! - [`cargo_config`]: the parser for a cargo config file into its
 //!   `build.target-dir`, resolved against home.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
-//!   `btrfs subvolume get-default /` into snapper snapshot numbers.
+//!   `btrfs subvolume get-default /` into snapper snapshot numbers, and for
+//!   `btrfs subvolume list -s` into a filesystem's snapshot subvolumes, and
+//!   for `btrfs qgroup show --raw -e` into level-0 qgroup sizes, with the
+//!   classifier that tells quotas off from a failed run.
+//! - [`snapper`]: the RFC 4180 parser for `snapper --csvout list` output
+//!   into the snapshots of one snapper config.
 //! - [`git`]: the parsers for a linked worktree's `.git` file and for a
 //!   reflog line's commit time.
 //! - [`docker`]: the parsers for `docker system df` rows and their decimal
@@ -60,6 +65,7 @@ pub mod pacman;
 pub mod pairs;
 pub mod pins;
 pub mod podman;
+pub mod snapper;
 pub mod snapshots;
 mod toml_subset;
 pub mod toolchain_defaults;

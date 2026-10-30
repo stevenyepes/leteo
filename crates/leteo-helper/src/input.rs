@@ -154,7 +154,7 @@ mod tests {
     fn refuses_an_unknown_op() {
         assert_invalid(&[
             r#"{"op":"rm-rf"}"#,
-            r#"{"op":"snapshot-list"}"#,
+            r#"{"op":"quota-enable"}"#,
             r#"{"op":"CoredumpClean"}"#,
             r#"{"op":"coredump_clean"}"#,
             "{}",
@@ -262,6 +262,16 @@ mod tests {
             ),
         ];
         for (json, expected) in cases {
+            assert_eq!(read(json).unwrap(), expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn parses_each_query_op() {
+        for (json, expected) in [
+            (r#"{"op":"snapshot-list"}"#, PrivilegedOp::SnapshotList),
+            (r#"{"op":"qgroup-show"}"#, PrivilegedOp::QgroupShow),
+        ] {
             assert_eq!(read(json).unwrap(), expected, "{json}");
         }
     }

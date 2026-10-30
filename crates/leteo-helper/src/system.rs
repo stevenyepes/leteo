@@ -1,14 +1,21 @@
 //! Read-only lookups of the live system, behind the [`System`] port so that
 //! the privilege checks and the re-checks can be tested with a fake.
 //!
-//! [`RealSystem`] reads `/proc/self/status`, `PKEXEC_UID` and
-//! `/etc/snapper/configs`, and runs three probe tools: `pacman -Qdtq`,
+//! [`RealSystem`] reads `/proc/self/status`, `PKEXEC_UID`, `/usr/bin/snapper`
+//! and `/etc/snapper/configs`, and runs three probe tools: `pacman -Qdtq`,
 //! `findmnt -no FSROOT /` and `btrfs subvolume get-default /`. Each probe runs
 //! by absolute path, with a fixed argv and no shell, an environment holding
 //! only `PATH` and `LC_ALL=C`, a null stdin and a 10 s deadline. Its text is
 //! handed back unparsed: the parsers are in `leteo_core::adapters` (D5).
+//!
+//! For the read-only query ops, [`System::capture`] runs an argv the caller
+//! built with `leteo_core`'s snapshot-query builders, in the same way but with
+//! a 30 s deadline, and hands back its exit code, stdout and stderr whatever
+//! the exit. Neither looks for a file anywhere but those paths: no symlink is
+//! followed, and config names come only from the configs directory.
 
 use std::env;
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -19,17 +26,30 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use leteo_core::domain::is_valid_config_name;
+
 /// The `PATH` every child of the helper gets, in place of the caller's.
 pub(crate) const CHILD_PATH: &str = "/usr/bin:/usr/sbin";
 /// How long each probe may run before its lookup gives up on it, as D41's
 /// `TOOL_TIMEOUT`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long each [`System::capture`] may run before it gives up on the tool.
+/// Longer than [`PROBE_TIMEOUT`]: a listing of many snapshots takes a while.
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often [`probe`] checks whether the tool has exited.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The directory holding one file per snapper config, named after it.
 const SNAPPER_CONFIGS: &str = "/etc/snapper/configs";
 /// What the snapper config check reads, as a [`ProbeError::Read`] names it.
 const SNAPPER_CONFIG_CHECK: &str = "the snapper config";
+/// What the snapper config listing reads, as a [`ProbeError::Read`] names it.
+pub(crate) const SNAPPER_CONFIG_LIST: &str = "the snapper configs directory";
+/// The snapper binary, whose presence picks the snapper source for a listing.
+const SNAPPER: &str = "/usr/bin/snapper";
+/// The tools a capture may name in a [`ProbeError`], by file name.
+const QUERY_TOOLS: [&str; 3] = ["btrfs", "findmnt", "snapper"];
+/// What a capture's errors call a program not in [`QUERY_TOOLS`].
+const OTHER_TOOL: &str = "the query tool";
 /// Where the kernel reports this process's uids.
 const PROC_STATUS: &str = "/proc/self/status";
 const PACMAN: &str = "/usr/bin/pacman";
@@ -86,6 +106,47 @@ pub trait System {
     /// A [`ProbeError`] when the file's metadata cannot be read for any reason
     /// but its absence.
     fn snapper_config_exists(&self, config: &str) -> Result<bool, ProbeError>;
+
+    /// Whether `/usr/bin/snapper` is a regular file. A symlink is not
+    /// followed and does not count, and neither does a file that cannot be
+    /// looked at.
+    fn snapper_installed(&self) -> bool;
+
+    /// The snapper configs, sorted: the names in `/etc/snapper/configs` of
+    /// regular files, not symlinks, that are UTF-8 and pass
+    /// [`is_valid_config_name`]. Any other entry is skipped. A missing
+    /// directory has no config.
+    ///
+    /// # Errors
+    ///
+    /// A [`ProbeError::Read`] when the directory or one of its entries cannot
+    /// be read for any reason but the directory's absence.
+    fn snapper_configs(&self) -> Result<Vec<String>, ProbeError>;
+
+    /// Runs `argv`, whose first element is the program's absolute path, and
+    /// hands back how it exited and what it printed, whatever the exit. It
+    /// runs as a probe does, but with a 30 s deadline.
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeError::Spawn`] when `argv` is empty, or the tool cannot be
+    /// started or its output read; [`ProbeError::TimedOut`] when it misses
+    /// the deadline; [`ProbeError::NotUtf8`] when its stdout is not UTF-8.
+    /// Each names the tool by its file name when it is `btrfs`, `findmnt` or
+    /// `snapper`.
+    fn capture(&self, argv: &[String]) -> Result<Captured, ProbeError>;
+}
+
+/// How a captured tool exited and what it printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    /// Its exit code, or `None` when a signal killed it, as
+    /// [`ExitStatus::code`] gives it.
+    pub status: Option<i32>,
+    /// What it wrote to stdout.
+    pub stdout: String,
+    /// What it wrote to stderr, lossily decoded and not trimmed.
+    pub stderr: String,
 }
 
 /// Why a lookup of the live system failed. Each variant names the tool.
@@ -252,6 +313,69 @@ impl System for RealSystem {
     fn snapper_config_exists(&self, config: &str) -> Result<bool, ProbeError> {
         config_file_exists(Path::new(SNAPPER_CONFIGS), config)
     }
+
+    fn snapper_installed(&self) -> bool {
+        is_regular_file(Path::new(SNAPPER))
+    }
+
+    fn snapper_configs(&self) -> Result<Vec<String>, ProbeError> {
+        config_names(Path::new(SNAPPER_CONFIGS))
+    }
+
+    fn capture(&self, argv: &[String]) -> Result<Captured, ProbeError> {
+        let Some((program, args)) = argv.split_first() else {
+            return Err(ProbeError::Spawn {
+                tool: OTHER_TOOL,
+                source: io::Error::new(io::ErrorKind::InvalidInput, "the argv is empty"),
+            });
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        probe(capture_tool(program), program, &args, QUERY_TIMEOUT)?.captured()
+    }
+}
+
+/// The name a capture's errors give `program`: its file name when that is
+/// one of [`QUERY_TOOLS`], and [`OTHER_TOOL`] otherwise.
+pub(crate) fn capture_tool(program: &str) -> &'static str {
+    let name = Path::new(program).file_name().and_then(OsStr::to_str);
+    QUERY_TOOLS
+        .into_iter()
+        .find(|tool| name == Some(*tool))
+        .unwrap_or(OTHER_TOOL)
+}
+
+/// Whether `path` is a regular file, read without following a symlink.
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+/// The sorted names in `configs` of regular files, by
+/// [`fs::DirEntry::file_type`], which does not follow a symlink, that are
+/// UTF-8 and pass [`is_valid_config_name`]. A missing `configs` gives none.
+fn config_names(configs: &Path) -> Result<Vec<String>, ProbeError> {
+    let unreadable = |source| ProbeError::Read {
+        what: SNAPPER_CONFIG_LIST,
+        source,
+    };
+    let entries = match fs::read_dir(configs) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(unreadable(source)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        if !entry.file_type().map_err(unreadable)?.is_file() {
+            continue;
+        }
+        if let Ok(name) = entry.file_name().into_string() {
+            if is_valid_config_name(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
 }
 
 /// Whether `configs/<config>` is a regular file, read without following a
@@ -298,6 +422,17 @@ impl ProbeOutput {
             return Err(self.failed());
         }
         String::from_utf8(self.stdout).map_err(|_| ProbeError::NotUtf8 { tool: self.tool })
+    }
+
+    /// The exit code and both outputs, whatever the exit: the stdout must be
+    /// UTF-8, and the stderr is decoded lossily.
+    fn captured(self) -> Result<Captured, ProbeError> {
+        Ok(Captured {
+            status: self.status.code(),
+            stderr: String::from_utf8_lossy(&self.stderr).into_owned(),
+            stdout: String::from_utf8(self.stdout)
+                .map_err(|_| ProbeError::NotUtf8 { tool: self.tool })?,
+        })
     }
 
     /// The error for an exit the lookup does not accept.
@@ -648,6 +783,145 @@ mod tests {
                     what: SNAPPER_CONFIG_CHECK,
                     ..
                 })
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn snapper_is_found_only_as_a_regular_file() {
+        assert_eq!(SNAPPER, "/usr/bin/snapper");
+        let dir = fixture_dir();
+        fs::write(dir.join("snapper"), "").unwrap();
+        fs::create_dir(dir.join("directory")).unwrap();
+        symlink(dir.join("snapper"), dir.join("linked")).unwrap();
+        let cases = [
+            ("snapper", true),
+            ("directory", false),
+            ("linked", false),
+            ("missing", false),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(is_regular_file(&dir.join(name)), expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn snapper_configs_are_sorted_valid_regular_files() {
+        let configs = fixture_dir();
+        for name in ["root", "home", "-x", "with.dot"] {
+            fs::write(configs.join(name), "SUBVOLUME=\"/\"\n").unwrap();
+        }
+        fs::create_dir(configs.join("directory")).unwrap();
+        symlink(configs.join("root"), configs.join("linked")).unwrap();
+        symlink(configs.join("gone"), configs.join("dangling")).unwrap();
+        assert_eq!(config_names(&configs).unwrap(), ["home", "root"]);
+    }
+
+    #[test]
+    fn a_missing_snapper_configs_dir_has_no_config() {
+        let missing = fixture_dir().join("configs");
+        assert_eq!(config_names(&missing).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unreadable_snapper_configs_dir_is_a_read_error() {
+        let not_a_dir = fixture_dir().join("configs");
+        fs::write(&not_a_dir, "").unwrap();
+        let result = config_names(&not_a_dir);
+        assert!(
+            matches!(
+                result,
+                Err(ProbeError::Read {
+                    what: SNAPPER_CONFIG_LIST,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_capture_runs_within_30_s_and_names_only_the_query_tools() {
+        assert_eq!(QUERY_TIMEOUT, Duration::from_secs(30));
+        let cases = [
+            ("/usr/bin/btrfs", "btrfs"),
+            ("/usr/bin/findmnt", "findmnt"),
+            ("/usr/bin/snapper", "snapper"),
+            ("/usr/bin/echo", OTHER_TOOL),
+            ("/usr/bin/", OTHER_TOOL),
+        ];
+        for (program, tool) in cases {
+            assert_eq!(capture_tool(program), tool, "{program:?}");
+        }
+    }
+
+    #[test]
+    fn a_capture_hands_back_the_status_and_both_outputs() {
+        let argv = ["/usr/bin/echo", "leteo"].map(String::from);
+        let captured = RealSystem.capture(&argv).unwrap();
+        assert_eq!(
+            captured,
+            Captured {
+                status: Some(0),
+                stdout: "leteo\n".to_string(),
+                stderr: String::new(),
+            }
+        );
+        let missing = fixture_dir().join("missing");
+        let argv = [
+            "/usr/bin/ls".to_string(),
+            missing.to_str().unwrap().to_string(),
+        ];
+        let captured = RealSystem.capture(&argv).unwrap();
+        assert_eq!((captured.status, captured.stdout.as_str()), (Some(2), ""));
+        assert!(captured.stderr.contains(missing.to_str().unwrap()));
+    }
+
+    #[test]
+    fn a_capture_gets_only_path_and_lc_all() {
+        let captured = RealSystem.capture(&["/usr/bin/env".to_string()]).unwrap();
+        let mut vars: Vec<&str> = captured.stdout.lines().collect();
+        vars.sort_unstable();
+        assert_eq!(vars, ["LC_ALL=C", "PATH=/usr/bin:/usr/sbin"]);
+    }
+
+    #[test]
+    fn a_capture_that_prints_non_utf8_fails() {
+        let argv = ["/usr/bin/printf", "\\377"].map(String::from);
+        let result = RealSystem.capture(&argv);
+        assert!(
+            matches!(result, Err(ProbeError::NotUtf8 { tool: OTHER_TOOL })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_capture_spawn_error_names_the_tool() {
+        let missing = fixture_dir().join("snapper");
+        let result = RealSystem.capture(&[missing.to_str().unwrap().to_string()]);
+        let Err(e) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            matches!(
+                &e,
+                ProbeError::Spawn { tool: "snapper", source }
+                    if source.kind() == io::ErrorKind::NotFound
+            ),
+            "{e:?}"
+        );
+        assert!(e.to_string().starts_with("could not run snapper: "), "{e}");
+    }
+
+    #[test]
+    fn an_empty_capture_argv_is_a_spawn_error() {
+        let result = RealSystem.capture(&[]);
+        assert!(
+            matches!(
+                &result,
+                Err(ProbeError::Spawn { tool: OTHER_TOOL, source })
+                    if source.kind() == io::ErrorKind::InvalidInput
             ),
             "{result:?}"
         );

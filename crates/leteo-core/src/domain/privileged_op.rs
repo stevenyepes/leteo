@@ -5,13 +5,15 @@ pub const MIN_JOURNAL_SIZE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One privileged action, from a closed set.
 ///
-/// Every op is a Gate: it runs as root, through polkit, only after the user
-/// approves the exact argv that [`PrivilegedOp::commands`] renders. The
-/// `leteo-helper` deserialises this type, so its JSON shape (`tag = "op"`,
-/// kebab-case op names, camelCase fields) is a contract.
+/// Every op runs as root, through polkit. An action op is a Gate: it runs only
+/// after the user approves the exact argv that [`PrivilegedOp::commands`]
+/// renders. A query op ([`PrivilegedOp::is_query`]) only reads, and renders no
+/// argv. The `leteo-helper` deserialises this type, so its JSON shape
+/// (`tag = "op"`, kebab-case op names, camelCase fields) is a contract.
 ///
 /// No op carries a path. Where a path is needed it is fixed inside
-/// [`PrivilegedOp::commands`], so the caller cannot point root at another one.
+/// [`PrivilegedOp::commands`], or discovered by the helper as root for a query
+/// op, so the caller cannot point root at another one.
 ///
 /// Deserialising validates: it rejects an unknown field and runs
 /// [`PrivilegedOp::validate`], so an op that fails it never exists as a value.
@@ -63,6 +65,12 @@ pub enum PrivilegedOp {
         /// Also remove every image no container uses, not only dangling ones.
         all: bool,
     },
+    /// List every snapper snapshot, or every btrfs snapshot when snapper is absent.
+    /// Read-only. Takes no path: the helper discovers configs and mounts itself.
+    SnapshotList,
+    /// Read the btrfs qgroups of every mounted btrfs filesystem, when quotas are on.
+    /// Read-only. Never enables quotas.
+    QgroupShow,
 }
 
 /// Why a [`PrivilegedOp`] failed [`PrivilegedOp::validate`].
@@ -113,6 +121,8 @@ enum RawPrivilegedOp {
     CoredumpClean {},
     SnapperDelete { config: String, ids: Vec<u32> },
     DockerPrune { all: bool },
+    SnapshotList {},
+    QgroupShow {},
 }
 
 impl TryFrom<RawPrivilegedOp> for PrivilegedOp {
@@ -135,6 +145,8 @@ impl TryFrom<RawPrivilegedOp> for PrivilegedOp {
             RawPrivilegedOp::CoredumpClean {} => Self::CoredumpClean,
             RawPrivilegedOp::SnapperDelete { config, ids } => Self::SnapperDelete { config, ids },
             RawPrivilegedOp::DockerPrune { all } => Self::DockerPrune { all },
+            RawPrivilegedOp::SnapshotList {} => Self::SnapshotList,
+            RawPrivilegedOp::QgroupShow {} => Self::QgroupShow,
         };
         op.validate()?;
         Ok(op)
@@ -216,13 +228,35 @@ impl PrivilegedOp {
                 }
                 Ok(())
             }
-            Self::FlatpakUninstallUnused | Self::CoredumpClean | Self::DockerPrune { .. } => Ok(()),
+            Self::FlatpakUninstallUnused
+            | Self::CoredumpClean
+            | Self::DockerPrune { .. }
+            | Self::SnapshotList
+            | Self::QgroupShow => Ok(()),
         }
     }
 
-    /// Every argv this op runs, in order. Each begins with an absolute
+    /// Whether this op only reads: [`PrivilegedOp::SnapshotList`] and
+    /// [`PrivilegedOp::QgroupShow`]. Every other op is an action op.
+    pub fn is_query(&self) -> bool {
+        match self {
+            Self::SnapshotList | Self::QgroupShow => true,
+            Self::PaccacheTrim { .. }
+            | Self::JournalVacuum { .. }
+            | Self::RemoveOrphans { .. }
+            | Self::FlatpakUninstallUnused
+            | Self::CoredumpClean
+            | Self::SnapperDelete { .. }
+            | Self::DockerPrune { .. } => false,
+        }
+    }
+
+    /// The argv of every action op, in order. Each begins with an absolute
     /// `/usr/bin/…` path; nothing is run through a shell. This is the single
     /// source both the Step preview and the helper use.
+    ///
+    /// Query ops ([`PrivilegedOp::is_query`]) render none: the helper builds
+    /// their argvs itself, after discovering configs and mounts as root.
     ///
     /// [`PrivilegedOp::PaccacheTrim`] renders two argvs, because `paccache`
     /// cannot apply both keep counts in one call.
@@ -284,6 +318,7 @@ impl PrivilegedOp {
                     all,
                 )]
             }
+            Self::SnapshotList | Self::QgroupShow => vec![],
         }
     }
 
@@ -312,7 +347,7 @@ fn is_valid_package_name(name: &str) -> bool {
 
 /// `[A-Za-z0-9_-]+`, not starting with `-`. Stricter than the character
 /// class alone, so a config name can never pass as an option.
-fn is_valid_config_name(name: &str) -> bool {
+pub fn is_valid_config_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name
@@ -343,6 +378,8 @@ mod tests {
                 ids: vec![12, 13],
             },
             PrivilegedOp::DockerPrune { all: true },
+            PrivilegedOp::SnapshotList,
+            PrivilegedOp::QgroupShow,
         ]
     }
 
@@ -578,8 +615,28 @@ mod tests {
     }
 
     #[test]
-    fn command_starts_with_an_absolute_path_for_every_variant() {
+    fn query_ops_render_no_argv() {
+        for op in [PrivilegedOp::SnapshotList, PrivilegedOp::QgroupShow] {
+            assert_eq!(op.commands(), Vec::<Vec<String>>::new(), "{op:?}");
+            assert_eq!(op.command(), Vec::<String>::new(), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn is_query_is_true_only_for_the_two_query_ops() {
         for op in one_of_every_variant() {
+            let expected = matches!(op, PrivilegedOp::SnapshotList | PrivilegedOp::QgroupShow);
+            assert_eq!(op.is_query(), expected, "{op:?}");
+        }
+    }
+
+    #[test]
+    fn command_starts_with_an_absolute_path_for_every_variant() {
+        // Query ops render no argv; the helper builds theirs after discovery.
+        for op in one_of_every_variant()
+            .into_iter()
+            .filter(|op| !op.is_query())
+        {
             let commands = op.commands();
             assert!(!commands.is_empty(), "{op:?} renders no argv");
             for argv in commands {
@@ -592,7 +649,11 @@ mod tests {
 
     #[test]
     fn command_is_the_first_of_commands() {
-        for op in one_of_every_variant() {
+        // Query ops render no argv, so they have no first one.
+        for op in one_of_every_variant()
+            .into_iter()
+            .filter(|op| !op.is_query())
+        {
             assert_eq!(op.command(), op.commands()[0], "{op:?}");
         }
     }
@@ -626,9 +687,23 @@ mod tests {
                 PrivilegedOp::FlatpakUninstallUnused,
                 r#"{"op":"flatpak-uninstall-unused"}"#,
             ),
+            (PrivilegedOp::SnapshotList, r#"{"op":"snapshot-list"}"#),
+            (PrivilegedOp::QgroupShow, r#"{"op":"qgroup-show"}"#),
         ];
         for (op, json) in cases {
             assert_eq!(serde_json::to_string(&op).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn query_ops_round_trip_through_their_pinned_json() {
+        for (json, op) in [
+            (r#"{"op":"snapshot-list"}"#, PrivilegedOp::SnapshotList),
+            (r#"{"op":"qgroup-show"}"#, PrivilegedOp::QgroupShow),
+        ] {
+            let parsed: PrivilegedOp = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, op, "{json}");
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
         }
     }
 
@@ -664,6 +739,9 @@ mod tests {
             r#"{"op":"flatpak-uninstall-unused","path":"/"}"#,
             r#"{"op":"docker-prune","all":true,"path":"/"}"#,
             r#"{"op":"journal-vacuum","maxSizeBytes":524288000,"max_size_bytes":1}"#,
+            r#"{"op":"snapshot-list","path":"/"}"#,
+            r#"{"op":"qgroup-show","path":"/"}"#,
+            r#"{"op":"qgroup-show","mount":"/"}"#,
         ] {
             assert!(
                 serde_json::from_str::<PrivilegedOp>(json).is_err(),

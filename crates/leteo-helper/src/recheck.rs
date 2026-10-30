@@ -10,7 +10,7 @@
 //! ID.
 //!
 //! Every lookup goes through [`System`]. One that fails, or prints output that
-//! does not parse, refuses the op: the re-check fails closed. The other five
+//! does not parse, refuses the op: the re-check fails closed. The other seven
 //! ops need no lookup.
 
 use leteo_core::adapters::pacman;
@@ -47,7 +47,9 @@ pub fn recheck(op: &PrivilegedOp, system: &dyn System) -> Result<(), Refusal> {
         | PrivilegedOp::JournalVacuum { .. }
         | PrivilegedOp::FlatpakUninstallUnused
         | PrivilegedOp::CoredumpClean
-        | PrivilegedOp::DockerPrune { .. } => Ok(()),
+        | PrivilegedOp::DockerPrune { .. }
+        | PrivilegedOp::SnapshotList
+        | PrivilegedOp::QgroupShow => Ok(()),
     }
 }
 
@@ -351,6 +353,8 @@ mod tests {
             PrivilegedOp::FlatpakUninstallUnused,
             PrivilegedOp::CoredumpClean,
             PrivilegedOp::DockerPrune { all: true },
+            PrivilegedOp::SnapshotList,
+            PrivilegedOp::QgroupShow,
         ];
         // Every lookup would fail, so an op that made one would be refused.
         let system = failing();

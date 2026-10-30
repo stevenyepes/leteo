@@ -5821,3 +5821,97 @@ Rejected:
 - **`max(probe, walked size)` for a partially readable journal**: would hide the
   under-report, but mixes two measurements of different things; left for later.
 - **The coredump count on the Item**: needs a dynamic label or note, a domain change.
+
+## 2026-10-23 — D240: snapshot-list and qgroup-show are read-only helper queries (implements D18)
+
+The root helper gains two field-less ops, `{"op":"snapshot-list"}` and
+`{"op":"qgroup-show"}`. They are queries: `commands()` is empty for both, the
+helper never calls `runner::execute` for them, and on `Exit::Ok` it writes one
+compact JSON document and a newline to stdout, a `SnapshotListing` or a
+`QgroupReading`. Every argv comes from the `leteo-core` builders in
+`snapshot_query.rs`, starts with `/usr/bin/` and runs with no shell. Any other
+exit writes nothing to stdout. The audit line records every argv captured,
+including the findmnt discovery.
+
+This adds code that runs as root. AGENTS.md §6 gates it, and it was written with
+the user's approval at that Gate, given by commissioning this feature, as D172's
+`pkexec` path was. That approval covers these two read-only ops only: a new
+dependency, a change to `src-tauri/capabilities/` or to the polkit policy, or any
+op that writes still needs its own.
+
+- **The snapper-absent rule.** `snapshot-list` lists through snapper when
+  `/usr/bin/snapper` is a regular file and `/etc/snapper/configs` holds at least
+  one valid config: a regular file, not a symlink, with a UTF-8 name that passes
+  `is_valid_config_name`. Configs are run in sorted order, one
+  `snapper --csvout --config <c> list --columns …` each. With no snapper binary,
+  or no valid config, it falls back to `btrfs subvolume list -s <mount>` per
+  btrfs filesystem. A missing configs directory is no config; any other read
+  error ends `ProbeFailed`.
+- **Mounts are discovered by root.** Both ops find their targets from the
+  helper's own `findmnt -P -b -t btrfs` capture, parsed by `parse_findmnt`; the
+  caller passes no path. Only btrfs rows with an absolute target count. A
+  filesystem is its UUID, or its source when the UUID is empty, so a filesystem
+  mounted at several targets is read once. Of its mounts, the one whose fsroot is
+  `/` wins; with none, the shortest target, ties broken by byte order. The
+  filesystems are listed sorted by that target. A findmnt that exits non-zero or
+  prints output that does not parse ends `ProbeFailed`.
+- **Quotas off is a result, not an error.** When `btrfs qgroup show --raw -e`
+  reports that quotas are not enabled, that filesystem's `quotas` is `off`, the
+  op still exits `Ok`, and nothing more is captured for it. A listing or qgroup
+  capture that exits non-zero for another reason is `failed` for that target,
+  with its status and stderr, and the op still exits `Ok`. Only a tool that
+  cannot be started (`ToolMissing`), times out or prints non-UTF-8 output
+  (`OpFailed`) ends the op without a document.
+- **`qgroup-show` also lists subvolumes (OQ-2).** Qgroups are keyed `0/<id>` and
+  snapper's CSV carries no subvolume id, so with quotas on, `qgroup-show` also
+  captures `btrfs subvolume list -s <mount>` for that filesystem, read-only and
+  the same tool. `exclusive_by_snapshot` joins the two in core: id, path, snapper
+  number from `<N>/snapshot`, and exclusive bytes, `None` when no qgroup row
+  exists. This goes beyond D18's argv list; the approver may still drop it in
+  favour of the `Path` column newer btrfs-progs print.
+- **The TS `PrivilegedOp` union does not carry them yet.** `src/lib/scan.ts`
+  still lists the action ops only. No IPC carries a query op, and AGENTS.md §3
+  holds domain types back until a feature needs them. The drift is deliberate;
+  the ticket that adds a Tauri command for them adds them to the union.
+- **The first call prompts (OQ-6).** The helper's polkit action is
+  `auth_admin_keep` (D11), so the first `snapshot-list` or `qgroup-show` a
+  session makes asks for the admin password, though both only read. The policy
+  is unchanged here. The UI ticket that first calls them should say why it asks,
+  or call them only when the user opens the snapshot view.
+
+Not built here: a Tauri command, the UI, and real-tool fixtures. Neither snapper
+nor btrfs-progs was installed where this was written, so the fixtures are
+hand-written from the documented formats, and the snapper D-Bus path (no
+`--no-dbus`) is unverified in the helper's cleared environment.
+
+Rejected:
+
+- **A `quota-enable` op**, as D18 rejected: it changes filesystem config, slows
+  every write and every snapshot deletion, and needs a long rescan before any
+  number is right. Leteo never enables quotas.
+- **`btrfs qgroup rescan`**: it recomputes every qgroup and can run for a long
+  time on a large filesystem; a stale or inconsistent reading is reported as
+  `inconsistent` instead.
+- **`btrfs qgroup show --sync`**: it forces a filesystem sync as root to make the
+  numbers current, a side effect a read-only query must not have. The reading
+  shows what btrfs has committed.
+
+## 2026-10-23 — D241: findmnt's exit 1 with no output is no btrfs mount (amends D240)
+
+D240 said a findmnt that exits non-zero ends `ProbeFailed`. findmnt exits 1 and
+prints nothing when its filter matches no filesystem, so on a host with no btrfs
+mount, the common ext4 or xfs install, both `snapshot-list` (with no snapper
+config) and `qgroup-show` failed instead of returning an empty document.
+
+The helper's `findmnt -P -b -t btrfs` discovery now reads exit 1 with a blank
+stdout and stderr as zero rows: `snapshot-list` writes
+`{"source":"btrfs","filesystems":[]}`, `qgroup-show` writes `{"filesystems":[]}`,
+both exit `Ok`, and the audit line's `statuses` records the `1`. This follows the
+rule `orphan_output` already applies to `pacman -Qdtq`. Any other non-zero exit,
+and exit 1 with anything on stdout or stderr, still ends `ProbeFailed`.
+
+Rejected:
+
+- **Accepting exit 1 whatever its output**: a findmnt that fails with a message
+  would then read as no mount, and the query would report an empty machine
+  instead of failing closed.
