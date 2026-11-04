@@ -53,3 +53,5 @@ Leteo is released under the [MIT licence](LICENSE).
 The bundled fonts (Inter, Outfit and Fira Code) are licensed under the SIL Open Font
 License 1.1. The licence text ships with them in
 [`src/assets/fonts/OFL.txt`](src/assets/fonts/OFL.txt).
+
+Smoke-tested by a Hub-started Demeteo runner run.
