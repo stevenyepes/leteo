@@ -410,6 +410,16 @@ and Scan busy slots, so no other Run or Scan can start.
 the window stays open. A helper hung as root, after the dialog was answered,
 holds them until the app quits, with Stop unable to end it.
 
+A snapshot listing ([D243](DECISIONS.md)) is a launched Gate from its start: it
+holds both slots while its polkit dialog is open and until the helper exits, and
+nothing in the app can end it. Stop run and Cancel return `false` for it. A
+Scan, rescan or Run refused meanwhile says "Snapshots are being listed; answer or
+dismiss the polkit dialog first.", and the listing panel says no Scan or Run can
+start until the dialog is answered or dismissed. A dialog left open therefore
+blocks Scans and Runs for as long as it stays open. The helper's own deadlines
+for `snapper` and `btrfs` bound a hang after the dialog is answered; nothing
+bounds the dialog.
+
 **Options.**
 
 - Keep both untimed and say so on the screen, as the Stop copy already does for a
@@ -475,3 +485,53 @@ one that is settled goes into DECISIONS.md and leaves this list.
   `python-venv-unmanaged` claims them as the user's call, although tox or nox
   rebuilds them. They are never wrongly pre-selected; they wait for Tier 2, which
   can recognise them by the tool's config in the directory above.
+
+## 17. What the Snapshots screen leaves open
+
+**For the Snapshots screen** ([D242](DECISIONS.md)–[D250](DECISIONS.md)). D240
+named OQ-2 and OQ-6 for its queries; the screen settles part of each. Each one
+that is settled goes into DECISIONS.md and leaves this list.
+
+- **OQ-2, joining a qgroup to a snapper snapshot.** Qgroups are per
+  filesystem and keyed by subvolume id; snapper's CSV carries neither. **What is
+  settled:** a size is attributed only when the join is unambiguous, and never
+  guessed ([D246](DECISIONS.md)). Exactly one qgroup entry across every
+  filesystem must carry the snapshot's `<N>/snapshot` number and, with several
+  configs, every config must have listed and only one may hold that number.
+  **What is open:** a `root` and a `home` config that both hold 412 give 412
+  no size in either, though btrfs knows both. Sizing them needs each config's
+  subvolume, from the config file or snapper's `subvolume` column, which
+  changes `SNAPPER_LIST_COLUMNS` (an AGENTS.md §6 change, unverified against the
+  installed snapper), or the `Path` column newer btrfs-progs print.
+- **OQ-6, the first call prompts.** **What is settled:** the helper's action
+  stays `auth_admin_keep` ([D11](DECISIONS.md)), and the screen calls the
+  helper only when the user answers the List snapshots Gate with
+  Authenticate, never on navigation or at startup; the screen says the
+  helper reads as root and that nothing is read until then
+  ([D242](DECISIONS.md)). **What is open:** whether the `qgroup-show` launch
+  that follows prompts a second time ([D243](DECISIONS.md)); under
+  `auth_admin_keep` it should not, but this is unverified (see below). A
+  read-only action with its own, softer polkit default would need a policy
+  change, an AGENTS.md §6 Gate.
+- **The Overview's Snapshots card.** Once snapshots are listed, the report
+  holds a Snapshots Category, so the Overview draws an all-amber Snapshots card,
+  and selected exclusive sizes count toward "Selected to reclaim". Exclusive
+  sizes over-state what deleting several snapshots frees, since they can share
+  extents, and with quotas off the card reads `≥ 0 B`. Nothing is special-cased
+  today: the Reconciliation reports what was actually freed. Should the
+  Overview leave Snapshots out, or caveat them?
+- **The Reconciliation mount for a snapshot Step.** **Settled**
+  ([D251](DECISIONS.md)). A snapshot Item's path, `snapper:<config>/<n>`
+  ([D247](DECISIONS.md)), names no mount, so `touched_mounts` falls back to the
+  scanned Volume's first mount. A snapshot is selectable only when its config's
+  `SUBVOLUME` is mounted from the scanned Volume and that Volume is btrfs, so a
+  deletable snapshot is always on the scanned Volume and its first mount
+  measures the right filesystem. A `home` config on another Volume, every
+  config when the scanned Volume is not btrfs, and a config whose Volume is not
+  known are listed but unavailable.
+- **Real-tool behaviour is unverified.** No Arch machine with snapper and
+  btrfs-progs was at hand. Untested: snapper's CSV, `btrfs subvolume
+  get-default` output, the snapper D-Bus path inside the helper's cleared
+  environment, and whether `auth_admin_keep` spares the second prompt.
+  `npm run checks` cannot evidence any of them; settling them is a manual check
+  on a real machine.

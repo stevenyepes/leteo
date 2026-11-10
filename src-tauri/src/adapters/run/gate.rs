@@ -7,21 +7,25 @@ use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::mem;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use leteo_core::domain::{
-    gate_outcome, GateDecision, OutputStream, PrivilegedOp, RunEvent, StepId, StepOutcome, HELPER,
-    PKEXEC, PKEXEC_ARGS, POLKIT_POLICY,
+    gate_outcome, GateDecision, GateSkipReason, OutputStream, PrivilegedOp, RunEvent, StepId,
+    StepOutcome, HELPER, PKEXEC, PKEXEC_ARGS, POLKIT_POLICY,
 };
 
-use super::exec::{drain, failed, keep, read_rest, Output, POLL_INTERVAL, STEP_PATH};
+use super::exec::{
+    drain, drain_into, failed, keep, read_rest, Output, OUTPUT_GRACE, POLL_INTERVAL, STEP_PATH,
+};
 use super::lock;
 
 /// The command that launches a Gate: [`PKEXEC`] with [`PKEXEC_ARGS`],
@@ -99,6 +103,140 @@ pub fn run_gate(
         keep(&mut tail, (OutputStream::Stderr, error));
     }
     gate_outcome(status.code(), status.signal(), tail.into())
+}
+
+/// The most bytes of stdout a query launch may write; more is an error,
+/// and none of it is parsed.
+pub const QUERY_STDOUT_CAP: usize = 4 * 1024 * 1024;
+
+/// What a query launch that ran gave back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Captured {
+    /// The launch exited 0: its whole stdout, the helper's document.
+    Document(String),
+    /// [`PKEXEC`] exited 126 or 127, mapped as [`gate_outcome`] does.
+    Skipped(GateSkipReason),
+}
+
+/// Runs `command`, the Gate's launch (see [`gate_command`]), for the query
+/// `op` and returns its whole stdout, or why polkit skipped it. The
+/// caller checks [`helper_installed`] first: a missing helper is never
+/// launched (D187).
+///
+/// It is launched as [`run_gate`] launches a Step: no shell, its own
+/// process group, `/`, `PATH` set to [`STEP_PATH`], and `op` as JSON on
+/// its stdin, then closed, a broken pipe left to its exit status. Its
+/// stdout is not read line by line but kept whole, up to
+/// [`QUERY_STDOUT_CAP`] bytes: the helper writes its document as one line.
+///
+/// An error carries the stderr tail, which is all of its stderr that is
+/// ever held, while it runs too (see [`stderr_tail`]): stdout over the cap
+/// or not UTF-8, stdout still open [`OUTPUT_GRACE`] after it exits, any
+/// exit [`gate_outcome`] fails, a signal, a launch that cannot start, or a
+/// status that cannot be read. It is never signalled, as [`run_gate`]'s
+/// launch is not.
+pub fn capture_gate(op: &PrivilegedOp, mut command: Command) -> Result<Captured, String> {
+    let json = serde_json::to_string(op).map_err(|e| e.to_string())?;
+    command
+        .process_group(0)
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("PATH", STEP_PATH);
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let (stderr, stderr_closed) = stderr_tail(child.stderr.take());
+    let document = capture(child.stdout.take());
+    let write_error = match write_op(child.stdin.take(), &json) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Some(e.to_string()),
+        _ => None,
+    };
+    let status = child.wait();
+    let deadline = Instant::now() + OUTPUT_GRACE;
+    // Never sent on: it disconnects once the pipe closes.
+    let _ = stderr_closed.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let mut tail = mem::take(&mut *lock(&stderr));
+    if let Some(error) = write_error {
+        keep(&mut tail, (OutputStream::Stderr, error));
+    }
+    let status = match status {
+        Ok(status) => status,
+        Err(e) => return Err(query_error(&e.to_string(), tail)),
+    };
+    let stdout = match document.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(stdout)) => stdout,
+        Ok(Err(e)) => return Err(query_error(&e, tail)),
+        Err(_) => return Err(query_error("the query's stdout did not close", tail)),
+    };
+    match gate_outcome(status.code(), status.signal(), Vec::new()) {
+        StepOutcome::GateSkipped { reason } => Ok(Captured::Skipped(reason)),
+        StepOutcome::Done => String::from_utf8(stdout)
+            .map(Captured::Document)
+            .map_err(|_| query_error("the query's stdout is not UTF-8", tail)),
+        _ => {
+            let ended = match (status.code(), status.signal()) {
+                (Some(code), _) => format!("the query exited {code}"),
+                (None, Some(signal)) => format!("the query was killed by signal {signal}"),
+                (None, None) => "the query ended with no status".to_owned(),
+            };
+            Err(query_error(&ended, tail))
+        }
+    }
+}
+
+/// Drains a query's stderr `pipe` on a new thread into the tail it
+/// returns, which [`keep`] bounds as each line is read, so no more than its
+/// last lines are ever held. The receiver is never sent on: it disconnects
+/// once the pipe closes, or at once with no `pipe`.
+fn stderr_tail<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> (Arc<Mutex<VecDeque<String>>>, Receiver<()>) {
+    let tail = Arc::new(Mutex::new(VecDeque::new()));
+    let (closed, closing) = mpsc::channel::<()>();
+    let kept = Arc::clone(&tail);
+    drain_into(pipe, OutputStream::Stderr, move |line| {
+        // Moved in so it is dropped with this closure, when the pipe closes.
+        let _closed = &closed;
+        keep(&mut lock(&kept), line);
+        true
+    });
+    (tail, closing)
+}
+
+/// Reads `pipe` to its end on a new thread and sends its bytes once, or an
+/// error once they pass [`QUERY_STDOUT_CAP`]: no more than the cap and a
+/// byte is ever held, and the rest is read past so the launch never blocks
+/// writing it.
+fn capture<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Result<Vec<u8>, String>> {
+    let (sender, document) = mpsc::channel();
+    let Some(pipe) = pipe else {
+        let _ = sender.send(Err("the query has no stdout".to_owned()));
+        return document;
+    };
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut pipe = pipe.take(QUERY_STDOUT_CAP as u64 + 1);
+        let result = match pipe.read_to_end(&mut bytes) {
+            Err(e) => Err(e.to_string()),
+            Ok(_) if bytes.len() > QUERY_STDOUT_CAP => {
+                let _ = io::copy(&mut pipe.into_inner(), &mut io::sink());
+                Err(format!(
+                    "the query wrote more than {QUERY_STDOUT_CAP} bytes of stdout"
+                ))
+            }
+            Ok(_) => Ok(bytes),
+        };
+        let _ = sender.send(result);
+    });
+    document
+}
+
+/// `error` then the stderr `tail`, one per line.
+fn query_error(error: &str, tail: VecDeque<String>) -> String {
+    std::iter::once(error.to_owned())
+        .chain(tail)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Writes `json` to the launch's `stdin`, then closes it so the helper
@@ -201,6 +339,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use super::super::exec::STDERR_TAIL_LINES;
     use super::*;
 
     /// A new, empty directory under the temp dir, removed when dropped.
@@ -242,6 +381,57 @@ mod tests {
             .find(|path| {
                 fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.uid() == 0)
             })
+    }
+
+    /// A pipe that yields `lines` numbered lines, then blocks until
+    /// `release` is dropped, then ends.
+    struct HeldPipe {
+        pending: io::Cursor<Vec<u8>>,
+        written: Option<mpsc::Sender<()>>,
+        release: Receiver<()>,
+    }
+
+    impl Read for HeldPipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.pending.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            // Every line was read: say so, then wait to be let go.
+            self.written.take();
+            let _ = self.release.recv();
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn a_query_stderr_tail_holds_only_the_last_lines_while_the_pipe_is_open() {
+        let (release, released) = mpsc::channel();
+        let (written, all_written) = mpsc::channel::<()>();
+        let text: String = (0..1000).map(|n| format!("line {n}\n")).collect();
+        let pipe = HeldPipe {
+            pending: io::Cursor::new(text.into_bytes()),
+            written: Some(written),
+            release: released,
+        };
+
+        let (tail, closed) = stderr_tail(Some(pipe));
+        assert!(all_written.recv().is_err(), "never sent on");
+        let held: Vec<String> = lock(&tail).iter().cloned().collect();
+        let expected: Vec<String> = (980..1000).map(|n| format!("line {n}")).collect();
+        assert_eq!(held, expected, "the pipe is still open");
+        assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        drop(release);
+        assert!(closed.recv().is_err(), "disconnects once the pipe closes");
+        assert_eq!(lock(&tail).len(), STDERR_TAIL_LINES);
+    }
+
+    #[test]
+    fn a_missing_stderr_pipe_has_an_empty_tail_already_closed() {
+        let (tail, closed) = stderr_tail(None::<io::Empty>);
+        assert!(closed.recv().is_err());
+        assert!(lock(&tail).is_empty());
     }
 
     #[test]

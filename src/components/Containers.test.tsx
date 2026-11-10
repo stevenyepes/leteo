@@ -329,7 +329,7 @@ describe('Containers', () => {
       expect(line).toHaveTextContent(GATED.command);
       expect(line.querySelector('svg')).not.toBeNull();
       expect(line).toHaveTextContent(/Gated/);
-      expect(within(willRun).getByText(/not available yet/i)).toBeInTheDocument();
+      expect(within(willRun).queryByText(/not available yet/i)).toBeNull();
     });
   });
 

@@ -14,6 +14,7 @@ import {
   type ScanOutcome,
   type ScanProgress,
   type ScanReport,
+  type SnapshotMeta,
   startScan,
 } from './scan';
 
@@ -237,6 +238,33 @@ describe('isCachedScan', () => {
     const value: CachedScan = {
       ...cached,
       report: { ...report, categories: [{ ...category, items: [{ ...item, owner }] }] },
+    };
+    expect(isCachedScan(value)).toBe(true);
+  });
+
+  it('accepts an Item without snapshot metadata, as a cache from an older build holds', () => {
+    expect('snapshot' in item).toBe(false);
+    expect(isCachedScan(cached)).toBe(true);
+  });
+
+  it.each<[string, SnapshotMeta | null]>([
+    ['null', null],
+    [
+      'set',
+      {
+        config: 'root',
+        number: 412,
+        kind: 'post',
+        date: '2026-10-01 09:12:44',
+        description: 'pacman -Syu',
+        cleanup: 'number',
+        preNumber: 411,
+      },
+    ],
+  ])('accepts an Item with snapshot metadata %s', (_, snapshot) => {
+    const value: CachedScan = {
+      ...cached,
+      report: { ...report, categories: [{ ...category, items: [{ ...item, snapshot }] }] },
     };
     expect(isCachedScan(value)).toBe(true);
   });

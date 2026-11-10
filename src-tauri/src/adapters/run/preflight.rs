@@ -8,7 +8,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use leteo_core::adapters::mountinfo;
-use leteo_core::domain::{protected_reason, protecting_entry, PreflightResult, Protected};
+use leteo_core::domain::{
+    is_snapshot_identifier, protected_reason, protecting_entry, PreflightResult, Protected,
+};
 
 use super::{PreflightContext, RunStep};
 
@@ -112,6 +114,9 @@ pub fn homes(home: &Path) -> Vec<PathBuf> {
 /// path, then each removed operand, is checked in turn and the first that
 /// is not ok is the result:
 ///
+/// - a snapshot's identifier, `snapper:<config>/<n>` (D247), names nothing
+///   on disk, so no Step but a Gate acts on it: [`PreflightResult::DeviceUnknown`],
+///   with nothing read;
 /// - lstat finds nothing: [`PreflightResult::Missing`];
 /// - lstat finds a symlink: [`PreflightResult::Symlink`];
 /// - lstat or canonicalize fails otherwise: [`PreflightResult::Unreadable`];
@@ -189,12 +194,14 @@ pub fn preflight_paths(
 /// A grouped Item is judged by the operands it removes, not by its own
 /// path: a process working beside them, in the repository a `__pycache__`
 /// aggregate sits at or anywhere in a dotfiles home, does not hold it. Any
-/// other Item occupies its own path.
+/// other Item occupies its own path. A snapshot's identifier names no
+/// directory, so no process works inside it.
 pub fn in_use(step: &RunStep, procs: &ProcCwds) -> PreflightResult {
     let trees: Vec<PathBuf> = step
         .occupied_paths
         .iter()
         .chain(&step.project_roots)
+        .filter(|path| !is_snapshot_identifier(path))
         .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
         .collect();
     procs.inside(&trees).unwrap_or(PreflightResult::Ok)
@@ -316,14 +323,14 @@ impl<'a> UserEntries<'a> {
 
 /// The first of a Gate's Item paths, then removed operands, that the user
 /// protects, as [`PreflightResult::Protected`]: see [`preflight_paths`]. A
-/// path that cannot be resolved, gone or unreadable, is checked as named
-/// alone.
+/// path that cannot be resolved, gone or unreadable, or a snapshot's
+/// identifier, is checked as named alone.
 fn gate_protected(step: &RunStep, user: &UserEntries<'_>) -> Option<PreflightResult> {
     step.item_paths
         .iter()
         .chain(&step.removed_operands)
         .find_map(|path| {
-            let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let resolved = resolve(path).unwrap_or_else(|_| path.clone());
             let entry = [path, &resolved]
                 .into_iter()
                 .find_map(|candidate| protecting_entry(candidate, &user.forms))?;
@@ -349,6 +356,13 @@ fn preflight_path(
     mount_points: &[PathBuf],
     user: Option<&UserEntries<'_>>,
 ) -> PreflightResult {
+    // A snapshot's identifier names nothing on disk, so nothing shows it
+    // unchanged; only a Gate's helper can check it.
+    if is_snapshot_identifier(path) {
+        return PreflightResult::DeviceUnknown {
+            path: path.to_path_buf(),
+        };
+    }
     let unreadable = |e: io::Error| PreflightResult::Unreadable {
         path: path.to_path_buf(),
         error: e.to_string(),
@@ -414,6 +428,16 @@ fn preflight_path(
         },
         Some(_) => PreflightResult::Ok,
     }
+}
+
+/// `path` with symlinks resolved now, but a snapshot's identifier as named:
+/// it names nothing on disk, so it is never read relative to the working
+/// directory.
+fn resolve(path: &Path) -> io::Result<PathBuf> {
+    if is_snapshot_identifier(path) {
+        return Ok(path.to_path_buf());
+    }
+    fs::canonicalize(path)
 }
 
 /// Whether `path` resolves to itself, or, under one of `homes`, to the same

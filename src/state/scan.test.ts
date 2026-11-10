@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type CachedScan,
+  type CategoryResult,
   DEFAULT_SCAN_STALE_AFTER_SECS,
   type ScanItem,
   type ScanOutcome,
@@ -15,11 +16,13 @@ import {
   beginScan,
   getScan,
   loadCached,
+  mergeCategory,
+  removeCategory,
   resetScan,
   stopScan,
   useScan,
 } from './scan';
-import { getSelection, resetSelection, seedSelection } from './selection';
+import { getSelection, resetSelection, seedSelection, setItemSelected } from './selection';
 
 // Wrap seedSelection so one test can make it throw; the rest fall through to the real one.
 vi.mock('./selection', async (importOriginal) => {
@@ -115,9 +118,14 @@ function rescanCalls(): number {
     .mock.calls.filter(([cmd]) => cmd === 'start_scan' || cmd === 'rescan_category').length;
 }
 
-/** An idle snapshot holding `held`, with the default staleness threshold. */
+/** An idle snapshot holding `held` from a Scan, with the default staleness threshold. */
 function idleWith(held: ScanReport | null) {
-  return { run: { phase: 'idle' }, report: held, staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS };
+  return {
+    run: { phase: 'idle' },
+    report: held,
+    staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS,
+    fromCache: false,
+  };
 }
 
 const firstRun = idleWith(null);
@@ -288,6 +296,7 @@ describe('settlement', () => {
       run: { phase: 'error', volumeId: VOLUME, message: 'a Scan is already running' },
       report: prior,
       staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS,
+      fromCache: false,
     });
   });
 
@@ -357,6 +366,7 @@ describe('loadCached', () => {
       run: { phase: 'idle' },
       report: held,
       staleAfterSecs: CACHED_STALE_AFTER,
+      fromCache: true,
     });
     expect([...getSelection()]).toEqual([safe.path]);
   });
@@ -446,6 +456,7 @@ describe('loadCached', () => {
       run: { phase: 'scanning', volumeId: VOLUME, progress: null },
       report: other,
       staleAfterSecs: CACHED_STALE_AFTER,
+      fromCache: true,
     });
     expect([...getSelection()]).toEqual([safe.path]);
 
@@ -468,6 +479,7 @@ describe('loadCached', () => {
       run: { phase: 'scanning', volumeId: VOLUME, progress: null },
       report: null,
       staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS,
+      fromCache: false,
     });
     expect(getSelection().size).toBe(0);
 
@@ -552,7 +564,34 @@ describe('loadCached', () => {
       run: { phase: 'idle' },
       report: held,
       staleAfterSecs: CACHED_STALE_AFTER,
+      fromCache: true,
     });
+  });
+
+  it('marks the report as cached until a Scan completes, and clears it on resetScan', async () => {
+    const scans = mockScan();
+    const loads = mockLoad();
+    loadCached(VOLUME);
+    loads[0]?.resolve(cached(report(1)));
+    await flush();
+    expect(getScan().fromCache).toBe(true);
+
+    const [first] = report(1).categories;
+    if (!first) throw new Error('no Category');
+    mergeCategory({ ...first, id: 'snapper' });
+    expect(getScan().fromCache).toBe(true);
+
+    beginScan(VOLUME);
+    scans[0]?.resolve({ outcome: 'completed', report: report(2, 1_700_000_100) });
+    await flush();
+    expect(getScan().fromCache).toBe(false);
+
+    loadCached('other-volume');
+    loads[1]?.resolve(cached(report(1, 1_700_000_000, 'other-volume')));
+    await flush();
+    expect(getScan().fromCache).toBe(true);
+    resetScan();
+    expect(getScan().fromCache).toBe(false);
   });
 
   it("applies the answer's staleAfterDays, not the cached flags", async () => {
@@ -676,6 +715,153 @@ describe('threshold changes', () => {
     applyStaleAfterSecs(7200);
     expect(getScan()).toEqual({ ...firstRun, staleAfterSecs: 7200 });
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('mergeCategory', () => {
+  const snapshotItem: ScanItem = {
+    ...safe,
+    path: 'snapper:root/412',
+    category: 'snapshots',
+    safety: 'your-call',
+    clean: { kind: 'privileged', op: { op: 'snapper-delete', config: 'root', ids: [412] } },
+    detector: 'snapper',
+    label: 'Snapshot 412',
+    command: '/usr/bin/snapper --config root delete 412',
+  };
+
+  const snapshots: CategoryResult = {
+    id: 'snapper',
+    category: 'snapshots',
+    label: 'Snapshots',
+    items: [snapshotItem],
+    readings: [],
+    totalBytes: 0,
+    error: null,
+    denied: null,
+  };
+
+  async function hold(held: ScanReport): Promise<void> {
+    const scans = mockScan();
+    beginScan(VOLUME);
+    scans[0]?.resolve({ outcome: 'completed', report: held });
+    await flush();
+  }
+
+  it('appends an absent Category and publishes a new report identity', async () => {
+    const held = report(1);
+    await hold(held);
+    const before = getScan();
+    mergeCategory(snapshots);
+    const after = getScan();
+    expect(after).not.toBe(before);
+    expect(after.report).not.toBe(held);
+    expect(after.report?.categories.map((result) => result.id)).toEqual([
+      'cargo-target',
+      'snapper',
+    ]);
+    expect(after.report?.categories[1]).toBe(snapshots);
+    expect(after.run).toEqual(before.run);
+    expect(after.staleAfterSecs).toBe(before.staleAfterSecs);
+  });
+
+  it('replaces a present Category in place', async () => {
+    const held = report(1);
+    await hold({ ...held, categories: [...held.categories, snapshots] });
+    const replaced = { ...snapshots, items: [{ ...snapshotItem, path: 'snapper:root/413' }] };
+    mergeCategory(replaced);
+    const categories = getScan().report?.categories;
+    expect(categories?.map((result) => result.id)).toEqual(['cargo-target', 'snapper']);
+    expect(categories?.[1]).toBe(replaced);
+  });
+
+  it('deselects a selected path that is gone and keeps the others', async () => {
+    await hold({ ...report(1), categories: [...report(1).categories, snapshots] });
+    setItemSelected(snapshotItem, true);
+    expect([...getSelection()].sort()).toEqual([safe.path, snapshotItem.path].sort());
+    mergeCategory({ ...snapshots, items: [] });
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('deselects a selected snapshot that is now unavailable', async () => {
+    await hold({ ...report(1), categories: [...report(1).categories, snapshots] });
+    setItemSelected(snapshotItem, true);
+    mergeCategory({
+      ...snapshots,
+      items: [{ ...snapshotItem, unavailable: 'This is the snapshot you are running.' }],
+    });
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('selects nothing new, not even a preselected or emerald Item', async () => {
+    await hold(report(1));
+    mergeCategory({
+      ...snapshots,
+      items: [
+        { ...snapshotItem, preselected: true },
+        { ...aged, preselected: true },
+      ],
+    });
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('keeps the selection identity when no selected path is gone', async () => {
+    await hold(report(1));
+    const selected = getSelection();
+    mergeCategory(snapshots);
+    expect(getSelection()).toBe(selected);
+  });
+
+  it('does nothing with no report held', () => {
+    const before = getScan();
+    mergeCategory(snapshots);
+    expect(getScan()).toBe(before);
+  });
+});
+
+describe('removeCategory', () => {
+  const snapshotItem: ScanItem = {
+    ...safe,
+    path: 'snapper:root/412',
+    category: 'snapshots',
+    safety: 'your-call',
+    clean: { kind: 'privileged', op: { op: 'snapper-delete', config: 'root', ids: [412] } },
+    preselected: false,
+  };
+  const snapshots: CategoryResult = {
+    id: 'snapper',
+    category: 'snapshots',
+    label: 'Snapshots',
+    items: [snapshotItem],
+    readings: [],
+    totalBytes: 0,
+    error: null,
+    denied: null,
+  };
+
+  async function hold(held: ScanReport): Promise<void> {
+    const scans = mockScan();
+    beginScan(VOLUME);
+    scans[0]?.resolve({ outcome: 'completed', report: held });
+    await flush();
+  }
+
+  it('takes the Category out and deselects its paths, keeping the others', async () => {
+    await hold({ ...report(1), categories: [...report(1).categories, snapshots] });
+    setItemSelected(snapshotItem, true);
+    removeCategory('snapper');
+    expect(getScan().report?.categories.map((result) => result.id)).toEqual(['cargo-target']);
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('publishes nothing when the report has no such Category, or no report is held', async () => {
+    const empty = getScan();
+    removeCategory('snapper');
+    expect(getScan()).toBe(empty);
+    await hold(report(1));
+    const before = getScan();
+    removeCategory('snapper');
+    expect(getScan()).toBe(before);
   });
 });
 

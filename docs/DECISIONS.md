@@ -5915,3 +5915,261 @@ Rejected:
 - **Accepting exit 1 whatever its output**: a findmnt that fails with a message
   would then read as no mount, and the query would report an empty machine
   instead of failing closed.
+
+## 2026-10-30 — D242: the List snapshots Gate is answered in the webview, before anything launches
+
+The Snapshots screen draws the Run's amber "Needs admin rights" Gate card,
+extracted into `GateCard`, for one Step titled **List snapshots**. It shows the
+`pkexec` launch line and the op JSON `{"op":"snapshot-list"}`, with **Skip** and
+**Authenticate**, and says the helper lists the snapshots as root and that
+nothing is read until the user authenticates.
+
+- **Skip** invokes nothing. The listing ends `gate-skipped` with reason
+  `by-you`, and the screen offers List snapshots again, back to the Gate card
+  rather than straight to polkit.
+- **Authenticate** invokes `list_snapshots`, which takes no arguments. The op
+  is fixed in Rust, so the webview cannot choose which op runs as root.
+- There is no `GateWaiting` / `answer_gate` round trip. This is the gated-Step
+  path minus the wait: the same `gate_command()` and `PKEXEC_ARGS`, the same
+  `helper_installed()` check first, so a missing helper launches nothing
+  (D187), and the same `gate_outcome` mapping, so exit 126 is dismissed and
+  127 is denied (D173, D177). Both are skips, not failures.
+- `list_snapshots` is invoked only on Authenticate: never on navigation, mount
+  or startup.
+- A listing holds the Run and Scan busy slots from start to end
+  (`RunSession::begin_listing`), so a Run, a Scan and a listing never
+  overlap. Without a stored Scan it is refused, and the screen shows
+  `CategoryScreen`'s no-Scan state with no Gate card.
+
+Rejected:
+
+- **The Run's Gate wait**, which needs a Run and a Plan around a read that
+  changes nothing.
+- **A webview-chosen op**, which would let the webview pick what root runs.
+- **Listing on opening the screen**, which would prompt for the admin password
+  before the user saw why.
+
+## 2026-10-30 — D243: one Authenticate gives two launches (implements D240)
+
+`list_snapshots` launches `snapshot-list`. When that succeeds and the listing's
+source is snapper, it launches `qgroup-show` once for the sizes. Under the
+helper's `auth_admin_keep` action (D11) the second launch normally does not
+prompt again; this was not checked on a real machine.
+
+- When `qgroup-show` is skipped, fails, or prints a document that does not
+  parse, the listing still shows, with its quota state `unread` and no sizes.
+- A btrfs listing does not launch `qgroup-show`: the raw fallback shows no
+  sizes (D249).
+- Neither launch is retried. A `snapshot-list` that is skipped ends the
+  listing skipped; one that fails, or whose document does not parse, ends it
+  with an error.
+
+Rejected:
+
+- **A second Gate card for the quota reading**, which asks twice for one view
+  of the snapshots, when the sizes only make the listing more useful.
+- **Failing the listing on a failed quota reading**, which would hide
+  snapshots the helper did list.
+
+## 2026-10-30 — D244: query output is captured whole, up to 4 MiB
+
+`gate::capture_gate` in `src-tauri/src/adapters/run/gate.rs` launches a query op
+as `run_gate` launches a Step: no shell, its own process group, cwd `/`,
+`PATH=/usr/bin`, and the op as JSON on stdin, then closed. Its stdout is kept
+whole, up to `QUERY_STDOUT_CAP`, 4 MiB. Over the cap the launch fails closed
+with an error and nothing is parsed; the rest of the output is read past so the
+helper never blocks writing it. Output that is not UTF-8 also fails. An error
+carries the stderr tail. Like a launched Gate, it is never signalled (D174).
+
+Rejected:
+
+- **`run_gate`'s 4096-byte `Line` streaming**: the helper writes each document
+  as one compact line (D240), which streaming would cut.
+- **No cap**: a root process could make the app hold any amount of memory.
+
+## 2026-10-30 — D245: the running and default snapshot ids come from the helper's snapshot-list document (amends D48)
+
+D48 kept the protected-id rule in the helper's `recheck.rs` until the Snapshots
+screen needed it. The screen needs it to show the running and default snapshots
+without a toggle, and the default subvolume is only readable as root, so
+`SnapshotListing::Snapper` gains a `protected` field, filled by the helper.
+
+- The helper runs the two probes the `snapper-delete` re-check already runs,
+  `System::root_fsroot` and `System::default_subvolume`, and reads them with
+  core's `running_snapshots` and `default_snapshot`. No argv or tool is added,
+  and the config file is still never read.
+- The JSON is `{"state":"known","running":[…],"default":n|null}`, or
+  `{"state":"unknown","reason":"…"}` when either probe fails or its output does
+  not parse. The listing still succeeds then, and the screen fails closed:
+  every snapshot is unavailable, with the reason read out.
+- Snapshot 0 is in neither list; core's `snapshots_view` protects it by its
+  own rule. The ids are compared by number, so a snapshot of any config with
+  the running or default number is protected, which over-protects rather than
+  under-protects.
+- The btrfs-source document has no `protected` field: nothing there is
+  selectable (D249).
+- The helper's `snapper-delete` re-check is unchanged and stays the last guard
+  (D44).
+
+This is a root-side change. AGENTS.md §6 gates it; it was approved with this
+feature's spec (its OQ1), and covers these two read-only probes only.
+
+Rejected:
+
+- **Reading the running snapshot unprivileged and the default as unknown**,
+  which under the fail-closed rule makes every snapshot unavailable.
+- **Letting the default be selected** and relying on the helper to refuse it
+  at Run time, a Step that fails for a choice the screen should not have
+  offered.
+
+## 2026-10-30 — D246: snapshots are Category::Snapshots Items upserted into the last Scan, never cached
+
+Core's `snapshots_view` turns a snapper listing into one `CategoryResult`, id
+`snapper`, `Category::Snapshots`, with one amber `YourCall` Item per snapshot,
+never pre-selected (D16), cleaned by the gated `SnapperDelete`. Each Item
+carries a `SnapshotMeta` (config, number, type, date, description, cleanup,
+pre-number) for the screen's columns.
+
+- src-tauri upserts that result into `ScanSession`'s last Scan
+  (`upsert_category`: in place of the Category with the same id, or else after
+  the last one), and the webview merges the same result into its scan store
+  (`mergeCategory`), dropping any selected path no Item holds any more. The
+  existing `build_plan` → review → `preflight` → `start_run` path then works
+  unchanged.
+- Snapshot Items are never written to the Scan cache. A fresh Scan or a cached
+  load replaces the report and drops them; listing again puts them back.
+- **Sizes are exclusive bytes, attributed only when unambiguous (OQ-2).** A
+  snapshot gets a size only when quotas are on, no filesystem's reading failed
+  or failed to parse, and exactly one qgroup entry across every filesystem has
+  its snapper number. With several configs, every config must also have listed
+  and only one of them may hold that number. Otherwise the size is unknown,
+  shown as such, and never guessed: `size_bytes: 0` and
+  `size_complete: false`. The screen says why with its quota state (`on`, with
+  `inconsistent` when btrfs warns; `off`; `unread`; `failed`).
+- A config whose `snapper list` failed or did not parse is listed beside the
+  others as a failed target, never hidden.
+
+Rejected:
+
+- **A separate snapshot Plan path**, a second review, preflight and Run to
+  keep in step with the first.
+- **Caching the snapshot Items** with the Scan: they come from a root query
+  that the cache would replay without the user's Authenticate, and they go
+  stale independently of the walk.
+- **Joining sizes by matching the parent path to the config's subvolume**,
+  which needs the config file or the `subvolume` snapper column (§6 changes).
+
+## 2026-10-30 — D247: a snapshot Item's path is `snapper:<config>/<number>`
+
+A snapshot Item's path is the identifier `snapper:<config>/<number>`, such as
+`snapper:root/412`. It is unique report-wide and cannot collide with a walked
+Item, since every walked path is absolute and snapshot containers are never
+walked (D81). The subvolume path is not known without reading the config file,
+which the helper never does. AGENTS.md §2's "shown with the exact command" is
+met by the core-built command, `snapper --config root delete 412 413`, shown
+verbatim in the review. Snapshot Items get no device entry, since lstat cannot
+read their path.
+
+Rejected:
+
+- **The subvolume path**, which needs the config file or a change to
+  `SNAPPER_LIST_COLUMNS`, neither verified against the installed snapper.
+
+## 2026-10-30 — D248: SnapperDelete Items of one config merge into one Step
+
+`Plan::from_selection` groups `Privileged{SnapperDelete}` Items on
+`(Category, config)` rather than on the exact argv. The Step's op holds the
+union of their ids, ascending and deduplicated; its `item_ids` and
+`item_paths` cover every merged Item, and its expected bytes are their sum.
+Different configs give different Steps, and every other op keeps its grouping.
+
+For a gated Step, `Step::display()` is now built from the Step's own op, so a
+merged Step shows `/usr/bin/snapper --config root delete 412 413`, which no
+single Item's command equals. That is the command the review sheet shows and
+the helper runs.
+
+Rejected:
+
+- **One Step per snapshot**, one polkit launch and one `snapper delete` per
+  snapshot, where snapper deletes several in one call.
+- **Merging across configs**: one `snapper delete` names one config.
+
+## 2026-10-30 — D249: without snapper, the raw btrfs listing is read-only
+
+When the helper lists through `btrfs subvolume list -s` (D240's snapper-absent
+rule), the screen renders one read-only panel per filesystem, named
+`Subvolumes on <mount>`, with each subvolume's ID and path in mono. It has no
+toggle, no Include control and no Will run line. A filesystem whose listing
+failed shows its error inside its own panel. No Items are inserted into the
+Scan, so no Plan can name one, and raw `btrfs subvolume delete` stays off the
+allowlist (D12).
+
+Rejected:
+
+- **Deleting raw subvolumes**: without snapper Leteo cannot tell a snapshot a
+  tool still manages from one the system boots, and D12 keeps the command off
+  the allowlist.
+- **Hiding the listing**, which would leave the user unable to see what may be
+  pinning deleted data.
+
+## 2026-10-30 — D250: the stale gated note leaves Will run (amends D189)
+
+D189 had Will run add a note, "Gated Steps are not available yet — Leteo
+cannot run them in this release.", when any listed line was gated. That has
+been false since gated Steps run through `pkexec` (D172). `CategoryTable` no
+longer shows it, on every screen. A gated line keeps its lock in place of `$`
+and its verbatim command, as D189 says.
+
+Rejected:
+
+- **Rewording the note**: the review sheet and the Run already show each Gate
+  before it runs, so Will run needs no note of its own.
+
+## 2026-11-06 — D251: a snapshot is selectable only on the Volume its config is on (amends D247)
+
+A Run reads the space it frees on the scanned Volume, and a snapshot Item's
+path, `snapper:<config>/<n>`, names no mount, so the Reconciliation measured
+the Volume's first mount whatever filesystem the snapshot was on. Scanning an
+ext4 data Volume and deleting `root` snapshots read "actually freed" on the
+data disk.
+
+The user asked, in this rework, for the helper to read each config's
+`SUBVOLUME`, a root-side change. `snapshot-list` now reads, for each config it
+lists, that config's file in `/etc/snapper/configs`: the same validated name,
+looked at without following a symlink and read only when what was opened is
+that same regular file, at most 64 KiB. It runs no new command, and there is no
+new op, polkit or capability change; `SNAPPER_LIST_COLUMNS` and the
+`snapper-delete` re-check are unchanged. The text is parsed in core by
+`adapters::snapper::config_subvolume`, which takes one exact
+`SUBVOLUME="<absolute path>"` line, and the document's `ConfigListing` carries
+it as `subvolume`, `null` when the file cannot be read or the line is missing,
+repeated or malformed. A document from an older helper has no `subvolume`, and
+parses with every config's placement unknown.
+
+`list_snapshots` places each config against the stored Scan's Volume with the
+pure `config_placements`: the config's subvolume belongs to the deepest mount
+point of `/proc/self/mountinfo` that holds it, and the config is on the Volume
+only when that mount is one of the Volume's mounts and the Volume is btrfs.
+Every snapshot of a config that is not on the Volume is still listed, amber,
+with `unavailable` set after any protected reason:
+
+- on another Volume: "Its config's subvolume is on another Volume; scan that
+  Volume to delete it.";
+- a Volume that is not btrfs: "The scanned Volume is not btrfs; scan the Volume
+  this snapshot is on to delete it.";
+- no subvolume, or a mount table that cannot be read: "Leteo can't tell which
+  Volume this config is on."
+
+`Plan::from_selection` refuses an unavailable Item, so a deletable snapshot is
+always on the scanned Volume, and the Volume's first mount measures the right
+filesystem. D247's path is unchanged: only the mount point is read, never a
+subvolume path.
+
+Rejected:
+
+- **Measuring the snapshot's own mount in the Reconciliation**, which would
+  have a Run read and report a Volume the user did not scan.
+- **Adding snapper's `subvolume` column**, an `SNAPPER_LIST_COLUMNS` change
+  unverified against the installed snapper.
+- **Hiding off-Volume snapshots**, which would leave the user unable to see
+  what may be pinning space.

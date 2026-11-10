@@ -19,7 +19,8 @@ use leteo_core::detectors::{
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
-    PlanError, ProbeReading, Safety, ScanItem, ScanReport, ScanResult, Staleness, VolumeMount,
+    PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult, Staleness,
+    StepKind, VolumeMount,
 };
 
 use super::*;
@@ -891,6 +892,37 @@ fn cancelling_the_session_sets_the_running_scans_flag() {
 }
 
 #[test]
+fn cancel_returns_false_and_sets_no_flag_while_a_run_or_a_listing_holds_the_slot() {
+    let session = ScanSession::default();
+    for holder in [Holder::Run, Holder::Listing] {
+        let held = session.begin_held(holder).unwrap();
+        assert!(!session.cancel(), "{holder:?}");
+        assert!(!held.cancel_flag().load(Ordering::Relaxed), "{holder:?}");
+    }
+
+    let scan = session.begin_held(Holder::Scan).unwrap();
+    assert!(session.cancel());
+    assert!(scan.cancel_flag().load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_scan_refused_during_a_listing_names_the_listing_and_the_polkit_dialog() {
+    let session = ScanSession::default();
+    let listing = session.begin_held(Holder::Listing).unwrap();
+
+    let error = session.begin().unwrap_err();
+    assert!(matches!(error, ScanError::Listing), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "Snapshots are being listed; answer or dismiss the polkit dialog first."
+    );
+    drop(listing);
+
+    let _run = session.begin_held(Holder::Run).unwrap();
+    assert!(matches!(session.begin(), Err(ScanError::Busy)));
+}
+
+#[test]
 fn a_panicking_run_releases_the_session() {
     let session = ScanSession::default();
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1013,6 +1045,164 @@ fn the_stored_scan_records_each_items_device_and_refreshes_a_rescanned_categorys
     assert_eq!(
         session.last_scan().unwrap().item_devs,
         BTreeMap::from([(tagged.clone(), dev(&tagged))]),
+    );
+}
+
+/// A snapper snapshot Item of `config` numbered `number`, as a listing
+/// builds it.
+fn snapshot(config: &str, number: u32) -> ScanItem {
+    let item = Item {
+        path: PathBuf::from(format!("snapper:{config}/{number}")),
+        category: Category::Snapshots,
+        safety: Safety::YourCall,
+        clean: CleanMethod::Privileged {
+            op: PrivilegedOp::SnapperDelete {
+                config: config.into(),
+                ids: vec![number],
+            },
+        },
+        size_bytes: u64::from(number),
+        staleness: Staleness::Unknown,
+        orphaned: false,
+        project: None,
+        detector: "snapper",
+        label: "Snapper",
+        recurrence_tip: None,
+        note: None,
+        owner: None,
+        unavailable: None,
+        toolchain: None,
+        snapshot: None,
+    };
+    let command = item.clean.display();
+    ScanItem {
+        item,
+        preselected: false,
+        protected: false,
+        size_complete: true,
+        command,
+    }
+}
+
+/// The Snapshots Category a listing of `items` adds to a Scan.
+fn snapshots(items: Vec<ScanItem>) -> CategoryResult {
+    CategoryResult {
+        id: "snapper",
+        category: Category::Snapshots,
+        label: "Snapper",
+        total_bytes: items.iter().map(|i| i.item.size_bytes).sum(),
+        items,
+        readings: Vec::new(),
+        error: None,
+        denied: None,
+    }
+}
+
+#[test]
+fn upserting_a_category_needs_a_stored_scan() {
+    let session = ScanSession::default();
+    assert!(matches!(
+        session.upsert_category(snapshots(vec![snapshot("root", 412)])),
+        Err(ScanError::NoPreviousScan)
+    ));
+    assert!(session.last_scan().is_none());
+}
+
+#[test]
+fn the_stored_scan_takes_an_upserted_category_new_or_known() {
+    let root = fixture();
+    let tagged = root.join("home/proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    let run = Run::new(&root);
+    let report = run.report(WALK_REGISTRY);
+    let session = ScanSession::default();
+    session.store(LastScan::new(&run.input(WALK_REGISTRY), report.clone()));
+    let devs = session.last_scan().unwrap().item_devs;
+    assert!(devs.contains_key(&tagged));
+
+    // A Category the Scan never had is appended; the rest stands, and a
+    // snapshot's path has no device.
+    let listed = snapshots(vec![snapshot("root", 412), snapshot("root", 413)]);
+    session.upsert_category(listed.clone()).unwrap();
+    let last = session.last_scan().unwrap();
+    assert_eq!(last.report.categories.len(), report.categories.len() + 1);
+    assert_eq!(last.report.categories.last(), Some(&listed));
+    assert_eq!(
+        last.report.categories[..report.categories.len()],
+        report.categories[..]
+    );
+    assert_eq!(last.report.unclaimed_bytes, report.unclaimed_bytes);
+    assert_eq!(last.item_devs, devs);
+
+    // Upserting it again replaces it in place.
+    let relisted = snapshots(vec![snapshot("root", 413)]);
+    session.upsert_category(relisted.clone()).unwrap();
+    let last = session.last_scan().unwrap();
+    assert_eq!(last.report.categories.len(), report.categories.len() + 1);
+    assert_eq!(last.report.categories.last(), Some(&relisted));
+
+    // A known Category is replaced, and its Items' devices refreshed.
+    let emptied = CategoryResult {
+        items: Vec::new(),
+        total_bytes: 0,
+        ..report
+            .categories
+            .iter()
+            .find(|c| c.id == "cachedir-tag")
+            .unwrap()
+            .clone()
+    };
+    session.upsert_category(emptied.clone()).unwrap();
+    let last = session.last_scan().unwrap();
+    assert_eq!(
+        last.report
+            .categories
+            .iter()
+            .find(|c| c.id == "cachedir-tag"),
+        Some(&emptied)
+    );
+    assert!(!last.item_devs.contains_key(&tagged));
+}
+
+#[test]
+fn upserted_snapshots_of_one_config_plan_as_one_snapper_delete_step() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let session = ScanSession::default();
+    session.store(LastScan::new(
+        &run.input(WALK_REGISTRY),
+        run.report(WALK_REGISTRY),
+    ));
+    session
+        .upsert_category(snapshots(vec![
+            snapshot("root", 412),
+            snapshot("root", 413),
+        ]))
+        .unwrap();
+
+    let selection = [
+        PathBuf::from("snapper:root/413"),
+        PathBuf::from("snapper:root/412"),
+    ];
+    let (_, plan) = crate::adapters::run::plan_for_selection(&session, &selection).unwrap();
+    let [step] = plan.steps() else {
+        panic!("expected one Step, got {:?}", plan.steps());
+    };
+    assert_eq!(
+        step.kind(),
+        &StepKind::Privileged {
+            op: PrivilegedOp::SnapperDelete {
+                config: "root".into(),
+                ids: vec![412, 413],
+            },
+        }
+    );
+    assert_eq!(
+        step.item_paths(),
+        [
+            PathBuf::from("snapper:root/412"),
+            PathBuf::from("snapper:root/413"),
+        ]
     );
 }
 
@@ -2162,6 +2352,7 @@ fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Fi
                 owner: None,
                 unavailable: None,
                 toolchain: None,
+                snapshot: None,
             };
             (item, true)
         })
@@ -2547,4 +2738,14 @@ fn a_non_utf8_pycache_stays_out_of_its_repositorys_aggregate() {
         Err(PlanError::NonUtf8ItemPath(ids[0]))
     );
     assert!(Plan::from_selection(&scan, &ids[1..]).is_ok());
+}
+
+#[test]
+fn a_snapshot_path_has_no_device_even_when_the_working_directory_holds_one_named_like_it() {
+    let config = format!("leteo-item-devs-{}", std::process::id());
+    let identifier = PathBuf::from(format!("snapper:{config}/5"));
+    fs::create_dir_all(&identifier).unwrap();
+    let devs = item_devs(&[snapshot(&config, 5)]);
+    let _ = fs::remove_dir_all(format!("snapper:{config}"));
+    assert_eq!(devs, BTreeMap::new());
 }

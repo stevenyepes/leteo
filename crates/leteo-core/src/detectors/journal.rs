@@ -106,6 +106,7 @@ pub fn vacuum_item(current_bytes: u64, target_bytes: u64) -> Option<Item> {
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     })
 }
 

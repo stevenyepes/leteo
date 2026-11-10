@@ -10,6 +10,9 @@
 //!
 //! Snapshot 0 is snapper's name for the live filesystem (`current`). It is
 //! returned like any other row and told apart by [`SnapperRow::is_current`].
+//!
+//! [`config_subvolume`] reads the other input: the `SUBVOLUME` a config file
+//! in `/etc/snapper/configs` names, the mount point it snapshots.
 
 use std::fmt;
 
@@ -126,6 +129,34 @@ fn decimal(value: &str) -> Result<u32, SnapperCsvError> {
     }
     value.parse().map_err(|_| unrecognised())
 }
+
+/// The `SUBVOLUME="<path>"` value of a snapper config file's `text`: the
+/// path of the subvolume, as mounted, that the config snapshots.
+///
+/// The line must be exactly `SUBVOLUME="<path>"`, optionally followed by
+/// spaces or tabs, and appear once. The path must be absolute, with no
+/// `.` or `..` component, no quote, backslash or `$`, and no control
+/// character. Anything else is `None`: a missing line, a repeated one, a
+/// value that is unquoted or not one plain path. A comment or another key
+/// is skipped.
+pub fn config_subvolume(text: &str) -> Option<String> {
+    let mut values = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(SUBVOLUME_KEY));
+    let line = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let (path, rest) = line.strip_prefix('"')?.split_once('"')?;
+    let plain = path.starts_with('/')
+        && !path.contains(['\\', '$'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "." | ".."));
+    (plain && rest.trim_end_matches([' ', '\t']).is_empty()).then(|| path.to_string())
+}
+
+/// The key, with its `=`, of the line [`config_subvolume`] reads.
+const SUBVOLUME_KEY: &str = "SUBVOLUME=";
 
 /// Splits RFC 4180 text into records of fields, unquoting each field.
 ///
@@ -476,5 +507,42 @@ mod tests {
             SnapperCsvError::Unrecognised("+1".to_string()).to_string(),
             "snapper printed an unrecognised value: +1"
         );
+    }
+
+    #[test]
+    fn reads_the_subvolume_a_config_snapshots() {
+        let config = "# subvolume to snapshot\nSUBVOLUME=\"/home\"\n\
+                      FSTYPE=\"btrfs\"\nALLOW_USERS=\"\"\n";
+        assert_eq!(config_subvolume(config), Some("/home".to_string()));
+        assert_eq!(
+            config_subvolume("SUBVOLUME=\"/\"\t \n"),
+            Some("/".to_string())
+        );
+    }
+
+    #[test]
+    fn a_missing_repeated_or_malformed_subvolume_is_none() {
+        let cases = [
+            "",
+            "FSTYPE=\"btrfs\"\n",
+            "# SUBVOLUME=\"/\"\n",
+            " SUBVOLUME=\"/\"\n",
+            "SUBVOLUMES=\"/\"\n",
+            "SUBVOLUME=\"/\"\nSUBVOLUME=\"/home\"\n",
+            "SUBVOLUME=/\n",
+            "SUBVOLUME=\"/\n",
+            "SUBVOLUME=\"\"\n",
+            "SUBVOLUME=\"home\"\n",
+            "SUBVOLUME=\"/home/../etc\"\n",
+            "SUBVOLUME=\"/./home\"\n",
+            "SUBVOLUME=\"/ho\\\"me\"\n",
+            "SUBVOLUME=\"/$HOME\"\n",
+            "SUBVOLUME=\"/home\" # the homes\n",
+            "SUBVOLUME=\"/home\"x\n",
+            "SUBVOLUME=\"/ho\u{1b}me\"\n",
+        ];
+        for text in cases {
+            assert_eq!(config_subvolume(text), None, "{text:?}");
+        }
     }
 }

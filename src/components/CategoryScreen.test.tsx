@@ -96,7 +96,7 @@ function calls(command: string) {
 
 // A Package caches shell with only the props every screen must give.
 function renderScreen(
-  props: Partial<Parameters<typeof CategoryScreen>[0]> = {},
+  props: Partial<Omit<Parameters<typeof CategoryScreen>[0], 'showAge' | 'ageVerb'>> = {},
   target: VolumeOption = volume,
 ) {
   return render(

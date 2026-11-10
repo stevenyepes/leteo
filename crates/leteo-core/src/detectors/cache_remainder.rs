@@ -141,6 +141,7 @@ fn item(
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     }
 }
 

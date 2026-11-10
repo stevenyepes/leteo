@@ -31,11 +31,14 @@ use crate::exit::Exit;
 use crate::runner::Execution;
 use crate::system::{Captured, ProbeError, System};
 use leteo_core::adapters::findmnt::{parse_findmnt, MountRow};
-use leteo_core::adapters::snapshots::{classify_qgroup_show, QgroupStatus};
+use leteo_core::adapters::snapper::config_subvolume;
+use leteo_core::adapters::snapshots::{
+    classify_qgroup_show, default_snapshot, running_snapshots, QgroupStatus, SnapshotOutputError,
+};
 use leteo_core::domain::{
     btrfs_mounts_argv, btrfs_snapshot_list_argv, is_valid_config_name, qgroup_show_argv,
     snapper_list_argv, ConfigListing, FilesystemListing, FilesystemQgroups, Listing, PrivilegedOp,
-    QgroupReading, QuotaCapture, Quotas, SnapshotListing,
+    ProtectedSnapshots, QgroupReading, QuotaCapture, Quotas, SnapshotListing,
 };
 
 /// How a query op ran: what it captured, and the document it gives.
@@ -78,7 +81,10 @@ pub(crate) fn run(op: &PrivilegedOp, system: &dyn System, stderr: &mut dyn Write
 }
 
 /// Lists the snapshots of every snapper config, in sorted order, with one
-/// [`snapper_list_argv`] capture each.
+/// [`snapper_list_argv`] capture each, and the snapshots no config may delete,
+/// as [`protected_snapshots`] reads them. Each config also carries the
+/// `SUBVOLUME` its file names, read through [`System::snapper_config`] and
+/// parsed by core's [`config_subvolume`], or `None` when it cannot be read.
 ///
 /// With no snapper, or no valid config, it lists every btrfs filesystem
 /// instead, with one [`btrfs_snapshot_list_argv`] capture each through the
@@ -107,14 +113,46 @@ fn snapshot_list(system: &dyn System, stderr: &mut dyn Write) -> Query {
             Ok(captured) => captured,
             Err(e) => return captures.failed(capture_exit(&e), &e),
         };
+        let subvolume = system
+            .snapper_config(&config)
+            .as_deref()
+            .and_then(config_subvolume);
         listings.push(ConfigListing {
             config,
             listing: listing(captured),
+            subvolume,
         });
     }
     captures.done(serde_json::to_string(&SnapshotListing::Snapper {
         configs: listings,
+        protected: protected_snapshots(system),
     }))
+}
+
+/// The running and default snapshots, from the two probes the
+/// `snapper-delete` re-check reads them with, parsed by core's
+/// [`running_snapshots`] and [`default_snapshot`].
+///
+/// A probe that fails, or whose output does not parse, is
+/// [`ProtectedSnapshots::Unknown`] with why, cut to the audit's field bound,
+/// and not a failure of the listing.
+fn protected_snapshots(system: &dyn System) -> ProtectedSnapshots {
+    let known = || -> Result<ProtectedSnapshots, String> {
+        let fsroot = system.root_fsroot().map_err(|e| e.to_string())?;
+        let running = running_snapshots(&fsroot).map_err(|e| unparseable("findmnt", &e))?;
+        let get_default = system.default_subvolume().map_err(|e| e.to_string())?;
+        let default = default_snapshot(&get_default).map_err(|e| unparseable("btrfs", &e))?;
+        Ok(ProtectedSnapshots::Known { running, default })
+    };
+    known().unwrap_or_else(|reason| ProtectedSnapshots::Unknown {
+        reason: bounded(&reason),
+    })
+}
+
+/// Why output of `tool` that does not parse leaves the protected snapshots
+/// unknown, in the words the re-check's refusal uses.
+fn unparseable(tool: &str, e: &SnapshotOutputError) -> String {
+    ProbeError::Unparseable(format!("{tool}: {e}")).to_string()
 }
 
 /// Lists the snapshots of every btrfs filesystem [`btrfs_mounts`] finds, in
@@ -440,6 +478,8 @@ mod tests {
                             1,2026-10-01 09:00:00,timeline,timeline,single,\n";
     const HOME_CSV: &str = "number,date,description,cleanup,type,pre-number\n\
                             0,,current,,single,\n";
+    const ROOT_CONFIG: &str = "# subvolume to snapshot\nSUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n";
+    const HOME_CONFIG: &str = "SUBVOLUME=\"/home\"\nFSTYPE=\"btrfs\"\n";
 
     /// Two btrfs filesystems: one mounted at `/`, `/home` and `/.snapshots`,
     /// the other at `/srv` and, from its top level, `/mnt/pool`.
@@ -465,6 +505,8 @@ mod tests {
         root: Result<Captured, CaptureFailure>,
     ) -> FakeSystem {
         let mut system = FakeSystem::safe();
+        system.config_files.insert("home", HOME_CONFIG);
+        system.config_files.insert("root", ROOT_CONFIG);
         system.captures.insert(snapper_list_argv("home"), home);
         system.captures.insert(snapper_list_argv("root"), root);
         system
@@ -578,9 +620,18 @@ mod tests {
             json!({
                 "source": "snapper",
                 "configs": [
-                    {"config": "home", "listing": {"state": "listed", "output": HOME_CSV}},
-                    {"config": "root", "listing": {"state": "listed", "output": ROOT_CSV}},
+                    {
+                        "config": "home",
+                        "listing": {"state": "listed", "output": HOME_CSV},
+                        "subvolume": "/home",
+                    },
+                    {
+                        "config": "root",
+                        "listing": {"state": "listed", "output": ROOT_CSV},
+                        "subvolume": "/",
+                    },
                 ],
+                "protected": {"state": "known", "running": [], "default": null},
             })
         );
         assert_eq!(
@@ -594,6 +645,44 @@ mod tests {
     }
 
     #[test]
+    fn a_config_whose_subvolume_cannot_be_read_still_lists_with_none() {
+        let cases = [
+            (None, "unreadable"),
+            (Some("FSTYPE=\"btrfs\"\n"), "no SUBVOLUME line"),
+            (Some("SUBVOLUME=/home\n"), "unquoted"),
+            (Some("SUBVOLUME=\"home\"\n"), "relative"),
+        ];
+        for (home, case) in cases {
+            let mut system = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+            match home {
+                Some(text) => system.config_files.insert("home", text),
+                None => system.config_files.remove("home"),
+            };
+            let ran = run(&system);
+
+            assert_eq!(ran.exit, Exit::Ok, "{case}: {}", ran.stderr);
+            assert_eq!(
+                ran.captured,
+                [snapper_list_argv("home"), snapper_list_argv("root")],
+                "{case}"
+            );
+            let listing: SnapshotListing = serde_json::from_str(&ran.stdout).unwrap();
+            let SnapshotListing::Snapper { configs, .. } = listing else {
+                panic!("{case}: {listing:?}");
+            };
+            let subvolumes: Vec<_> = configs.iter().map(|c| c.subvolume.as_deref()).collect();
+            assert_eq!(subvolumes, [None, Some("/")], "{case}");
+            assert_eq!(
+                configs[0].listing,
+                Listing::Listed {
+                    output: HOME_CSV.to_owned()
+                },
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn a_config_whose_listing_exits_non_zero_is_failed_and_the_run_is_ok() {
         let refused = Ok(Captured {
             status: Some(1),
@@ -604,7 +693,7 @@ mod tests {
 
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.stderr);
         let listing: SnapshotListing = serde_json::from_str(&ran.stdout).unwrap();
-        let SnapshotListing::Snapper { configs } = listing else {
+        let SnapshotListing::Snapper { configs, .. } = listing else {
             panic!("{listing:?}");
         };
         assert_eq!(configs.len(), 2);
@@ -626,6 +715,64 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["statuses"], json!([1, 0]));
         assert_eq!(lines[0]["result"], "ok");
+    }
+
+    #[test]
+    fn the_snapper_listing_names_the_running_and_default_snapshots() {
+        let mut system = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+        system.fsroot = Ok("/@/.snapshots/42/snapshot\n");
+        system.default_subvolume =
+            Ok("ID 268 gen 1017 top level 257 path @/.snapshots/7/snapshot\n");
+        let ran = run(&system);
+
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.stderr);
+        assert_eq!(
+            ran.captured,
+            [snapper_list_argv("home"), snapper_list_argv("root")]
+        );
+        let document: Value = serde_json::from_str(&ran.stdout).unwrap();
+        assert_eq!(
+            document["protected"],
+            json!({"state": "known", "running": [42], "default": 7})
+        );
+    }
+
+    #[test]
+    fn a_protected_probe_that_fails_or_does_not_parse_is_unknown_and_the_run_is_ok() {
+        let mut fsroot_failed = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+        fsroot_failed.fsroot = Err(io::ErrorKind::NotFound);
+        let mut fsroot_empty = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+        fsroot_empty.fsroot = Ok("");
+        let mut default_failed = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+        default_failed.default_subvolume = Err(io::ErrorKind::PermissionDenied);
+        let mut not_btrfs = snapper_system(listed(HOME_CSV), listed(ROOT_CSV));
+        not_btrfs.default_subvolume = Ok("ERROR: not a btrfs filesystem: /\n");
+        let cases = [
+            (fsroot_failed, "findmnt"),
+            (fsroot_empty, "findmnt"),
+            (default_failed, "btrfs"),
+            (not_btrfs, "btrfs"),
+        ];
+        for (system, tool) in cases {
+            let ran = run(&system);
+
+            assert_eq!(ran.exit, Exit::Ok, "{tool}: {}", ran.stderr);
+            let listing: SnapshotListing = serde_json::from_str(&ran.stdout).unwrap();
+            let SnapshotListing::Snapper { configs, protected } = listing else {
+                panic!("{listing:?}");
+            };
+            assert_eq!(configs.len(), 2, "{tool}");
+            let ProtectedSnapshots::Unknown { reason } = protected else {
+                panic!("{tool}: {protected:?}");
+            };
+            assert!(reason.contains(tool), "{tool}: {reason}");
+            assert!(reason.len() <= crate::audit::AUDIT_FIELD_MAX_BYTES);
+
+            let lines = ran.lines();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0]["result"], "ok", "{tool}");
+            assert_eq!(lines[0]["reason"], Value::Null, "{tool}");
+        }
     }
 
     #[test]

@@ -16,10 +16,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::python_pycache;
 use leteo_core::domain::{
-    gate_launch, Category, CategoryResult, CleanMethod, GateDecision, GateSkipReason, Item,
-    NotRunReason, OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
-    Safety, ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepId, StepOutcome,
-    StepResult, UnsafePath, Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
+    gate_launch, Category, CategoryResult, CleanMethod, ConfigListing, FilesystemListing,
+    GateDecision, GateSkipReason, Item, Listing, NotRunReason, OutputStream, PinIndex, PlanError,
+    PreflightResult, PrivilegedOp, Protected, ProtectedSnapshots, QgroupReading, QuotaState,
+    Safety, ScanItem, ScanReport, ScanResult, SelectionError, SnapshotListing, SnapshotsOutcome,
+    SnapshotsView, Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
+    MIN_JOURNAL_SIZE_BYTES,
 };
 
 use super::exec::{execute, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
@@ -28,6 +30,7 @@ use super::preflight::{preflight_step, read_mountinfo, MountPoints, MOUNTINFO};
 use super::*;
 use crate::adapters::run_history;
 use crate::adapters::scan::{item_devs, LastScan, ScanError};
+use crate::adapters::snapshots::{list_snapshots_with, listing_gate};
 
 /// A new, empty directory under the temp dir.
 fn fixture() -> PathBuf {
@@ -62,6 +65,7 @@ fn item(path: &Path, size_bytes: u64) -> Item {
         project: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     }
 }
 
@@ -4009,6 +4013,134 @@ fn a_gate_launch_that_cannot_start_fails_with_no_code() {
     assert_eq!(events, [RunEvent::StepStarted { step: step_id(7) }]);
 }
 
+/// Captures a query launched as `/bin/sh -c script`, with the file the
+/// script may write its stdin to as `$0`; returns the result and that
+/// stdin, `None` when it wrote none.
+fn capture_sh(script: &str) -> (Result<gate::Captured, String>, Option<String>) {
+    let stdin_file = fixture().join("stdin.json");
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script).arg(&stdin_file);
+    let result = gate::capture_gate(&PrivilegedOp::SnapshotList, command);
+    (result, fs::read_to_string(&stdin_file).ok())
+}
+
+#[test]
+fn a_query_gets_the_op_then_eof_in_its_own_group_in_root_with_the_step_path() {
+    let (result, stdin) = capture_sh(
+        r#"cat > "$0"; [ "$(cut -d" " -f5 /proc/$$/stat)" -eq $$ ] && g=own; printf '%s %s %s' "$g" "$PWD" "$PATH""#,
+    );
+
+    let op = serde_json::to_string(&PrivilegedOp::SnapshotList).unwrap();
+    assert_eq!(stdin, Some(op));
+    assert_eq!(
+        result,
+        Ok(gate::Captured::Document("own / /usr/bin".to_owned()))
+    );
+}
+
+#[test]
+fn a_query_document_on_one_line_past_line_bytes_is_captured_whole() {
+    let len = LINE_BYTES * 3 + 1;
+    let (result, _) = capture_sh(&format!(
+        "cat > /dev/null; head -c {len} /dev/zero | tr '\\0' x; echo"
+    ));
+
+    let expected = format!("{}\n", "x".repeat(len));
+    assert_eq!(result, Ok(gate::Captured::Document(expected)));
+}
+
+#[test]
+fn a_query_document_of_exactly_the_cap_is_captured_and_one_byte_more_is_an_error() {
+    let cap = gate::QUERY_STDOUT_CAP;
+    let script = |len: usize| format!("cat > /dev/null; head -c {len} /dev/zero | tr '\\0' x");
+
+    let (at_cap, _) = capture_sh(&script(cap));
+    assert!(
+        matches!(&at_cap, Ok(gate::Captured::Document(doc)) if doc.len() == cap),
+        "{:?}",
+        at_cap.map(|_| ())
+    );
+
+    let (over, _) = capture_sh(&script(cap + 1));
+    let error = over.unwrap_err();
+    assert!(error.contains("more than"), "{error}");
+}
+
+#[test]
+fn a_query_that_exits_126_or_127_is_skipped_by_polkit() {
+    for (code, reason) in [
+        (126, GateSkipReason::PolkitDismissed),
+        (127, GateSkipReason::PolkitDenied),
+    ] {
+        let (result, stdin) = capture_sh(&format!("cat > \"$0\"; exit {code}"));
+
+        assert_eq!(result, Ok(gate::Captured::Skipped(reason)), "{code}");
+        assert!(stdin.is_some(), "{code}");
+    }
+}
+
+#[test]
+fn a_query_that_exits_5_or_6_is_an_error_with_its_stderr_tail() {
+    for code in [5, 6] {
+        let (result, _) = capture_sh(&format!(
+            "cat > /dev/null; echo '{{}}'; echo refused >&2; exit {code}"
+        ));
+
+        let error = result.unwrap_err();
+        assert!(error.contains(&format!("exited {code}")), "{error}");
+        assert!(error.contains("refused"), "{error}");
+    }
+}
+
+#[test]
+fn a_query_killed_by_a_signal_is_an_error() {
+    let (result, _) = capture_sh("cat > /dev/null; kill -KILL $$");
+
+    let error = result.unwrap_err();
+    assert!(error.contains("signal 9"), "{error}");
+}
+
+#[test]
+fn a_query_whose_stdout_is_not_utf8_is_an_error() {
+    let (result, _) = capture_sh(r"cat > /dev/null; printf '\377\376'; echo why >&2");
+
+    let error = result.unwrap_err();
+    assert_eq!(error, "the query's stdout is not UTF-8\nwhy");
+}
+
+#[test]
+fn a_query_whose_left_behind_child_holds_stdout_open_past_the_grace_is_an_error() {
+    // The background sleep keeps the query's stdout and stderr open after
+    // the shell exits 0; it is never signalled.
+    let (result, _) = capture_sh("cat > /dev/null; echo held >&2; sleep 3 & exit 0");
+
+    let error = result.unwrap_err();
+    assert_eq!(error, "the query's stdout did not close\nheld");
+}
+
+#[test]
+fn a_query_with_far_more_stderr_than_the_tail_keeps_only_its_last_lines() {
+    let (result, _) = capture_sh(
+        "cat > /dev/null; i=0; while [ $i -lt 5000 ]; do echo \"line $i\" >&2; i=$((i+1)); done; exit 5",
+    );
+
+    let error = result.unwrap_err();
+    let lines: Vec<&str> = error.lines().collect();
+    let expected: Vec<String> = (4980..5000).map(|n| format!("line {n}")).collect();
+    assert_eq!(lines[0], "the query exited 5");
+    assert_eq!(lines[1..], expected);
+}
+
+#[test]
+fn a_query_that_cannot_start_is_an_error() {
+    let result = gate::capture_gate(
+        &PrivilegedOp::SnapshotList,
+        Command::new(fixture().join("missing")),
+    );
+
+    assert!(result.is_err(), "{result:?}");
+}
+
 /// Hands each event a Run on another thread sends on `events` to
 /// `on_event`, as it comes, until the Run drops its sender; returns them in
 /// order. With no event for 30 s the Run is stopped through `runs`, so a
@@ -4670,4 +4802,733 @@ fn a_gate_whose_dependency_failed_never_waits() {
         .iter()
         .any(|e| matches!(e, RunEvent::GateWaiting { .. })));
     assert_eq!(run.launches, 0);
+}
+
+/// A snapper `snapshot-list` document: config `root` of `/` listing
+/// snapshots 0, 412 and 413, with nothing running or default.
+fn snapper_document() -> String {
+    snapper_document_of(Some("/"))
+}
+
+/// [`snapper_document`] with the `root` config's subvolume `subvolume`.
+fn snapper_document_of(subvolume: Option<&str>) -> String {
+    serde_json::to_string(&SnapshotListing::Snapper {
+        configs: vec![ConfigListing {
+            config: "root".into(),
+            listing: Listing::Listed {
+                output: "number,date,description,cleanup,type,pre-number\n\
+                         0,,current,,single,\n\
+                         412,2026-10-14 18:03:10,pacman -Syu,number,pre,\n\
+                         413,2026-10-14 18:05:52,pacman -Syu,number,post,412\n"
+                    .into(),
+            },
+            subvolume: subvolume.map(str::to_owned),
+        }],
+        protected: ProtectedSnapshots::Known {
+            running: Vec::new(),
+            default: None,
+        },
+    })
+    .unwrap()
+}
+
+/// A btrfs `snapshot-list` document: one filesystem with one snapshot.
+fn btrfs_document() -> String {
+    serde_json::to_string(&SnapshotListing::Btrfs {
+        filesystems: vec![FilesystemListing {
+            mount: "/".into(),
+            uuid: "0f1e2d3c-test".into(),
+            listing: Listing::Listed {
+                output: "ID 259 gen 1 cgen 1 top level 5 otime 2026-10-01 09:12:44 path snap\n"
+                    .into(),
+            },
+        }],
+    })
+    .unwrap()
+}
+
+/// A Scan session holding a stored Scan with one build-output Category.
+fn stored_scans() -> ScanSession {
+    let root = fixture();
+    let scans = ScanSession::default();
+    scans.store(last_scan(
+        &root,
+        vec![category(
+            "test",
+            vec![item(&root.join("home/a/target"), 10)],
+        )],
+    ));
+    scans
+}
+
+/// A Scan session holding a stored Scan of a btrfs Volume mounted at a
+/// fixture root, and that root.
+fn stored_btrfs_scans() -> (ScanSession, PathBuf) {
+    let root = fixture();
+    let mut last = last_scan(&root, Vec::new());
+    last.volume.fs_type = "btrfs".into();
+    last.report.volume.fs_type = "btrfs".into();
+    let scans = ScanSession::default();
+    scans.store(last);
+    (scans, root)
+}
+
+/// A live mount table with `/` and each of `points` mounted from its own
+/// filesystem.
+fn mount_table(points: &[&Path]) -> String {
+    let root = "22 1 0:21 / / rw,relatime shared:1 - btrfs /dev/mapper/root rw\n".to_owned();
+    (0..).zip(points).fold(root, |text, (n, point)| {
+        text + &format!(
+            "{} 22 0:{} / {} rw,relatime - btrfs /dev/sd{n} rw\n",
+            60 + n,
+            60 + n,
+            point.display()
+        )
+    })
+}
+
+/// Lists the snapshots of `scans` with the helper installed when
+/// `installed`, each launch answered by the next of `answers`, and a mount
+/// table holding `/` alone; returns the outcome and the ops launched, in
+/// order.
+fn list_with(
+    runs: &RunSession,
+    scans: &ScanSession,
+    installed: bool,
+    answers: Vec<Result<gate::Captured, String>>,
+) -> (Result<SnapshotsOutcome, String>, Vec<PrivilegedOp>) {
+    list_on(runs, scans, installed, answers, Ok(mount_table(&[])))
+}
+
+/// [`list_with`], with `table` as what reading the mount table gives.
+fn list_on(
+    runs: &RunSession,
+    scans: &ScanSession,
+    installed: bool,
+    answers: Vec<Result<gate::Captured, String>>,
+    table: std::io::Result<String>,
+) -> (Result<SnapshotsOutcome, String>, Vec<PrivilegedOp>) {
+    let mut answers = answers.into_iter();
+    let mut launched = Vec::new();
+    let mut table = Some(table);
+    let outcome = list_snapshots_with(
+        runs,
+        scans,
+        &mut || installed,
+        &mut || table.take().expect("the mount table is read at most once"),
+        &mut |op| {
+            launched.push(op.clone());
+            answers
+                .next()
+                .unwrap_or_else(|| Err("no answer left".to_owned()))
+        },
+    );
+    (outcome, launched)
+}
+
+/// Lists a snapper document whose `root` config has `subvolume` into
+/// `scans`, with `table` as the mount table, and returns the snapshots of
+/// the stored Scan's Category, by path, with why each is unavailable.
+fn list_placed(
+    scans: &ScanSession,
+    subvolume: Option<&str>,
+    table: std::io::Result<String>,
+) -> Vec<(PathBuf, Option<&'static str>)> {
+    let qgroups = serde_json::to_string(&QgroupReading {
+        filesystems: Vec::new(),
+    })
+    .unwrap();
+    let (outcome, _) = list_on(
+        &RunSession::default(),
+        scans,
+        true,
+        vec![
+            Ok(gate::Captured::Document(snapper_document_of(subvolume))),
+            Ok(gate::Captured::Document(qgroups)),
+        ],
+        table,
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    scans
+        .read_last(|last| {
+            let snapper = last.report.categories.iter().find(|c| c.id == "snapper");
+            snapper
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| (i.item.path.clone(), i.item.unavailable))
+                .collect()
+        })
+        .unwrap()
+}
+
+/// The reasons of `rows` but snapshot 0's, which is never selectable.
+fn reasons_but_live(rows: &[(PathBuf, Option<&'static str>)]) -> Vec<Option<&'static str>> {
+    rows.iter()
+        .filter(|(path, _)| path != Path::new("snapper:root/0"))
+        .map(|(_, reason)| *reason)
+        .collect()
+}
+
+/// The ids of the stored Scan's Categories, in report order.
+fn category_ids(scans: &ScanSession) -> Vec<&'static str> {
+    scans
+        .read_last(|last| last.report.categories.iter().map(|c| c.id).collect())
+        .unwrap()
+}
+
+#[test]
+fn a_snapper_listing_is_listed_and_upserts_the_snapshots_category_into_the_stored_scan() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+    scans.store(
+        scans
+            .read_last(|last| {
+                let mut last = last.clone();
+                last.volume.fs_type = "btrfs".into();
+                last.volume.mounts.extend(volume(&[Path::new("/")]).mounts);
+                last
+            })
+            .unwrap(),
+    );
+    let qgroups = serde_json::to_string(&QgroupReading {
+        filesystems: Vec::new(),
+    })
+    .unwrap();
+
+    let (outcome, launched) = list_with(
+        &runs,
+        &scans,
+        true,
+        vec![
+            Ok(gate::Captured::Document(snapper_document())),
+            Ok(gate::Captured::Document(qgroups)),
+        ],
+    );
+
+    assert_eq!(
+        launched,
+        [PrivilegedOp::SnapshotList, PrivilegedOp::QgroupShow]
+    );
+    let Ok(SnapshotsOutcome::Listed {
+        view: SnapshotsView::Snapper { category, .. },
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(category.items.len(), 3);
+    assert_eq!(category_ids(&scans), ["test", "snapper"]);
+    let stored = scans
+        .read_last(|last| last.report.categories[1].clone())
+        .unwrap();
+    assert_eq!(stored, category);
+    let selection = [PathBuf::from("snapper:root/412")];
+    assert!(plan_for_selection(&scans, &selection).is_ok());
+    assert!(runs.begin(&scans).is_ok(), "the listing freed its slots");
+}
+
+#[test]
+fn the_listing_gate_shows_the_gate_command_and_the_ops_a_listing_launches_in_order() {
+    let command = gate_command();
+    let launch: Vec<String> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|part| part.to_str().unwrap().to_owned())
+        .collect();
+    let qgroups = serde_json::to_string(&QgroupReading {
+        filesystems: Vec::new(),
+    })
+    .unwrap();
+
+    let (outcome, launched) = list_with(
+        &RunSession::default(),
+        &stored_scans(),
+        true,
+        vec![
+            Ok(gate::Captured::Document(snapper_document())),
+            Ok(gate::Captured::Document(qgroups)),
+        ],
+    );
+
+    let gate = listing_gate();
+    assert_eq!(gate.launch, launch);
+    assert_eq!(gate.launch, gate_launch());
+    assert_eq!(
+        gate.ops,
+        [PrivilegedOp::SnapshotList, PrivilegedOp::QgroupShow]
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(launched, gate.ops);
+}
+
+#[test]
+fn a_dismissed_qgroup_show_after_a_good_listing_is_listed_with_quotas_unread() {
+    for answer in [
+        Ok(gate::Captured::Skipped(GateSkipReason::PolkitDismissed)),
+        Err("the query exited 5".to_owned()),
+        Ok(gate::Captured::Document("not json".to_owned())),
+    ] {
+        let runs = RunSession::default();
+        let scans = stored_scans();
+
+        let (outcome, launched) = list_with(
+            &runs,
+            &scans,
+            true,
+            vec![Ok(gate::Captured::Document(snapper_document())), answer],
+        );
+
+        assert_eq!(launched.len(), 2, "QgroupShow is launched once");
+        assert!(
+            matches!(
+                &outcome,
+                Ok(SnapshotsOutcome::Listed {
+                    view: SnapshotsView::Snapper {
+                        quotas: QuotaState::Unread,
+                        ..
+                    },
+                })
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(category_ids(&scans), ["test", "snapper"]);
+    }
+}
+
+#[test]
+fn a_missing_helper_is_skipped_without_a_launch() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+
+    let (outcome, launched) = list_with(&runs, &scans, false, Vec::new());
+
+    assert_eq!(
+        outcome,
+        Ok(SnapshotsOutcome::Skipped {
+            reason: GateSkipReason::HelperMissing
+        })
+    );
+    assert!(launched.is_empty());
+    assert_eq!(category_ids(&scans), ["test"]);
+}
+
+#[test]
+fn a_first_launch_polkit_skipped_is_skipped_and_launches_nothing_more() {
+    for reason in [
+        GateSkipReason::PolkitDismissed,
+        GateSkipReason::PolkitDenied,
+    ] {
+        let runs = RunSession::default();
+        let scans = stored_scans();
+
+        let (outcome, launched) = list_with(
+            &runs,
+            &scans,
+            true,
+            vec![Ok(gate::Captured::Skipped(reason))],
+        );
+
+        assert_eq!(outcome, Ok(SnapshotsOutcome::Skipped { reason }));
+        assert_eq!(launched, [PrivilegedOp::SnapshotList]);
+        assert_eq!(category_ids(&scans), ["test"]);
+    }
+}
+
+#[test]
+fn a_first_launch_exit_126_through_the_capture_gate_is_skipped_polkit_dismissed() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+
+    let outcome = list_snapshots_with(
+        &runs,
+        &scans,
+        &mut || true,
+        &mut || Ok(mount_table(&[])),
+        &mut |op| {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg("cat > /dev/null; exit 126");
+            gate::capture_gate(op, command)
+        },
+    );
+
+    assert_eq!(
+        outcome,
+        Ok(SnapshotsOutcome::Skipped {
+            reason: GateSkipReason::PolkitDismissed
+        })
+    );
+}
+
+#[test]
+fn a_first_launch_that_fails_or_does_not_parse_is_an_error() {
+    for answer in [
+        Err("the query exited 5\nrefused".to_owned()),
+        Ok(gate::Captured::Document("{\"source\":\"zfs\"}".to_owned())),
+    ] {
+        let runs = RunSession::default();
+        let scans = stored_scans();
+
+        let (outcome, launched) = list_with(&runs, &scans, true, vec![answer]);
+
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert_eq!(launched, [PrivilegedOp::SnapshotList]);
+        assert_eq!(category_ids(&scans), ["test"]);
+        assert!(runs.begin(&scans).is_ok(), "the listing freed its slots");
+    }
+}
+
+#[test]
+fn a_first_launch_exit_5_through_the_capture_gate_is_an_error() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+
+    let outcome = list_snapshots_with(
+        &runs,
+        &scans,
+        &mut || true,
+        &mut || Ok(mount_table(&[])),
+        &mut |op| {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg("cat > /dev/null; exit 5");
+            gate::capture_gate(op, command)
+        },
+    );
+
+    let error = outcome.unwrap_err();
+    assert!(error.contains("exited 5"), "{error}");
+}
+
+#[test]
+fn a_btrfs_listing_is_listed_and_upserts_nothing() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+
+    let (outcome, launched) = list_with(
+        &runs,
+        &scans,
+        true,
+        vec![Ok(gate::Captured::Document(btrfs_document()))],
+    );
+
+    assert!(
+        matches!(
+            &outcome,
+            Ok(SnapshotsOutcome::Listed {
+                view: SnapshotsView::Btrfs { filesystems },
+            }) if filesystems.len() == 1
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(launched, [PrivilegedOp::SnapshotList], "no QgroupShow");
+    assert_eq!(category_ids(&scans), ["test"]);
+}
+
+#[test]
+fn a_relist_that_is_skipped_fails_or_is_btrfs_leaves_no_snapshots_category() {
+    let qgroups = serde_json::to_string(&QgroupReading {
+        filesystems: Vec::new(),
+    })
+    .unwrap();
+    let relists: [(bool, Vec<Result<gate::Captured, String>>); 5] = [
+        (false, Vec::new()),
+        (
+            true,
+            vec![Ok(gate::Captured::Skipped(GateSkipReason::PolkitDismissed))],
+        ),
+        (true, vec![Err("the query exited 5".to_owned())]),
+        (
+            true,
+            vec![Ok(gate::Captured::Document("not json".to_owned()))],
+        ),
+        (true, vec![Ok(gate::Captured::Document(btrfs_document()))]),
+    ];
+    for (installed, answers) in relists {
+        let runs = RunSession::default();
+        let scans = stored_scans();
+        let (first, _) = list_with(
+            &runs,
+            &scans,
+            true,
+            vec![
+                Ok(gate::Captured::Document(snapper_document())),
+                Ok(gate::Captured::Document(qgroups.clone())),
+            ],
+        );
+        assert!(first.is_ok(), "{first:?}");
+        assert_eq!(category_ids(&scans), ["test", "snapper"]);
+
+        let (_relist, _) = list_with(&runs, &scans, installed, answers);
+
+        assert_eq!(category_ids(&scans), ["test"]);
+        let selection = [PathBuf::from("snapper:root/412")];
+        assert!(matches!(
+            plan_for_selection(&scans, &selection),
+            Err(RunError::Selection(SelectionError::UnknownPath(_))),
+        ));
+    }
+}
+
+#[test]
+fn a_relist_through_the_capture_gate_exiting_126_leaves_no_snapshots_category() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+    let (first, _) = list_with(
+        &runs,
+        &scans,
+        true,
+        vec![Ok(gate::Captured::Document(snapper_document()))],
+    );
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(category_ids(&scans), ["test", "snapper"]);
+
+    let outcome = list_snapshots_with(
+        &runs,
+        &scans,
+        &mut || true,
+        &mut || Ok(mount_table(&[])),
+        &mut |op| {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg("cat > /dev/null; exit 126");
+            gate::capture_gate(op, command)
+        },
+    );
+
+    assert_eq!(
+        outcome,
+        Ok(SnapshotsOutcome::Skipped {
+            reason: GateSkipReason::PolkitDismissed
+        })
+    );
+    assert_eq!(category_ids(&scans), ["test"]);
+}
+
+#[test]
+fn a_listing_is_refused_while_a_run_a_scan_or_another_listing_holds_a_slot() {
+    let runs = RunSession::default();
+    let scans = stored_scans();
+
+    let run = runs.begin(&scans).unwrap();
+    let (outcome, launched) = list_with(&runs, &scans, true, Vec::new());
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(launched.is_empty());
+    drop(run);
+
+    let scan = scans.begin().unwrap();
+    let (outcome, launched) = list_with(&runs, &scans, true, Vec::new());
+    let error = outcome.unwrap_err();
+    assert!(error.contains("Scan"), "{error}");
+    assert!(launched.is_empty());
+    drop(scan);
+
+    let listing = runs.begin_listing(&scans).unwrap();
+    let (outcome, launched) = list_with(&runs, &scans, true, Vec::new());
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(launched.is_empty());
+    assert!(matches!(runs.begin(&scans), Err(RunError::Listing)));
+    assert!(matches!(scans.begin(), Err(ScanError::Listing)));
+    assert!(!runs.stop(), "a listing is not a Run to stop");
+    drop(listing);
+
+    assert!(runs.begin(&scans).is_ok());
+}
+
+#[test]
+fn cancel_scan_returns_false_while_a_listing_or_a_run_holds_the_slots_and_true_for_a_scan() {
+    let runs = RunSession::default();
+    let scans = ScanSession::default();
+
+    let listing = runs.begin_listing(&scans).unwrap();
+    assert!(!scans.cancel(), "a listing is not a Scan to cancel");
+    drop(listing);
+
+    let run = runs.begin(&scans).unwrap();
+    assert!(!scans.cancel(), "a Run is not a Scan to cancel");
+    drop(run);
+
+    let scan = scans.begin().unwrap();
+    assert!(scans.cancel());
+    assert!(scan.cancel_flag().load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_run_or_a_scan_refused_during_a_listing_names_the_listing_and_the_polkit_dialog() {
+    let runs = RunSession::default();
+    let scans = ScanSession::default();
+    let _listing = runs.begin_listing(&scans).unwrap();
+    let expected = "Snapshots are being listed; answer or dismiss the polkit dialog first.";
+
+    let run = runs.begin(&scans).unwrap_err();
+    assert!(matches!(run, RunError::Listing), "{run:?}");
+    assert_eq!(run.to_string(), expected);
+    assert_eq!(scans.begin().unwrap_err().to_string(), expected);
+    let (outcome, _) = list_with(&runs, &scans, true, Vec::new());
+    assert_eq!(outcome.unwrap_err(), expected);
+}
+
+#[test]
+fn an_ext4_scanned_volume_upserts_every_snapshot_unavailable() {
+    let scans = stored_scans();
+    let root = scans.read_last(|last| last.roots[0].clone()).unwrap();
+
+    let rows = list_placed(&scans, Some("/"), Ok(mount_table(&[&root])));
+
+    assert_eq!(rows.len(), 3);
+    for reason in reasons_but_live(&rows) {
+        assert_eq!(
+            reason,
+            Some("The scanned Volume is not btrfs; scan the Volume this snapshot is on to delete it.")
+        );
+    }
+    let selection = [PathBuf::from("snapper:root/412")];
+    assert!(matches!(
+        plan_for_selection(&scans, &selection),
+        Err(RunError::Plan(PlanError::Unavailable { .. }))
+    ));
+}
+
+#[test]
+fn a_config_on_another_filesystem_or_of_an_unknown_one_upserts_unavailable_rows() {
+    let (scans, root) = stored_btrfs_scans();
+    let other = "Its config's subvolume is on another Volume; scan that Volume to delete it.";
+    let unknown = "Leteo can't tell which Volume this config is on.";
+    let unread = || Err(std::io::Error::other("no table"));
+    let cases: [(Option<&str>, std::io::Result<String>, &str); 4] = [
+        (Some("/"), Ok(mount_table(&[&root])), other),
+        (None, Ok(mount_table(&[&root])), unknown),
+        (Some("/"), unread(), unknown),
+        (Some("/"), Ok("not a mount table".to_owned()), unknown),
+    ];
+    for (subvolume, table, reason) in cases {
+        let rows = list_placed(&scans, subvolume, table);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(reasons_but_live(&rows), [Some(reason), Some(reason)]);
+    }
+}
+
+#[test]
+fn a_config_whose_subvolume_mount_is_on_the_scanned_volume_plans_one_snapper_delete() {
+    let (scans, root) = stored_btrfs_scans();
+    let subvolume = root.display().to_string();
+
+    let rows = list_placed(
+        &scans,
+        Some(&subvolume),
+        Ok(mount_table(&[&root, &root.join("deeper")])),
+    );
+
+    assert_eq!(reasons_but_live(&rows), [None, None]);
+    let selection = [
+        PathBuf::from("snapper:root/412"),
+        PathBuf::from("snapper:root/413"),
+    ];
+    let (_, plan) = plan_for_selection(&scans, &selection).unwrap();
+    let [step] = plan.steps() else {
+        panic!("expected one Step, got {:?}", plan.steps());
+    };
+    assert_eq!(
+        step.kind(),
+        &leteo_core::domain::StepKind::Privileged {
+            op: PrivilegedOp::SnapperDelete {
+                config: "root".into(),
+                ids: vec![412, 413],
+            },
+        }
+    );
+}
+
+#[test]
+fn a_listing_with_no_stored_scan_is_refused_without_a_launch() {
+    let runs = RunSession::default();
+    let scans = ScanSession::default();
+
+    let (outcome, launched) = list_with(&runs, &scans, true, Vec::new());
+
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(launched.is_empty());
+    assert!(runs.begin(&scans).is_ok(), "the listing freed its slots");
+}
+
+/// A directory at the relative path `path`, so under the working
+/// directory, removed with its top component on drop.
+struct CwdDir(PathBuf);
+
+impl CwdDir {
+    fn new(path: &Path) -> Self {
+        fs::create_dir_all(path).unwrap();
+        let top = path.components().next().unwrap();
+        Self(PathBuf::from(top.as_os_str()))
+    }
+}
+
+impl Drop for CwdDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn preflight_never_reads_a_snapshot_identifier_from_the_working_directory() {
+    let root = fixture();
+    let path = root.join("home/a/target");
+    fs::create_dir_all(&path).unwrap();
+    let (steps, ctx) = run_steps(&root, std::slice::from_ref(&path));
+    let config = format!("leteo-preflight-{}", std::process::id());
+    let identifier = PathBuf::from(format!("snapper:{config}/5"));
+    // A directory named like the identifier, which an lstat or canonicalize
+    // relative to the working directory would find.
+    let _named = CwdDir::new(&identifier);
+    let resolved = fs::canonicalize(&identifier).unwrap();
+    let ctx = PreflightContext {
+        item_devs: BTreeMap::from([(
+            identifier.clone(),
+            fs::symlink_metadata(&identifier).unwrap().dev(),
+        )]),
+        protected_paths: vec![resolved.clone()],
+        ..ctx
+    };
+    let gated = RunStep {
+        argv: Vec::new(),
+        gated: true,
+        op: Some(PrivilegedOp::SnapperDelete {
+            config,
+            ids: vec![5],
+        }),
+        item_paths: vec![identifier.clone()],
+        occupied_paths: vec![identifier.clone()],
+        removed_operands: Vec::new(),
+        project_roots: Vec::new(),
+        ..steps[0].clone()
+    };
+    let ungated = RunStep {
+        gated: false,
+        op: None,
+        ..gated.clone()
+    };
+    let homes = homes(&ctx.home);
+    let mounts = MountPoints::read(&ctx, &mut || Ok(live_table(&[])));
+
+    // A user-level Step cannot show an identifier is unchanged, so it does
+    // not run; nothing on disk is read for it.
+    assert_eq!(
+        preflight_paths(&ungated, &ctx, &homes, &mounts, &mut || true),
+        PreflightResult::DeviceUnknown {
+            path: identifier.clone()
+        }
+    );
+    let sleeper = Sleeper::in_dir(&resolved);
+    assert_eq!(
+        in_use(&ungated, &ProcCwds::read(ctx.own_pid)),
+        PreflightResult::Ok
+    );
+    drop(sleeper);
+    // A Gate is not resolved through the working directory either: the
+    // directory the identifier names there is protected, yet the Gate asks
+    // polkit, and the helper re-checks the snapshot.
+    assert_eq!(
+        preflight_paths(&gated, &ctx, &homes, &mounts, &mut || true),
+        PreflightResult::GateAsksPolkit
+    );
+    assert_eq!(
+        preflight_paths(&gated, &ctx, &homes, &mounts, &mut || false),
+        PreflightResult::GateNeedsPackage
+    );
 }

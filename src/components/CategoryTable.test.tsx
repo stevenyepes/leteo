@@ -4,7 +4,7 @@ import { SECS_PER_DAY } from '../lib/format';
 import type { ScanItem } from '../lib/scan';
 import { AMBIGUOUS_PATH_REASON, projectKeyOf } from '../state/categoryTable';
 import { getSelection, resetSelection, setItemSelected } from '../state/selection';
-import { type CategoryBadge, CategoryTable } from './CategoryTable';
+import { type CategoryBadge, CategoryTable, type TableColumn } from './CategoryTable';
 
 const NOW = 1_800_000_000;
 
@@ -67,6 +67,9 @@ function renderTable(
     ungroupedLabel?: string;
     unavailableReasonFor?: (item: ScanItem) => string | null;
     ambiguousPaths?: ReadonlySet<string>;
+    showSize?: boolean;
+    sizeHeading?: string;
+    columns?: readonly TableColumn[];
   } = {},
 ) {
   return render(
@@ -525,15 +528,11 @@ describe('CategoryTable', () => {
       expect(plain).toHaveTextContent(/^\$/);
     });
 
-    it('says gated Steps are not available yet only while a gated line is listed', () => {
+    it('never says gated Steps are not available, since they run (D172)', () => {
       renderTable([...items, cores]);
+      fireEvent.click(toggleFor(CORES));
       const region = screen.getByRole('region', { name: 'Will run' });
-      expect(within(region).queryByText(/not available yet/i)).toBeNull();
-
-      fireEvent.click(toggleFor(CORES));
-      expect(within(region).getByText(/not available yet/i)).toBeInTheDocument();
-
-      fireEvent.click(toggleFor(CORES));
+      expect(willRunLine(cores.command)).toBeInTheDocument();
       expect(within(region).queryByText(/not available yet/i)).toBeNull();
     });
 
@@ -550,6 +549,153 @@ describe('CategoryTable', () => {
       }
       expect(within(region).queryByText(/not available yet/i)).toBeNull();
     });
+  });
+
+  describe('size and extra columns', () => {
+    function head(): string[] {
+      const region = screen.getByRole('region', { name: 'Test Items' });
+      const row = region.querySelector('.category-table__head');
+      return [...(row?.children ?? [])].map((cell) => cell.textContent ?? '');
+    }
+
+    function sortOptions(): string[] {
+      return within(screen.getByRole('group', { name: 'Sort by' }))
+        .getAllByRole('button')
+        .map((button) => button.textContent ?? '');
+    }
+
+    const COLUMNS: readonly TableColumn[] = [
+      { heading: 'Detector', cell: (item) => <span className="mono">{item.detector}</span> },
+      { heading: 'Label', cell: (item) => item.label },
+    ];
+
+    it('shows Share and Size, sorted by Size, by default', () => {
+      renderTable();
+      expect(head()).toEqual(['', 'Path', 'Kind', 'Share of total', 'Size']);
+      expect(sortOptions()).toEqual(['Size', 'Path', 'Age']);
+      const row = toggleFor(ZETA).closest('li') as HTMLElement;
+      expect(row.querySelector('.category-table__share')).not.toBeNull();
+      expect(row.querySelector('.category-table__size')).toHaveTextContent('300 kB');
+      expect(rowPaths()).toEqual([ZETA, MID, ALPHA, BETA]);
+    });
+
+    it('removes the Size and Share headers, cells and sort with showSize off', () => {
+      renderTable(items, [], () => {}, { showSize: false });
+      expect(head()).toEqual(['', 'Path', 'Kind']);
+      expect(sortOptions()).toEqual(['Path', 'Age']);
+      const region = screen.getByRole('region', { name: 'Test Items' });
+      expect(region.querySelector('.category-table__share')).toBeNull();
+      expect(region.querySelector('.category-table__size')).toBeNull();
+      expect(region).not.toHaveTextContent('300 kB');
+      // A hidden size is never the sort: the rows fall back to Path.
+      expect(rowPaths()).toEqual([MID, ALPHA, BETA, ZETA]);
+      expect(
+        within(screen.getByRole('group', { name: 'Sort by' })).getByRole('button', {
+          name: 'Path',
+        }),
+      ).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('leaves the Size sort when the size is hidden after the table is shown', () => {
+      const { rerender } = renderTable();
+      expect(rowPaths()).toEqual([ZETA, MID, ALPHA, BETA]);
+      rerender(
+        <CategoryTable
+          label="Test Items"
+          items={items}
+          badgeFor={badgeFor}
+          badgeHeading="Kind"
+          ageVerb="used"
+          groupKeyOf={projectKeyOf}
+          nowSecs={NOW}
+          protectedPaths={[]}
+          onUpdatePlan={() => {}}
+          showSize={false}
+        />,
+      );
+      expect(rowPaths()).toEqual([MID, ALPHA, BETA, ZETA]);
+    });
+
+    it('hides the group sizes with showSize off', () => {
+      renderTable(items, [], () => {}, { showSize: false });
+      press('Group by', 'Project');
+      const region = screen.getByRole('region', { name: 'Test Items' });
+      expect(region.querySelector('.category-table__group-size')).toBeNull();
+    });
+
+    it('relabels the size header and its sort with sizeHeading', () => {
+      renderTable(items, [], () => {}, { sizeHeading: 'Exclusive' });
+      expect(head()).toEqual(['', 'Path', 'Kind', 'Share of total', 'Exclusive']);
+      expect(sortOptions()).toEqual(['Exclusive', 'Path', 'Age']);
+      const row = toggleFor(ZETA).closest('li') as HTMLElement;
+      expect(row.querySelector('.category-table__size')).toHaveTextContent('300 kB');
+    });
+
+    it('renders an extra header and cell per column, after the path', () => {
+      renderTable(items, [], () => {}, { columns: COLUMNS });
+      expect(head()).toEqual(['', 'Path', 'Detector', 'Label', 'Kind', 'Share of total', 'Size']);
+      for (const item of items) {
+        const row = toggleFor(item.path).closest('li') as HTMLElement;
+        const cells = row.querySelectorAll('.category-table__cell');
+        expect([...cells].map((cell) => cell.textContent)).toEqual([item.detector, item.label]);
+        expect(cells[0]?.querySelector('.mono')).not.toBeNull();
+      }
+    });
+
+    it('combines extra columns with a hidden size', () => {
+      renderTable(items, [], () => {}, { columns: COLUMNS, showSize: false });
+      expect(head()).toEqual(['', 'Path', 'Detector', 'Label', 'Kind']);
+    });
+  });
+
+  describe('hidden ages', () => {
+    function renderAgeless() {
+      return render(
+        <CategoryTable
+          label="Test Items"
+          items={items}
+          badgeFor={badgeFor}
+          badgeHeading="Kind"
+          showAge={false}
+          groupKeyOf={projectKeyOf}
+          nowSecs={NOW}
+          protectedPaths={[]}
+          onUpdatePlan={() => {}}
+        />,
+      );
+    }
+
+    function options(group: string): string[] {
+      return within(screen.getByRole('group', { name: group }))
+        .getAllByRole('button')
+        .map((button) => button.textContent ?? '');
+    }
+
+    it('offers Age to sort and group by, and draws the age line, by default', () => {
+      renderTable();
+      expect(options('Sort by')).toEqual(['Size', 'Path', 'Age']);
+      expect(options('Group by')).toEqual(['None', 'Project', 'Age']);
+      expect(toggleFor(ZETA).closest('li')).toHaveTextContent('used 2 days ago');
+    });
+
+    it('offers no Age sort or grouping and draws no age line with showAge off', () => {
+      renderAgeless();
+      expect(options('Sort by')).toEqual(['Size', 'Path']);
+      expect(options('Group by')).toEqual(['None', 'Project']);
+      const region = screen.getByRole('region', { name: 'Test Items' });
+      expect(region.querySelector('.category-table__meta')).toBeNull();
+      expect(region).not.toHaveTextContent(/days? ago/);
+    });
+  });
+
+  it('counts the selected Items and says their size is unknown with showSize off', () => {
+    setItemSelected(items[1], true);
+    setItemSelected(items[3], true);
+    renderTable(items, [], () => {}, { showSize: false });
+    const panel = screen.getByRole('region', { name: 'Selected' });
+    expect(panel).toHaveTextContent('2 of 4 Items selected, size unknown');
+    expect(panel).not.toHaveTextContent(/\d\s*[kMGT]?B\b/);
+    expect(panel.querySelector('.category-view__bytes')).toBeNull();
   });
 
   it('counts and sums the selected Items, and Update plan hands off', () => {

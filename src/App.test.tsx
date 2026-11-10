@@ -12,6 +12,7 @@ import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from './state/run';
 import { getScan, resetScan } from './state/scan';
 import { resetSelection } from './state/selection';
 import { resetSettings } from './state/settings';
+import { resetSnapshots } from './state/snapshots';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 
@@ -244,6 +245,7 @@ describe('App', () => {
       resetSelection();
       resetRun();
       resetSettings();
+      resetSnapshots();
     });
     if (defaultInvoke) {
       vi.mocked(invoke).mockImplementation(defaultInvoke);
@@ -567,7 +569,7 @@ describe('App', () => {
     await volumesDetected();
   });
 
-  it('shows a coming-soon panel for a non-Overview item and returns to Overview', async () => {
+  it('opens the Snapshots screen from the rail without listing, and returns to Overview', async () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
@@ -575,7 +577,9 @@ describe('App', () => {
     fireEvent.click(snapshots);
 
     expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
-    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'No Scan yet' })).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
     expect(screen.queryByRole('heading', { name: 'Overview' })).not.toBeInTheDocument();
     expect(snapshots).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Overview' })).not.toHaveAttribute('aria-current');
@@ -1251,7 +1255,41 @@ describe('App', () => {
       'page',
     );
     expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
-    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Gate: List snapshots' })).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
+  });
+
+  it('opens Snapshots on a cached report at the scan-first note, with no Gate', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [scannedVolume];
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      return defaultInvoke?.(cmd, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Inspect snapshots' }));
+
+    expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(
+      screen.getByText(/Leteo lists snapshots into a Scan it ran since it started/),
+    ).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Gate: List snapshots' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Authenticate' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Overview' }));
+    expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
+  });
+
+  it('opens Snapshots from the rail with a stored Scan at the List snapshots Gate', async () => {
+    mockCompletedScan();
+    const rail = await completeScan();
+    fireEvent.click(within(rail).getByRole('button', { name: 'Snapshots' }));
+
+    expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Gate: List snapshots' })).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
   });
 
   it('shows the Settings screen from the rail footer, and leaves it from the list', async () => {

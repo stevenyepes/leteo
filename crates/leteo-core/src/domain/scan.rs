@@ -160,6 +160,22 @@ pub struct ProbeReading {
     pub size_bytes: u64,
 }
 
+/// Puts `result` into `report`: in place of the Category with the same id,
+/// or else after the last one. Nothing else in the report changes, so its
+/// `unclaimed_bytes` stays as the Scan's walk measured it.
+pub fn upsert_category(report: &mut ScanReport, result: CategoryResult) {
+    match report.categories.iter_mut().find(|c| c.id == result.id) {
+        Some(slot) => *slot = result,
+        None => report.categories.push(result),
+    }
+}
+
+/// Takes the Category whose id is `id` out of `report`, if it has one.
+/// Nothing else in the report changes.
+pub fn remove_category(report: &mut ScanReport, id: &str) {
+    report.categories.retain(|c| c.id != id);
+}
+
 /// Limits how often [`ScanProgress`] is emitted. The caller passes the time,
 /// so the throttle reads no clock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -219,6 +235,7 @@ mod tests {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         }
     }
 
@@ -454,6 +471,54 @@ mod tests {
             serde_json::to_string(&reading).unwrap(),
             r#"{"label":"images","sizeBytes":7}"#
         );
+    }
+
+    #[test]
+    fn upsert_category_replaces_the_category_with_the_same_id() {
+        let mut report = report();
+        let before = report.clone();
+        let fresh = CategoryResult {
+            items: Vec::new(),
+            total_bytes: 0,
+            ..category_result()
+        };
+        upsert_category(&mut report, fresh.clone());
+        assert_eq!(report.categories, [fresh]);
+        assert_eq!(report.unclaimed_bytes, before.unclaimed_bytes);
+        assert_eq!(report.denied, before.denied);
+        assert_eq!(report.pins, before.pins);
+    }
+
+    #[test]
+    fn upsert_category_appends_an_absent_category() {
+        let mut report = report();
+        let before = report.clone();
+        let snapshots = CategoryResult {
+            id: "snapper",
+            category: Category::Snapshots,
+            label: "Snapper",
+            ..category_result()
+        };
+        upsert_category(&mut report, snapshots.clone());
+        assert_eq!(report.categories, [category_result(), snapshots]);
+        assert_eq!(report.unclaimed_bytes, before.unclaimed_bytes);
+    }
+
+    #[test]
+    fn remove_category_takes_out_only_the_category_with_that_id() {
+        let mut report = report();
+        let before = report.clone();
+        let snapshots = CategoryResult {
+            id: "snapper",
+            category: Category::Snapshots,
+            label: "Snapper",
+            ..category_result()
+        };
+        upsert_category(&mut report, snapshots);
+        remove_category(&mut report, "snapper");
+        assert_eq!(report, before);
+        remove_category(&mut report, "absent");
+        assert_eq!(report, before);
     }
 
     #[test]

@@ -403,6 +403,7 @@ mod tests {
                 installed_at: None,
                 unpinned: false,
             }),
+            snapshot: None,
         }
     }
 

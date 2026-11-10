@@ -1,4 +1,12 @@
-import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { copyText } from '../lib/clipboard';
 import { formatBytes, formatDaysAgo } from '../lib/format';
 import type { RecurrenceTip, ScanItem } from '../lib/scan';
@@ -14,7 +22,26 @@ export interface CategoryBadge {
   tone: BadgeTone;
 }
 
-interface CategoryTableProps {
+/** A column an instance adds after the path: its heading, and each row's cell. */
+export interface TableColumn {
+  heading: string;
+  /** Machine values go in a `mono` element, as the path and size do. */
+  cell: (item: ScanItem) => ReactNode;
+}
+
+/**
+ * Whether Items' ages are shown: the age line, and the Age sort and grouping; on by default.
+ * The age line's verb is needed only while they are.
+ */
+export type AgeProps =
+  | {
+      showAge?: true;
+      /** The verb of the age text: `built` gives "built 3 days ago". */
+      ageVerb: string;
+    }
+  | { showAge: false; ageVerb?: undefined };
+
+type CategoryTableProps = AgeProps & {
   /** The table's accessible name. */
   label: string;
   items: readonly ScanItem[];
@@ -23,8 +50,6 @@ interface CategoryTableProps {
   badgeHeading: string;
   /** A secondary flag beside the age, or `null` for none. */
   flagFor?: (item: ScanItem) => string | null;
-  /** The verb of the age text: `built` gives "built 3 days ago". */
-  ageVerb: string;
   /** The project an Item is grouped under; keep it stable, as the derivation memoises on it. */
   groupKeyOf: (item: ScanItem) => string | null;
   /** The Group by option that groups on `groupKeyOf`; Project by default. */
@@ -39,19 +64,34 @@ interface CategoryTableProps {
   ambiguousPaths?: ReadonlySet<string>;
   /** Update plan: the instance takes the user to where the Plan is reviewed. */
   onUpdatePlan: () => void;
+  /** Whether the Size and Share columns and the size sort are shown; on by default. */
+  showSize?: boolean;
+  /** The size column's heading, and its sort option's label; Size by default. */
+  sizeHeading?: string;
+  /** Columns shown after the path, in order; none by default. */
+  columns?: readonly TableColumn[];
+};
+
+function sortOptions(
+  showSize: boolean,
+  sizeHeading: string,
+  showAge: boolean,
+): readonly { key: SortKey; label: string }[] {
+  return [
+    ...(showSize ? [{ key: 'size' as const, label: sizeHeading }] : []),
+    { key: 'path', label: 'Path' },
+    ...(showAge ? [{ key: 'age' as const, label: 'Age' }] : []),
+  ];
 }
 
-const SORT_OPTIONS: readonly { key: SortKey; label: string }[] = [
-  { key: 'size', label: 'Size' },
-  { key: 'path', label: 'Path' },
-  { key: 'age', label: 'Age' },
-];
-
-function groupOptions(groupLabel: string): readonly { key: GroupKey; label: string }[] {
+function groupOptions(
+  groupLabel: string,
+  showAge: boolean,
+): readonly { key: GroupKey; label: string }[] {
   return [
     { key: 'none', label: 'None' },
     { key: 'project', label: groupLabel },
-    { key: 'age', label: 'Age' },
+    ...(showAge ? [{ key: 'age' as const, label: 'Age' }] : []),
   ];
 }
 
@@ -59,6 +99,8 @@ const PROTECTED_REASON = 'This path is protected, so it cannot be selected.';
 
 // One Set for every table given none, so the derivation's memo holds.
 const NO_PATHS: ReadonlySet<string> = new Set();
+
+const NO_COLUMNS: readonly TableColumn[] = [];
 
 function isSelectable(row: TableRow): boolean {
   return !row.protected && row.unavailableReason === null;
@@ -181,6 +223,7 @@ function TipCard({ tip }: { tip: RecurrenceTip }) {
  * The template every Category screen is an instance of: its Items, sorted, grouped and
  * searched, each with a toggle into the shared selection. Instances supply the badge,
  * the flag, the age verb and the project grouping; nothing here names a Category.
+ * Hidden sizes or ages take their column, sort, grouping and totals with them.
  *
  * Beside it, the selection of this screen: its count and size, and the Will run lines,
  * which are the Scan's commands verbatim. Nothing here runs or deletes anything.
@@ -195,6 +238,7 @@ export function CategoryTable({
   badgeFor,
   badgeHeading,
   flagFor,
+  showAge,
   ageVerb,
   groupKeyOf,
   groupLabel = 'Project',
@@ -204,15 +248,40 @@ export function CategoryTable({
   unavailableReasonFor,
   ambiguousPaths = NO_PATHS,
   onUpdatePlan,
+  showSize = true,
+  sizeHeading = 'Size',
+  columns = NO_COLUMNS,
 }: CategoryTableProps) {
   const selection = useSelection();
-  const [sort, setSort] = useState<SortKey>('size');
-  const [group, setGroup] = useState<GroupKey>('none');
+  const agesShown = showAge !== false;
+  // The age line, or none while ages are hidden; the narrowing gives it its verb.
+  const ageText = showAge === false ? null : (days: number) => formatDaysAgo(ageVerb, days);
+  const [chosenSort, setSort] = useState<SortKey>(showSize ? 'size' : 'path');
+  // A hidden size or age is never the sort, even when it is hidden after being chosen.
+  const sort =
+    (!showSize && chosenSort === 'size') || (!agesShown && chosenSort === 'age')
+      ? 'path'
+      : chosenSort;
+  const sortByOptions = useMemo(
+    () => sortOptions(showSize, sizeHeading, agesShown),
+    [showSize, sizeHeading, agesShown],
+  );
+  const tableRef = useRef<HTMLElement>(null);
+  const [chosenGroup, setGroup] = useState<GroupKey>('none');
+  const group = !agesShown && chosenGroup === 'age' ? 'none' : chosenGroup;
   const [query, setQuery] = useState('');
   const [tabStop, setTabStop] = useState<string | null>(null);
   const toggles = useRef(new Map<string, HTMLButtonElement>());
   const idPrefix = useId();
-  const groupByOptions = useMemo(() => groupOptions(groupLabel), [groupLabel]);
+  const groupByOptions = useMemo(
+    () => groupOptions(groupLabel, agesShown),
+    [groupLabel, agesShown],
+  );
+
+  // The grid needs the number of extra columns; set from a ref, as the CSP allows no inline style.
+  useLayoutEffect(() => {
+    tableRef.current?.style.setProperty('--category-table-extra-count', String(columns.length));
+  }, [columns.length]);
   // The Scan's own reason first, then the instance's; stable while the instance's is.
   const reasonFor = useMemo(
     () => (item: ScanItem) => item.unavailable ?? unavailableReasonFor?.(item) ?? null,
@@ -341,13 +410,18 @@ export function CategoryTable({
           <span className="category-table__path mono">{item.path}</span>
           <code className="category-table__command mono">{item.command}</code>
           {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
-          {row.ageDays !== null || flag ? (
+          {(ageText && row.ageDays !== null) || flag ? (
             <span className="category-table__meta">
-              {row.ageDays !== null ? <span>{formatDaysAgo(ageVerb, row.ageDays)}</span> : null}
+              {ageText && row.ageDays !== null ? <span>{ageText(row.ageDays)}</span> : null}
               {flag ? <span className="category-table__flag">{flag}</span> : null}
             </span>
           ) : null}
         </div>
+        {columns.map((column) => (
+          <span key={column.heading} className="category-table__cell">
+            {column.cell(item)}
+          </span>
+        ))}
         <span className={`category-table__badge category-table__badge--${badge.tone}`}>
           {gated ? (
             <>
@@ -357,11 +431,15 @@ export function CategoryTable({
           ) : null}
           {badge.label}
         </span>
-        <ShareBar share={row.share} selected={row.selected} />
-        <span className="category-table__size mono">
-          {item.sizeComplete ? '' : '≥ '}
-          {formatBytes(item.sizeBytes)}
-        </span>
+        {showSize ? (
+          <>
+            <ShareBar share={row.share} selected={row.selected} />
+            <span className="category-table__size mono">
+              {item.sizeComplete ? '' : '≥ '}
+              {formatBytes(item.sizeBytes)}
+            </span>
+          </>
+        ) : null}
       </li>
     );
   }
@@ -403,9 +481,15 @@ export function CategoryTable({
 
   return (
     <div className="category-view">
-      <section className="category-table glass-panel" aria-label={label}>
+      <section
+        ref={tableRef}
+        className={`category-table glass-panel${showSize ? '' : ' category-table--no-size'}${
+          columns.length > 0 ? ' category-table--extra' : ''
+        }`}
+        aria-label={label}
+      >
         <div className="category-table__toolbar">
-          <PressedGroup label="Sort by" options={SORT_OPTIONS} value={sort} onChange={setSort} />
+          <PressedGroup label="Sort by" options={sortByOptions} value={sort} onChange={setSort} />
           <PressedGroup
             label="Group by"
             options={groupByOptions}
@@ -451,9 +535,16 @@ export function CategoryTable({
         <div className="category-table__head" aria-hidden="true">
           <span />
           <span>Path</span>
+          {columns.map((column) => (
+            <span key={column.heading}>{column.heading}</span>
+          ))}
           <span>{badgeHeading}</span>
-          <span>Share of total</span>
-          <span className="category-table__size">Size</span>
+          {showSize ? (
+            <>
+              <span>Share of total</span>
+              <span className="category-table__size">{sizeHeading}</span>
+            </>
+          ) : null}
         </div>
         {noMatch ? (
           <p className="category-table__no-match">
@@ -476,7 +567,11 @@ export function CategoryTable({
                 <h2 id={headingId} className="category-table__group-label">
                   {g.label}
                 </h2>
-                <span className="category-table__group-size mono">{formatBytes(g.totalBytes)}</span>
+                {showSize ? (
+                  <span className="category-table__group-size mono">
+                    {formatBytes(g.totalBytes)}
+                  </span>
+                ) : null}
               </div>
               <ul className="category-table__rows" aria-labelledby={headingId}>
                 {rows}
@@ -489,9 +584,13 @@ export function CategoryTable({
         <section className="category-view__selected glass-panel" aria-label="Selected">
           <p className="label">Selected</p>
           <p className="category-view__figure">
-            <span className="category-view__bytes mono">{formatBytes(selectedBytes)}</span>
+            {showSize ? (
+              <span className="category-view__bytes mono">{formatBytes(selectedBytes)}</span>
+            ) : null}
             <span className="category-view__count">
               {selectedItems.length} of {plural(items.length, 'Item')}
+              {/* No byte total stands for sizes nobody measured. */}
+              {showSize ? '' : ' selected, size unknown'}
             </span>
           </p>
           <button type="button" className="button button--primary" onClick={onUpdatePlan}>
@@ -529,11 +628,6 @@ export function CategoryTable({
               ))}
             </ul>
           )}
-          {data.willRun.some((line) => line.gated) ? (
-            <p className="category-view__gated-note">
-              Gated Steps are not available yet — Leteo cannot run them in this release.
-            </p>
-          ) : null}
         </section>
       </aside>
     </div>

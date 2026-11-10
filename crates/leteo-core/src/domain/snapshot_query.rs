@@ -69,11 +69,41 @@ pub enum SnapshotListing {
     Snapper {
         /// The configs, in sorted order.
         configs: Vec<ConfigListing>,
+        /// The snapshots no config may delete: the running one and the
+        /// default subvolume's.
+        protected: ProtectedSnapshots,
     },
     /// One listing per mounted btrfs filesystem, the fallback without snapper.
     Btrfs {
         /// The filesystems, one per UUID.
         filesystems: Vec<FilesystemListing>,
+    },
+}
+
+/// The snapper numbers mounted as `/` and set as the default subvolume, which
+/// the helper's `snapper-delete` re-check refuses in every config.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProtectedSnapshots {
+    /// Both probes ran and parsed.
+    Known {
+        /// The snapper numbers mounted as `/`, from
+        /// [`running_snapshots`](crate::adapters::snapshots::running_snapshots).
+        running: Vec<u32>,
+        /// The default subvolume's snapper number, or `None` when it is not a
+        /// snapper snapshot, from
+        /// [`default_snapshot`](crate::adapters::snapshots::default_snapshot).
+        default: Option<u32>,
+    },
+    /// A probe failed or did not parse, so every snapshot is treated as
+    /// protected.
+    Unknown {
+        /// Why, cut to a bounded length.
+        reason: String,
     },
 }
 
@@ -85,6 +115,13 @@ pub struct ConfigListing {
     pub config: String,
     /// What [`snapper_list_argv`] printed for it.
     pub listing: Listing,
+    /// The mount point the config snapshots, its `SUBVOLUME`, as
+    /// [`config_subvolume`](crate::adapters::snapper::config_subvolume) reads
+    /// it from the config file. `None` when the file cannot be read or the
+    /// value is missing or malformed, and in a document from a helper that
+    /// does not send it: then Leteo cannot tell which Volume it is on.
+    #[serde(default)]
+    pub subvolume: Option<String>,
 }
 
 /// The `btrfs subvolume list -s` output of one filesystem.
@@ -315,9 +352,14 @@ mod tests {
                     listing: Listing::Listed {
                         output: "number,date,description\n".into(),
                     },
+                    subvolume: Some("/".into()),
                 }],
+                protected: ProtectedSnapshots::Known {
+                    running: vec![],
+                    default: None,
+                },
             },
-            r#"{"source":"snapper","configs":[{"config":"root","listing":{"state":"listed","output":"number,date,description\n"}}]}"#,
+            r#"{"source":"snapper","configs":[{"config":"root","listing":{"state":"listed","output":"number,date,description\n"},"subvolume":"/"}],"protected":{"state":"known","running":[],"default":null}}"#,
         );
         assert_pinned(
             &SnapshotListing::Btrfs {
@@ -331,6 +373,42 @@ mod tests {
                 }],
             },
             r#"{"source":"btrfs","filesystems":[{"mount":"/","uuid":"0a1b","listing":{"state":"failed","status":1,"stderr":"ERROR: not a btrfs filesystem"}}]}"#,
+        );
+    }
+
+    #[test]
+    fn a_config_listing_without_a_subvolume_parses_as_unknown() {
+        let listing: ConfigListing =
+            serde_json::from_str(r#"{"config":"root","listing":{"state":"listed","output":""}}"#)
+                .unwrap();
+        assert_eq!(listing.subvolume, None);
+        assert_pinned(
+            &listing,
+            r#"{"config":"root","listing":{"state":"listed","output":""},"subvolume":null}"#,
+        );
+    }
+
+    #[test]
+    fn protected_snapshots_variants_have_pinned_json() {
+        assert_pinned(
+            &ProtectedSnapshots::Known {
+                running: vec![42],
+                default: Some(7),
+            },
+            r#"{"state":"known","running":[42],"default":7}"#,
+        );
+        assert_pinned(
+            &ProtectedSnapshots::Known {
+                running: vec![],
+                default: None,
+            },
+            r#"{"state":"known","running":[],"default":null}"#,
+        );
+        assert_pinned(
+            &ProtectedSnapshots::Unknown {
+                reason: "could not run btrfs: not found".into(),
+            },
+            r#"{"state":"unknown","reason":"could not run btrfs: not found"}"#,
         );
     }
 

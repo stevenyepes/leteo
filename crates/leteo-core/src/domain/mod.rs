@@ -22,6 +22,7 @@ mod scan;
 mod scan_result;
 mod settings;
 mod snapshot_query;
+mod snapshots;
 mod staleness;
 mod toolchain;
 mod volume;
@@ -41,7 +42,7 @@ pub use gate::{
     PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
 };
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
-pub use item::{Item, RecurrenceTip};
+pub use item::{Item, RecurrenceTip, SnapshotMeta};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};
 pub use pins::{canonical_tool, Pin, PinIndex, PinStatus};
 pub use plan::{
@@ -59,8 +60,9 @@ pub use run::{
 };
 pub use safety::Safety;
 pub use scan::{
-    CategoryResult, DeniedPath, DeniedReason, ProbeReading, ProgressThrottle, RescanOutcome,
-    ScanItem, ScanOutcome, ScanProgress, ScanReport, SCAN_CACHE_SCHEMA_VERSION,
+    remove_category, upsert_category, CategoryResult, DeniedPath, DeniedReason, ProbeReading,
+    ProgressThrottle, RescanOutcome, ScanItem, ScanOutcome, ScanProgress, ScanReport,
+    SCAN_CACHE_SCHEMA_VERSION,
 };
 pub use scan_result::{ItemId, ScanResult, SelectionError};
 pub use settings::{
@@ -69,8 +71,13 @@ pub use settings::{
 };
 pub use snapshot_query::{
     btrfs_mounts_argv, btrfs_snapshot_list_argv, qgroup_show_argv, snapper_list_argv,
-    ConfigListing, FilesystemListing, FilesystemQgroups, Listing, QgroupReading, QuotaCapture,
-    Quotas, SnapshotListing, SNAPPER_LIST_COLUMNS,
+    ConfigListing, FilesystemListing, FilesystemQgroups, Listing, ProtectedSnapshots,
+    QgroupReading, QuotaCapture, Quotas, SnapshotListing, SNAPPER_LIST_COLUMNS,
+};
+pub use snapshots::{
+    config_placements, is_snapshot_identifier, snapshots_view, ConfigPlacement, FailedTarget,
+    ListingGate, QuotaState, RawFilesystem, RawListing, RawSubvolume, SnapshotsOutcome,
+    SnapshotsView, SNAPSHOTS_CATEGORY_ID,
 };
 pub use staleness::Staleness;
 pub use toolchain::{Toolchain, ToolchainDefaults, ToolchainManager, UNPINNED_TOOLTIP};

@@ -9,6 +9,17 @@
 - Bump the Scan cache schema to 4, so older cached Scans are discarded.
 - Find Python's reclaimable space (D231–D234): each venv as a Build artifacts Item, emerald beside a project manifest and amber, never pre-selected, without one; each repository's `__pycache__` directories as one Item whose `rm` lists every path; and the uv and pip caches in Package caches, cleaned with `uv cache clean` or `pip cache purge` with `--cache-dir` pinned, which the Plan now admits for pip.
 
+### Snapshots
+
+- Build the Snapshots screen (D242–D250). Nothing is listed until you answer its List snapshots Gate. Authenticate runs the helper's `snapshot-list`, then `qgroup-show`, through the new `list_snapshots` command; Skip launches nothing.
+- List each snapper snapshot as an amber Item, never pre-selected, grouped by config. It shows number, type, date, cleanup and description, and its exclusive size only when btrfs quotas are already on. Leteo never enables quotas.
+- Make snapshot 0, the running snapshot and the default unselectable. If the helper cannot tell which ones are running or default, every snapshot is unselectable.
+- Review the selected snapshots of one config as one gated Step, such as `snapper --config root delete 412 413`.
+- Show a config snapper could not list as an alert. Without snapper, list each btrfs filesystem's snapshot subvolumes read-only.
+- Route the Snapshots rail entry and the Overview's Inspect snapshots to the screen.
+- Capture a query Gate's stdout whole, up to 4 MiB. Put snapshot Items into the last Scan and never into the Scan cache.
+- Drop the Will run note that said gated Steps cannot run yet (amends D189).
+
 ### Packaging
 
 - Add the `leteo-bin` AUR recipe under `packaging/aur/leteo-bin/`, which installs the release `.deb`, and `scripts/aur-bump.mjs` for the maintainer's bump after each release (D229). The `.deb` hash is a placeholder until v0.1.0 is published, and the AUR push stays the maintainer's.
@@ -22,4 +33,6 @@
 - Add departures 13 (Settings in the rail footer) and 14 (gated Steps show the helper op, not a shell line), and amend 2 (a review sheet before every Run).
 - Draw the screens the design canvas lacks in `docs/design/`: Package caches, Containers, System & apps, Snapshots (btrfs quotas on and off), Large files & games, and the shared states (first run, scanning, empty, error, stale data, and the permission-denied and protected rows).
 - Describe those screens and the shared table language in `docs/DESIGN.md` § Screens, and mark each file in `docs/design/README.md` as a canvas copy or drawn in-repo.
+- Record the Snapshots decisions D242–D250 in `docs/DECISIONS.md`, and what the screen leaves open in `docs/OPEN_QUESTIONS.md` §17.
+- Describe `list_snapshots` and the capture-mode query Gate in `docs/ARCHITECTURE.md`. Mark Snapshots built in `docs/DESIGN.md`, with Departures 57–60: one table grouped by config, `snapper:<config>/<n>` paths, no "may pin this" marks or not-yet-returned total, and no keyboard hints.
 

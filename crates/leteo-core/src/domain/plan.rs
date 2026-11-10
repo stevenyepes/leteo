@@ -92,7 +92,8 @@ impl Step {
     }
 
     /// The exact command line shown to the user: [`CleanMethod::display`] of
-    /// the covered Items. Shown only, never run.
+    /// the covered Items, or of the merged op for merged `SnapperDelete`
+    /// Items. Shown only, never run.
     pub fn display(&self) -> &str {
         &self.display
     }
@@ -418,6 +419,8 @@ impl Plan {
     /// The selection is a set: order and repeats do not matter. Items with
     /// the same Category and the same [`CleanMethod::commands`] share one
     /// Step, except that a `rm`, `find` or `cargo` command never merges.
+    /// `SnapperDelete` Items of one Category and config share one Step that
+    /// deletes every snapshot they name, ascending and once each.
     /// User-level Steps come first, then gated ones; each group is sorted by
     /// Category, then largest first. Refuses the whole selection if any Item
     /// fails a check; the first failure in id order wins. A merged Step must
@@ -1143,8 +1146,30 @@ fn is_canonical(operand: &str) -> bool {
 /// The Items one Step covers, in ascending id order.
 type Group<'a> = Vec<(ItemId, &'a Item)>;
 
-/// What Items merge by: their Category and their exact commands.
-type MergeKey = (Category, Vec<Vec<String>>);
+/// What Items merge by: their Category and [`MergeOn`].
+type MergeKey = (Category, MergeOn);
+
+/// What, beside the Category, Items must share to merge into one Step.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum MergeOn {
+    /// A `SnapperDelete` of this config, whatever its ids: the Step deletes
+    /// the union of them.
+    SnapperConfig(String),
+    /// Exactly these commands.
+    Commands(Vec<Vec<String>>),
+}
+
+impl MergeOn {
+    /// What an Item running `clean` merges on.
+    fn of(clean: &CleanMethod) -> Self {
+        match clean {
+            CleanMethod::Privileged {
+                op: PrivilegedOp::SnapperDelete { config, .. },
+            } => Self::SnapperConfig(config.clone()),
+            other => Self::Commands(other.commands()),
+        }
+    }
+}
 
 /// The Items of each Step. `items` must be in ascending id order. Two
 /// never-merging Items with the same command still get a Step each, which
@@ -1157,7 +1182,7 @@ fn group<'a>(items: &[(ItemId, &'a Item)]) -> Vec<Group<'a>> {
             groups.push(vec![(id, item)]);
         } else {
             merged
-                .entry((item.category, item.clean.commands()))
+                .entry((item.category, MergeOn::of(&item.clean)))
                 .or_default()
                 .push((id, item));
         }
@@ -1191,10 +1216,14 @@ fn build_step(
     group: &[(ItemId, &Item)],
     home: &Path,
 ) -> Result<Step, PlanError> {
-    let kind = match &lead.clean {
-        CleanMethod::Privileged { op } => StepKind::Privileged { op: op.clone() },
+    let (kind, display) = match &lead.clean {
+        CleanMethod::Privileged { op } => {
+            let op = merged_op(op, group);
+            let display = CleanMethod::Privileged { op: op.clone() }.display();
+            (StepKind::Privileged { op }, display)
+        }
         user => match user.commands().into_iter().next() {
-            Some(argv) => StepKind::UserCommand { argv },
+            Some(argv) => (StepKind::UserCommand { argv }, user.display()),
             None => return Err(PlanError::EmptyArgv { item: lead_id }),
         },
     };
@@ -1210,7 +1239,7 @@ fn build_step(
         category: lead.category,
         item_ids: group.iter().map(|&(id, _)| id).collect(),
         item_paths: group.iter().map(|(_, item)| item.path.clone()).collect(),
-        display: lead.clean.display(),
+        display,
         needs_root: matches!(kind, StepKind::Privileged { .. }),
         kind,
         expected_bytes: group
@@ -1219,6 +1248,30 @@ fn build_step(
         depends_on: Vec::new(),
         project_roots: project_roots(group, home),
     })
+}
+
+/// The op of the gated Step covering `group`, whose lead Item runs `op`. A
+/// `SnapperDelete` deletes every snapshot of the group, ascending and once
+/// each; [`group`] merged every other op only with Items running it exactly.
+fn merged_op(op: &PrivilegedOp, group: &[(ItemId, &Item)]) -> PrivilegedOp {
+    let PrivilegedOp::SnapperDelete { config, .. } = op else {
+        return op.clone();
+    };
+    let ids: BTreeSet<u32> = group
+        .iter()
+        .filter_map(|(_, item)| match &item.clean {
+            CleanMethod::Privileged {
+                op: PrivilegedOp::SnapperDelete { ids, .. },
+            } => Some(ids),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect();
+    PrivilegedOp::SnapperDelete {
+        config: config.clone(),
+        ids: ids.into_iter().collect(),
+    }
 }
 
 /// [`Step::project_roots`] of the Step covering `group`, in a Scan whose home
@@ -1376,6 +1429,7 @@ mod tests {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         }
     }
 
@@ -1999,6 +2053,158 @@ mod tests {
         assert_eq!(step.expected_bytes(), 300);
         assert_eq!(step.title(), "Test, Old dumps");
         assert!(step.needs_root());
+    }
+
+    /// The Snapshots Item for snapshot `number` of snapper config `config`.
+    fn snapshot(config: &str, number: u32) -> Item {
+        Item {
+            safety: Safety::YourCall,
+            ..item(
+                &format!("snapper:{config}/{number}"),
+                Category::Snapshots,
+                u64::from(number),
+                privileged(PrivilegedOp::SnapperDelete {
+                    config: config.into(),
+                    ids: vec![number],
+                }),
+            )
+        }
+    }
+
+    #[test]
+    fn snapshots_of_one_config_merge_into_one_snapper_delete_step() {
+        let scan = scan(vec![snapshot("root", 412), snapshot("root", 413)]);
+        for selection in [ids(&[0, 1]), ids(&[1, 0])] {
+            let plan = Plan::from_selection(&scan, &selection).unwrap();
+            let [step] = plan.steps() else {
+                panic!("expected one Step, got {:?}", plan.steps());
+            };
+            assert_eq!(
+                step.kind(),
+                &StepKind::Privileged {
+                    op: PrivilegedOp::SnapperDelete {
+                        config: "root".into(),
+                        ids: vec![412, 413],
+                    },
+                }
+            );
+            assert_eq!(step.item_ids(), ids(&[0, 1]));
+            assert_eq!(
+                step.item_paths(),
+                [
+                    PathBuf::from("snapper:root/412"),
+                    PathBuf::from("snapper:root/413"),
+                ]
+            );
+            assert_eq!(
+                step.display(),
+                "/usr/bin/snapper --config root delete 412 413"
+            );
+            assert_eq!(step.expected_bytes(), 825);
+            assert!(step.needs_root());
+        }
+    }
+
+    #[test]
+    fn snapshots_list_their_ids_once_in_ascending_order() {
+        let scan = scan(vec![
+            snapshot("root", 413),
+            snapshot("root", 412),
+            Item {
+                path: PathBuf::from("snapper:root/413b"),
+                ..snapshot("root", 413)
+            },
+        ]);
+        let plan = plan_all(&scan);
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(
+            step.kind(),
+            &StepKind::Privileged {
+                op: PrivilegedOp::SnapperDelete {
+                    config: "root".into(),
+                    ids: vec![412, 413],
+                },
+            }
+        );
+        assert_eq!(step.item_paths().len(), 3);
+    }
+
+    #[test]
+    fn snapshots_of_different_configs_get_a_step_each() {
+        let scan = scan(vec![snapshot("root", 412), snapshot("home", 7)]);
+        let plan = plan_all(&scan);
+        let ops: Vec<&StepKind> = plan.steps().iter().map(Step::kind).collect();
+        assert_eq!(
+            ops,
+            [
+                &StepKind::Privileged {
+                    op: PrivilegedOp::SnapperDelete {
+                        config: "root".into(),
+                        ids: vec![412],
+                    },
+                },
+                &StepKind::Privileged {
+                    op: PrivilegedOp::SnapperDelete {
+                        config: "home".into(),
+                        ids: vec![7],
+                    },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_covers_every_merged_snapshot() {
+        let scan = scan(vec![snapshot("root", 412), snapshot("root", 413)]);
+        let one = Plan::from_selection(&scan, &ids(&[0])).unwrap();
+        let both = Plan::from_selection(&scan, &ids(&[0, 1])).unwrap();
+        assert_ne!(one.fingerprint(), both.fingerprint());
+    }
+
+    #[test]
+    fn an_unavailable_snapshot_is_refused() {
+        let pinned = Item {
+            unavailable: Some("This is the snapshot you are running."),
+            ..snapshot("root", 413)
+        };
+        let scan = scan(vec![snapshot("root", 412), pinned]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Err(PlanError::Unavailable { item: ItemId(1) })
+        );
+        assert!(Plan::from_selection(&scan, &ids(&[0])).is_ok());
+    }
+
+    #[test]
+    fn identical_paccache_trims_still_merge_by_command() {
+        let trim = |path: &str, keep| {
+            item(
+                path,
+                Category::PackageCaches,
+                100,
+                privileged(PrivilegedOp::PaccacheTrim {
+                    keep,
+                    keep_uninstalled: 0,
+                }),
+            )
+        };
+        let same = scan(vec![
+            trim("/var/cache/pacman/pkg", 2),
+            trim("/var/cache/pacman/aur", 2),
+        ]);
+        let plan = plan_all(&same);
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        assert_eq!(step.item_ids(), ids(&[0, 1]));
+
+        let different = scan(vec![
+            trim("/var/cache/pacman/pkg", 2),
+            trim("/var/cache/pacman/aur", 3),
+        ]);
+        assert_eq!(plan_all(&different).steps().len(), 2);
     }
 
     #[test]

@@ -1,0 +1,101 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { GateCard } from './GateCard';
+
+const LAUNCH = ['/usr/bin/pkexec', '/usr/lib/leteo/leteo-helper', 'snapshot-list'];
+const OP = { op: 'snapshot-list' } as const;
+const QGROUP_OP = { op: 'qgroup-show' } as const;
+
+describe('GateCard', () => {
+  it('shows a query Gate with no commands: launch line, op, both answers, no command lines', () => {
+    const onSkip = vi.fn();
+    const onAuthenticate = vi.fn();
+    const onAnswer = vi.fn();
+    const { container } = render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[OP]}
+        commands={[]}
+        subject="listing"
+        onAnswer={onAnswer}
+        onSkip={onSkip}
+        onAuthenticate={onAuthenticate}
+      />,
+    );
+    const card = screen.getByRole('region', { name: 'Gate: List snapshots' });
+    expect(within(card).getByText('Needs admin rights')).toBeInTheDocument();
+    expect(card).toHaveTextContent(`$ ${LAUNCH.join(' ')}`);
+    expect(card).toHaveTextContent(`op ${JSON.stringify(OP)}`);
+    expect(container.querySelectorAll('.run-gate__line')).toHaveLength(2);
+    expect(container.querySelector('.run-gate__line--command')).toBeNull();
+    expect(within(card).queryByRole('alert')).toBeNull();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onSkip).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' }));
+    expect(onAnswer).toHaveBeenCalledTimes(2);
+    expect(onAuthenticate).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds both answers while one is in flight and shows a failed answer as an alert', () => {
+    render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[]}
+        commands={[]}
+        subject="Step"
+        answered
+        error="The Run is no longer waiting on this Gate."
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Authenticate' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The Run is no longer waiting on this Gate.',
+    );
+    expect(screen.queryByText(/^op$/)).toBeNull();
+  });
+
+  it('shows one op line per op, in order, before any command line', () => {
+    const { container } = render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[OP, QGROUP_OP]}
+        commands={[]}
+        subject="listing"
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    const lines = [...container.querySelectorAll('.run-gate__line')].map((l) => l.textContent);
+    expect(lines).toEqual([
+      `$ ${LAUNCH.join(' ')}`,
+      `op ${JSON.stringify(OP)}`,
+      `op ${JSON.stringify(QGROUP_OP)}`,
+    ]);
+  });
+
+  it.each([
+    ['Step', 'skips this Step;'],
+    ['listing', 'skips this listing;'],
+  ])('names what a dismissed dialog skips: %s', (subject, hint) => {
+    const { container } = render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[OP]}
+        commands={[]}
+        subject={subject}
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    expect(container.querySelector('.run-gate__hint')).toHaveTextContent(hint);
+  });
+});

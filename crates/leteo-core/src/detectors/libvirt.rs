@@ -170,6 +170,7 @@ fn item(
         owner: None,
         unavailable,
         toolchain: None,
+        snapshot: None,
     }
 }
 

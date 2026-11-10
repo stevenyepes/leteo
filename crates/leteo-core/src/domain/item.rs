@@ -13,6 +13,26 @@ pub struct RecurrenceTip {
     pub snippet: &'static str,
 }
 
+/// What snapper says about one snapshot, shown in the Snapshots table.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotMeta {
+    /// The snapper config it belongs to, such as `root`.
+    pub config: String,
+    /// Its number within that config.
+    pub number: u32,
+    /// `single`, `pre` or `post`, as snapper wrote it.
+    pub kind: String,
+    /// When it was taken: display text, local time as snapper wrote it.
+    pub date: String,
+    /// Its description, which may be empty.
+    pub description: String,
+    /// Its cleanup algorithm, empty for none.
+    pub cleanup: String,
+    /// The `pre` snapshot a `post` snapshot pairs with, if any.
+    pub pre_number: Option<u32>,
+}
+
 /// One concrete path inside a Category, with its size and how it is removed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +72,9 @@ pub struct Item {
     /// The installed toolchain version this Item is, if it is one: set only for
     /// a version directory under a toolchain manager's install tree.
     pub toolchain: Option<Toolchain>,
+    /// The snapper snapshot this Item is, if it is one: set only for an Item
+    /// of the Snapshots listing.
+    pub snapshot: Option<SnapshotMeta>,
 }
 
 impl Item {
@@ -84,6 +107,7 @@ mod tests {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         }
     }
 
@@ -152,6 +176,37 @@ mod tests {
                 "version": "v20.11.0",
                 "installedAt": null,
                 "unpinned": false,
+            })
+        );
+    }
+
+    #[test]
+    fn serialises_the_snapshot_as_null_or_a_camel_case_object() {
+        let mut it = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/x"),
+        });
+        let json = serde_json::to_string(&it).unwrap();
+        assert!(json.contains(r#""snapshot":null"#), "{json}");
+        it.snapshot = Some(SnapshotMeta {
+            config: "root".to_owned(),
+            number: 43,
+            kind: "post".to_owned(),
+            date: "Tue 13 Oct 2026 10:05:00".to_owned(),
+            description: "pacman -Syu".to_owned(),
+            cleanup: "number".to_owned(),
+            pre_number: Some(42),
+        });
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(
+            json["snapshot"],
+            serde_json::json!({
+                "config": "root",
+                "number": 43,
+                "kind": "post",
+                "date": "Tue 13 Oct 2026 10:05:00",
+                "description": "pacman -Syu",
+                "cleanup": "number",
+                "preNumber": 42,
             })
         );
     }

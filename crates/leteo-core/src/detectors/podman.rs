@@ -208,6 +208,7 @@ fn item(storage: &Path, p: &Prune, size_bytes: u64) -> Item {
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     }
 }
 

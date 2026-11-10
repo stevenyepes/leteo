@@ -1027,6 +1027,129 @@ svg {
   overflow-wrap: anywhere;
 }
 
+/* Snapshots: the amber List snapshots Gate, then its listing; hints in cyan. */
+.snapshots__gate {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.snapshots__intro,
+.snapshots__note {
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+.snapshots__note {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.snapshots__stderr {
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.snapshots-listing,
+.snapshots-skipped,
+.snapshots-failed,
+.snapshots-cached {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.snapshots-listing__title,
+.snapshots-skipped__title,
+.snapshots-cached__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+
+.snapshots-listing__title {
+  color: var(--tone-decision-text);
+}
+
+/* Skipped is the user's choice or polkit's, never a failure: slate. */
+.snapshots-skipped__title,
+.snapshots-skipped__text {
+  color: var(--tone-inert);
+}
+
+.snapshots-failed {
+  border-color: var(--tone-error);
+  color: var(--tone-error);
+}
+
+.snapshots-failed .mono {
+  overflow-wrap: anywhere;
+}
+
+.snapshots__alert {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--tone-error);
+  border-radius: var(--radius-field);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+}
+
+/* The raw btrfs listing: read-only rows, slate, with no toggle (D12). */
+.snapshots-raw {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.snapshots-raw__title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-text);
+}
+
+.snapshots-raw__uuid {
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
+}
+
+.snapshots-raw__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.snapshots-raw__row {
+  display: grid;
+  grid-template-columns: var(--space-8) minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+.snapshots-raw__id {
+  text-align: right;
+}
+
+.snapshots-raw__path {
+  overflow-wrap: anywhere;
+}
+
+.snapshots-raw__none {
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
 /* Readings: what a probe measured but nothing removes; inert, so slate and no toggle. */
 .readings {
   display: grid;
@@ -2864,6 +2987,22 @@ svg {
   overflow: hidden;
 }
 
+/* An instance may hide the size and share, and add columns after the path. */
+.category-table--no-size {
+  --category-table-columns: var(--control-height) minmax(0, 1fr) 150px;
+}
+
+/* --category-table-extra-count is set from a ref, as --share is. */
+.category-table--extra {
+  --category-table-columns: var(--control-height) minmax(0, 1fr)
+    repeat(var(--category-table-extra-count), minmax(0, 1fr)) 150px 170px 80px;
+}
+
+.category-table--extra.category-table--no-size {
+  --category-table-columns: var(--control-height) minmax(0, 1fr)
+    repeat(var(--category-table-extra-count), minmax(0, 1fr)) 150px;
+}
+
 .category-table__toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -3055,6 +3194,15 @@ svg {
   overflow: hidden;
   font-size: var(--text-xs);
   color: var(--tone-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__cell {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--tone-control);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3357,13 +3505,6 @@ svg {
   flex-shrink: 0;
   width: 1.1em;
   height: 1.1em;
-  color: var(--tone-decision-text);
-}
-
-/* Gates cannot run in this release; said once, under the lines. */
-.category-view__gated-note {
-  padding: 0 var(--space-3-5) var(--space-3);
-  font-size: var(--text-xs);
   color: var(--tone-decision-text);
 }
 

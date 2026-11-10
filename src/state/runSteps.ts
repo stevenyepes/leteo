@@ -48,7 +48,8 @@ function failedDetail(exitCode: number | null, signal: number | null): string {
   return 'could not start';
 }
 
-const GATE_SKIPPED: Record<GateSkipReason, string> = {
+/** Why a Gate was skipped, as the detail after "Skipped". */
+export const GATE_SKIPPED: Record<GateSkipReason, string> = {
   'by-you': 'by you',
   'polkit-dismissed': 'you dismissed the polkit dialog',
   'polkit-denied': 'polkit denied or could not ask',

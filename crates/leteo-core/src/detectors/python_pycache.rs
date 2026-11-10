@@ -174,6 +174,7 @@ fn fold(root: PathBuf, mut members: Vec<(Item, bool)>) -> Option<(Item, bool)> {
         owner: first.owner,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     };
     Some((item, complete))
 }

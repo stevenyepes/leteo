@@ -524,6 +524,7 @@ mod tests {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         };
         let command = item.clean.display();
         let mut report = report(UUID, 1);
@@ -634,6 +635,9 @@ mod tests {
                 "safety",
                 "sizeBytes",
                 "sizeComplete",
+                // Always null here: snapshot Items are never cached, and an
+                // older file lacking the key is still this shape.
+                "snapshot",
                 "staleness",
                 "toolchain",
                 "unavailable",

@@ -265,6 +265,7 @@ fn gated(walked: &[(Item, bool)]) -> (Item, bool) {
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     };
     (item, complete)
 }
@@ -288,6 +289,7 @@ fn item(p: &Prune, size_bytes: u64) -> Item {
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     }
 }
 

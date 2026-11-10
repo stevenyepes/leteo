@@ -59,6 +59,7 @@ mod tests {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         }
     }
 

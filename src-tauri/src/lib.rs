@@ -42,6 +42,8 @@ pub fn run() {
             commands::settings::set_stale_after_days,
             commands::settings::set_scan_stale_after_hours,
             commands::settings::list_detectors,
+            commands::snapshots::list_snapshots,
+            commands::snapshots::snapshot_listing_gate,
             commands::volumes::list_volumes,
         ])
         .run(tauri::generate_context!());

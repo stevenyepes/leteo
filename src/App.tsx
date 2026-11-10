@@ -8,6 +8,7 @@ import { PackageCaches } from './components/PackageCaches';
 import { Rail } from './components/Rail';
 import { RunView } from './components/RunView';
 import { Settings } from './components/Settings';
+import { Snapshots } from './components/Snapshots';
 import { SystemApps } from './components/SystemApps';
 import type { VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption, type Volume } from './lib/volumes';
@@ -207,6 +208,11 @@ function App() {
           />
         ) : active === 'containers' ? (
           <Containers
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
+        ) : active === 'snapshots' ? (
+          <Snapshots
             volume={volumes.find((v) => v.id === selectedVolumeId)}
             onNavigate={navigate}
           />
