@@ -130,6 +130,7 @@ fn unused(walked: &Item, detector: &'static Detector, clean: CleanMethod) -> Ite
         owner: None,
         unavailable: None,
         toolchain: None,
+        snapshot: None,
     }
 }
 

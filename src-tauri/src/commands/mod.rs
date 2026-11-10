@@ -8,4 +8,5 @@ pub mod history;
 pub mod run;
 pub mod scan;
 pub mod settings;
+pub mod snapshots;
 pub mod volumes;

@@ -80,8 +80,8 @@ pub async fn load_cached_scan(
     .map_err(|e| e.to_string())?
 }
 
-/// Signals the running Scan or rescan to stop. Returns `false` when nothing
-/// runs.
+/// Signals the running Scan or rescan to stop. Returns `false` when none
+/// runs, including while a Run or a snapshot listing holds the busy slot.
 #[tauri::command]
 pub fn cancel_scan(session: State<'_, ScanSession>) -> Result<bool, String> {
     Ok(session.cancel())

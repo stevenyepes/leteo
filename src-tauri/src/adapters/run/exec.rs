@@ -25,7 +25,7 @@ use super::{PreflightContext, RunStep};
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How many of a failed Step's last stderr lines its outcome keeps.
-const STDERR_TAIL_LINES: usize = 20;
+pub(super) const STDERR_TAIL_LINES: usize = 20;
 
 /// The most bytes of one output line that are read, sent or kept: the
 /// rest of a longer line is read past and dropped.
@@ -44,7 +44,7 @@ pub const STEP_LINE_LIMIT: u64 = 1000;
 /// draining its pipe lives until it closes that pipe. None of the
 /// allowlisted programs leaves one, and any program added to the allowlist
 /// must not.
-const OUTPUT_GRACE: Duration = Duration::from_secs(1);
+pub(super) const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// The only `PATH` a Step sees, so a bare program name in its argv finds
 /// the system's program and nothing earlier on the user's `PATH`.
@@ -508,6 +508,17 @@ pub(super) fn drain<R: Read + Send + 'static>(
     stream: OutputStream,
     sender: Sender<(OutputStream, String)>,
 ) {
+    drain_into(pipe, stream, move |line| sender.send(line).is_ok());
+}
+
+/// [`drain`], handing each line to `take` on the draining thread, until the
+/// pipe closes or `take` returns false; `take` is dropped when the thread
+/// ends, or at once with no `pipe`.
+pub(super) fn drain_into<R, F>(pipe: Option<R>, stream: OutputStream, mut take: F)
+where
+    R: Read + Send + 'static,
+    F: FnMut((OutputStream, String)) -> bool + Send + 'static,
+{
     let Some(pipe) = pipe else {
         return;
     };
@@ -528,28 +539,28 @@ pub(super) fn drain<R: Read + Send + 'static>(
                 Err(_) => break,
             };
             pipe.consume(used);
-            if ended && !send_line(&sender, stream, &mut bytes) {
+            if ended && !send_line(&mut take, stream, &mut bytes) {
                 return;
             }
         }
         // A last line with no newline; every line read holds a byte.
         if !bytes.is_empty() {
-            send_line(&sender, stream, &mut bytes);
+            send_line(&mut take, stream, &mut bytes);
         }
     });
 }
 
-/// Sends `bytes` as one line from `stream`, decoded as lossy UTF-8 and
-/// cut, then clears them; false when nobody receives.
+/// Hands `bytes` to `take` as one line from `stream`, decoded as lossy
+/// UTF-8 and cut, then clears them; false when `take` wants no more.
 fn send_line(
-    sender: &Sender<(OutputStream, String)>,
+    take: &mut impl FnMut((OutputStream, String)) -> bool,
     stream: OutputStream,
     bytes: &mut Vec<u8>,
 ) -> bool {
     let mut line = String::from_utf8_lossy(bytes).into_owned();
     bytes.clear();
     cut(&mut line);
-    sender.send((stream, line)).is_ok()
+    take((stream, line))
 }
 
 /// Cuts `line` to at most [`LINE_BYTES`], on a char boundary: decoding a

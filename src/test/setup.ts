@@ -121,6 +121,15 @@ vi.mock('@tauri-apps/api/core', () => ({
           },
           { id: 'trash', label: 'Trash', category: 'system-apps', safety: 'your-call' },
         ];
+      case 'list_snapshots':
+        // Nothing listed by default; a test that needs a listing mocks it.
+        return { state: 'skipped', reason: 'helper-missing' };
+      case 'snapshot_listing_gate':
+        // What Rust's `listing_gate()` returns; a test that needs another launch mocks it.
+        return {
+          launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
+          ops: [{ op: 'snapshot-list' }, { op: 'qgroup-show' }],
+        };
       case 'load_cached_scan':
         // No cached Scan by default.
         return null;

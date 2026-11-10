@@ -150,6 +150,22 @@ describe('deriveTable sort', () => {
     expect(listedPaths(table)).toEqual(['/w/B', '/w/a', '/w/b']);
   });
 
+  it('sorts runs of digits in a path by their value', () => {
+    const table = derive(
+      [item('snapper:root/100', 1), item('snapper:root/10', 1), item('snapper:root/2', 1)],
+      { sort: 'path' },
+    );
+    expect(listedPaths(table)).toEqual(['snapper:root/2', 'snapper:root/10', 'snapper:root/100']);
+  });
+
+  it('sorts equal numbers by the text after them, a plain compare breaking the tie', () => {
+    const table = derive(
+      [item('/w/v2b', 1), item('/w/v02', 1), item('/w/v2', 1), item('/w/v2a', 1), item('/w/v9', 1)],
+      { sort: 'path' },
+    );
+    expect(listedPaths(table)).toEqual(['/w/v02', '/w/v2', '/w/v2a', '/w/v2b', '/w/v9']);
+  });
+
   it('sorts by age, oldest first, ties by path, unknown age last', () => {
     expect(listedPaths(derive(items, { sort: 'age' }))).toEqual([
       '/w/old',

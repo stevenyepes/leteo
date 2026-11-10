@@ -294,6 +294,7 @@ mod tests {
             owner,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         }
     }
 

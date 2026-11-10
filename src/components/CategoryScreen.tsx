@@ -6,11 +6,16 @@ import { ambiguousPaths } from '../state/categoryTable';
 import { useNow } from '../state/now';
 import { beginScan, stopScan, useScan } from '../state/scan';
 import { refreshProtectedPaths, useProtectedPaths } from '../state/selection';
-import { type CategoryBadge, CategoryTable } from './CategoryTable';
+import {
+  type AgeProps,
+  type CategoryBadge,
+  CategoryTable,
+  type TableColumn,
+} from './CategoryTable';
 import { Header } from './Header';
 import type { VolumeOption } from './VolumePicker';
 
-interface CategoryScreenProps {
+type CategoryScreenProps = AgeProps & {
   volume?: VolumeOption;
   onNavigate: (id: NavId) => void;
   /** The rail id whose results this screen shows, never a detector id. */
@@ -24,18 +29,23 @@ interface CategoryScreenProps {
   badgeHeading: string;
   /** Takes the clock the screen ticks, so a flag can age with it; must be stable. */
   flagFor?: (item: ScanItem, nowSecs: number) => string | null;
-  ageVerb: string;
   groupKeyOf: (item: ScanItem) => string | null;
   groupLabel?: string;
   ungroupedLabel?: string;
   unavailableReasonFor?: (item: ScanItem) => string | null;
+  /** When false the table is not drawn, whatever the report holds; true by default. */
+  showRows?: boolean;
+  showSize?: boolean;
+  sizeHeading?: string;
+  /** Columns after the path; keep it module-level or memoised, as the callbacks are. */
+  columns?: readonly TableColumn[];
   /** One line of the "Not measured" list. */
   deniedCopy?: (result: CategoryResult) => string;
   /** Replaces the "Detector errors" list; only called when a result failed. */
   renderErrors?: (errored: readonly CategoryResult[]) => ReactNode;
   /** Shown after the lists and before the table; anything but null keeps the empty state away. */
   renderExtra?: (results: readonly CategoryResult[]) => ReactNode;
-}
+};
 
 const SCANNING_REASON = 'A Scan is already running.';
 
@@ -98,11 +108,16 @@ export function CategoryScreen({
   badgeFor,
   badgeHeading,
   flagFor,
+  showAge,
   ageVerb,
   groupKeyOf,
   groupLabel,
   ungroupedLabel,
   unavailableReasonFor,
+  showRows = true,
+  showSize,
+  sizeHeading,
+  columns,
   deniedCopy = defaultDeniedCopy,
   renderErrors = defaultErrors,
   renderExtra,
@@ -188,14 +203,14 @@ export function CategoryScreen({
             ) : null}
             {errors.length ? renderErrors(errors) : null}
             {extra}
-            {items.length ? (
+            {showRows && items.length ? (
               <CategoryTable
                 label={title}
                 items={items}
                 badgeFor={badgeFor}
                 badgeHeading={badgeHeading}
                 flagFor={flagFor ? tableFlagFor : undefined}
-                ageVerb={ageVerb}
+                {...(showAge === false ? { showAge } : { ageVerb })}
                 groupKeyOf={groupKeyOf}
                 groupLabel={groupLabel}
                 ungroupedLabel={ungroupedLabel}
@@ -204,6 +219,9 @@ export function CategoryScreen({
                 unavailableReasonFor={unavailableReasonFor}
                 ambiguousPaths={shared}
                 onUpdatePlan={() => onNavigate('overview')}
+                showSize={showSize}
+                sizeHeading={sizeHeading}
+                columns={columns}
               />
             ) : empty ? (
               <section className="category-screen__panel glass-panel">

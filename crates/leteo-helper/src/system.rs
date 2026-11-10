@@ -1,8 +1,8 @@
 //! Read-only lookups of the live system, behind the [`System`] port so that
 //! the privilege checks and the re-checks can be tested with a fake.
 //!
-//! [`RealSystem`] reads `/proc/self/status`, `PKEXEC_UID`, `/usr/bin/snapper`
-//! and `/etc/snapper/configs`, and runs three probe tools: `pacman -Qdtq`,
+//! [`RealSystem`] reads `/proc/self/status`, `PKEXEC_UID`, `/usr/bin/snapper`,
+//! `/etc/snapper/configs` and the config files in it, and runs three probe tools: `pacman -Qdtq`,
 //! `findmnt -no FSROOT /` and `btrfs subvolume get-default /`. Each probe runs
 //! by absolute path, with a fixed argv and no shell, an environment holding
 //! only `PATH` and `LC_ALL=C`, a null stdin and a 10 s deadline. Its text is
@@ -20,6 +20,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -42,6 +43,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SNAPPER_CONFIGS: &str = "/etc/snapper/configs";
 /// What the snapper config check reads, as a [`ProbeError::Read`] names it.
 const SNAPPER_CONFIG_CHECK: &str = "the snapper config";
+/// The most [`System::snapper_config`] reads of a config file; a longer
+/// file is not read at all.
+const SNAPPER_CONFIG_MAX_BYTES: u64 = 64 * 1024;
 /// What the snapper config listing reads, as a [`ProbeError::Read`] names it.
 pub(crate) const SNAPPER_CONFIG_LIST: &str = "the snapper configs directory";
 /// The snapper binary, whose presence picks the snapper source for a listing.
@@ -122,6 +126,13 @@ pub trait System {
     /// A [`ProbeError::Read`] when the directory or one of its entries cannot
     /// be read for any reason but the directory's absence.
     fn snapper_configs(&self) -> Result<Vec<String>, ProbeError>;
+
+    /// The text of `/etc/snapper/configs/<config>`, unparsed, when `config`
+    /// passes [`is_valid_config_name`] and the file is a regular file of at
+    /// most 64 KiB holding UTF-8. The file is never read through a symlink.
+    /// `None` otherwise, or when it cannot be read: a config whose file
+    /// cannot be read still lists.
+    fn snapper_config(&self, config: &str) -> Option<String>;
 
     /// Runs `argv`, whose first element is the program's absolute path, and
     /// hands back how it exited and what it printed, whatever the exit. It
@@ -322,6 +333,10 @@ impl System for RealSystem {
         config_names(Path::new(SNAPPER_CONFIGS))
     }
 
+    fn snapper_config(&self, config: &str) -> Option<String> {
+        config_text(Path::new(SNAPPER_CONFIGS), config)
+    }
+
     fn capture(&self, argv: &[String]) -> Result<Captured, ProbeError> {
         let Some((program, args)) = argv.split_first() else {
             return Err(ProbeError::Spawn {
@@ -394,6 +409,35 @@ fn config_file_exists(configs: &Path, config: &str) -> Result<bool, ProbeError> 
             source,
         }),
     }
+}
+
+/// The text of `configs/<config>`, as [`System::snapper_config`] reads it.
+///
+/// The file is looked at without following a symlink, then opened, and read
+/// only when what was opened is that same regular file, by device and inode,
+/// so a symlink swapped in between is never read through.
+fn config_text(configs: &Path, config: &str) -> Option<String> {
+    if !is_valid_config_name(config) {
+        return None;
+    }
+    let path = configs.join(config);
+    let looked = fs::symlink_metadata(&path).ok()?;
+    if !looked.file_type().is_file() {
+        return None;
+    }
+    let file = fs::File::open(&path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (looked.dev(), looked.ino()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(SNAPPER_CONFIG_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > SNAPPER_CONFIG_MAX_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// How a probe tool exited and what it printed.
@@ -816,6 +860,41 @@ mod tests {
         symlink(configs.join("root"), configs.join("linked")).unwrap();
         symlink(configs.join("gone"), configs.join("dangling")).unwrap();
         assert_eq!(config_names(&configs).unwrap(), ["home", "root"]);
+    }
+
+    #[test]
+    fn a_snapper_config_is_read_only_from_a_bounded_regular_file() {
+        let configs = fixture_dir().join("configs");
+        fs::create_dir(&configs).unwrap();
+        fs::write(configs.join("root"), "SUBVOLUME=\"/\"\n").unwrap();
+        fs::write(configs.join("big"), "#".repeat(64 * 1024 + 1)).unwrap();
+        fs::write(configs.join("full"), "#".repeat(64 * 1024)).unwrap();
+        fs::write(configs.join("binary"), [0xff, 0xfe]).unwrap();
+        fs::create_dir(configs.join("directory")).unwrap();
+        fs::write(configs.join("../outside"), "SUBVOLUME=\"/\"\n").unwrap();
+        symlink(configs.join("root"), configs.join("linked")).unwrap();
+        symlink(configs.join("gone"), configs.join("dangling")).unwrap();
+        assert_eq!(
+            config_text(&configs, "root").as_deref(),
+            Some("SUBVOLUME=\"/\"\n")
+        );
+        assert_eq!(
+            config_text(&configs, "full").map(|t| t.len()),
+            Some(64 * 1024)
+        );
+        for config in [
+            "big",
+            "binary",
+            "directory",
+            "linked",
+            "dangling",
+            "missing",
+            "../outside",
+            "-x",
+            "",
+        ] {
+            assert_eq!(config_text(&configs, config), None, "{config:?}");
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@
 //! - [`RunSession::stop`]: asks the running Run to stop; see [`StopHandle`].
 //! - [`RunSession::answer_gate`]: answers the Gate the running Run waits
 //!   on; see [`GateWait`].
+//! - [`RunSession::begin_listing`]: holds the busy slot for a snapshot
+//!   listing, so a Run, a Scan and a listing never overlap.
 
 mod exec;
 mod gate;
@@ -35,9 +37,14 @@ use leteo_core::domain::{
 };
 
 use self::exec::{execute, Gates, StopHandle};
-use self::gate::{gate_command, helper_installed, GateWait};
-use self::preflight::{homes, in_use, preflight_paths, read_mountinfo, MountPoints, ProcCwds};
-use super::scan::{lock, unix_now, LastScan, RunGuard as ScanGuard, ScanSession};
+use self::gate::GateWait;
+pub(crate) use self::gate::{capture_gate, gate_command, helper_installed, Captured};
+pub(crate) use self::preflight::read_mountinfo;
+use self::preflight::{homes, in_use, preflight_paths, MountPoints, ProcCwds};
+use super::scan::{
+    lock, unix_now, Holder, LastScan, RunGuard as ScanGuard, ScanError, ScanSession,
+    LISTING_HOLDS_SLOTS,
+};
 use super::{df, run_history};
 
 /// Why a Plan could not be built or a Run could not start.
@@ -45,6 +52,9 @@ use super::{df, run_history};
 pub enum RunError {
     /// Another Run holds the [`RunSession`]'s busy slot.
     Busy,
+    /// A snapshot listing holds the busy slots until its polkit dialog is
+    /// answered or dismissed.
+    Listing,
     /// A Scan or rescan holds the [`ScanSession`]'s busy slot.
     ScanRunning,
     /// No Scan has completed in this session, so there is nothing to plan.
@@ -75,6 +85,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => f.write_str("a Run is already running"),
+            Self::Listing => f.write_str(LISTING_HOLDS_SLOTS),
             Self::ScanRunning => f.write_str("a Scan is running, so a Run cannot start"),
             Self::NoScan => f.write_str("no Scan has run yet"),
             Self::Selection(e) => e.fmt(f),
@@ -97,7 +108,11 @@ impl std::error::Error for RunError {
             Self::Selection(e) => e.source(),
             Self::BadFingerprint(e) => e.source(),
             Self::Plan(e) => e.source(),
-            Self::Busy | Self::ScanRunning | Self::NoScan | Self::Protected { .. } => None,
+            Self::Busy
+            | Self::Listing
+            | Self::ScanRunning
+            | Self::NoScan
+            | Self::Protected { .. } => None,
         }
     }
 }
@@ -573,12 +588,14 @@ fn preflight_all(
         .collect()
 }
 
-/// The app's Run state: which Run, if any, holds the busy slot. A clone
-/// shares the slot, so a Run can own it on another thread.
+/// The app's Run state: which Run or snapshot listing, if any, holds the
+/// busy slot. A clone shares the slot, so a Run can own it on another
+/// thread.
 ///
 /// The slot is the Run's own: stopping a Run never cancels a Scan, and
 /// cancelling a Scan never stops a Run. A Run also holds the
-/// [`ScanSession`]'s slot, so a Run and a Scan never run at once.
+/// [`ScanSession`]'s slot, so a Run and a Scan never run at once; a
+/// listing holds both, so it overlaps neither.
 #[derive(Debug, Default, Clone)]
 pub struct RunSession {
     /// The running Run's controls, or `None` when nothing runs.
@@ -591,29 +608,67 @@ pub struct RunSession {
 struct RunControl {
     stop: StopHandle,
     gate: GateWait,
+    /// Whether a snapshot listing holds the slot rather than a Run: it
+    /// cannot be stopped and opens no Gate wait.
+    listing: bool,
 }
 
 impl RunSession {
     /// Takes the busy slot for a new Run, with a fresh stop handle, and the
-    /// busy slot of `scans`, so no Scan starts until the Run returns. The
-    /// Scan slot's cancel flag is never read: cancelling a Scan does not
+    /// busy slot of `scans` as [`Holder::Run`], so no Scan starts until the
+    /// Run returns. Cancelling a Scan meanwhile returns `false` and does not
     /// stop the Run.
     ///
     /// # Errors
     ///
-    /// - [`RunError::Busy`] while another Run holds the slot;
+    /// - [`RunError::Listing`] while a snapshot listing holds the slot;
+    /// - [`RunError::Busy`] while another Run holds it;
     /// - [`RunError::ScanRunning`] while a Scan or rescan holds the slot of
     ///   `scans`.
     ///
     /// Either way neither slot is taken.
     pub fn begin(&self, scans: &ScanSession) -> Result<RunGuard, RunError> {
+        self.take(scans, RunControl::default())
+    }
+
+    /// Takes both busy slots as [`begin`](Self::begin) does, for a snapshot
+    /// listing rather than a Run: while it holds them no Run, Scan or other
+    /// listing starts, each refused with [`LISTING_HOLDS_SLOTS`];
+    /// [`stop`](Self::stop) and [`ScanSession::cancel`] return `false`, and
+    /// no Gate answer is accepted.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`begin`](Self::begin).
+    pub fn begin_listing(&self, scans: &ScanSession) -> Result<RunGuard, RunError> {
+        self.take(
+            scans,
+            RunControl {
+                listing: true,
+                ..RunControl::default()
+            },
+        )
+    }
+
+    /// Takes the busy slot for `control`, and the busy slot of `scans`.
+    fn take(&self, scans: &ScanSession, control: RunControl) -> Result<RunGuard, RunError> {
         let mut running = lock(&self.running);
-        if running.is_some() {
-            return Err(RunError::Busy);
+        match running.as_ref() {
+            Some(held) if held.listing => return Err(RunError::Listing),
+            Some(_) => return Err(RunError::Busy),
+            None => {}
         }
-        // `begin` fails only with `ScanError::Busy`.
-        let scan = scans.begin().map_err(|_| RunError::ScanRunning)?;
-        let control = Arc::new(RunControl::default());
+        let holder = if control.listing {
+            Holder::Listing
+        } else {
+            Holder::Run
+        };
+        // `begin_held` fails only with `ScanError::Busy` or `Listing`.
+        let scan = scans.begin_held(holder).map_err(|e| match e {
+            ScanError::Listing => RunError::Listing,
+            _ => RunError::ScanRunning,
+        })?;
+        let control = Arc::new(control);
         *running = Some(Arc::clone(&control));
         Ok(RunGuard {
             slot: Arc::clone(&self.running),
@@ -623,16 +678,16 @@ impl RunSession {
     }
 
     /// Asks the running Run to stop and returns `true`, or returns `false`
-    /// when no Run is running. Returns at once: the Run itself signals its
-    /// running Step and ends the rest. A later Run is never affected: it
-    /// gets a fresh handle.
+    /// when no Run is running, a snapshot listing included. Returns at once:
+    /// the Run itself signals its running Step and ends the rest. A later
+    /// Run is never affected: it gets a fresh handle.
     pub fn stop(&self) -> bool {
         match lock(&self.running).as_ref() {
-            Some(control) => {
+            Some(control) if !control.listing => {
                 control.stop.request();
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -658,7 +713,7 @@ impl RunSession {
 pub struct RunGuard {
     slot: Arc<Mutex<Option<Arc<RunControl>>>>,
     control: Arc<RunControl>,
-    /// Held only to keep Scans out; its cancel flag is never read.
+    /// Held only to keep Scans out; its cancel flag is never set.
     _scan: ScanGuard,
 }
 

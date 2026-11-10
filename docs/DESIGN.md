@@ -348,10 +348,10 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts, Package caches, Containers and System & apps are built, each an
-instance of the Category table below inside the shared Category screen shell
-(`CategoryScreen`, see [States](#states)). Snapshots and Large files & games are
-not built yet, though both are drawn below. History is built (see
+Build artifacts, Package caches, Containers, System & apps and Snapshots are built,
+each an instance of the Category table below inside the shared Category screen shell
+(`CategoryScreen`, see [States](#states)). Large files & games is not built yet,
+though it is drawn below. History is built (see
 [History](#history)). Selecting an unbuilt entry shows its title in the header (with no
 actions) and one inert panel reading "Coming soon" with a cyan hint. Every built
 Category screen lists what regenerates on its own (emerald) apart from anything
@@ -556,15 +556,38 @@ under `$HOME` as permission denied, with the command and a Copy button (cyan); t
 row is not built, and a denied detector is listed as not measured instead (see
 [States](#states)).
 
-**Snapshots.** Drawn in `docs/design/snapshots.dc.html` (btrfs quotas on) and
-`docs/design/snapshots-no-quotas.dc.html` (quotas off), not built. A snapper config
-switcher sits above a table of number, type, date, cleanup algorithm, description
-and path. With quotas already on, the size column shows each snapshot's exclusive
-size; with quotas off it shows "—", candidates are marked "may pin this", and the
-panel shows the not-yet-returned total (D18). Leteo never offers to enable quotas.
-Every snapshot is amber and picked one by one, so Select all is disabled.
-Snapshot 0, the running snapshot and the default are protected. Pruning is a gated
-Step, `snapper -c root delete 412-418` through `snapper-delete`.
+**Snapshots.** Built, and drawn in `docs/design/snapshots.dc.html` (btrfs quotas
+on) and `docs/design/snapshots-no-quotas.dc.html` (quotas off). On the artboards a
+snapper config switcher sits above a table of number, type, date, cleanup
+algorithm, description and path. With quotas already on, the size column shows each
+snapshot's exclusive size; with quotas off it shows "—", candidates are marked "may
+pin this", and the panel shows the not-yet-returned total (D18). Leteo never offers
+to enable quotas. Every snapshot is amber and picked one by one, so Select all is
+disabled. Snapshot 0, the running snapshot and the default are protected. Pruning
+is a gated Step, `snapper -c root delete 412-418` through `snapper-delete`.
+
+Nothing is listed until the user answers the **List snapshots** Gate, drawn as the
+Run's amber "Needs admin rights" card. It shows the launch line and one op line
+for each launch one Authenticate runs, `{"op":"snapshot-list"}` and
+`{"op":"qgroup-show"}`, as Rust describes them (D242, D243). Its hint says
+dismissing the dialog "skips this listing", not "this Step". Skip shows "Skipped" with its reason and a **List
+snapshots** button that brings the card back; Authenticate shows "Listing
+snapshots" while polkit asks, and a failed listing is a ruby alert with **Try
+again**. Without a Scan of the Volume, the screen shows the no-Scan state and no
+Gate. Once listed, each snapshot is an amber row under the badge heading "Kind",
+grouped by Config, with mono Config, Number, Type, Date and Cleanup columns and a
+Description column (Departures 57, 58). The size column, headed "Exclusive", shows
+only when quotas are on; a cyan note says when quotas are off, could not be read,
+or are marked inconsistent. A config snapper could not list is a ruby alert with
+its stderr above the table, never hidden. Protected rows have a disabled toggle and
+read out their reason, and every row is protected when the helper could not tell
+which snapshot is running or default (D245). A snapshot whose config is not on
+the scanned Volume, or whose Volume Leteo cannot tell, is protected the same way
+and says why (D251). Two snapshots of one config review as
+one Step, `/usr/bin/snapper --config root delete 412 413` (D248). Without snapper,
+each btrfs filesystem's snapshot subvolumes are a read-only panel of mono ID and
+path, with no toggle and no Will run, under a hint that Leteo cannot delete them
+(D249).
 
 **Large files & games.** Drawn in `docs/design/large-files-games.dc.html`, not
 built. Steam games show library, size and last played, with no checkbox: "Move in
@@ -1355,6 +1378,22 @@ Where the app knowingly differs from the canvas:
     hatch stripe, `#fca5a5` refused text and `#e5e7eb` op text have no token. The
     hatch stripe uses `--tone-decision` on a `--tone-note-edge` ground, the
     refused and failed text `--tone-error`, and the op text `--tone-text`.
+57. **Snapshot configs share one table.** The Snapshots artboards draw a config
+    switcher above the table. The app lists every config's snapshots in one
+    table, grouped by Config, with a Config column, so no config is out of sight.
+58. **A snapshot's path is `snapper:<config>/<n>`.** The artboards' path column
+    shows the snapshot's subvolume path. That path is not known without reading
+    more of the snapper config file than its `SUBVOLUME` mount point (D251), so
+    the row shows the identifier `snapper:root/412` instead (D247). The Will run line is the exact
+    `snapper --config root delete` command.
+59. **No "may pin this" marks and no not-yet-returned total.** With quotas off the
+    artboard marks candidates "may pin this" and the panel shows the space
+    deleted but not yet returned (D18). Both need the last Run's Reconciliation,
+    which the screen does not read, so neither is built; the screen says only
+    that sizes need quotas, which Leteo does not enable.
+60. **No Snapshots keyboard hints.** The Snapshots artboard's key legend offers
+    `Shift ↑ ↓` to extend a range and `C` to copy the command. Neither is built,
+    and the screen draws no key legend.
 
 ## Fonts
 

@@ -46,9 +46,10 @@ use leteo_core::detectors::{
     REGISTRY,
 };
 use leteo_core::domain::{
-    is_excluded, walk_mounts, CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry,
-    HostContext, Item, Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem,
-    ScanOutcome, ScanProgress, ScanReport, ScanResult, Settings, ToolchainDefaults, Volume, HF_HUB,
+    is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
+    CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item, Pin, PinIndex,
+    ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome, ScanProgress,
+    ScanReport, ScanResult, Settings, ToolchainDefaults, Volume, HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -92,8 +93,11 @@ pub struct ScanInput<'a> {
 /// Why a Scan or a rescan could not run or finish.
 #[derive(Debug)]
 pub enum ScanError {
-    /// Another Scan or rescan is running.
+    /// Another Scan or rescan, or a Run, holds the busy slot.
     Busy,
+    /// A snapshot listing holds the busy slot until its polkit dialog is
+    /// answered or dismissed.
+    Listing,
     /// A rescan was asked for before any Scan completed in this session.
     NoPreviousScan,
     /// A rescan named a Category no detector has.
@@ -124,6 +128,7 @@ impl fmt::Display for ScanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => f.write_str("a Scan is already running"),
+            Self::Listing => f.write_str(LISTING_HOLDS_SLOTS),
             Self::NoPreviousScan => f.write_str("no Scan has run yet"),
             Self::UnknownCategory(id) => write!(f, "unknown Category: {id}"),
             Self::CategoryDisabled(id) => write!(f, "{id} is turned off in Settings"),
@@ -150,6 +155,7 @@ impl std::error::Error for ScanError {
             Self::RootUnreadable { source, .. } => Some(source),
             Self::Walk(e) => Some(e),
             Self::Busy
+            | Self::Listing
             | Self::NoPreviousScan
             | Self::UnknownCategory(_)
             | Self::CategoryDisabled(_)
@@ -166,49 +172,85 @@ impl From<VolumeDetectError> for ScanError {
     }
 }
 
+/// Why a Scan, a rescan or a Run is refused while a snapshot listing holds
+/// the busy slots: its launch is never signalled (D174), so only the user
+/// ends it.
+pub const LISTING_HOLDS_SLOTS: &str =
+    "Snapshots are being listed; answer or dismiss the polkit dialog first.";
+
+/// What holds the [`ScanSession`]'s busy slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    /// A Scan or a rescan, which [`ScanSession::cancel`] cancels.
+    Scan,
+    /// A Run, which only its own Stop ends.
+    Run,
+    /// A snapshot listing, which ends only when its launch exits.
+    Listing,
+}
+
+/// The busy slot: what holds it and its cancel flag, or `None` when nothing
+/// runs.
+type Slot = Arc<Mutex<Option<(Holder, Arc<AtomicBool>)>>>;
+
 /// The app's Scan state: which run, if any, holds the busy slot, and the
 /// last completed Scan.
 ///
-/// A Scan and a rescan share the one slot, so only one runs at a time. A
-/// clone shares the slot and the last Scan, so a run can own one on another
-/// thread.
+/// A Scan, a rescan, a Run and a snapshot listing share the one slot, so
+/// only one runs at a time. A clone shares the slot and the last Scan, so a
+/// run can own one on another thread.
 #[derive(Debug, Default, Clone)]
 pub struct ScanSession {
-    /// The running Scan's cancel flag, or `None` when nothing runs.
-    running: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// What holds the slot and its cancel flag, or `None` when nothing runs.
+    running: Slot,
     /// The last completed Scan, with each rescan's result swapped in.
     last: Arc<Mutex<Option<LastScan>>>,
 }
 
 impl ScanSession {
-    /// Takes the busy slot for a new run, with a fresh cancel flag.
+    /// Takes the busy slot for a new Scan or rescan, with a fresh cancel
+    /// flag.
     ///
     /// # Errors
     ///
-    /// [`ScanError::Busy`] while another run holds the slot.
+    /// Those of [`begin_held`](Self::begin_held).
     pub fn begin(&self) -> Result<RunGuard, ScanError> {
+        self.begin_held(Holder::Scan)
+    }
+
+    /// Takes the busy slot for `holder`, with a fresh cancel flag that only
+    /// a [`Holder::Scan`]'s [`cancel`](Self::cancel) sets.
+    ///
+    /// # Errors
+    ///
+    /// - [`ScanError::Listing`] while a snapshot listing holds the slot;
+    /// - [`ScanError::Busy`] while a Scan, rescan or Run holds it.
+    pub fn begin_held(&self, holder: Holder) -> Result<RunGuard, ScanError> {
         let mut running = lock(&self.running);
-        if running.is_some() {
-            return Err(ScanError::Busy);
+        match running.as_ref() {
+            Some((Holder::Listing, _)) => return Err(ScanError::Listing),
+            Some(_) => return Err(ScanError::Busy),
+            None => {}
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *running = Some(Arc::clone(&cancel));
+        *running = Some((holder, Arc::clone(&cancel)));
         Ok(RunGuard {
             slot: Arc::clone(&self.running),
             cancel,
         })
     }
 
-    /// Sets the running Scan's cancel flag and returns `true`, or returns
-    /// `false` when nothing runs. A later run is never affected: it gets a
-    /// fresh flag.
+    /// Sets the running Scan's or rescan's cancel flag and returns `true`,
+    /// or returns `false` when none runs: when nothing holds the slot, or a
+    /// Run or a snapshot listing does, which a cancel never ends. A later
+    /// run is never affected: it gets a fresh flag.
     pub fn cancel(&self) -> bool {
         match lock(&self.running).as_ref() {
-            Some(cancel) => {
+            Some((Holder::Scan, cancel)) => {
                 cancel.store(true, Ordering::Relaxed);
                 true
             }
-            None => false,
+            Some((Holder::Run | Holder::Listing, _)) | None => false,
         }
     }
 
@@ -244,20 +286,43 @@ impl ScanSession {
         let last = last.as_mut().ok_or(ScanError::NoPreviousScan)?;
         let id = result.id;
         if core_scan::replace_category(&mut last.report, result) {
-            let kept: BTreeSet<&Path> = last
-                .report
-                .categories
-                .iter()
-                .flat_map(|c| &c.items)
-                .map(|i| i.item.path.as_path())
-                .collect();
-            last.item_devs
-                .retain(|path, _| kept.contains(path.as_path()));
-            last.item_devs.extend(devs);
+            last.refresh_devs(devs);
             Ok(())
         } else {
             Err(ScanError::UnknownCategory(id.to_owned()))
         }
+    }
+
+    /// Puts a Category's `result` into the stored report: in place of the
+    /// one with the same id, as [`replace_category`](Self::replace_category)
+    /// does, or else after the last one, such as the Snapshots Category a
+    /// listing adds. Its Items' devices are read as there; a path lstat cannot
+    /// read, or a snapshot's `snapper:` identifier, has none.
+    ///
+    /// # Errors
+    ///
+    /// [`ScanError::NoPreviousScan`]: no Scan has been stored.
+    pub fn upsert_category(&self, result: CategoryResult) -> Result<(), ScanError> {
+        let devs = item_devs(&result.items);
+        let mut last = lock(&self.last);
+        let last = last.as_mut().ok_or(ScanError::NoPreviousScan)?;
+        upsert_category(&mut last.report, result);
+        last.refresh_devs(devs);
+        Ok(())
+    }
+
+    /// Takes the Category whose id is `id` out of the stored Scan, with the
+    /// devices of its Items; a Scan without it is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ScanError::NoPreviousScan`]: no Scan has been stored.
+    pub fn remove_category(&self, id: &str) -> Result<(), ScanError> {
+        let mut last = lock(&self.last);
+        let last = last.as_mut().ok_or(ScanError::NoPreviousScan)?;
+        remove_category(&mut last.report, id);
+        last.refresh_devs(BTreeMap::new());
+        Ok(())
     }
 }
 
@@ -265,7 +330,7 @@ impl ScanSession {
 /// slot, so a run that errors or panics releases it too.
 #[derive(Debug)]
 pub struct RunGuard {
-    slot: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    slot: Slot,
     cancel: Arc<AtomicBool>,
 }
 
@@ -281,7 +346,7 @@ impl Drop for RunGuard {
         let mut running = lock(&self.slot);
         if running
             .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(c, &self.cancel))
+            .is_some_and(|(_, c)| Arc::ptr_eq(c, &self.cancel))
         {
             *running = None;
         }
@@ -323,6 +388,21 @@ impl LastScan {
         }
     }
 
+    /// Drops the devices of paths no longer in the report, then records
+    /// `devs`, freshly read for a Category just swapped in.
+    fn refresh_devs(&mut self, devs: BTreeMap<PathBuf, u64>) {
+        let kept: BTreeSet<&Path> = self
+            .report
+            .categories
+            .iter()
+            .flat_map(|c| &c.items)
+            .map(|i| i.item.path.as_path())
+            .collect();
+        self.item_devs
+            .retain(|path, _| kept.contains(path.as_path()));
+        self.item_devs.extend(devs);
+    }
+
     /// The Scan as a Plan reads it: `home`, every Item of the report in
     /// report order, and as mount points the walked roots, the skipped paths
     /// and every mount of the scanned Volume, sorted, each once. Listing a
@@ -347,10 +427,12 @@ impl LastScan {
 }
 
 /// The device of each of `items`' paths, read by lstat now. A path lstat
-/// cannot read has no entry, so a preflight cannot take it as unchanged.
+/// cannot read has no entry, so a preflight cannot take it as unchanged;
+/// nor has a snapshot's identifier, which is never lstat'd.
 pub fn item_devs<'a>(items: impl IntoIterator<Item = &'a ScanItem>) -> BTreeMap<PathBuf, u64> {
     items
         .into_iter()
+        .filter(|i| !is_snapshot_identifier(&i.item.path))
         .filter_map(|i| {
             let meta = fs::symlink_metadata(&i.item.path).ok()?;
             Some((i.item.path.clone(), meta.dev()))

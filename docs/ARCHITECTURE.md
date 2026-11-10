@@ -38,11 +38,11 @@ through a port.
 
 Requests flow down from the UI. Dependencies point inward: `domain/` and `ports/`
 depend on nothing outside `leteo-core`, and adapters implement the traits in
-`ports/`. Today six paths run through it: `get_app_info`, `list_volumes`, the
+`ports/`. Today seven paths run through it: `get_app_info`, `list_volumes`, the
 Scan commands (`start_scan`, `cancel_scan` and `rescan_category`), the Run
 commands (`build_plan`, `preflight`, `start_run`, `stop_run` and `answer_gate`),
-the settings commands (`get_settings`, `list_detectors` and one per setting, see
-[Settings](#settings)) and the history commands (`list_runs` and
+`list_snapshots`, the settings commands (`get_settings`, `list_detectors` and one
+per setting, see [Settings](#settings)) and the history commands (`list_runs` and
 `list_privileged_actions`).
 `list_volumes` runs `findmnt` and `lsblk` in `src-tauri/src/adapters/volumes.rs`
 and hands their text to the pure `leteo_core::adapters::volumes::volumes`, which
@@ -54,7 +54,11 @@ the findings to the pure `leteo_core::detectors::scan::report` (see
 `src-tauri/src/adapters/run/`, which rebuilds the Plan with the pure
 `leteo_core::domain::Plan::from_selection`, preflights its Steps against the pure
 `protected_reason` and spawns them, launching the helper for a Gate the user
-authenticates (see [Runs](#runs)). The settings commands
+authenticates (see [Runs](#runs)). `list_snapshots` calls
+`src-tauri/src/adapters/snapshots.rs`, which launches the helper's read-only query
+ops through the query Gate and hands their documents to the pure
+`leteo_core::domain::snapshots_view` (see
+[Listing snapshots](#listing-snapshots-the-query-gate)). The settings commands
 call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 `settings.json` and has the pure `Settings` setters, such as
 `Settings::add_protected_path`, validate each change (see [Settings](#settings)). `list_runs` calls
@@ -140,15 +144,16 @@ crate.
 │           │   ├── safety.rs          Safety: regenerates (emerald) or your call (amber)
 │           │   ├── staleness.rs       Staleness: when an Item was last used
 │           │   ├── privileged_op.rs   PrivilegedOp: the closed helper allowlist (D12)
-│           │   ├── snapshot_query.rs  the query ops' argv builders, SnapshotListing, QgroupReading, Quotas: their stdout document (D18)
+│           │   ├── snapshot_query.rs  the query ops' argv builders, SnapshotListing, ProtectedSnapshots, QgroupReading, Quotas: their stdout document (D18, D245)
+│           │   ├── snapshots.rs       snapshots_view, config_placements, SnapshotsView, SnapshotsOutcome, QuotaState, RawFilesystem: snapshot Items, placed against the scanned Volume, and the read-only btrfs view (D246–D249, D251)
 │           │   ├── clean_method.rs    CleanMethod: how an Item is removed, and its display
-│           │   ├── item.rs            Item (with unavailable, D220), RecurrenceTip
+│           │   ├── item.rs            Item (with unavailable, D220, and snapshot, SnapshotMeta), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
 │           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, HF_HUB)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
-│           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle
+│           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle, upsert_category
 │           │   ├── volume.rs          Volume, VolumeMount, the pseudo-fs and home rules (D40), walk_mounts (D77, D81)
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
@@ -218,7 +223,7 @@ crate.
 │               ├── volumes.rs         volumes(): findmnt + lsblk text into Volumes
 │               ├── pacman.rs          orphans(): pacman -Qdtq output into orphan names; package_info(): pacman -Qi blocks read by English label (D222); listing(), package_file(), vercmp(), reclaimable(): the cache listing (D213)
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers; parse_subvolume_list(), parse_qgroup_show(), classify_qgroup_show(), exclusive_by_snapshot(): btrfs snapshots and their qgroups
-│               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name
+│               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name; config_subvolume(): a config file's SUBVOLUME (D251)
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
@@ -263,6 +268,7 @@ crate.
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
 │       │   ├── run_history.rs append(), list(): one JSON line per finished Run, appended and synced (D149)
 │       │   ├── audit_log.rs   list(): the helper's audit log and its rotated copy, read-only, bad lines skipped (D208, D209)
+│       │   ├── snapshots.rs   list_snapshots(): the last listing's Category dropped, the query Gate's two launches, each config placed against the scanned Volume, then the Snapshots Category upserted into the last Scan (D243, D246, D251)
 │       │   ├── scan/          the Scan engine
 │       │   │   ├── mod.rs     scan(), rescan(), ScanSession, LastScan, ScanError, run_scan(), run_rescan()
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
@@ -273,7 +279,7 @@ crate.
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
 │       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use
 │       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait
-│       │       ├── gate.rs    gate_command(), run_gate(), helper_installed(), GateWait: the pkexec launch
+│       │       ├── gate.rs    gate_command(), run_gate(), capture_gate(), helper_installed(), GateWait: the pkexec launch and its capture mode (D244)
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
@@ -282,6 +288,7 @@ crate.
 │           ├── run.rs         build_plan, preflight, start_run, stop_run, answer_gate
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
+│           ├── snapshots.rs   list_snapshots
 │           └── volumes.rs     list_volumes
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -302,6 +309,10 @@ crate.
 │   │   ├── Containers.test.tsx
 │   │   ├── SystemApps.tsx     System & apps screen: app caches and Trash, grouped by Section
 │   │   ├── SystemApps.test.tsx
+│   │   ├── Snapshots.tsx      Snapshots screen: the List snapshots Gate, snapper rows grouped by Config, the quotas note, the read-only btrfs panels
+│   │   ├── Snapshots.test.tsx
+│   │   ├── GateCard.tsx       the amber "Needs admin rights" Gate card, shared by RunView and Snapshots
+│   │   ├── GateCard.test.tsx
 │   │   ├── TrendChart.tsx     History's inline SVG trend of space freed per Run
 │   │   ├── TrendChart.test.tsx
 │   │   ├── PrivilegedActions.tsx  History's aside: audit entries, loading, failure, empty and the Run link
@@ -321,12 +332,16 @@ crate.
 │   │   ├── history.test.ts
 │   │   ├── audit.ts           AuditEntry types, the typed wrapper for list_privileged_actions and runOf() (D207)
 │   │   ├── audit.test.ts
+│   │   ├── snapshots.ts       SnapshotsOutcome, SnapshotsView types and the typed wrapper for list_snapshots
+│   │   ├── snapshots.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them; formatDate(), messageOf()
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
 │   │   ├── selection.ts       selected Item paths, reseeded on each new report, re-seeded by delta on a threshold change
 │   │   ├── settings.ts        the shared Settings and DetectorInfo[] store the Settings screen, App and BuildArtifacts read
+│   │   ├── snapshots.ts       the List snapshots Gate's phase and listed view; merges the snapper Category into the Scan
+│   │   ├── snapshots.test.ts
 │   │   ├── overview.ts        pure cards, stats and Capacity values
 │   │   ├── review.ts          pure Plan summary and preflight-result display mapping
 │   │   ├── review.test.ts
@@ -763,8 +778,9 @@ Scan returns `cancelled` with no partial report.
 **One Scan at a time.** `ScanSession`, managed by the Tauri `Builder`, holds one
 busy slot that a Scan and a rescan share, with a fresh cancel flag per run. A
 second run is refused with `a Scan is already running`, and the slot is freed
-when the run ends, by error or panic too. `cancel_scan` signals only the run
-that holds it. A completed Scan's report and inputs are kept, in memory, for
+when the run ends, by error or panic too. The slot records what holds it: a
+Scan or rescan, a Run or a snapshot listing. `cancel_scan` signals only a Scan or
+rescan that holds it, and returns `false` while a Run or a listing does. A completed Scan's report and inputs are kept, in memory, for
 rescans.
 
 **Settings.** `start_scan` and `rescan_category` read the user's settings with
@@ -836,7 +852,11 @@ stable across Scans (D58).
    never merges: each removes one tree, so it gets a Step of its own (D54). A Step
    that merges several Items must remove each of them: every covered Item's path
    lies under one of the trees its command removes, or the selection is
-   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D68). Then no
+   `ItemOutsideStep`. `gio trash --empty` names no tree and is exempt (D68).
+   `snapper-delete` Items key on `(Category, config)` instead: the Items of one
+   config merge into one Step whose op holds the union of their ids, ascending
+   and without repeats, and that Step's `display` is built from its own op, such
+   as `/usr/bin/snapper --config root delete 412 413` (D248). Then no
    two user-level Steps may run the same command (`DuplicateCommand`) or remove
    equal or nested trees (`OverlappingRemoval`), since either would count the same
    bytes twice (D69).
@@ -1004,6 +1024,10 @@ the review changes the Plan, so its fingerprint catches it.
 - `list_privileged_actions()`, in the same file, takes no arguments and returns
   the helper's audit log entries, newest first (see the audit log below).
   Read-only.
+- `list_snapshots()`, in `src-tauri/src/commands/snapshots.rs`, takes no arguments,
+  launches the helper's read-only query ops and puts snapper's snapshots into the
+  stored Scan (see [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing
+  is deleted.
 
 **The user's protected paths are read fresh** (D138). `preflight` and `start_run`
 load `settings.json` with `settings_store::load` on every call, on the blocking
@@ -1332,6 +1356,90 @@ corrupt lines, a symlink at the history path, the 0700 and 0600 modes. That
 `sync_all` reaches the disk, and the modes on the real data dir, are not shown by
 them.
 
+### Listing snapshots: the query Gate
+
+The Snapshots screen lists snapshots through the helper's read-only query ops
+(D240), as root, only once the user answers its **List snapshots** Gate (D242).
+The card is the Run's Gate card. Its launch line and op lines come from
+`snapshot_listing_gate()`, which returns `adapters/snapshots.rs::listing_gate`:
+`gate_command()`'s program and args, then one op line per launch, in the order
+`list_snapshots` launches them (`{"op":"snapshot-list"}`, then
+`{"op":"qgroup-show"}`). Until that description arrives, Authenticate is not
+offered. If it fails, the screen shows an alert and still offers no
+Authenticate. **Skip** lists nothing. **Authenticate** invokes
+`list_snapshots()`, which takes no arguments: the ops are fixed in Rust and the
+webview chooses none of them. There is no `GateWaiting` and no `answer_gate`
+round trip. The command runs `adapters/snapshots.rs::list_snapshots` on a blocking
+thread.
+
+- **Busy slots.** `RunSession::begin_listing` holds the Run's and the Scan's busy
+  slots for the whole listing, so a Run, a Scan and a listing never overlap. While
+  it holds them, `stop_run` and `cancel_scan` return `false` and no Gate answer is
+  accepted. A Scan, rescan or Run refused meanwhile reads "Snapshots are being
+  listed; answer or dismiss the polkit dialog first." (`ScanError::Listing`,
+  `RunError::Listing`), and the listing panel says no Scan or Run can start until
+  the dialog is answered or dismissed. With no stored Scan, the listing is refused
+  before anything launches.
+- **The helper first.** `helper_installed()` is read first, as for a gated Step.
+  Without the helper nothing launches, and the outcome is `skipped`
+  (`helper-missing`) (D187).
+- **Capture mode** (D244). `capture_gate(op, gate_command())` in `run/gate.rs`
+  launches the same argv `run_gate` does, set up the same way: no shell, its own
+  process group, `/`, `PATH=/usr/bin`, the op as JSON on stdin, then stdin closed.
+  Its stdout is not split into 4096-byte `line`s, because the helper writes its
+  document as one line. It is kept whole, up to `QUERY_STDOUT_CAP`, 4 MiB. Past
+  the cap the launch is an error, the rest is read and thrown away, and nothing is
+  parsed. The exit goes through `gate_outcome`:
+  - 0 gives the document;
+  - 126 and 127 are `skipped` (`polkit-dismissed`, `polkit-denied`);
+  - any other code, a signal, a stdout that is not UTF-8, a stdout a left-behind
+    process still holds open a second after the exit, a launch that cannot start
+    or a status that cannot be read is an error carrying the stderr tail.
+
+  Its stderr is drained into that tail as it is read, so no more than its last 20
+  lines are held while the query runs. The launch is never signalled.
+- **Two launches, no retry** (D243). `snapshot-list` runs first. If it is skipped,
+  the listing is `skipped` with its reason. An error, or a document that does not
+  parse, fails the listing. A snapper listing then runs `qgroup-show` once. When
+  that one is skipped, fails or does not parse, the listing still succeeds, and
+  its quotas read `unread`.
+- **Into the last Scan** (D246). The pure
+  `snapshots_view(listing, qgroups, placements)` builds the view. For snapper it is the Snapshots `CategoryResult`, id `snapper`, with one
+  amber, never pre-selected `ScanItem` per snapshot. Its path is
+  `snapper:<config>/<number>` (D247), its exclusive size is set only when quotas
+  are on and the qgroup join is unambiguous, and its `snapshot` field holds the
+  row. Snapshot 0, the running snapshot and the default are unavailable. Every row
+  is unavailable when the helper could not tell which are running or default
+  (D245). The view also carries the configs that failed to list, and the quota
+  state. `ScanSession::upsert_category` replaces that Category in `LastScan`, or
+  appends it; a `snapper:` path has no device. The webview merges the same result
+  into its Scan store, so `build_plan`, `preflight` and `start_run` reach snapshot
+  Items as they reach any Item. Snapshot Items are **never cached**: the Scan cache
+  is written only when `start_scan` completes, and a new Scan or a cached load
+  replaces the report and drops them.
+- **Only on the scanned Volume** (D251). Before the view is built, the pure
+  `config_placements` places each snapper config against the stored Scan's
+  Volume: its `SUBVOLUME` belongs to the deepest mount point in
+  `/proc/self/mountinfo`, read through the Run's `read_mountinfo`, that holds
+  it. The config is on the Volume only when that mount is one of the Volume's
+  mounts and the Volume is btrfs. Every snapshot of any other config is
+  unavailable, with a reason that says it is on another Volume, that the
+  Volume is not btrfs, or that its Volume is not known (no `SUBVOLUME`, or a
+  mount table that cannot be read or parsed). So a deletable snapshot is always
+  on the scanned Volume, and the Reconciliation's fallback to the Volume's
+  first mount measures the right filesystem.
+- **btrfs without snapper** (D249). A `btrfs` listing gives each filesystem's
+  snapshot subvolumes, ID and path, or its failed listing. Nothing goes into the
+  Scan, so no Plan can name one; raw `btrfs subvolume delete` stays off the
+  allowlist (D12).
+
+The result is a `SnapshotsOutcome`: `{"state":"listed","view":…}` or
+`{"state":"skipped","reason":…}`. A refusal or failure is the command's error
+string. `src-tauri/src/adapters/run/tests.rs` drives `list_snapshots_with` with
+fake launches, and `capture_gate` with the stand-in launcher above. A real
+`snapper` CSV, `get-default` output and whether `auth_admin_keep` spares the second
+prompt are not checked by `npm run checks` (OPEN_QUESTIONS.md §17).
+
 ## Settings
 
 The user's settings are one `leteo_core::domain::Settings`, kept in
@@ -1461,7 +1569,7 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
-`stopRun()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
+`stopRun()`, `src/lib/snapshots.ts`, exporting `listSnapshots()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
 and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/history.ts`,
 exporting `listRuns()`, and `src/lib/audit.ts`, exporting `listPrivilegedActions()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
@@ -1555,12 +1663,17 @@ still grants `core:default` only. Its full contract is in the `//!` docs of
   `remove-orphans`, `flatpak-uninstall-unused`, `coredump-clean`, `snapper-delete`
   and `docker-prune`. `snapshot-list` and `qgroup-show` are **read-only queries**:
   they take no field, so no path, config or mount, and `PrivilegedOp::is_query()`
-  is true for them alone. No path in the app sends either one yet (D18).
+  is true for them alone. Only `list_snapshots` sends them, through the query
+  Gate, `snapshot-list` then `qgroup-show`; a Plan never holds one (D18, D243; see
+  [Listing snapshots](#listing-snapshots-the-query-gate)).
 - **Queries discover as root.** A query op runs in `query.rs`, never through the
   Runner, and `commands()` gives it no argv. The helper finds what to read itself,
   through the `System` port. `snapshot-list` lists the valid snapper configs when
   `/usr/bin/snapper` is installed, and captures `snapper --csvout --config <c> list`
-  for each, in sorted order. With no snapper, or no valid config, it falls back to
+  for each, in sorted order. For each it also reads the config's file in
+  `/etc/snapper/configs`, never through a symlink and at most 64 KiB, and sends
+  its `SUBVOLUME` as `subvolume`, `null` when the file cannot be read or the line
+  is missing or malformed (D251); that read runs no command. With no snapper, or no valid config, it falls back to
   `btrfs subvolume list -s` for each mounted btrfs filesystem. `qgroup-show`
   captures `btrfs qgroup show --raw -e` for each one, plus `btrfs subvolume list -s`
   where quotas are on. The filesystems come from root's own `findmnt -t btrfs`

@@ -18,7 +18,11 @@ export type PrivilegedOp =
   | { op: 'flatpak-uninstall-unused' }
   | { op: 'coredump-clean' }
   | { op: 'snapper-delete'; config: string; ids: number[] }
-  | { op: 'docker-prune'; all: boolean };
+  | { op: 'docker-prune'; all: boolean }
+  /** Read-only: the helper lists every snapper config's snapshots (D240). */
+  | { op: 'snapshot-list' }
+  /** Read-only: the helper reads every btrfs filesystem's qgroups (D240). */
+  | { op: 'qgroup-show' };
 
 /** How an Item is removed. */
 export type CleanMethod =
@@ -83,6 +87,24 @@ export interface RecurrenceTip {
   snippet: string;
 }
 
+/** What snapper says about one snapshot, shown in the Snapshots table. */
+export interface SnapshotMeta {
+  /** The snapper config it belongs to, such as `root`. */
+  config: string;
+  /** Its number within that config. */
+  number: number;
+  /** `single`, `pre` or `post`, as snapper wrote it. */
+  kind: string;
+  /** When it was taken: display text, local time as snapper wrote it. */
+  date: string;
+  /** Its description, which may be empty. */
+  description: string;
+  /** Its cleanup algorithm, empty for none. */
+  cleanup: string;
+  /** The `pre` snapshot a `post` snapshot pairs with, if any. */
+  preNumber: number | null;
+}
+
 /** One concrete path inside a Category, with its size and how it is removed. */
 export interface Item {
   path: string;
@@ -115,6 +137,11 @@ export interface Item {
    * builds lack it.
    */
   toolchain?: Toolchain | null;
+  /**
+   * Set only for an Item of the Snapshots listing. Optional: Scans cached by older
+   * builds lack it.
+   */
+  snapshot?: SnapshotMeta | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */

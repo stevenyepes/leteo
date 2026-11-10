@@ -240,6 +240,8 @@ pub struct FakeSystem {
     /// The snapper configs that exist, or the error the check and the
     /// listing fail with. The listing gives them sorted.
     pub configs: Result<Vec<&'static str>, io::ErrorKind>,
+    /// The text of each config file `snapper_config` can read, by config.
+    pub config_files: HashMap<&'static str, &'static str>,
     /// What `snapper_installed` gives.
     pub snapper_installed: bool,
     /// What the capture of each argv gives. Capturing an argv that is not
@@ -264,6 +266,7 @@ impl FakeSystem {
             fsroot: Ok("/@\n"),
             default_subvolume: Ok("ID 5 (FS_TREE)\n"),
             configs: Ok(vec!["root", "home"]),
+            config_files: HashMap::new(),
             snapper_installed: true,
             captures: HashMap::new(),
             calls: RefCell::default(),
@@ -349,6 +352,11 @@ impl System for FakeSystem {
             .collect();
         configs.sort_unstable();
         Ok(configs)
+    }
+
+    fn snapper_config(&self, config: &str) -> Option<String> {
+        self.calls.borrow_mut().push("snapper_config");
+        self.config_files.get(config).map(|text| text.to_string())
     }
 
     fn capture(&self, argv: &[String]) -> Result<Captured, ProbeError> {

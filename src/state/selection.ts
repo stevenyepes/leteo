@@ -146,6 +146,25 @@ export function reseedSelectionDelta(before: ScanReport, after: ScanReport): voi
 }
 
 /**
+ * Drops every selected path that no Item of `report` has, or whose Item is now protected or
+ * unavailable; nothing is added. Publishes only when a path was dropped.
+ */
+export function keepSelectionWithin(report: ScanReport): void {
+  const present = new Set<string>();
+  const unselectable = new Set<string>();
+  for (const result of report.categories) {
+    for (const item of result.items) {
+      present.add(item.path);
+      if (!isSelectable(item)) unselectable.add(item.path);
+    }
+  }
+  const next = new Set(
+    [...selection].filter((path) => present.has(path) && !unselectable.has(path)),
+  );
+  if (next.size !== selection.size) publish(next);
+}
+
+/**
  * Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched,
  * and protected or unavailable ones are cleared but never selected.
  */

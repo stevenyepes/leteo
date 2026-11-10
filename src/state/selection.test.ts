@@ -5,6 +5,7 @@ import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import {
   getProtectedPaths,
   getSelection,
+  keepSelectionWithin,
   refreshProtectedPaths,
   reseedSelectionDelta,
   resetSelection,
@@ -352,6 +353,37 @@ describe('setItemSelected', () => {
     setItemSelected({ ...unavailablePre, unavailable: null }, true);
     setItemSelected(unavailablePre, false);
     expect(getSelection().has(unavailablePre.path)).toBe(false);
+  });
+});
+
+describe('keepSelectionWithin', () => {
+  it('drops a selected path no Item of the report has, and keeps the others', () => {
+    seedSelection(report([mixed, other]));
+    keepSelectionWithin(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+  });
+
+  it('drops a selected path whose Item is now unavailable or protected', () => {
+    setItemSelected(amber, true);
+    setItemSelected(safeNotPre, true);
+    setItemSelected(otherSafe, true);
+    keepSelectionWithin(
+      report([
+        result('now', [
+          { ...amber, unavailable: 'Its config is on another Volume.' },
+          { ...safeNotPre, protected: true },
+          otherSafe,
+        ]),
+      ]),
+    );
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('keeps the selection identity when nothing is dropped', () => {
+    seedSelection(report([mixed]));
+    const before = getSelection();
+    keepSelectionWithin(report([mixed, toolless]));
+    expect(getSelection()).toBe(before);
   });
 });
 

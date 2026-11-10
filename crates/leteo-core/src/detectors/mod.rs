@@ -541,6 +541,7 @@ impl Claim<'_> {
                 .flatten(),
             unavailable: None,
             toolchain: toolchains::identity(d.id, &self.candidate),
+            snapshot: None,
         }
     }
 }

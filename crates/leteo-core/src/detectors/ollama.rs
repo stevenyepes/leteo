@@ -132,6 +132,7 @@ fn items_of(models: &Path, listed: &[Model]) -> Vec<(Item, bool)> {
                 owner: None,
                 unavailable: None,
                 toolchain: None,
+                snapshot: None,
             };
             (item, true)
         })

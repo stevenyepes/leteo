@@ -130,6 +130,7 @@ fn item(size_bytes: u64, note: Option<&'static str>, host: &HostContext) -> Item
         owner: None,
         unavailable: (!host.has_command("paccache")).then_some(PACCACHE_MISSING_HINT),
         toolchain: None,
+        snapshot: None,
     }
 }
 

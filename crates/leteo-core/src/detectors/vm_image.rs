@@ -72,6 +72,7 @@ pub fn images(home: &Path, files: &[FileEntry], claimed: &[Item]) -> Vec<Item> {
             owner: None,
             unavailable: None,
             toolchain: None,
+            snapshot: None,
         })
         .collect()
 }

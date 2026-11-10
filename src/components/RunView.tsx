@@ -1,6 +1,7 @@
 import { type JSX, memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { formatBytes } from '../lib/format';
 import { type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
+import type { PrivilegedOp } from '../lib/scan';
 import {
   answerGateDecision,
   RUN_OUTPUT_LIMIT,
@@ -19,16 +20,15 @@ import {
   type StepGlyph,
   signedBytes,
 } from '../state/runSteps';
+import { GateCard } from './GateCard';
 import { Header } from './Header';
 import {
   CheckIcon,
   CrossIcon,
   DashIcon,
   type IconProps,
-  InfoIcon,
   LockIcon,
   PauseIcon,
-  ShieldIcon,
   SkipIcon,
   StopIcon,
 } from './icons';
@@ -48,6 +48,9 @@ const GLYPH_ICONS = {
 
 // The backend Run holds the Scan slot, so a new review cannot start until the Run has ended.
 const RETRY_RUNNING_REASON = 'Retry is available once the Run has ended.';
+
+// A gated Step that is not privileged sends no op, so its card shows no op line.
+const NO_OPS: readonly PrivilegedOp[] = [];
 
 const STOP_REQUESTED = 'Stop requested. Waiting for the current Step to finish.';
 // A Stop never signals a launched Gate (D174): only the polkit dialog cancels it.
@@ -240,12 +243,10 @@ function OutputWell({
 type WaitingState = Extract<StepState, { state: 'waiting' }>;
 
 /**
- * The Gate a Run waits on: exactly what root will run, from the `gate-waiting` event and the
- * Step's op as the backend sent them, and the user's Skip or Authenticate. A Gate whose helper is
- * not installed never waits (D187), so it never shows this card. Nothing here builds a command;
- * it only joins the argvs it was given.
+ * The Gate a Run waits on, from the `gate-waiting` event and the Step's op as the backend sent
+ * them. A Gate whose helper is not installed never waits (D187), so it never shows this card.
  */
-function GateCard({
+function RunGateCard({
   step,
   state,
   onAnswer,
@@ -259,72 +260,19 @@ function GateCard({
   const mine = answer.status !== 'idle' && answer.step === step.id ? answer : null;
   // An accepted answer holds the buttons until the Step starts or finishes.
   const answered = mine?.status === 'pending' || mine?.status === 'accepted';
-  const op = step.kind.kind === 'privileged' ? step.kind.op : null;
   return (
-    <section aria-label={`Gate: ${step.title}`} className="run-gate">
-      <div className="run-gate__head">
-        <span aria-hidden="true" className="run-gate__disc">
-          <LockIcon size={13} />
-        </span>
-        {/* The title sits in the row above; titles come from the backend, so the heading never inflects one. */}
-        <span className="run-gate__title">Needs admin rights</span>
-      </div>
-      <span className="run-gate__label mono">Root will run</span>
-      <div className="run-gate__well mono">
-        <div className="run-gate__line">
-          <span className="run-gate__prompt">$</span> {state.launch.join(' ')}
-        </div>
-        {op ? (
-          <div className="run-gate__line">
-            <span className="run-gate__mark">op</span> {JSON.stringify(op)}
-          </div>
-        ) : null}
-        {state.commands.map((argv, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
-          <div key={index} className="run-gate__line run-gate__line--command">
-            <span className="run-gate__mark">→</span> {argv.join(' ')}
-          </div>
-        ))}
-      </div>
-      <p className="run-gate__hint">
-        <InfoIcon size={14} />
-        <span>
-          The system will ask for your password; Leteo never sees it. Authenticate opens the polkit
-          dialog for <code className="mono">com.stvcloud.leteo.helper</code>. Dismissing or denying
-          it skips this Step; it is not a failure.
-        </span>
-      </p>
-      {mine?.status === 'failed' ? (
-        <p role="alert" className="run-gate__error">
-          {mine.message}
-        </p>
-      ) : null}
-      <div className="run-gate__actions">
-        <button
-          type="button"
-          className="button button--secondary"
-          disabled={answered}
-          onClick={() => {
-            onAnswer();
-            answerGateDecision(step.id, 'skip');
-          }}
-        >
-          Skip
-        </button>
-        <button
-          type="button"
-          className="button run-gate__authenticate"
-          disabled={answered}
-          onClick={() => {
-            onAnswer();
-            answerGateDecision(step.id, 'authenticate');
-          }}
-        >
-          <ShieldIcon size={14} />
-          Authenticate
-        </button>
-      </div>
-    </section>
+    <GateCard
+      title={step.title}
+      launch={state.launch}
+      ops={step.kind.kind === 'privileged' ? [step.kind.op] : NO_OPS}
+      commands={state.commands}
+      subject="Step"
+      answered={answered}
+      error={mine?.status === 'failed' ? mine.message : null}
+      onAnswer={onAnswer}
+      onSkip={() => answerGateDecision(step.id, 'skip')}
+      onAuthenticate={() => answerGateDecision(step.id, 'authenticate')}
+    />
   );
 }
 
@@ -430,7 +378,7 @@ const StepRow = memo(function StepRow({
         ) : null}
         {state.state === 'waiting' && view.key === 'waiting' ? (
           // Focus moves to the row, so it never falls to the body when the card goes.
-          <GateCard step={step} state={state} onAnswer={() => rowRef.current?.focus()} />
+          <RunGateCard step={step} state={state} onAnswer={() => rowRef.current?.focus()} />
         ) : null}
       </div>
       <span className="run-step__badge mono">{view.label}</span>

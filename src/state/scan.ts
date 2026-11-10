@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import {
+  type CategoryResult,
   cancelScan,
   DEFAULT_SCAN_STALE_AFTER_SECS,
   isCachedScan,
@@ -9,7 +10,7 @@ import {
   type ScanReport,
   startScan,
 } from '../lib/scan';
-import { reseedSelectionDelta, seedSelection } from './selection';
+import { keepSelectionWithin, reseedSelectionDelta, seedSelection } from './selection';
 
 // The Scan session. It lives above Overview, so it survives rail navigation. Every change
 // publishes a new snapshot, so `useSyncExternalStore` sees it by identity; a published
@@ -29,12 +30,18 @@ export interface ScanSnapshot {
    * and by applyStaleAfterSecs.
    */
   staleAfterSecs: number;
+  /**
+   * Whether `report` was loaded from the cache rather than completed by a Scan this session.
+   * Rust holds no last Scan for a cached report, so nothing that needs one may be offered.
+   */
+  fromCache: boolean;
 }
 
 const initial: ScanSnapshot = {
   run: { phase: 'idle' },
   report: null,
   staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS,
+  fromCache: false,
 };
 
 let snapshot: ScanSnapshot = initial;
@@ -52,6 +59,20 @@ let load = 0;
 let appliedDays: number | null = null;
 let daysApplied = 0;
 let secsApplied = 0;
+
+// Run whenever the held report is replaced wholesale: a Scan completes, a cached load lands, or
+// resetScan. A Scan that is cancelled, fails or is refused replaces nothing. A store derived from the report registers here instead of being
+// imported, so this module never imports it back.
+const replacedHooks = new Set<() => void>();
+
+/** Registers `hook` to run whenever the held report is replaced wholesale. */
+export function onReportReplaced(hook: () => void): void {
+  replacedHooks.add(hook);
+}
+
+function reportReplaced(): void {
+  for (const hook of replacedHooks) hook();
+}
 
 function publish(next: ScanSnapshot): void {
   snapshot = next;
@@ -100,7 +121,10 @@ export function useScan(): ScanSnapshot {
   return useSyncExternalStore(subscribe, getScan, getScan);
 }
 
-/** No-op while a Scan runs. Starts `startScan(volumeId, …)` from ../lib/scan. */
+/**
+ * No-op while a Scan runs. Starts `startScan(volumeId, …)` from ../lib/scan. Only a completed
+ * Scan runs the onReportReplaced hooks; one that is cancelled or fails leaves them unrun.
+ */
 export function beginScan(volumeId: string): void {
   if (snapshot.run.phase === 'scanning') return;
   attempt += 1;
@@ -117,7 +141,8 @@ export function beginScan(volumeId: string): void {
         // Core judged `preselected` under the threshold read when the Scan began.
         const days = daysAppliedSince(daysAtStart);
         const done = days === null ? outcome.report : withPreselection(outcome.report, days);
-        publish({ ...snapshot, run: { phase: 'idle' }, report: done });
+        reportReplaced();
+        publish({ ...snapshot, run: { phase: 'idle' }, report: done, fromCache: false });
         seedSelection(done);
       } else {
         publish({ ...snapshot, run: { phase: 'idle' } });
@@ -169,7 +194,8 @@ export function loadCached(volumeId: string): void {
       }
       const staleAfterSecs =
         secsApplied === secsAtStart ? cached.staleAfterSecs : snapshot.staleAfterSecs;
-      publish({ ...snapshot, report, staleAfterSecs });
+      reportReplaced();
+      publish({ ...snapshot, report, staleAfterSecs, fromCache: true });
     },
     (reason: unknown) => {
       // A corrupt or unreadable cache only means there is nothing to show yet.
@@ -195,6 +221,36 @@ export function applyStaleAfterDays(days: number): void {
   reseedSelectionDelta(held, next);
 }
 
+/**
+ * Upserts `result` into the held report by Category id: it replaces the Category with the
+ * same id, or else is appended. Selected paths the report no longer has, or whose Item is now
+ * protected or unavailable, are deselected; nothing is newly selected. With no report held it does nothing. A fresh Scan or a cached
+ * load replaces the report, merged Categories included.
+ */
+export function mergeCategory(result: CategoryResult): void {
+  const held = snapshot.report;
+  if (held === null) return;
+  const present = held.categories.some((existing) => existing.id === result.id);
+  const categories = present
+    ? held.categories.map((existing) => (existing.id === result.id ? result : existing))
+    : [...held.categories, result];
+  const next = { ...held, categories };
+  publish({ ...snapshot, report: next });
+  keepSelectionWithin(next);
+}
+
+/**
+ * Takes the Category whose id is `id` out of the held report; its selected paths are
+ * deselected. A report without it, or no report, is left as it is.
+ */
+export function removeCategory(id: string): void {
+  const held = snapshot.report;
+  if (held === null || !held.categories.some((result) => result.id === id)) return;
+  const next = { ...held, categories: held.categories.filter((result) => result.id !== id) };
+  publish({ ...snapshot, report: next });
+  keepSelectionWithin(next);
+}
+
 /** Publishes a changed staleness threshold, in seconds, without loading anything. */
 export function applyStaleAfterSecs(secs: number): void {
   secsApplied += 1;
@@ -213,5 +269,6 @@ export function resetScan(): void {
   attempt += 1;
   load += 1;
   appliedDays = null;
+  reportReplaced();
   publish({ ...initial });
 }

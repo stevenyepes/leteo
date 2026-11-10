@@ -101,7 +101,50 @@ function usedAt(item: ScanItem): number | null {
   return item.staleness.kind === 'unknown' ? null : item.staleness.at;
 }
 
+function isDigit(text: string, at: number): boolean {
+  const code = text.charCodeAt(at);
+  return code >= 48 && code <= 57;
+}
+
+function digitsEnd(text: string, from: number): number {
+  let end = from;
+  while (end < text.length && isDigit(text, end)) end += 1;
+  return end;
+}
+
+// Two runs of digits by their value: leading zeros dropped, then length, then digit by digit.
+function byValue(a: string, b: string): number {
+  const x = a.replace(/^0+/, '');
+  const y = b.replace(/^0+/, '');
+  if (x.length !== y.length) return x.length - y.length;
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/*
+ * Runs of digits by their value and everything else by code unit, so snapper:root/2 comes
+ * before snapper:root/10; never by locale. Paths equal so far fall back to a plain compare,
+ * which tells 02 from 2.
+ */
 function byPath(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (isDigit(a, i) && isDigit(b, j)) {
+      const iEnd = digitsEnd(a, i);
+      const jEnd = digitsEnd(b, j);
+      const order = byValue(a.slice(i, iEnd), b.slice(j, jEnd));
+      if (order !== 0) return order;
+      i = iEnd;
+      j = jEnd;
+    } else {
+      const order = a.charCodeAt(i) - b.charCodeAt(j);
+      if (order !== 0) return order;
+      i += 1;
+      j += 1;
+    }
+  }
+  const rest = a.length - i - (b.length - j);
+  if (rest !== 0) return rest;
   return a < b ? -1 : a > b ? 1 : 0;
 }
 

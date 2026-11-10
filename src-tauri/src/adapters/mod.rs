@@ -20,6 +20,8 @@
 //! - [`settings_store`]: keeps the user's Settings in `settings.json`, written
 //!   atomically; a file that cannot be read fails closed.
 //! - [`snapper`]: lists snapper's configs directory to tell whether it is set up.
+//! - [`snapshots`]: lists the snapshots through the query Gate and puts
+//!   snapper's into the last Scan.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod atomic_file;
@@ -32,4 +34,5 @@ pub mod scan;
 pub mod scan_cache;
 pub mod settings_store;
 pub mod snapper;
+pub mod snapshots;
 pub mod volumes;
