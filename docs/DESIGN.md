@@ -348,12 +348,10 @@ The screen also handles these states:
 
 ### Other rail entries
 
-Build artifacts, Package caches, Containers, System & apps and Snapshots are built,
-each an instance of the Category table below inside the shared Category screen shell
-(`CategoryScreen`, see [States](#states)). Large files & games is not built yet,
-though it is drawn below. History is built (see
-[History](#history)). Selecting an unbuilt entry shows its title in the header (with no
-actions) and one inert panel reading "Coming soon" with a cyan hint. Every built
+Build artifacts, Package caches, Containers, System & apps, Snapshots and Large
+files & games are built, each an instance of the Category table below inside the
+shared Category screen shell (`CategoryScreen`, see [States](#states)). History is
+built (see [History](#history)). Every rail entry opens its own screen. Every
 Category screen lists what regenerates on its own (emerald) apart from anything
 that needs the user's judgement (amber), which is never pre-selected. Each shows
 only the Items the Scan found for its Category (Departure 40).
@@ -589,8 +587,8 @@ each btrfs filesystem's snapshot subvolumes are a read-only panel of mono ID and
 path, with no toggle and no Will run, under a hint that Leteo cannot delete them
 (D249).
 
-**Large files & games.** Drawn in `docs/design/large-files-games.dc.html`, not
-built. Steam games show library, size and last played, with no checkbox: "Move in
+**Large files & games.** Drawn in `docs/design/large-files-games.dc.html`. The
+artboard draws Steam games with library, size and last played, with no checkbox: "Move in
 Steam" opens `steam://nav/games/details/<appid>` and "Uninstall in Steam" opens
 `steam://uninstall/<appid>`, and Leteo never edits Steam's files (D17). Steam has
 no documented move URL, so the Move target is the game's Library page, with a cyan
@@ -600,6 +598,16 @@ models from Hugging Face, Ollama and LM Studio, and the largest unclaimed files,
 amber. VM images and unclaimed files offer "Move…", which opens a target-Volume
 picker with a free-space check (emerald when it fits, ruby when it doesn't); the
 copy-verify-remove Step is a Gate.
+
+The screen is built as an instance of the Category table (`LargeFiles`), grouped by
+**Section**: VM images, AI models (Hugging Face, Ollama and LM Studio) and Largest
+unclaimed files, with anything else under Other. The largest unclaimed files are the
+50 largest files over 512 MiB on disk that no other Item holds, single-link only
+(D253); the walk feeds them and the VM images (D254). Every row is amber and **never
+pre-selected**: the user opts in, Item by Item, and Select all leaves them out. Each
+file's age is its mtime ("modified"). It draws no Steam, Proton or shader-cache
+rows and no "Move…", and a file's command is `rm -rf --one-file-system -- <path>`
+(Departures 61–63).
 
 ### Review sheet
 
@@ -1394,6 +1402,22 @@ Where the app knowingly differs from the canvas:
 60. **No Snapshots keyboard hints.** The Snapshots artboard's key legend offers
     `Shift ↑ ↓` to extend a range and `C` to copy the command. Neither is built,
     and the screen draws no key legend.
+61. **No Steam, Proton or shader-cache rows.** The Large files & games artboard
+    lists Steam games with "Move in Steam" and "Uninstall in Steam", Proton
+    prefixes and shader caches. Opening `steam://` URLs needs a new dependency,
+    `tauri-plugin-opener`, and a `src-tauri/capabilities/` change, both AGENTS.md
+    §6 Gates, so the screen lists none of them yet. Steam's library files are
+    left out of the largest unclaimed files too: Leteo never edits Steam's files
+    (D17, D258).
+62. **No "Move…".** The artboard offers "Move…" on VM images and unclaimed files,
+    with a target-Volume picker and a copy-verify-remove Step. That Step is a new
+    deletion code path (AGENTS.md §6), so it waits for approval; a row can only
+    be removed.
+63. **A file is removed with `rm -rf --one-file-system --`.** The artboard shows a
+    file's command as `rm <path>`. VM image and largest-unclaimed-file Items use
+    `RemoveTree`, the method every walked Item uses, so the Will run line is the
+    exact `rm -rf --one-file-system -- <path>` that runs. A file-only method is a
+    new deletion code path that waits for approval (D256).
 
 ## Fonts
 

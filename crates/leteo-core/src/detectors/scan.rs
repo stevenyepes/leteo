@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    cache_remainder, detector_in, expand_home, python_pycache, resolved_tool_path, toolchains,
-    Detector, ProbeReading, Signature,
+    cache_remainder, detector_in, expand_home, large_file, python_pycache, resolved_tool_path,
+    toolchains, vm_image, Detector, ProbeReading, Signature,
 };
 use crate::domain::{
     preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
@@ -211,6 +211,12 @@ pub struct ReportInput<'a> {
     pub found: BTreeMap<&'static str, Findings>,
     /// The `~/.cache` remainder's Items, with whether each size is complete.
     pub cache_items: Vec<(Item, bool)>,
+    /// The [`vm_image`] post-pass's Items. Each is one file, so its size is
+    /// complete.
+    pub vm_image_items: Vec<Item>,
+    /// The [`large_file`] post-pass's Items. Each is one file, so its size is
+    /// complete.
+    pub large_file_items: Vec<Item>,
     /// The paths the walk could not read, in any order.
     pub denied: Vec<DeniedPath>,
     /// The on-disk bytes the walk counted.
@@ -233,12 +239,14 @@ pub struct ReportInput<'a> {
 ///
 /// It lists one [`CategoryResult`] per registry detector, in registry order,
 /// even one that found nothing, so every Category the Scan looked for is
-/// shown. The `cache-remainder` result comes last. A detector the settings
-/// disable, `cache-remainder` included, has no result, and what was found
-/// for it is dropped. `denied` is sorted by path.
+/// shown. The `cache-remainder` result follows them, then the two file
+/// post-passes, `vm-image` and then `large-file`, each listed even when it
+/// found nothing. A detector the settings disable, `cache-remainder` and the
+/// post-passes included, has no result, and what was found for it is dropped.
+/// `denied` is sorted by path.
 /// `unclaimedBytes` follows S9: the bytes counted minus the size of every
-/// listed Item a walk detector claimed, `cache-remainder` Items included, saturating
-/// at zero. Probe readings are not subtracted: a probe measures space the walk
+/// listed Item a walk detector claimed, `cache-remainder` and post-pass Items
+/// included, saturating at zero (D79). Probe readings are not subtracted: a probe measures space the walk
 /// may not have counted (S5). That rule of D79 extends to every Item of a
 /// [`Probe`](Signature::Probe) detector, for the same reason.
 ///
@@ -252,6 +260,8 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         registry,
         mut found,
         cache_items,
+        vm_image_items,
+        large_file_items,
         mut denied,
         counted_bytes,
         duration_ms,
@@ -283,6 +293,29 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
             now,
             settings,
         ));
+    }
+    let passes = [
+        (
+            vm_image::ID,
+            vm_image::CATEGORY,
+            vm_image::LABEL,
+            vm_image_items,
+        ),
+        (
+            large_file::ID,
+            large_file::CATEGORY,
+            large_file::LABEL,
+            large_file_items,
+        ),
+    ];
+    for (id, category, label, items) in passes {
+        if settings.detector_enabled(id) {
+            let pass = Findings {
+                items: items.into_iter().map(|item| (item, true)).collect(),
+                ..Findings::default()
+            };
+            categories.push(category_result(id, category, label, pass, now, settings));
+        }
     }
     denied.sort_by(|a, b| a.path.cmp(&b.path));
     ScanReport {
@@ -338,7 +371,9 @@ pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool
 /// `counted_bytes` minus the size of every Item in `categories`, saturating
 /// at zero (S9), except the Items of a `registry` detector whose signature is
 /// a [`Probe`](Signature::Probe): like its readings (D79), they are space the
-/// walk may not have counted.
+/// walk may not have counted. A Category outside `registry`, such as
+/// `cache-remainder`, `vm-image` or `large-file`, holds files the walk
+/// counted, so its Items are subtracted (D79).
 fn unclaimed(
     counted_bytes: u64,
     registry: &'static [Detector],
@@ -475,6 +510,8 @@ mod tests {
             registry: TEST_REGISTRY,
             found: BTreeMap::new(),
             cache_items: Vec::new(),
+            vm_image_items: Vec::new(),
+            large_file_items: Vec::new(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 7,
@@ -516,7 +553,14 @@ mod tests {
         let report = report(input);
         assert_eq!(
             ids(&report),
-            ["known", "tagged", "probe", "cache-remainder"]
+            [
+                "known",
+                "tagged",
+                "probe",
+                "cache-remainder",
+                "vm-image",
+                "large-file"
+            ]
         );
         let known = &report.categories[0];
         assert!(known.items.is_empty());
@@ -535,7 +579,7 @@ mod tests {
             ..input(&settings)
         });
         let mut want: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
-        want.push(cache_remainder::ID);
+        want.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
         assert_eq!(ids(&report), want);
     }
 
@@ -547,7 +591,14 @@ mod tests {
         let report = report(input);
         assert_eq!(
             ids(&report),
-            ["known", "tagged", "probe", "cache-remainder"]
+            [
+                "known",
+                "tagged",
+                "probe",
+                "cache-remainder",
+                "vm-image",
+                "large-file"
+            ]
         );
         assert!(report.categories.iter().all(|c| c.items.is_empty()));
     }
@@ -641,7 +692,16 @@ mod tests {
         input.found.insert("tagged", found(vec![sized("/b", 200)]));
         input.cache_items = vec![sized("/home/u/.cache", 50)];
         let report = report(input);
-        assert_eq!(ids(&report), ["known", "probe", "cache-remainder"]);
+        assert_eq!(
+            ids(&report),
+            [
+                "known",
+                "probe",
+                "cache-remainder",
+                "vm-image",
+                "large-file"
+            ]
+        );
         assert_eq!(report.unclaimed_bytes, 850);
     }
 
@@ -653,8 +713,80 @@ mod tests {
         input.found.insert("known", found(vec![sized("/a", 100)]));
         input.cache_items = vec![sized("/home/u/.cache", 50)];
         let report = report(input);
-        assert_eq!(ids(&report), ["known", "tagged", "probe"]);
+        assert_eq!(
+            ids(&report),
+            ["known", "tagged", "probe", "vm-image", "large-file"]
+        );
         assert_eq!(report.unclaimed_bytes, 900);
+    }
+
+    fn file(path: &str, size_bytes: u64) -> Item {
+        item(path, size_bytes, Safety::YourCall, Staleness::Unknown)
+    }
+
+    #[test]
+    fn the_file_passes_follow_the_remainder_in_order_even_when_empty() {
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.large_file_items = vec![file("/home/u/big.iso", 30), file("/home/u/b.tar", 40)];
+        let report = report(input);
+        let n = report.categories.len();
+        let tail: Vec<&str> = ids(&report).split_off(n - 3);
+        assert_eq!(tail, ["cache-remainder", "vm-image", "large-file"]);
+        let vm = &report.categories[n - 2];
+        assert_eq!(vm.label, vm_image::LABEL);
+        assert_eq!(vm.category, vm_image::CATEGORY);
+        assert!(vm.items.is_empty());
+        assert_eq!(vm.total_bytes, 0);
+        let large = &report.categories[n - 1];
+        assert_eq!(large.label, large_file::LABEL);
+        assert_eq!(large.category, large_file::CATEGORY);
+        assert_eq!(large.total_bytes, 70);
+        let listed: Vec<(&Path, bool)> = large
+            .items
+            .iter()
+            .map(|i| (i.item.path.as_path(), i.size_complete))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (Path::new("/home/u/b.tar"), true),
+                (Path::new("/home/u/big.iso"), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disabled_file_pass_has_no_result() {
+        for (off, on) in [
+            (vm_image::ID, large_file::ID),
+            (large_file::ID, vm_image::ID),
+        ] {
+            let settings = disabling(&[off]);
+            let mut input = input(&settings);
+            input.vm_image_items = vec![file("/home/u/vm.qcow2", 10)];
+            input.large_file_items = vec![file("/home/u/big.iso", 20)];
+            let report = report(input);
+            assert_eq!(
+                ids(&report),
+                ["known", "tagged", "probe", "cache-remainder", on]
+            );
+        }
+    }
+
+    #[test]
+    fn unclaimed_bytes_subtracts_the_items_of_an_enabled_file_pass_only() {
+        let run = |settings: &Settings| {
+            let mut input = input(settings);
+            input.counted_bytes = 1000;
+            input.vm_image_items = vec![file("/home/u/vm.qcow2", 100)];
+            input.large_file_items = vec![file("/home/u/big.iso", 20), file("/home/u/b", 5)];
+            report(input).unclaimed_bytes
+        };
+        assert_eq!(run(&Settings::default()), 875);
+        assert_eq!(run(&disabling(&[vm_image::ID])), 975);
+        assert_eq!(run(&disabling(&[large_file::ID])), 900);
+        assert_eq!(run(&disabling(&[vm_image::ID, large_file::ID])), 1000);
     }
 
     #[test]
@@ -668,6 +800,8 @@ mod tests {
         input.counted_bytes = 1000;
         input.found.insert("trash", found(vec![sized("/a", 100)]));
         input.cache_items = vec![sized("/home/u/.cache", 50)];
+        input.vm_image_items = vec![file("/home/u/vm.qcow2", 10)];
+        input.large_file_items = vec![file("/home/u/big.iso", 20)];
         let report = report(input);
         assert!(report.categories.is_empty(), "{:?}", report.categories);
         assert_eq!(report.unclaimed_bytes, 1000);

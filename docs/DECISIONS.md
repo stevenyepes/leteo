@@ -6173,3 +6173,217 @@ Rejected:
   unverified against the installed snapper.
 - **Hiding off-Volume snapshots**, which would leave the user unable to see
   what may be pinning space.
+
+## 2026-11-10 — D252: a FileEntry is sized on disk and carries its mtime
+
+`FileEntry`, the input of the file post-passes (D238), was sized by the file's
+own length. It is now sized as the walk and D79 count, on disk:
+`st_blocks * 512`, read from the `lstat` the walk already makes. It gains
+`modified: Option<i64>`, the file's mtime in Unix seconds, `None` when it was
+not read. The walk sets both for every file it keeps, with no extra syscall.
+
+- `vm_image` and `large_file` give an Item the staleness
+  `EvidenceMtime { file: <file name>, at: <mtime> }` when `modified` is set,
+  and Unknown otherwise. The Items are amber, so the mtime is shown, never used
+  to pre-select (D16).
+- **A sparse VM image is measured by what it holds.** One whose length is over
+  1 GiB but whose blocks on disk are 1 GiB or less is no longer a `vm-image`
+  Item. Removing it frees only its blocks, and that is the figure the
+  Reconciliation reads; listing it by its length would promise space no Run
+  can free.
+- No serialised shape changes: the mtime travels in the existing
+  `Staleness::EvidenceMtime`, and `SCAN_CACHE_SCHEMA_VERSION` stays 4.
+
+Rejected:
+
+- **Ranking by length**, as `ls -l` does, which a sparse disk image inflates
+  and which `unclaimedBytes` (D79) never counted.
+
+## 2026-11-10 — D253: the largest unclaimed files are the 50 largest over 512 MiB on disk
+
+`large_file::largest` is a pure post-pass, like `vm_image` (D238), that lists
+the files no other Item holds, under **Large files & games**:
+
+- **Threshold.** A file is listed only when its on-disk size (D252) is
+  strictly above `THRESHOLD_BYTES`, 512 MiB. Exactly 512 MiB is not.
+- **Limit.** At most `LIMIT`, 50, Items: the largest by on-disk bytes, equal
+  sizes ordered by path, ascending.
+- **Hard links.** A file with more than one link is never a candidate. Its
+  bytes count once, for the owner it is first seen under (D76), and removing
+  one name frees nothing while another name holds it.
+- **Claimed paths.** A file inside a claimed Item, by path component (so
+  `/a/b2` is not inside `/a/b`), is that Item's and is left out. So is every
+  vm-image Item: the engine adds them to `claimed` first, so no file is two
+  Items. Files inside a directory a detector claimed, or a `~/.cache` entry,
+  never reach the pass at all (D254).
+- **Display safety.** A path that is not valid UTF-8, or that holds a control
+  or bidi formatting character (`is_unsafe_display_char`), is left out, as
+  `classify_with` refuses such a directory. The user could not be shown the
+  exact path.
+- **Item.** Each is amber `YourCall`, `detector: "large-file"`, removed by
+  `RemoveTree`, so its command reads `rm -rf --one-file-system -- <path>`, and
+  carries a note that no tool owns the file. It is **never pre-selected**: the
+  user opts in, file by file (D16, AGENTS.md §2).
+
+Rejected:
+
+- **Every file over the threshold**, unbounded, which grows with the Volume
+  and would hold every candidate in memory during the walk.
+- **Emerald for old files**: nothing regenerates a file no tool owns, so its
+  age says nothing about whether it is safe to remove.
+
+512 MiB and 50 are the spec's defaults. Its Open Question 2 leaves other
+values, such as 1 GiB or 20, to the user; changing them edits only the two
+constants and their tests.
+
+## 2026-11-10 — D254: the walk feeds vm-image and large-file, which Settings can turn off
+
+This closes D238's follow-up for `vm_image`; `libvirt` is still not fed, and
+nothing runs `virsh vol-list`.
+
+- **Bounded candidates.** While it lists a directory no detector claimed,
+  the walk keeps each single-link regular file on the Scan's device, outside
+  every excluded path and above a floor (`FileFloors`), as a `FileEntry`. A
+  file with a `vm_image::EXTENSIONS` extension over 1 GiB is an image
+  candidate, kept by path; any other file over 512 MiB is a large-file
+  candidate. The large-file candidates are a top-`LIMIT`, kept per directory
+  and merged on the coordinator, so their number never grows with the Volume.
+  Only a candidate's path is allocated, and symlinks are never followed.
+- **Order.** After `claimed` is built and the `~/.cache` remainder has run,
+  `vm_image::images` runs first, over the image candidates, then
+  `large_file::largest` over both lists, with every vm-image Item claimed.
+  An image `vm_image` leaves out, such as one in a libvirt images directory,
+  may still be listed by `large-file` while `libvirt` is not fed.
+- **Settings** (D197). `detector_infos()` lists `vm-image` and `large-file`
+  after `cache-remainder`, both amber under Large files & games, so the
+  Settings screen offers a toggle for each and `disabled_detectors` may name
+  them. A disabled pass has no result in the report. A disabled `vm-image`'s
+  images are still claimed, so they do not move into `large-file`.
+- **Report.** Each enabled pass gives one `CategoryResult` after
+  `cache-remainder`, `vm-image` then `large-file`, listed even when it found
+  nothing. Every Item is one file, so its size is complete.
+- **`unclaimedBytes`** (D79). Their Items are files the walk counted, so they
+  are subtracted, as `cache-remainder`'s are. A disabled pass subtracts
+  nothing.
+
+Rejected:
+
+- **A `Vec` of every file the walk reached**, which grows with the Volume.
+
+## 2026-11-10 — D255: a rescan of vm-image or large-file is an unknown Category
+
+`rescan` of `vm-image` or `large-file` returns `ScanError::UnknownCategory`, as
+for any id that is neither a registry detector nor `cache-remainder`. A rescan
+starts from a Category's last Item paths and its detector's known roots (D80),
+but these files are found by the whole walk: a file that grew elsewhere on the
+Volume would never be seen. A new Scan refreshes them.
+
+Rejected:
+
+- **A partial re-walk from the last Items**, which would show a list that
+  can miss a larger file, under a heading that promises the largest. No
+  screen calls `rescanCategory` today.
+
+## 2026-11-10 — D256: a file Item is removed as a tree, a known risk left for a Gate
+
+A `vm-image` or `large-file` Item is removed by `CleanMethod::RemoveTree`,
+`rm -rf --one-file-system -- <path>`, the method every walked Item uses.
+Preflight checks that the path still exists, is not a symlink, is on the
+scanned Volume and is not protected, but not that it is still a file. If a
+listed file is replaced by a directory between the Scan and the Run, that
+directory is removed recursively.
+
+This feature leaves the Run and preflight code unchanged: a file-kind check in
+preflight, or a file-only `CleanMethod` such as `rm --`, is a new deletion code
+path, which AGENTS.md §6 gates. Spec Open Question 1 records the choice for
+the user: accept and document the risk, or approve one of those in a
+follow-up.
+
+Rejected:
+
+- **Changing the deletion path in this feature** without the §6 approval.
+
+## 2026-11-10 — D257: a disabled detector's subtree offers no file candidates (amends D254)
+
+D254 had the walk keep file candidates in every directory no detector
+claimed. A directory a disabled detector would claim is one of those (D197),
+so turning `ollama` off moved its multi-GiB blobs into `large-file`, with a
+`rm -rf` command that bypasses D190's refusal. Now:
+
+- **A disabled detector's directory** (`claimed_by_disabled`) still keeps its
+  bytes unclaimed, as D197 says, but offers no file in its subtree to
+  `vm-image` or `large-file`. An enabled detector may still claim inside it.
+- **`~/.cache` with `cache-remainder` off.** A `~/.cache` entry that is not
+  sized as a remainder entry offers no file in its subtree either, so turning
+  the remainder off does not move those files into `large-file`.
+- The walk carries this as `offers_files` on each `Unit`, which a
+  `Decision::Descend` can only turn off for the subtree below it.
+
+This implements D197's "a disabled detector is as if absent" for the file
+passes: the space the user turned off stays out of every Category.
+
+Rejected:
+
+- **Letting the file passes list a disabled detector's files**, which D197
+  already rejected for the remainder: it brings back the space the user turned
+  off, under a command its own detector would refuse.
+- **Claiming the disabled detector's directory** so its bytes leave
+  `unclaimedBytes`, against D197: bytes nothing enabled claims count there.
+
+## 2026-11-10 — D258: large-file leaves out Steam's files and both libvirt images directories (amends D253, D254)
+
+D17 says Leteo never edits Steam's library files, and no detector claims them,
+so D253 listed every game asset over 512 MiB as a largest unclaimed file, with
+a note that no tool owns it. `large_file::largest` now leaves out:
+
+- **Steam's files** (D17): any path with a `steamapps` component, matched
+  ignoring ASCII case, which every Steam library folder keeps its games under,
+  the Flatpak's included; and anything under `~/.local/share/Steam` or
+  `~/.steam`. `libraryfolders.vdf` is not parsed, so a file Steam keeps in a
+  library folder outside a `steamapps` component would still be listed.
+- **Both libvirt images directories**, `libvirt::session_dir(home)` and
+  `/var/lib/libvirt/images`, as `vm_image` already does, so a file whose pool
+  libvirt tracks is never removed behind its back. This closes D254's caveat
+  that such an image may be listed by `large-file` while `libvirt` is not fed.
+
+Rejected:
+
+- **A D-entry superseding D17** to let the user remove a game's files, which
+  breaks the game and which Steam would re-download.
+- **Parsing `libraryfolders.vdf`**, a reader of another app's state for a case
+  the `steamapps` component already covers.
+- **Listing Steam's files under the note that no tool owns them**, which is
+  wrong: Steam owns them.
+
+## 2026-11-10 — D259: only a file home's owner owns is a large-file candidate
+
+A whole root Volume offered `/swapfile` and package files under `/usr` or
+`/opt` as largest unclaimed files: wrong to say no tool owns them, and the
+user's unprivileged `rm` cannot remove them. The walk now keeps a file as a
+large-file candidate only when its `st_uid`, read from the `lstat` it already
+makes, is the owner of `input.home` (`FileFloors::uid`). The engine always sets
+it; a home that cannot be `lstat`ed filters nothing. Image candidates and every
+byte count ignore it.
+
+Home's owner stands in for the user because `std` has no `getuid`, and `libc`
+is a new dependency, an AGENTS.md §6 Gate.
+
+Rejected:
+
+- **Adding `libc` for `getuid`** without the §6 approval.
+- **Leaving out `/usr`, `/opt` and `/boot` by path**, which misses system
+  files elsewhere, such as `/swapfile`, and keeps nothing the user owns there
+  out.
+
+## 2026-11-10 — D260: vm-image and large-file share one staleness helper
+
+`vm_image` and `large_file` each had a private copy of the same function: a
+file Item's staleness is `EvidenceMtime { file: <file name>, at: <mtime> }`
+when the walk read its mtime, and Unknown otherwise (D252). Both now call
+`detectors::file_staleness(&FileEntry)`, beside `FileEntry`, so the two
+passes cannot drift apart.
+
+Rejected:
+
+- **A copy in each pass**, which a change to one would leave behind in the
+  other.

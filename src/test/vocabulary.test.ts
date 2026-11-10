@@ -20,6 +20,7 @@ describe('vocabulary', () => {
         '/src/components/CategoryScreen.tsx',
         '/src/components/CategoryTable.tsx',
         '/src/components/Containers.tsx',
+        '/src/components/LargeFiles.tsx',
         '/src/components/PackageCaches.tsx',
         '/src/components/SystemApps.tsx',
       ]),

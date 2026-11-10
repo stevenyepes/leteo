@@ -7,8 +7,8 @@
 //!   bytes for the owner a visitor names, and never leaves the root's device.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
 //! - [`scan`]: the pipeline over all three: walk and classify, index the
-//!   pins, size what was claimed, the `~/.cache` remainder, the probes, then
-//!   the report `leteo_core` assembles.
+//!   pins, size what was claimed, the `~/.cache` remainder, the probes, the
+//!   file passes, then the report `leteo_core` assembles.
 //! - [`rescan`]: one Category again, from the paths it can claim rather than
 //!   a full walk.
 //! - [`ScanSession`]: one Scan at a time, its cancel flag, and the last
@@ -42,8 +42,8 @@ use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
 use leteo_core::detectors::{
-    claimed_by_disabled, detector_in, hugging_face, Candidate, Detector, ProbeRun, Signature,
-    REGISTRY,
+    claimed_by_disabled, detector_in, hugging_face, large_file, vm_image, Candidate, Detector,
+    ProbeRun, Signature, REGISTRY,
 };
 use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
@@ -54,7 +54,7 @@ use leteo_core::domain::{
 
 use self::evidence::{child_context, entry_kind, Wanted};
 use self::probe::ProbeError;
-use self::walker::{walk, Decision, Dir, Listed, Owner, Unit, Visit, WalkOptions};
+use self::walker::{walk, Decision, Dir, FileFloors, Listed, Owner, Unit, Visit, WalkOptions};
 use super::process::ToolError;
 use super::snapper;
 use super::volumes::{self, VolumeDetectError};
@@ -713,6 +713,19 @@ enum Found {
 ///    roots, which the walk still descends into (D123);
 /// 4. the walk's counted bytes are totalled;
 /// 5. the `~/.cache` entries no detector claimed become the remainder;
+///    then the file passes run on the walk's file candidates, never inside a
+///    claimed Item: [`vm_image::images`], then [`large_file::largest`] with
+///    every image Item claimed too, so no file is two Items. A large-file
+///    candidate is only a file the owner of `input.home` owns, so a root
+///    Volume offers no system or package file the user's `rm` could not
+///    remove; `std` has no `getuid`, so home's owner stands in for the user,
+///    and a home that cannot be `lstat`ed filters nothing. A pass that
+///    `input.settings` disables has no result; a disabled `vm-image`'s
+///    images still stay out of `large-file`. A directory a disabled detector
+///    would claim, and a `~/.cache` entry that is not sized as one, offer
+///    no file in their subtree to either pass, so a disabled detector's
+///    directory stays out of every other Category while its bytes stay
+///    unclaimed;
 /// 6. each enabled `Signature::Probe` detector runs its command, with no
 ///    shell and for at most `input.probe_timeout`. What happened — its
 ///    stdout, its stderr on a non-zero exit, or that it is not installed —
@@ -740,19 +753,33 @@ pub fn scan(
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanOutcome, ScanError> {
     let started = Instant::now();
-    scan_with_clock(input, cancel, &mut || millis(started.elapsed()), progress)
+    scan_with_clock(
+        input,
+        FileFloors::SCAN,
+        cancel,
+        &mut || millis(started.elapsed()),
+        progress,
+    )
 }
 
-/// [`scan`] with the engine's clock passed in: `clock` gives milliseconds
-/// since the Scan started, and only the progress throttle reads it, so a test
-/// can drive it.
+/// [`scan`] with the engine's clock and the file passes' thresholds passed
+/// in: `clock` gives milliseconds since the Scan started, and only the
+/// progress throttle reads it, so a test can drive it; `files` bounds both
+/// the walk's file candidates and the passes, so a test can list small files.
+/// [`scan`] gives [`FileFloors::SCAN`], the passes' own constants. Its
+/// [`FileFloors::uid`] is always replaced by the owner of `input.home`.
 fn scan_with_clock(
     input: &ScanInput<'_>,
+    files: FileFloors,
     cancel: &AtomicBool,
     clock: &mut dyn FnMut() -> u64,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanOutcome, ScanError> {
     let started = Instant::now();
+    let files = FileFloors {
+        uid: fs::symlink_metadata(input.home).ok().map(|m| m.uid()),
+        ..files
+    };
     let excluded = &input.settings.excluded_paths;
     let roots = input
         .roots
@@ -773,6 +800,7 @@ fn scan_with_clock(
         skip: &input.skip,
         exclude: &exclude,
         wanted: &wanted,
+        files,
     };
     let mut items = BTreeMap::new();
     let mut entries = BTreeMap::new();
@@ -837,6 +865,20 @@ fn scan_with_clock(
         .collect();
     let cache_items = remainder_items(input.home, &cache_entries, &incomplete_entries, &claimed);
 
+    let enabled = |id| input.settings.detector_enabled(id);
+    let mut vm_image_items =
+        vm_image::images_over(input.home, &walked.images, &claimed, files.image);
+    claimed.extend(vm_image_items.iter().cloned());
+    if !enabled(vm_image::ID) {
+        vm_image_items.clear();
+    }
+    let large_file_items = if enabled(large_file::ID) {
+        let candidates = [walked.large_files.as_slice(), &walked.images].concat();
+        large_file::largest_with(input.home, &candidates, &claimed, files.large, files.cap)
+    } else {
+        Vec::new()
+    };
+
     for detector in input.registry {
         if !matches!(detector.signature, Signature::Probe { .. })
             || !input.settings.detector_enabled(detector.id)
@@ -857,6 +899,8 @@ fn scan_with_clock(
         registry: input.registry,
         found,
         cache_items,
+        vm_image_items,
+        large_file_items,
         denied,
         counted_bytes: walked.totals.bytes,
         duration_ms: millis(started.elapsed()),
@@ -921,7 +965,9 @@ enum Accepted {
 /// # Errors
 ///
 /// - [`ScanError::UnknownCategory`]: `id` is neither a registry detector nor
-///   `cache-remainder`;
+///   `cache-remainder`. This includes `vm-image` and `large-file`: their
+///   files are found by the whole walk, so there are no roots to walk again;
+///   a new Scan refreshes them;
 /// - [`ScanError::CategoryDisabled`]: `input.settings` disables `id`;
 /// - [`ScanError::CategoryNotInScan`]: `last` has no Category with `id`, as
 ///   when its detector was off at Scan time; checked before any walk;
@@ -1034,6 +1080,8 @@ fn rescan_with_clock(
         skip: &input.skip,
         exclude: &exclude,
         wanted: &wanted,
+        // A rescan lists one Category, never a file pass's.
+        files: FileFloors::NONE,
     };
     let mut throttle = ProgressThrottle::new();
     let walked = walk(units, &options, keep_owner, |listed: Listed<'_, ()>| {
@@ -1115,6 +1163,7 @@ fn keep_owner(dir: &Dir<'_>) -> Visit<()> {
         decision: Decision::Descend {
             owner: dir.unit.owner,
             project: Arc::clone(&dir.unit.project),
+            offers_files: true,
         },
         report: None,
     }
@@ -1456,17 +1505,24 @@ fn visit_dir(
             report: Reported::of(Some(Found::Item(n, Box::new(claim.item(0)))), Vec::new()),
         };
     }
+    let cache_entry = unit.owner == Owner::Unclaimed && unit.path.parent() == Some(cache);
+    // Asked only when something is disabled and the answer matters, so a
+    // Scan with nothing disabled pays no extra classify.
+    let by_disabled = !disabled.is_empty()
+        && (unit.offers_files || cache_entry)
+        && claimed_by_disabled(input.registry, disabled, candidate);
+    // A directory a disabled detector would claim keeps its bytes unclaimed
+    // (D197), but offers nothing in its subtree to the file passes.
+    let mut offers_files = !by_disabled;
     let (owner, report) = if let Some(error) = dir.error {
         (unit.owner, Some(Found::Denied(denied(&unit.path, error))))
-    } else if unit.owner == Owner::Unclaimed
-        && unit.path.parent() == Some(cache)
-        && input.settings.detector_enabled(cache_remainder::ID)
-        && !claimed_by_disabled(input.registry, disabled, candidate)
-    {
+    } else if cache_entry && input.settings.detector_enabled(cache_remainder::ID) && !by_disabled {
         let m = next_entry.fetch_add(1, Ordering::Relaxed);
         let entry = Found::CacheEntry(m, unit.path.clone());
         (Owner::CacheEntry(m), Some(entry))
     } else {
+        // Nor does a `~/.cache` entry the remainder does not size.
+        offers_files &= !cache_entry;
         (unit.owner, None)
     };
     let pins = if indexes_pins_at(&unit.path, input.home) {
@@ -1475,7 +1531,11 @@ fn visit_dir(
         Vec::new()
     };
     Visit {
-        decision: Decision::Descend { owner, project },
+        decision: Decision::Descend {
+            owner,
+            project,
+            offers_files,
+        },
         report: Reported::of(report, pins),
     }
 }

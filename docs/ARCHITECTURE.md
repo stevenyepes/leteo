@@ -189,7 +189,8 @@ crate.
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
-│           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB, Large files & games (D238)
+│           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB on disk, Large files & games (D238, D252, D254)
+│           │   ├── large_file.rs      largest(): the largest-unclaimed-files post-pass, the 50 largest over 512 MiB on disk, amber, Large files & games (D253, D254)
 │           │   ├── journal.rs         journalctl --disk-usage into one amber gated journal-vacuum Item over 500 MiB; retarget(); claims /var/log/journal (D239)
 │           │   ├── coredump.rs        /var/lib/systemd/coredump as the gated coredump-clean Item, coredumpctl list as a zero-byte count (D239)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
@@ -296,7 +297,7 @@ crate.
 │   ├── App.test.tsx
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
-│   ├── components/            Rail, Header, Overview, Settings, History, ComingSoon, VolumePicker, icons (+ tests)
+│   ├── components/            Rail, Header, Overview, Settings, History, VolumePicker, icons (+ tests)
 │   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
 │   │   ├── RunView.tsx        Run screen: status pill, Stop run, Step list, Reconciliation, output well
@@ -309,6 +310,8 @@ crate.
 │   │   ├── Containers.test.tsx
 │   │   ├── SystemApps.tsx     System & apps screen: app caches and Trash, grouped by Section
 │   │   ├── SystemApps.test.tsx
+│   │   ├── LargeFiles.tsx     Large files & games screen: VM images, AI models and the largest unclaimed files, grouped by Section, none pre-selected
+│   │   ├── LargeFiles.test.tsx
 │   │   ├── Snapshots.tsx      Snapshots screen: the List snapshots Gate, snapper rows grouped by Config, the quotas note, the read-only btrfs panels
 │   │   ├── Snapshots.test.tsx
 │   │   ├── GateCard.tsx       the amber "Needs admin rights" Gate card, shared by RunView and Snapshots
@@ -494,9 +497,11 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   `detectors/cachedir_tag.rs`.
 - `detectors/cache_remainder.rs` is not a detector but the `~/.cache` remainder
   post-pass, `remainder()` (D38). `detectors/cargo_target.rs` holds a detector
-  and a second post-pass, `scope_recurrence_tip()` (D90). `detectors/libvirt.rs`
-  and `detectors/vm_image.rs` are post-passes over the regular files the walk
-  reached, `FileEntry`s, which no engine feeds yet (D238).
+  and a second post-pass, `scope_recurrence_tip()` (D90). `detectors/libvirt.rs`,
+  `detectors/vm_image.rs` and `detectors/large_file.rs` are post-passes over
+  the regular files the walk reached, `FileEntry`s, each sized on disk with
+  its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
+  nothing feeds `libvirt` yet.
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.
@@ -718,6 +723,17 @@ The owner is `Unclaimed`, the `n`th claimed Item, or the `m`th unclaimed
 directory directly inside `~/.cache`. A directory owned by an Item is only sized,
 never classified.
 
+**File candidates** (D254). While it lists an `Unclaimed` directory, the walk
+also keeps the regular files the file post-passes may list, from the `lstat` it
+already made: a single-link file on the Scan's device, not excluded, sized
+`st_blocks × 512` with its mtime. One with a `vm_image::EXTENSIONS` extension
+over `FileFloors::image` (1 GiB) is an image candidate, kept by path; any other
+over `FileFloors::large` (512 MiB) is a large-file candidate. Only a candidate's
+path is allocated. The large-file candidates are a top-`FileFloors::cap`
+(`large_file::LIMIT`), largest first and ties by path, kept per directory and
+merged on the coordinator, so their number never grows with the Volume. Files
+inside a claimed Item or a `~/.cache` entry are never candidates.
+
 **Unreadable directories** (D74). A directory that cannot be listed is still
 offered to the registry with no entries. Claimed, it is an Item whose
 `sizeComplete` is `false` and is not listed as denied. Unclaimed, it is a
@@ -726,7 +742,12 @@ owner and mode bits when an `lstat` still tells them. An unreadable directory
 inside a claimed Item is never listed; it only clears that Item's
 `sizeComplete`. A directory that vanished during the walk is ignored.
 
-**After the walk.** The `~/.cache` remainder runs (D38). Then each
+**After the walk.** The `~/.cache` remainder runs (D38). Then, with `claimed`
+built, the walk feeds the file post-passes its candidates (D254):
+`vm_image::images` first, over the image candidates, then
+`large_file::largest` over both candidate lists, with every vm-image Item added
+to `claimed`, so no file is two Items. A pass disabled in Settings has no
+result, but a disabled `vm-image`'s images still stay out of `large-file`. Then each
 `Signature::Probe` detector runs its argv through `adapters::process` with an
 absolute program, no shell and a 10 s deadline. The engine hands what happened
 (stdout, stderr on a non-zero exit, not installed, or another failure) and the
@@ -739,7 +760,8 @@ Volume holding it; otherwise its Category is empty, with no error
 and `pacman-cache` (D213) are the Probe detectors. Last,
 `leteo_core::detectors::scan::report` assembles the `ScanReport`:
 one `CategoryResult` per registry detector, keyed by its detector id and listed
-even when empty, then `cache-remainder` (D72).
+even when empty, then `cache-remainder` (D72), then `vm-image` and
+`large-file`, each listed even when empty (D254).
 
 **Disabled detectors** (D197). Each directory goes through
 `walk::visit_enabled(REGISTRY, &settings.disabled_detectors, …)`, which classifies
@@ -820,7 +842,9 @@ detector claims it), then sized the way a claimed Item is. The result replaces t
 `CategoryResult` in the kept report; `unclaimedBytes` is left as the Scan's walk
 measured it (D82). A rescan reads no pin file (`Wanted::from_registry`), and
 `pins` is kept as the Scan's walk built it; only a new full Scan rebuilds it
-(D120).
+(D120). A rescan of `vm-image` or `large-file` fails with
+`ScanError::UnknownCategory`: their files come from the whole walk, so there
+are no roots to walk again, and a new Scan refreshes them (D255).
 
 **What the tests cannot show.** `src-tauri/src/adapters/scan/tests.rs` runs the
 real engine on fixtures under the temp directory. Behaviour on a real Volume
@@ -1496,7 +1520,8 @@ The other setters are pure `Settings` methods too, each refusing with a lower-ca
 - `set_volume_ignored(uuid, ignored)` (`VolumeIdError`): any non-empty UUID,
   mounted or not, idempotent.
 - `set_detector_enabled(id, enabled, known)` (`DetectorIdError`): `known` is
-  `detectors::detector_ids()`, the `REGISTRY` ids then `cache-remainder`; idempotent.
+  `detectors::detector_ids()`, the `REGISTRY` ids then `cache-remainder`, `vm-image`
+  and `large-file` (D254); idempotent.
   `detector_enabled(id)` reads it back.
 - `set_stale_after_days` / `set_scan_stale_after_hours` (`ThresholdError`).
 
@@ -1535,7 +1560,7 @@ and each returning the whole `Settings`:
 
 `list_detectors()` returns `DetectorInfo[]` (`{id, label, category, safety}`) from
 `detectors::detector_infos()`: the `REGISTRY` detectors in order, then
-`cache-remainder`. It reads no file.
+`cache-remainder`, `vm-image` and `large-file` (D254). It reads no file.
 
 There is no command that takes a whole `Settings`, so the webview can never write
 `protectedPaths` except through its own add and remove. Every setter holds the

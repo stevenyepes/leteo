@@ -9,6 +9,14 @@
 - Bump the Scan cache schema to 4, so older cached Scans are discarded.
 - Find Python's reclaimable space (D231–D234): each venv as a Build artifacts Item, emerald beside a project manifest and amber, never pre-selected, without one; each repository's `__pycache__` directories as one Item whose `rm` lists every path; and the uv and pip caches in Package caches, cleaned with `uv cache clean` or `pip cache purge` with `--cache-dir` pinned, which the Plan now admits for pip.
 
+### Large files & games
+
+- Build the Large files & games screen, grouped by Section: VM images, AI models and Largest unclaimed files. Every row is amber and never pre-selected; it has no Steam, Proton or shader-cache rows and no "Move…" yet.
+- List the largest unclaimed files: the 50 largest single-link files over 512 MiB on disk that no other Item holds, each removed with `rm -rf --one-file-system -- <path>` (D253, D256).
+- Feed VM image detection and the largest-unclaimed-files list from the real walk, so both now find files on a Scan; Settings can turn either off, and their Items leave `unclaimedBytes` (D252, D254).
+- Leave Steam libraries, libvirt image directories, files you do not own and the trees of disabled detectors out of the largest-unclaimed-files list (D257–D259).
+- Remove the "Coming soon" panel: every rail entry now opens its own screen.
+
 ### Snapshots
 
 - Build the Snapshots screen (D242–D250). Nothing is listed until you answer its List snapshots Gate. Authenticate runs the helper's `snapshot-list`, then `qgroup-show`, through the new `list_snapshots` command; Skip launches nothing.

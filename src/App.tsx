@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BuildArtifacts } from './components/BuildArtifacts';
-import { ComingSoon } from './components/ComingSoon';
 import { Containers } from './components/Containers';
 import { History } from './components/History';
+import { LargeFiles } from './components/LargeFiles';
 import { Overview } from './components/Overview';
 import { PackageCaches } from './components/PackageCaches';
 import { Rail } from './components/Rail';
@@ -12,7 +12,7 @@ import { Snapshots } from './components/Snapshots';
 import { SystemApps } from './components/SystemApps';
 import type { VolumePickerStatus } from './components/VolumePicker';
 import { listVolumes, toVolumeOption, type Volume } from './lib/volumes';
-import { NAV_ITEMS, type NavId } from './nav';
+import type { NavId } from './nav';
 import { useRun } from './state/run';
 import { applyStaleAfterSecs, loadCached } from './state/scan';
 import { getSettingsState, refreshSettings, useSettings } from './state/settings';
@@ -53,7 +53,6 @@ function App() {
     [settingsSettled, detected, ignored],
   );
   const volumes = useMemo(() => offered.map(toVolumeOption), [offered]);
-  const label = NAV_ITEMS.find((item) => item.id === active)?.label ?? active;
   const navigate = (id: NavId | 'settings') => {
     setShowRun(false);
     setActive(id);
@@ -221,8 +220,14 @@ function App() {
             volume={volumes.find((v) => v.id === selectedVolumeId)}
             onNavigate={navigate}
           />
+        ) : active === 'large-files' ? (
+          <LargeFiles
+            volume={volumes.find((v) => v.id === selectedVolumeId)}
+            onNavigate={navigate}
+          />
         ) : (
-          <ComingSoon label={label} />
+          // Every rail entry has a screen; tsc fails here if a new one is not routed.
+          (active satisfies never)
         )}
       </main>
     </div>

@@ -1121,14 +1121,17 @@ describe('App', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('fingerprint changed');
   });
 
-  it('shows a coming-soon panel for Large files & games', async () => {
+  it('opens the Large files & games screen from the rail', async () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
     fireEvent.click(screen.getByRole('button', { name: 'Large files & games' }));
 
-    expect(screen.getByRole('heading', { name: 'Large files & games' })).toBeInTheDocument();
-    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Large files & games' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('No Scan yet')).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
   });
 
   it.each(['Package caches', 'Containers', 'System & apps'])(
@@ -1209,8 +1212,10 @@ describe('App', () => {
       'aria-current',
       'page',
     );
-    expect(screen.getByRole('heading', { name: 'Large files & games' })).toBeInTheDocument();
-    expect(screen.getByText(/coming soon/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Large files & games' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
   });
 
   it('lists every Build artifacts Item of the Scan with its size', async () => {
