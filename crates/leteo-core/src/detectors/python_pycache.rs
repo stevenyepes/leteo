@@ -175,6 +175,7 @@ fn fold(root: PathBuf, mut members: Vec<(Item, bool)>) -> Option<(Item, bool)> {
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     };
     Some((item, complete))
 }

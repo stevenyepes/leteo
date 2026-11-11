@@ -89,6 +89,7 @@ pub fn images_over(
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         })
         .collect()
 }

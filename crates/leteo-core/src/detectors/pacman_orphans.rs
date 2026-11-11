@@ -132,6 +132,7 @@ pub fn orphan_items(names: &BTreeSet<String>, info: &[PackageInfo]) -> Vec<(Item
                 unavailable: None,
                 toolchain: None,
                 snapshot: None,
+                game: None,
             };
             Some((item, package.installed_bytes.is_some()))
         })

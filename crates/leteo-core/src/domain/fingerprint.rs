@@ -160,6 +160,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         };
         let scan = ScanResult::new(
             PathBuf::from("/home/ana"),

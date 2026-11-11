@@ -209,6 +209,7 @@ fn item(storage: &Path, p: &Prune, size_bytes: u64) -> Item {
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     }
 }
 

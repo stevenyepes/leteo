@@ -33,6 +33,18 @@ pub struct SnapshotMeta {
     pub pre_number: Option<u32>,
 }
 
+/// The Steam game an Item is, shown in the games table.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamGame {
+    /// Its Steam app id.
+    pub appid: u32,
+    /// Its name, as its app manifest gives it.
+    pub name: String,
+    /// The Steam library folder it is installed in.
+    pub library: PathBuf,
+}
+
 /// One concrete path inside a Category, with its size and how it is removed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +87,9 @@ pub struct Item {
     /// The snapper snapshot this Item is, if it is one: set only for an Item
     /// of the Snapshots listing.
     pub snapshot: Option<SnapshotMeta>,
+    /// The Steam game this Item is, if it is one: set only for an Item of the
+    /// Steam games pass.
+    pub game: Option<SteamGame>,
 }
 
 impl Item {
@@ -108,6 +123,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         }
     }
 
@@ -207,6 +223,29 @@ mod tests {
                 "description": "pacman -Syu",
                 "cleanup": "number",
                 "preNumber": 42,
+            })
+        );
+    }
+
+    #[test]
+    fn serialises_the_game_as_null_or_a_camel_case_object() {
+        let mut it = item(CleanMethod::RemoveTree {
+            path: PathBuf::from("/x"),
+        });
+        let json = serde_json::to_string(&it).unwrap();
+        assert!(json.contains(r#""game":null"#), "{json}");
+        it.game = Some(SteamGame {
+            appid: 570,
+            name: "Dota 2".to_owned(),
+            library: PathBuf::from("/mnt/games/SteamLibrary"),
+        });
+        let json = serde_json::to_value(&it).unwrap();
+        assert_eq!(
+            json["game"],
+            serde_json::json!({
+                "appid": 570,
+                "name": "Dota 2",
+                "library": "/mnt/games/SteamLibrary",
             })
         );
     }

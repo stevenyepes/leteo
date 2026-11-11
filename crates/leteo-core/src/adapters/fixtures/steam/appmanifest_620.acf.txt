@@ -1,0 +1,24 @@
+"AppState"
+{
+	"appid"		"620"
+	"universe"		"1"
+	"name"		"Portal 2"
+	"StateFlags"		"4"
+	"installdir"		"Portal 2"
+	"LastUpdated"		"1700000000"
+	"LastPlayed"		"0"
+	"SizeOnDisk"		"12873293463"
+	"buildid"		"9431312"
+	"InstalledDepots"
+	{
+		"621"
+		{
+			"manifest"		"1366375467838366478"
+			"size"		"8216843921"
+		}
+	}
+	"UserConfig"
+	{
+		"language"		"english"
+	}
+}
