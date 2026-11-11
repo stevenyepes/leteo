@@ -308,16 +308,18 @@ export type RunOutcome =
   | 'Finished';
 
 /**
- * A Step outcome always wins (Failed > Stopped > Incomplete): `mayStillBeSettling` is set for
- * every btrfs Volume, so Settling only replaces Finished (D165). A running Run with a Step
- * waiting at its Gate is waiting on the user.
+ * A Step outcome always wins on a done Run (Failed > Stopped > Incomplete), and an all-Done Run
+ * is Finished whatever `mayStillBeSettling` says (D165). Settling now means the live btrfs wait
+ * before the final reading (D275): a running Run that has a `settling` figure. A Step waiting
+ * at its Gate still wins: the Run is waiting on the user.
  */
 export function runOutcome(run: RunState): RunOutcome {
   switch (run.phase) {
     case 'idle':
       return 'No Run yet';
     case 'running':
-      return run.steps.some((step) => step.state === 'waiting') ? 'Waiting on you' : 'Running';
+      if (run.steps.some((step) => step.state === 'waiting')) return 'Waiting on you';
+      return run.settling !== null ? 'Settling' : 'Running';
     case 'error':
       return 'Failed';
     case 'done': {
@@ -325,9 +327,17 @@ export function runOutcome(run: RunState): RunOutcome {
       if (outcomes.includes('failed') || outcomes.includes('move-failed')) return 'Failed';
       if (outcomes.includes('stopped') || outcomes.includes('move-stopped')) return 'Stopped';
       if (outcomes.some((outcome) => outcome !== 'done')) return 'Incomplete';
-      return run.report.reconciliation.mayStillBeSettling ? 'Settling' : 'Finished';
+      return 'Finished';
     }
   }
+}
+
+/**
+ * Whole seconds left until the final reading at `settleBy` (Unix seconds), rounded up and
+ * never below 0, for the Settling pill's countdown (D275).
+ */
+export function settleRemainingSecs(settleBy: number, nowMs: number): number {
+  return Math.max(0, Math.ceil(settleBy - nowMs / 1000));
 }
 
 /** Whether a scrolled element sits at its bottom, give or take `slack` pixels. */

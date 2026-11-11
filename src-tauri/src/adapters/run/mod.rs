@@ -28,13 +28,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
-    may_be_compressed, may_still_be_settling, moved_bytes, reconcile, touched_mounts, Fingerprint,
+    may_be_compressed, moved_bytes, reconcile, settle_window, settled, touched_mounts, Fingerprint,
     GateDecision, MovePath, MoveRequest, ParseFingerprintError, Plan, PlanError, PreflightResult,
-    PrivilegedOp, Protected, RunEvent, RunRecord, RunReport, ScanResult, SelectionError, Step,
-    StepId, StepKind, StepPreflight, Volume,
+    PrivilegedOp, Protected, RunEvent, RunRecord, RunReport, ScanResult, SelectionError,
+    SettleReading, SettleWindow, Step, StepId, StepKind, StepPreflight, Volume, SETTLE_POLL_SECS,
 };
 
 use self::exec::{execute, Gates, StopHandle};
@@ -393,11 +394,21 @@ fn preflight_selection_reading(
 /// The available bytes on each mount point of the scanned Volume that any
 /// Step of the Plan touches, a Gate included, are read just before the
 /// first Step and just after the last, through [`df::avail`], and the
-/// clock once before the first reading, when the Run starts, and once
-/// after the last; the report's Reconciliation compares the readings with
-/// the space deleted. A mount point no longer on the scanned Volume is not
-/// read. A reading that fails or is not taken is `None` in the report and
-/// never fails the Run.
+/// clock once before the first reading, when the Run starts, and again at
+/// each good after reading; the report's Reconciliation compares the
+/// readings with the space deleted. A mount point no longer on the scanned
+/// Volume is not read. A reading that fails or is not taken is `None` in
+/// the report and never fails the Run.
+///
+/// On btrfs, which returns freed space only at its next transaction commit,
+/// a Run that deleted something and has both readings then waits for the
+/// Volume to settle before it publishes (D275): it re-reads every
+/// [`SETTLE_POLL_SECS`] until two readings at least one commit interval in
+/// agree, or the commit interval plus 10 s has passed, sending a
+/// [`RunEvent::Settling`] with the interim numbers at the start and after
+/// each re-read that does not end the wait. A Stop ends the wait within
+/// about a second, with the last good reading. The Run holds its busy
+/// slots throughout.
 ///
 /// Every finished Run, a stopped one included, is appended to the history
 /// under `history_dir` through [`run_history::append`] before its busy
@@ -426,6 +437,7 @@ pub fn start(
     history_dir: Option<&Path>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
+    let origin = Instant::now();
     start_reading(
         run,
         scans,
@@ -439,9 +451,27 @@ pub fn start(
         &mut helper_installed,
         &mut gate_command,
         &mut |record| record_in(history_dir, record),
+        Settle {
+            elapsed: &mut || origin.elapsed(),
+            sleep: &mut std::thread::sleep,
+        },
         on_event,
     )
 }
+
+/// What the settle wait goes through: a monotonic clock and a sleep, so
+/// tests can drive the wait without really waiting.
+struct Settle<'a> {
+    /// The time since an arbitrary, fixed origin, from a monotonic clock:
+    /// [`Instant::elapsed`] outside tests. Never the Unix clock.
+    elapsed: &'a mut dyn FnMut() -> Duration,
+    /// Sleeps for the given time: [`std::thread::sleep`] outside tests.
+    sleep: &'a mut dyn FnMut(Duration),
+}
+
+/// The longest one sleep of the settle wait lasts, so a Stop ends the wait
+/// within about this long.
+const SETTLE_SLICE: Duration = Duration::from_secs(1);
 
 /// Appends `record` to the history under `history_dir` through
 /// [`run_history::append`]. With no `history_dir` nothing is written and
@@ -455,9 +485,11 @@ fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
 
 /// [`start`], reading the available bytes on the mount targets it is given
 /// through `read_avail`, one reading per target in order, `None` for each it
-/// cannot read; the time, in Unix seconds, through `now`, twice on a finished
-/// Run: when it starts and when its Reconciliation is measured, which is also
-/// when it ends; and the live mount table through `read_mountinfo`, once for
+/// cannot read; the time, in Unix seconds, through `now`: when the Run
+/// starts, and at the after reading and each good re-reading of the settle
+/// wait, the last of which is when its Reconciliation is measured and when
+/// it ends; the settle wait's elapsed time and sleeps through `settle`, never
+/// through `now`; and the live mount table through `read_mountinfo`, once for
 /// the whole-Run check and once for each Step's own preflight; whether
 /// the helper is installed through `helper_installed`, for each Gate in the
 /// whole-Run check and again as each Gate waits; and the command an
@@ -470,8 +502,10 @@ fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
 /// touches a mount, the Volume's first mount. They
 /// are taken from the Plan once, so the before and after readings line up
 /// target by target. Each reading passes only the targets still on the
-/// scanned Volume to `read_avail`; see [`read_on_volume`]. A refused Run reads
-/// neither the available bytes nor the clock, and records nothing.
+/// scanned Volume to `read_avail`; see [`read_on_volume`]. The settle wait
+/// re-reads those same targets the same way, and never detects the Volume
+/// again. A refused Run reads neither the available bytes nor the clock, and
+/// records nothing.
 #[allow(
     clippy::too_many_arguments,
     reason = "each reader is its own seam, so tests inject them one by one"
@@ -489,6 +523,7 @@ fn start_reading(
     helper_installed: &mut dyn FnMut() -> bool,
     launch: &mut dyn FnMut() -> Command,
     record: &mut dyn FnMut(&RunRecord) -> io::Result<()>,
+    mut settle: Settle<'_>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
     let (plan, steps, ctx, volume) =
@@ -542,24 +577,66 @@ fn start_reading(
         read_mountinfo,
         on_event,
     );
-    let avail_after = read_on_volume(&targets, &devs, read_avail);
-    let measured_at = now();
+    let mut after = Reading {
+        avail: read_on_volume(&targets, &devs, read_avail),
+        measured_at: now(),
+    };
     let deleted_bytes = results
         .iter()
         .fold(0u64, |sum, r| sum.saturating_add(r.deleted_bytes));
     // A Move's destination is never a df target: the Reconciliation measures
     // the source Volume, which a done Move frees like any removal (D267).
     let moved = moved_bytes(&plan, &results);
+    let compressed = may_be_compressed(&volume, &targets);
+    // Waits only when there is something to settle and a reading to compare
+    // it with (D275).
+    let window = settle_window(&volume, &targets)
+        .filter(|_| deleted_bytes > 0 && has_reading(&avail_before) && has_reading(&after.avail));
+    let stop = run.stop_handle();
+    let may_still_be_settling = match window {
+        None => false,
+        Some(_) if stop.is_requested() => true,
+        Some(window) => {
+            let settle_by = after
+                .measured_at
+                .saturating_add(i64::try_from(window.deadline_secs).unwrap_or(i64::MAX));
+            wait_to_settle(
+                window,
+                &mut after,
+                stop,
+                &mut settle,
+                &mut || read_on_volume(&targets, &devs, read_avail),
+                now,
+                &mut |reading| {
+                    on_event(RunEvent::Settling {
+                        reconciliation: reconcile(
+                            deleted_bytes,
+                            moved,
+                            &avail_before,
+                            &reading.avail,
+                            reading.measured_at,
+                            true,
+                            compressed,
+                        ),
+                        settle_by,
+                        commit_secs: window.commit_secs,
+                        deadline_secs: window.deadline_secs,
+                    });
+                },
+            )
+        }
+    };
+    let measured_at = after.measured_at;
     let report = RunReport {
         steps: results,
         reconciliation: reconcile(
             deleted_bytes,
             moved,
             &avail_before,
-            &avail_after,
+            &after.avail,
             measured_at,
-            may_still_be_settling(&volume),
-            may_be_compressed(&volume, &targets),
+            may_still_be_settling,
+            compressed,
         ),
     };
     let ended_at = measured_at;
@@ -573,6 +650,83 @@ fn start_reading(
     }
     drop(run);
     Ok(report)
+}
+
+/// One after reading: the available bytes on each target and when, in Unix
+/// seconds, they were read.
+struct Reading {
+    /// One reading per target, as [`read_on_volume`] returns them.
+    avail: Vec<Option<u64>>,
+    /// When they were read, in Unix seconds.
+    measured_at: i64,
+}
+
+/// Whether `avail` holds a reading for any target.
+fn has_reading(avail: &[Option<u64>]) -> bool {
+    avail.iter().any(Option::is_some)
+}
+
+/// Waits for btrfs to settle after a Run (D275) and returns whether a Stop
+/// cut the wait short.
+///
+/// Elapsed time is counted on `settle`'s monotonic clock from the call,
+/// which is when `after`, the first after reading, was taken. The wait
+/// sends `after` to `interim`, then re-reads through `reread` every
+/// [`SETTLE_POLL_SECS`], the last poll clamped so one reading is taken at
+/// exactly `window.deadline_secs`, and feeds each to [`settled`]. A
+/// re-reading with a value replaces `after`, its time read through `now`; a
+/// failed one never does. Each re-reading that does not end the wait sends
+/// `after` to `interim` again. It sleeps in slices of at most
+/// [`SETTLE_SLICE`] and checks `stop` before each, so a Stop ends the wait
+/// with the last good reading.
+fn wait_to_settle(
+    window: SettleWindow,
+    after: &mut Reading,
+    stop: &StopHandle,
+    settle: &mut Settle<'_>,
+    reread: &mut dyn FnMut() -> Vec<Option<u64>>,
+    now: &mut dyn FnMut() -> i64,
+    interim: &mut dyn FnMut(&Reading),
+) -> bool {
+    let origin = (settle.elapsed)();
+    let mut previous = Some(SettleReading {
+        elapsed_secs: 0,
+        avail: after.avail.iter().find_map(|reading| *reading),
+    });
+    let mut poll = 0u64;
+    interim(after);
+    loop {
+        poll = poll
+            .saturating_add(SETTLE_POLL_SECS)
+            .min(window.deadline_secs);
+        let due = Duration::from_secs(poll);
+        let elapsed = loop {
+            if stop.is_requested() {
+                return true;
+            }
+            let elapsed = (settle.elapsed)().saturating_sub(origin);
+            if elapsed >= due {
+                break elapsed;
+            }
+            (settle.sleep)((due - elapsed).min(SETTLE_SLICE));
+        };
+        let avail = reread();
+        let current = SettleReading {
+            elapsed_secs: elapsed.as_secs(),
+            avail: avail.iter().find_map(|reading| *reading),
+        };
+        if current.avail.is_some() {
+            *after = Reading {
+                avail,
+                measured_at: now(),
+            };
+        }
+        if settled(window, previous, current) {
+            return false;
+        }
+        previous = Some(current);
+        interim(after);
+    }
 }
 
 /// The available bytes on each of `targets`, in order, read through

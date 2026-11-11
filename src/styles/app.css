@@ -1733,6 +1733,14 @@ svg {
 .run-reconciliation__value--pending {
   color: var(--tone-decision);
 }
+/* While btrfs settles, the gain is not known yet: an interim value, cyan as live output is. */
+.run-reconciliation__value--interim {
+  color: var(--tone-hint);
+}
+.run-reconciliation__figures .run-reconciliation__sub {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
 
 .run-reconciliation__bar {
   --reconciliation-gap: calc(var(--space-1) / 2);
@@ -1762,6 +1770,27 @@ svg {
     var(--tone-decision) 0 var(--space-1-5),
     transparent var(--space-1-5) var(--space-3)
   );
+}
+
+/*
+ * The settle wait (D275): a cyan bar filling towards the final df reading. Its width comes from
+ * `--progress`, set by the component, as `--share` is for the segments.
+ */
+.run-reconciliation__progress {
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-hint-fill);
+}
+.run-reconciliation__progress-fill {
+  display: block;
+  width: calc(var(--progress, 0) * 100%);
+  height: 100%;
+  background-color: var(--tone-hint);
+  transition: width var(--transition-smooth);
+}
+.run-reconciliation__countdown {
+  color: var(--tone-hint);
 }
 
 .run-reconciliation__pending,
@@ -2058,6 +2087,9 @@ svg {
     animation: none;
   }
   .run-reconciliation__segment {
+    transition: none;
+  }
+  .run-reconciliation__progress-fill {
     transition: none;
   }
 }

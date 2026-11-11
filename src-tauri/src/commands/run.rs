@@ -73,6 +73,11 @@ pub async fn preflight(
 /// at once, and no Scan starts until the Run returns. An event that cannot
 /// be sent is dropped: it never fails the Run.
 ///
+/// On btrfs it resolves only after the settle wait that follows the last
+/// Step, up to the commit interval plus 10 s, with `settling` events sent
+/// meanwhile (D275); the Run holds both busy slots until then, and
+/// `stop_run` ends the wait.
+///
 /// The user's protected paths are read afresh from the settings in
 /// `app_config_dir()` on the blocking thread, never taken from the Scan;
 /// settings that cannot be read refuse the Run before any Step starts.

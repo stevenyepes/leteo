@@ -58,8 +58,9 @@ pub use preselect::preselected;
 pub use privileged_op::{is_valid_config_name, OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use project_group::ProjectGroup;
 pub use reconciliation::{
-    compresses, may_be_compressed, may_still_be_settling, moved_bytes, reconcile, touched_mounts,
-    Reconciliation,
+    commit_interval_secs, compresses, may_be_compressed, moved_bytes, reconcile,
+    settle_deadline_secs, settle_window, settled, touched_mounts, Reconciliation, SettleReading,
+    SettleWindow, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
 };
 pub use run::{
     blocking_dependency, protected_reason, MoveStage, NotRunReason, OutputStream, PreflightResult,

@@ -489,10 +489,12 @@ describe('base stylesheet', () => {
     const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)';
     const RUN_SCREEN = /\.(run-[\w-]*|button--danger)\b/;
     const MOTION = /(?:^|;)\s*((?:animation|transition)(?:-[\w-]+)?)\s*:\s*([^;]+)/g;
-    // The only motion the Run screen is allowed: the running ring and the Reconciliation bar.
+    // The only motion the Run screen is allowed: the running ring, the Reconciliation bar and
+    // the settle wait's progress fill.
     const ALLOWED = [
       { selector: '.run-step__disc--ring-spin', property: 'animation' },
       { selector: '.run-reconciliation__segment', property: 'transition' },
+      { selector: '.run-reconciliation__progress-fill', property: 'transition' },
     ];
 
     function motionDeclarations() {
@@ -508,7 +510,7 @@ describe('base stylesheet', () => {
         );
     }
 
-    it('spins the running ring and grows the Reconciliation bar, both off under reduced motion', () => {
+    it('spins the running ring and grows the Reconciliation and settle bars, all off under reduced motion', () => {
       const declarations = motionDeclarations();
       expect(declarations).toContainEqual({
         selector: '.run-step__disc--ring-spin',
@@ -518,6 +520,12 @@ describe('base stylesheet', () => {
       });
       expect(declarations).toContainEqual({
         selector: '.run-reconciliation__segment',
+        mediaQuery: null,
+        property: 'transition',
+        value: 'width var(--transition-smooth)',
+      });
+      expect(declarations).toContainEqual({
+        selector: '.run-reconciliation__progress-fill',
         mediaQuery: null,
         property: 'transition',
         value: 'width var(--transition-smooth)',

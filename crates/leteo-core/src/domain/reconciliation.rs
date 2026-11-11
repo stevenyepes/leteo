@@ -30,8 +30,13 @@ pub struct Reconciliation {
     pub not_yet_returned_bytes: Option<u64>,
     /// When the after reading was taken, in Unix seconds.
     pub measured_at: i64,
-    /// True on btrfs, which returns freed space only at its next transaction
-    /// commit (`commit=`); the numbers may still change.
+    /// True when the numbers were published before btrfs settled: on a btrfs
+    /// Volume with something deleted, a Stop cut the settle wait short or
+    /// skipped it, so free space may still change at the next transaction
+    /// commit (`commit=`). Records written before D275 are also true for every
+    /// btrfs Run, because those Runs never waited. False when the Volume does
+    /// not settle, nothing was deleted, or the wait completed (D275). Interim
+    /// [`super::RunEvent::Settling`] events always carry true.
     pub may_still_be_settling: bool,
     /// True on btrfs when a touched mount compresses what it writes
     /// (`compress` or `compress-force`): `deleted_bytes` is the uncompressed
@@ -135,13 +140,6 @@ pub fn touched_mounts<'a>(
         .collect()
 }
 
-/// Whether a Run's Reconciliation on `volume` may still be settling: btrfs
-/// returns freed space only at its next transaction commit (D137). The Run
-/// flags this; it does not wait.
-pub fn may_still_be_settling(volume: &Volume) -> bool {
-    volume.fs_type == "btrfs"
-}
-
 /// Whether btrfs mount `options` compress what is written. The last
 /// `compress` or `compress-force` option decides, bare or with a value
 /// (`compress=zstd:3`), and a value starting `no` turns compression off, as
@@ -170,6 +168,98 @@ pub fn may_be_compressed(volume: &Volume, targets: &[String]) -> bool {
             .mounts
             .iter()
             .any(|mount| targets.contains(&mount.target) && compresses(&mount.options))
+}
+
+/// btrfs's transaction commit interval when `commit=` is absent or 0 (D275).
+pub const DEFAULT_COMMIT_SECS: u64 = 30;
+/// Seconds waited past one commit interval before the final reading (D275).
+pub const SETTLE_MARGIN_SECS: u64 = 10;
+/// Seconds between re-readings while a Run settles (D275).
+pub const SETTLE_POLL_SECS: u64 = 5;
+
+/// The btrfs transaction commit interval that mount `options` set, in
+/// seconds (D275). The last `commit=<n>` option decides; when it is absent,
+/// `0` (btrfs's own "use the default") or not a decimal `u64`, the interval is
+/// [`DEFAULT_COMMIT_SECS`]. A bare `commit` and any other key, `nocommit=`
+/// included, are ignored.
+pub fn commit_interval_secs(options: &[String]) -> u64 {
+    options.iter().fold(DEFAULT_COMMIT_SECS, |secs, option| {
+        match option.split_once('=') {
+            Some(("commit", value)) => match value.parse::<u64>() {
+                Ok(0) | Err(_) => DEFAULT_COMMIT_SECS,
+                Ok(n) => n,
+            },
+            _ => secs,
+        }
+    })
+}
+
+/// How long a Run waits at most for btrfs to settle on a mount with
+/// `options`: one commit interval plus [`SETTLE_MARGIN_SECS`] (D275) — 130
+/// for `commit=120`, 40 when `commit=` is absent.
+pub fn settle_deadline_secs(options: &[String]) -> u64 {
+    commit_interval_secs(options).saturating_add(SETTLE_MARGIN_SECS)
+}
+
+/// How long a Run on a btrfs Volume settles (D275): readings agree only once
+/// `commit_secs` have passed, and the wait ends at `deadline_secs` regardless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleWindow {
+    /// The largest commit interval across the touched mounts.
+    pub commit_secs: u64,
+    /// `commit_secs + SETTLE_MARGIN_SECS`.
+    pub deadline_secs: u64,
+}
+
+/// The settle window of a Run on `volume`, or `None` when the Volume does not
+/// settle because it is not btrfs (D275). On btrfs it is the window of the
+/// mount at one of `targets` (the mount points the Run read) with the largest
+/// [`commit_interval_secs`]; when no mount of `volume` is in `targets`, the
+/// default [`DEFAULT_COMMIT_SECS`] plus [`SETTLE_MARGIN_SECS`].
+pub fn settle_window(volume: &Volume, targets: &[String]) -> Option<SettleWindow> {
+    if volume.fs_type != "btrfs" {
+        return None;
+    }
+    let commit_secs = volume
+        .mounts
+        .iter()
+        .filter(|mount| targets.contains(&mount.target))
+        .map(|mount| commit_interval_secs(&mount.options))
+        .max()
+        .unwrap_or(DEFAULT_COMMIT_SECS);
+    Some(SettleWindow {
+        commit_secs,
+        deadline_secs: commit_secs.saturating_add(SETTLE_MARGIN_SECS),
+    })
+}
+
+/// One re-reading while a Run settles (D275).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleReading {
+    /// Seconds since the first after reading, from a monotonic clock.
+    pub elapsed_secs: u64,
+    /// The first `Some` available-bytes reading of that re-reading, if any.
+    pub avail: Option<u64>,
+}
+
+/// Whether the settle wait ends with `current` (D275): its deadline has
+/// passed, or `previous` and `current` were both taken at least one commit
+/// interval in and read the same `Some` available bytes. A `None` reading
+/// never agrees, so without readings the wait runs to the deadline.
+pub fn settled(
+    window: SettleWindow,
+    previous: Option<SettleReading>,
+    current: SettleReading,
+) -> bool {
+    if current.elapsed_secs >= window.deadline_secs {
+        return true;
+    }
+    previous.is_some_and(|previous| {
+        previous.elapsed_secs >= window.commit_secs
+            && current.elapsed_secs >= window.commit_secs
+            && previous.avail.is_some()
+            && previous.avail == current.avail
+    })
 }
 
 #[cfg(test)]
@@ -406,16 +496,6 @@ mod tests {
         assert_eq!(touched(&v, &["/home/ana"]), ["/home"]);
     }
 
-    #[test]
-    fn btrfs_may_still_be_settling() {
-        assert!(may_still_be_settling(&volume("btrfs", &["/"])));
-    }
-
-    #[test]
-    fn ext4_is_not_settling() {
-        assert!(!may_still_be_settling(&volume("ext4", &["/"])));
-    }
-
     fn options(options: &[&str]) -> Vec<String> {
         options.iter().map(|o| (*o).to_owned()).collect()
     }
@@ -517,6 +597,118 @@ mod tests {
         assert!(!may_be_compressed(&v, &targets(&["/"])));
         let v = volume("btrfs", &["/"]);
         assert!(!may_be_compressed(&v, &targets(&["/"])));
+    }
+
+    #[test]
+    fn the_settle_deadline_is_one_commit_interval_plus_the_margin() {
+        for (opts, expected) in [
+            (&["rw", "commit=120"][..], 130),
+            (&["rw", "noatime"][..], 40),
+            (&[][..], 40),
+            (&["commit=0"][..], 40),
+            (&["commit=abc"][..], 40),
+            (&["commit=60", "commit=15"][..], 25),
+        ] {
+            assert_eq!(settle_deadline_secs(&options(opts)), expected, "{opts:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_commit_key_with_a_value_sets_the_interval() {
+        assert_eq!(commit_interval_secs(&options(&["commit"])), 30);
+        assert_eq!(commit_interval_secs(&options(&["nocommit=5"])), 30);
+        assert_eq!(
+            commit_interval_secs(&options(&["commit=45", "commit", "nocommit=5"])),
+            45
+        );
+        assert_eq!(commit_interval_secs(&options(&["commit=-5"])), 30);
+        assert_eq!(
+            commit_interval_secs(&options(&["commit=120", "commit=0"])),
+            30
+        );
+    }
+
+    fn window(commit_secs: u64, deadline_secs: u64) -> Option<SettleWindow> {
+        Some(SettleWindow {
+            commit_secs,
+            deadline_secs,
+        })
+    }
+
+    #[test]
+    fn a_volume_that_is_not_btrfs_has_no_settle_window() {
+        let v = with_options(volume("ext4", &["/"]), 0, &["commit=120"]);
+        assert_eq!(settle_window(&v, &targets(&["/"])), None);
+        assert_eq!(
+            settle_window(&volume("ext4", &["/"]), &targets(&["/"])),
+            None
+        );
+    }
+
+    #[test]
+    fn btrfs_without_commit_settles_in_the_default_window() {
+        let v = volume("btrfs", &["/"]);
+        assert_eq!(settle_window(&v, &targets(&["/"])), window(30, 40));
+    }
+
+    #[test]
+    fn btrfs_with_commit_settles_in_that_window() {
+        let v = with_options(volume("btrfs", &["/"]), 0, &["rw", "commit=120"]);
+        assert_eq!(settle_window(&v, &targets(&["/"])), window(120, 130));
+    }
+
+    #[test]
+    fn the_largest_commit_across_touched_mounts_sets_the_window() {
+        let v = with_options(volume("btrfs", &["/", "/home"]), 0, &["commit=15"]);
+        let v = with_options(v, 1, &["commit=120"]);
+        assert_eq!(
+            settle_window(&v, &targets(&["/", "/home"])),
+            window(120, 130)
+        );
+    }
+
+    #[test]
+    fn an_untouched_mount_does_not_widen_the_window() {
+        let v = with_options(volume("btrfs", &["/", "/var"]), 0, &["commit=15"]);
+        let v = with_options(v, 1, &["commit=300"]);
+        assert_eq!(settle_window(&v, &targets(&["/"])), window(15, 25));
+    }
+
+    #[test]
+    fn no_touched_mount_gives_the_default_window() {
+        let v = with_options(volume("btrfs", &["/"]), 0, &["commit=120"]);
+        assert_eq!(settle_window(&v, &[]), window(30, 40));
+        assert_eq!(settle_window(&v, &targets(&["/home"])), window(30, 40));
+    }
+
+    fn reading(elapsed_secs: u64, avail: Option<u64>) -> SettleReading {
+        SettleReading {
+            elapsed_secs,
+            avail,
+        }
+    }
+
+    #[test]
+    fn the_settle_wait_ends_at_the_deadline_or_on_stable_readings() {
+        let w = SettleWindow {
+            commit_secs: 30,
+            deadline_secs: 40,
+        };
+        for (previous, current, expected) in [
+            (None, reading(40, Some(9)), true),
+            (None, reading(45, None), true),
+            (Some(reading(25, Some(5))), reading(30, Some(5)), false),
+            (Some(reading(30, Some(5))), reading(35, Some(5)), true),
+            (Some(reading(30, Some(5))), reading(35, Some(6)), false),
+            (Some(reading(30, None)), reading(35, None), false),
+            (None, reading(35, Some(5)), false),
+        ] {
+            assert_eq!(
+                settled(w, previous, current),
+                expected,
+                "{previous:?} → {current:?}"
+            );
+        }
     }
 
     #[test]

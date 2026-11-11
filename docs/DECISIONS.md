@@ -6774,3 +6774,92 @@ Rejected:
 
 - **Dropping `.steam/steam` from the default roots**, which fixes only this
   one link and leaves every other pattern able to follow one.
+
+## 2026-11-11 — D275: a Run on btrfs waits for the space to settle (supersedes D146's no-wait rule)
+
+Supersedes the paragraph of D146 headed "btrfs is flagged, not waited for". The
+rest of D146, and D147, are unchanged. btrfs returns freed extents to `statfs`
+free space only at its next transaction commit, so a reading taken just after
+the last Step under-reports what a btrfs Run freed.
+
+**When it waits.** After the after reading, a Run waits for the space to settle
+unless one of these holds, in which case it publishes at once, as before:
+
+- the Volume captured at Scan time is not btrfs;
+- `deleted_bytes` is 0;
+- the before or the after reading has no value on any mount point;
+- a Stop was already requested.
+
+**How long: the deadline.** The commit interval C of a mount is the value of its
+last `commit=<n>` option. It is 30 s when `commit=` is absent, `0` (btrfs's own
+"use the default") or not a decimal `u64`. A bare `commit` and other keys, such
+as `nocommit=`, are ignored. C is the largest interval across the mount points
+the Run read, so the wait covers the slowest of them, and 30 s when none of the
+Volume's mounts is among them. The deadline is C + 10 s. `commit=` is not
+capped: `commit=300` waits 310 s, and a Stop always ends the wait.
+
+**The poll.** Elapsed time comes from a monotonic clock (`Instant`), starting at
+the first after reading, never from the Unix clock. Every 5 s the shell re-reads
+`df` through `read_on_volume`, on the same mount points and devices as the
+before reading; it never detects the Volume again. The last poll is clamped to
+the deadline, so one reading is always taken at exactly the deadline, even when
+5 s does not divide it. The wait sends a `RunEvent::Settling` with the interim
+Reconciliation at its start and after each re-read that does not end it. Each
+carries `settleBy`, the Unix time of the first after reading plus the deadline,
+and `commitSecs` and `deadlineSecs` for the Run screen's countdown. Its
+`mayStillBeSettling` is always true. Settling events never enter the Run's
+output and are never recorded.
+
+**When it ends: stability.** Core's pure `settled` ends the wait at the deadline,
+or when a reading equals the one just before it and both were taken at least C
+in. The match is exact equality of the first `Some` avail; there is no
+tolerance. A failed re-read, with no value on any mount point, never replaces
+the last good reading and never agrees with any reading, so without good
+readings the wait runs to the deadline, which still ends it.
+
+**Stop.** The wait sleeps in slices of at most 1 s and checks Stop before each,
+so a Stop ends it within about a second. The Run then publishes the last good
+reading, and `mayStillBeSettling` is true.
+
+**What is published.** The `RunReport` and its `RunRecord` hold the final
+reading; `measuredAt` and `endedAt` are the Unix time of that reading.
+`start_run` resolves only after the wait, and the Run holds both busy slots
+throughout, so a rescan or a new Run is refused meanwhile. `stop_run` works
+during the wait.
+
+**The flag's new meaning.** `mayStillBeSettling` is true only when, on a btrfs
+Volume with something deleted, a Stop cut the wait short or a Stop requested
+earlier skipped it: the numbers were published before btrfs settled. It is false
+when the Volume does not settle, nothing was deleted, or the wait completed.
+Records written before D275 keep their stored true for every btrfs Run, since
+those Runs never waited. The `Reconciliation` shape and
+`RUN_HISTORY_SCHEMA_VERSION` are unchanged. This answers OPEN_QUESTIONS §11
+Question 2: a Run that freed nothing is no longer flagged. A Run that has ended
+never reads Settling, and an all-Done Run reads Finished (amends D165); the
+pill reads `Settling · N s` only during the live wait.
+
+**df only.** `btrfs filesystem usage -b` is not adopted as a second figure. Run
+unprivileged, with btrfs-progs v7.3, it exits 0, writes exactly one line to
+stderr (`WARNING: cannot read detailed chunk info, per-device usage will not be
+shown, run as root`) and still prints its `Overall:` block. That block's
+`Free (statfs, df)` was byte-identical to `df -B1 --output=avail` read moments
+later, so the only new number would be `Free (estimated)`, an estimate, not a
+measurement of freed space. df stays the one figure, so `gainedBytes` and History
+stay comparable with every past Run.
+
+Rejected:
+
+- **No wait, as D146 had it**, which reports most of a btrfs Run's freed space
+  as not yet returned.
+- **A tolerance for stability** (for example 1 MiB). Readings must agree, and a
+  tolerance would call two readings agreeing while a commit is still pending. On
+  a busy system df drifts, the early end rarely fires, and the deadline governs.
+- **A cap on `commit=`** (310 s, since btrfs warns above 300 s), which would
+  break "one commit interval plus 10 s" on such mounts. A Stop bounds the wait.
+- **Waiting whenever the Volume is btrfs**, which holds up a Run that deleted
+  nothing, or has no reading to compare, for an effect it cannot show.
+- **Elapsed time from the Unix clock**, which can jump, and which tests hold
+  constant, so the wait would never end there.
+- **`btrfs filesystem usage` as a second figure**, for the reason above. If it
+  is wanted later, it is a pure parser in core, `/usr/bin/btrfs` by absolute
+  path, `None` on any failure, and an optional field.

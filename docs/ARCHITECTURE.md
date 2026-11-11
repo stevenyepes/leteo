@@ -163,7 +163,7 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts, may_still_be_settling (D137), compresses, may_be_compressed (D219)
+│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts (D137), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -1452,8 +1452,19 @@ unmounted mount point never measures the filesystem beneath it (D138). Gained an
 not-yet-returned are `null` only when one side has no reading at all. A refused Run
 takes no reading.
 The space actually freed can be smaller than the space deleted, because btrfs
-snapshots can pin deleted data and btrfs frees space after a commit. A Run on btrfs
-is flagged `mayStillBeSettling`; it does not wait for the space to settle. Deleted
+snapshots can pin deleted data and btrfs frees space after a commit. So a Run on
+btrfs that deleted something, with both a before and an after reading, waits for the
+space to settle before it publishes (D275). The shell's settle loop, in
+`adapters/run/`, re-reads `df` on the same mount points every 5 s on a monotonic
+clock and sends a `settling` event with the interim figures at the start and after
+each re-read that does not end the wait. Core's pure `settled` ends the wait when two
+readings, both taken at least one commit interval in, agree exactly, or at the
+deadline: the largest `commit=` across the read mount points (30 s when absent) plus
+10 s, where one reading is always taken. A failed re-read never replaces the last
+good one. A Stop ends the wait within about a second with the last good reading,
+and only then, or when a Stop was requested before the wait, is the Run flagged
+`mayStillBeSettling`. The Run holds its busy slots throughout, and the history
+records only the final figures. Deleted
 is the Scan's `st_blocks` size, which btrfs reports uncompressed, so a Run on btrfs
 whose read mount points carry `compress` or `compress-force` is also flagged
 `mayBeCompressed`: the gap may be compression rather than space still to come

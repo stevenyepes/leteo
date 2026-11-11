@@ -4,6 +4,7 @@ import {
   type GateDecision,
   type MoveRequest,
   type Plan,
+  type Reconciliation,
   type RunEvent,
   type RunReport,
   type StepId,
@@ -22,6 +23,16 @@ export type StepState =
   | { state: 'running' }
   | { state: 'finished'; outcome: StepOutcome; deletedBytes: number };
 
+/** The interim figures of a `settling` event while btrfs settles after the last Step. */
+export interface Settling {
+  reconciliation: Reconciliation;
+  /** Unix seconds by which the final reading is taken. */
+  settleBy: number;
+  commitSecs: number;
+  /** `commitSecs` plus the margin; the most the wait lasts. */
+  deadlineSecs: number;
+}
+
 /**
  * `steps` is index-aligned with `plan.steps`; `events` is only the recent output window.
  * `dropped` counts events evicted from that window, so `events[i]` is event `dropped + i`.
@@ -35,6 +46,8 @@ export type RunState =
       steps: readonly StepState[];
       events: readonly RunEvent[];
       dropped: number;
+      /** The latest `settling` event's figures; null until one arrives. Never in `events`. */
+      settling: Settling | null;
     }
   | {
       phase: 'done';
@@ -95,7 +108,10 @@ function appendEvent(event: RunEvent): readonly RunEvent[] {
 }
 
 /** Applies `event` to `steps`, returning the same array when no Step state changes. */
-function applyEvent(steps: readonly StepState[], event: RunEvent): readonly StepState[] {
+function applyEvent(
+  steps: readonly StepState[],
+  event: Exclude<RunEvent, { kind: 'settling' }>,
+): readonly StepState[] {
   const index = stepIndex.get(event.step);
   const current = index === undefined ? undefined : steps[index];
   if (index === undefined || current === undefined) return steps;
@@ -228,19 +244,27 @@ export function beginRun(
     steps: plan.steps.map((): StepState => ({ state: 'queued' })),
     events: [],
     dropped: 0,
+    settling: null,
   });
   startRun([...selection], [...moves], plan.fingerprint, (event) => {
     if (mine !== attempt || snapshot.phase !== 'running') return;
+    if (event.kind === 'settling') {
+      // Interim figures, not output: they never enter the window or move `dropped`.
+      const { kind: _, ...settling } = event;
+      publish({ ...snapshot, settling });
+      return;
+    }
     const events = appendEvent(event);
     if (event.kind === 'gate-waiting') clearGateAnswer();
     publish({ ...snapshot, steps: applyEvent(snapshot.steps, event), events, dropped });
   }).then(
     (report) => {
       if (mine !== attempt || snapshot.phase !== 'running') return;
+      const { settling: _, ...ended } = snapshot;
       publish({
-        ...snapshot,
+        ...ended,
         phase: 'done',
-        steps: finalSteps(snapshot.steps, report),
+        steps: finalSteps(ended.steps, report),
         report,
       });
       dropMoves(movedSources(plan, report));
@@ -248,7 +272,8 @@ export function beginRun(
     (reason: unknown) => {
       if (mine !== attempt || snapshot.phase !== 'running') return;
       const message = typeof reason === 'string' ? reason : String(reason);
-      publish({ ...snapshot, phase: 'error', message });
+      const { settling: _, ...ended } = snapshot;
+      publish({ ...ended, phase: 'error', message });
     },
   );
 }

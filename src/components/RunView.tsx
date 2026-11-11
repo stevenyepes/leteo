@@ -2,9 +2,11 @@ import { type JSX, memo, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { formatBytes } from '../lib/format';
 import { type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
 import type { PrivilegedOp } from '../lib/scan';
+import { useNow } from '../state/now';
 import {
   answerGateDecision,
   RUN_OUTPUT_LIMIT,
+  type Settling,
   type StepState,
   useGateAnswer,
   useRun,
@@ -18,6 +20,7 @@ import {
   reconciliationShares,
   runOutcome,
   type StepGlyph,
+  settleRemainingSecs,
   signedBytes,
 } from '../state/runSteps';
 import { GateCard } from './GateCard';
@@ -461,12 +464,91 @@ function ReconciliationFigures({ reconciliation }: { reconciliation: Reconciliat
       </div>
       {reconciliation.mayStillBeSettling ? (
         <p className="run-reconciliation__note">
-          Free space may still be settling; it can change after this measurement.
+          The Run was stopped before btrfs settled; free space may still change.
         </p>
       ) : null}
       {reconciliation.mayBeCompressed ? (
         <p className="run-reconciliation__note run-reconciliation__note--hint">{COMPRESSED_NOTE}</p>
       ) : null}
+    </>
+  );
+}
+
+// The countdown only needs whole seconds.
+const SETTLE_TICK_MS = 1_000;
+
+/** Whole seconds left until the final df reading, re-read every second; never below 0. */
+function useSettleRemaining(settleBy: number): number {
+  return settleRemainingSecs(settleBy, useNow(SETTLE_TICK_MS));
+}
+
+/**
+ * The pill's countdown. It is hidden from assistive technology because the pill is a status
+ * region: the word Settling is announced once, the seconds are not announced every tick.
+ */
+function SettleCountdown({ settleBy }: { settleBy: number }) {
+  return <span aria-hidden="true"> · {useSettleRemaining(settleBy)} s</span>;
+}
+
+/**
+ * The Reconciliation while btrfs settles after the last Step (D275): Deleted is final, the gain
+ * is only an interim reading, and a cyan bar counts down to the final df reading.
+ */
+function SettlingFigures({ settling }: { settling: Settling }) {
+  const { reconciliation, settleBy, commitSecs, deadlineSecs } = settling;
+  const fillRef = useRef<HTMLSpanElement>(null);
+  const remaining = useSettleRemaining(settleBy);
+  const elapsed = Math.min(deadlineSecs, Math.max(0, deadlineSecs - remaining));
+  const progress = deadlineSecs > 0 ? elapsed / deadlineSecs : 1;
+
+  useLayoutEffect(() => {
+    fillRef.current?.style.setProperty('--progress', String(progress));
+  }, [progress]);
+
+  return (
+    <>
+      <dl className="run-reconciliation__figures">
+        <div>
+          <dt>Deleted</dt>
+          <dd className="mono">{formatBytes(reconciliation.deletedBytes)}</dd>
+        </div>
+        <div>
+          <dt>Free space gained</dt>
+          <dd className="mono run-reconciliation__value run-reconciliation__value--interim">…</dd>
+          <dd className="run-reconciliation__sub">
+            interim reading <span className="mono">{signedBytes(reconciliation.gainedBytes)}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Not yet returned</dt>
+          <dd className="mono run-reconciliation__value">—</dd>
+          <dd className="run-reconciliation__sub">after the final reading</dd>
+        </div>
+      </dl>
+      <div
+        className="run-reconciliation__progress"
+        role="progressbar"
+        aria-label="Waiting for btrfs to commit"
+        aria-valuemin={0}
+        aria-valuemax={deadlineSecs}
+        aria-valuenow={elapsed}
+      >
+        <span ref={fillRef} className="run-reconciliation__progress-fill" />
+      </div>
+      <p className="run-reconciliation__note">
+        btrfs returns freed space at its next commit, every{' '}
+        <span className="mono">{commitSecs} s</span> on this Volume.{' '}
+        {remaining > 0 ? (
+          <>
+            Final <code className="mono">df</code> reading in{' '}
+            <span className="mono run-reconciliation__countdown">{remaining} s</span>.
+          </>
+        ) : (
+          <>
+            Taking the final <code className="mono">df</code> reading…
+          </>
+        )}
+      </p>
     </>
   );
 }
@@ -506,6 +588,7 @@ export function RunView({ onRetry }: RunViewProps = {}) {
 
   const outcome = runOutcome(run);
   const reconciliation = run.phase === 'done' ? run.report.reconciliation : null;
+  const settling = run.phase === 'running' ? run.settling : null;
   const gateRunning =
     run.phase === 'running' &&
     run.steps.some(
@@ -534,6 +617,9 @@ export function RunView({ onRetry }: RunViewProps = {}) {
               className={`run-view__status run-view__status--${outcome.toLowerCase().replace(/ /g, '-')} mono`}
             >
               {outcome}
+              {outcome === 'Settling' && settling ? (
+                <SettleCountdown settleBy={settling.settleBy} />
+              ) : null}
             </span>
             {run.phase === 'running' ? (
               <button
@@ -586,6 +672,8 @@ export function RunView({ onRetry }: RunViewProps = {}) {
               <h2>Reconciliation</h2>
               {reconciliation ? (
                 <ReconciliationFigures reconciliation={reconciliation} />
+              ) : settling ? (
+                <SettlingFigures settling={settling} />
               ) : (
                 <p className="run-reconciliation__pending">
                   Space deleted and space actually freed arrive when the Run ends.

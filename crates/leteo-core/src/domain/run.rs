@@ -438,6 +438,20 @@ pub enum RunEvent {
         /// Each argv the helper runs for the Step's op.
         commands: Vec<Vec<String>>,
     },
+    /// The Run's steps are over and the Volume (btrfs) is settling: interim
+    /// numbers, and when the final df reading will be taken (D275).
+    Settling {
+        /// The interim Reconciliation from the latest good reading;
+        /// `may_still_be_settling` is true.
+        reconciliation: Reconciliation,
+        /// Unix seconds by which the final reading is taken (the deadline).
+        settle_by: i64,
+        /// The commit interval in force.
+        commit_secs: u64,
+        /// The commit interval plus the 10 s margin; the progress bar's
+        /// maximum.
+        deadline_secs: u64,
+    },
 }
 
 /// Which output stream of a Step a [`RunEvent::Line`] came from.
@@ -837,6 +851,46 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
             serde_json::json!({ "kind": "lines-omitted", "step": 2, "count": 99_000 })
+        );
+    }
+
+    #[test]
+    fn a_settling_event_serializes_its_deadline_with_camel_case_fields() {
+        let event = RunEvent::Settling {
+            reconciliation: Reconciliation {
+                deleted_bytes: 30,
+                moved_bytes: 0,
+                avail_before_bytes: Some(1000),
+                avail_after_bytes: Some(1010),
+                gained_bytes: Some(10),
+                not_yet_returned_bytes: Some(20),
+                measured_at: 1_791_470_430,
+                may_still_be_settling: true,
+                may_be_compressed: false,
+            },
+            settle_by: 1_791_470_470,
+            commit_secs: 30,
+            deadline_secs: 40,
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "kind": "settling",
+                "reconciliation": {
+                    "deletedBytes": 30,
+                    "movedBytes": 0,
+                    "availBeforeBytes": 1000,
+                    "availAfterBytes": 1010,
+                    "gainedBytes": 10,
+                    "notYetReturnedBytes": 20,
+                    "measuredAt": 1_791_470_430,
+                    "mayStillBeSettling": true,
+                    "mayBeCompressed": false,
+                },
+                "settleBy": 1_791_470_470,
+                "commitSecs": 30,
+                "deadlineSecs": 40,
+            })
         );
     }
 
