@@ -6387,3 +6387,291 @@ Rejected:
 
 - **A copy in each pass**, which a change to one would leave behind in the
   other.
+
+## 2026-11-11 — D261: a Move Step's final `rm -- <source>` is the one deletion path this feature's §6 approval covers
+
+The feature was commissioned as "copy, verify, then remove". That is the
+user's approval at the AGENTS.md §6 Gate for one new deletion code path, as
+D172 recorded for `pkexec`: the final `rm -- <source>` of a Move Step. It
+runs only after `cp`, `sync` and `cmp` have all exited 0 in the same Step, and
+only on a `vm-image` or `large-file` Item's own file. This carries out D17's
+user-level copy-verify-remove Steps, and ends DESIGN Departure 62's wait for
+approval.
+
+The approval does **not** cover:
+
+- **deleting a partial or failed destination file** (D267);
+- **a file-only `rm` for ordinary removals**: a removed file Item still uses
+  `RemoveTree`, and D256 stands as it is;
+- **any `leteo-helper` or `PrivilegedOp` change**;
+- **any new dependency**, npm or cargo;
+- **any change to `src-tauri/capabilities/`**.
+
+Each of these still needs its own approval at the Gate. If the user did not
+mean to approve the `rm`, the remove argv and its tests are dropped and the
+Step stops at copy and verify (spec Open Question 1).
+
+Rejected:
+
+- **Reading the approval as covering every file removal**, which would quietly
+  replace D256's `RemoveTree` without the user deciding it.
+
+## 2026-11-11 — D262: a Move Step runs as the user and is approved at the Review sheet
+
+A Move Step runs as the user: `needs_root()` is `false`. It is not counted as
+gated in any summary, and its copy never mentions polkit or admin rights. The
+UI draws it in the amber "user's decision" tone with a **Move** badge. The
+user approves it at the Review sheet, where its exact argvs are shown, and the
+Plan fingerprint binds that approval to those argvs and the destination. There
+is no new pause inside the Run, and `GateCard` is unchanged.
+
+Rejected:
+
+- **An in-Run Gate before the `rm`**, a second approval of argvs the user has
+  already seen, and a Gate that today means polkit (D172).
+- **Counting the Move as gated**, which would tell the user it needs admin
+  rights when it does not.
+
+## 2026-11-11 — D263: root-owned images cannot be moved
+
+No `PrivilegedOp` carries a path (D12), and adding one is a `leteo-helper`
+change D261 does not cover. So a Move runs only with the user's own rights,
+and an image the user cannot remove, such as one under
+`/var/lib/libvirt/images`, cannot be moved. Those system images are not listed
+at all (D258).
+
+Rejected:
+
+- **A `move-file{source, destination}` op in the helper**, the first op to
+  take a path, against D12.
+
+## 2026-11-11 — D264: a Move Step runs four pinned argvs
+
+`<src>` is the Item's path and `<dst>` is `<targetDir>/<file name of src>`.
+The programs are bare names, as the existing `USER_PROGRAMS` rows use, run in
+this order, with no shell, cwd `/`, `PATH=/usr/bin` and stdin null:
+
+1. `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- <src> <dst>`
+2. `sync --data -- <dst>`
+3. `cmp --silent -- <src> <dst>`
+4. `rm -- <src>`
+
+The Run stops at the first non-zero exit, so `rm` runs only after the other
+three succeed.
+
+- **`--no-clobber`, not `--update=none-fail`.** `--update=none-fail` needs
+  coreutils 9.5 or later, and CI's `ubuntu-22.04` runner has 8.32. On 9.7
+  `--no-clobber` prints a deprecation warning, and it may exit 0 when it skips
+  an existing file. That stays safe: preflight refuses an existing `<dst>`,
+  and if a file appears there after preflight, `cmp` finds it differs and
+  fails, so `rm` never runs.
+- **`--preserve=timestamps`, not `mode`.** `chmod` fails on exFAT and vfat
+  targets, which are common on removable drives.
+- **`--no-dereference` and `--no-target-directory`** keep `cp` from following
+  a symlink or copying into a directory that happens to be named `<dst>`.
+- **`sync --data`** flushes the copy before `cmp` reads it back.
+
+These argvs are admitted only inside a Move Step, never as an Item's
+`CleanMethod`.
+
+Rejected:
+
+- **`mv`**, which across filesystems copies and removes with no verify step
+  between them.
+- **`rsync`**, a new runtime dependency for one copy.
+
+## 2026-11-11 — D265: the user picks the target Volume, and the folder must already exist
+
+The user picks an eligible target Volume: not the scanned Volume, not one
+mounted read-only everywhere, not a pseudo-filesystem. The Folder field is
+pre-filled with that Volume's first mount target and can be edited. The folder
+must already exist; Leteo never runs `mkdir`.
+
+Rejected:
+
+- **A native folder dialog**, which needs `tauri-plugin-dialog` and a
+  `src-tauri/capabilities/` change, both AGENTS.md §6 Gates.
+- **Creating the folder**, a write the user was never shown as a Step.
+
+## 2026-11-11 — D266: a file fits when its size plus 64 MiB is at most the free space
+
+The fit rule lives in `leteo-core`, pure: a file fits when
+`needed + MOVE_HEADROOM_BYTES <= avail`, with `MOVE_HEADROOM_BYTES` 64 MiB, so
+a move never fills the target to the last byte. On `vfat` a file whose
+`needed` is over 4 GiB − 1 never fits, whatever the space.
+
+- **In the picker**, `needed` is the Item's `size_bytes` from the Scan.
+- **In preflight**, `needed` is the source's current `st_len` from a fresh
+  `lstat`, its apparent length, which covers a sparse file that grows on the
+  target, and `avail` is a fresh `df::avail` of the target folder.
+
+`Item` and `FileEntry` do not change, so `SCAN_CACHE_SCHEMA_VERSION` stays as
+it is.
+
+Rejected:
+
+- **Trusting the picker's numbers at Run time**: the file or the target may
+  have changed since the Scan.
+- **Allocated size as `needed`**, which undercounts a sparse file the target
+  filesystem stores in full.
+
+## 2026-11-11 — D267: a partial or failed destination file is never deleted
+
+A destination left by a copy, sync or verify that failed, or by a Stop during
+the move, is never deleted. `StepOutcome::MoveFailed` and `MoveStopped` carry
+its `destination`, the Run shows that path, and the file is left for the user
+to inspect or remove. The source is always kept in these cases.
+
+Deleting it would be a deletion path D261 does not cover, on a path the user
+was not shown as something to remove (AGENTS.md §2).
+
+Rejected:
+
+- **Removing the partial copy automatically**, which is tidier but deletes a
+  file that was never listed for removal and may, after a race, not be the
+  copy Leteo wrote.
+
+## 2026-11-11 — D268: a Move lstats its destination after copy and again before `rm`
+
+D264's argument for `--no-clobber`, "if a file appears after preflight, `cmp`
+finds it differs and fails, so `rm` never runs", does not hold for a symlink to
+the source. If `<dst>` becomes a symlink to `<src>` after preflight,
+`cp --no-clobber` skips it and exits 0. `cmp` then follows it, compares the
+source with itself and exits 0, and `rm -- <src>` removes the only copy. This
+was reproduced with the pinned argvs on coreutils 9.7.
+
+The four argvs stay exactly as D264 pins them. `run_move` in
+`src-tauri/src/adapters/run/exec.rs` adds two checks of its own. It `lstat`s
+the source before `cp` and keeps its device and inode. Neither check follows a
+symlink:
+
+- **After copy exits 0**, the destination must be a regular file, not a
+  symlink. Its device and inode must differ from the source's, and it must not
+  be on the source's filesystem by the preflight's `same_device`. Its device
+  and inode are kept.
+- **After verify exits 0**, the destination must still be a regular file with
+  those same device and inode. The source must still be a regular file with
+  its device and inode from before `cp`.
+
+A check that fails ends the Step `move-failed` at `copy` or `verify`, with no
+exit code and one line saying why. `rm` never runs, and the destination is left
+as it is (D267). No new outcome or preflight result is needed.
+
+The source's safety therefore no longer depends on `--no-clobber`'s exit
+status when it skips an existing file. That status is 0 on 8.32 and on 9.5 and
+later, and 1 on 9.2 to 9.4. Either way the Step fails before `rm`: at copy
+when `cp` exits non-zero or the destination is not a separate regular file,
+and at verify when `cmp` finds a planted file differs. A test runs the real
+argvs against a planted destination on whichever coreutils the build uses.
+
+On coreutils 9.3 and later, `-n` prints "behavior of -n is non-portable and may
+change in future" on every Move. The warning appears in the Move's live output.
+This is accepted while CI runs coreutils 8.32, because the replacement,
+`--update=none-fail`, needs 9.5.
+
+What is left open: a swap between the last `lstat` and `rm`. See
+OPEN_QUESTIONS §18.
+
+Rejected:
+
+- **Verifying through a no-follow file descriptor**, e.g.
+  `cmp -- <src> /proc/self/fd/N`. It would change D264's pinned argvs, the
+  Review sheet and the fingerprint, and the swap window before `rm` would
+  remain.
+- **`--update=none-fail`**, which CI's coreutils 8.32 does not have.
+
+## 2026-11-11 — D269: a Stop after `rm` removed the source ends the Move `done`
+
+A Stop that lands while `rm -- <src>` runs may come after `rm` has already unlinked
+the source. Until now the Step then ended `move-stopped` at `remove`, counted 0
+deleted bytes, and the Run screen said "source kept; copy left at …", which was
+false.
+
+When the remove stage ends stopped, `move_stages` in
+`src-tauri/src/adapters/run/exec.rs` now `lstat`s the source, without following it:
+
+- **Nothing there (`NotFound`):** the Step ends `done`. Copy, sync and verify all
+  exited 0 and both of D268's checks held, so the move is complete. `execute`
+  counts its expected bytes as deleted, and `moved_bytes` counts them as moved.
+- **Anything else** — the source is still there, or the `lstat` fails some other
+  way: the Step stays `move-stopped` at `remove` and counts 0 bytes.
+
+A `move-stopped` or `move-failed` at `remove` never promises the source is kept,
+because `rm` may have removed it before it ended. The Run screen says "the source
+may already be removed; copy left at `<destination>`". At `copy`, `sync` and
+`verify`, it still says "source kept; copy left at `<destination>`", because no
+command that removes the source has run yet.
+
+**Process groups.** Each of a Move's four argvs is spawned in its own process
+group, the way any Step's argv is. There is no single group for the whole Move.
+A Stop signals the group of the stage that is running, and no later stage starts.
+
+Rejected:
+
+- **One process group for the whole Move.** Every stage is a separate program that
+  starts only after the one before it has exited. So only one group is ever alive,
+  and signalling it already stops the Move.
+- **Making a `rm` that failed at `remove` with no source left `done` as well.** An
+  `rm` that exits non-zero has reported an error. Its outcome stays `move-failed`,
+  and its wording no longer promises the source is kept.
+
+## 2026-11-11 — D270: a typed Move folder is held to the picker's pseudo-filesystem rule
+
+`move_targets` leaves pseudo filesystems out of the target picker: `tmpfs`, `ramfs`
+and every `fuse.*`, as `is_pseudo_fs` names them. But the Folder field can be edited
+to any path after a target is picked (D265). Nothing after that checked the folder's
+filesystem. `/tmp`, `/dev/shm` or `/run/user/<uid>` is often `tmpfs` on another
+`st_dev` with room to spare, so all four stages exited 0 and `rm` removed the source.
+The only copy then lived in RAM and was gone at the next reboot.
+
+The rule is enforced at preflight, the one point every folder passes through,
+however it was entered. `preflight_fit` in `src-tauri/src/adapters/run/preflight.rs`
+already reads the folder's filesystem type from the live mount table at the folder
+as resolved. It now refuses a type for which `is_pseudo_fs` holds, with
+`destination-pseudo-fs` naming the folder and its type, before the size and space
+checks. It still fails closed: a folder that no live mount holds stays
+`unreadable`.
+
+`fuseblk`, the type of FUSE-backed block filesystems such as NTFS through ntfs-3g,
+is not `fuse.*` and stays an eligible target, as it is in the picker.
+
+Rejected:
+
+- **Checking the folder only in `MovePanel`.** A queued move reaches `build_plan`,
+  `preflight` and `start_run` as IPC input, so a frontend check binds nothing.
+- **Requiring the folder to lie on the Volume the user picked.** The Plan carries
+  only the folder, not the picked Volume, so this would need a new IPC field and a
+  fingerprint change. It is still open; the pseudo-filesystem rule closes the case
+  that loses data.
+
+## 2026-11-11 — D271: a Move folder on another subvolume of the source's filesystem is the same device
+
+`destination-same-device` compared `lstat`'s `st_dev` of the source and the target
+folder. Each btrfs subvolume reports its own anonymous `st_dev`, so a folder on
+another subvolume of the source's filesystem passed. On Arch, `@` and `@home` are a
+common layout: moving an image from `/home` to a folder under `/srv` copied it within
+one filesystem and removed the source. No data was lost, but the Move freed nothing
+while its Step reported `deleted_bytes`.
+
+The third field of `/proc/self/mountinfo`, `major:minor`, is the device of the
+filesystem's superblock. Every subvolume and bind mount of one btrfs filesystem
+shares it. The pure parser in `crates/leteo-core/src/adapters/mountinfo.rs` now keeps
+it verbatim as `Mount::device`, and `mount_at` picks a path's mount by the same rule
+`fs_type_at` uses. The production `same_device` in
+`src-tauri/src/adapters/run/preflight.rs` holds when the `st_dev`s are equal **or**
+the live mounts that hold the source's resolved parent and the resolved folder have
+the same device. It fails closed: when the `st_dev`s differ and the table cannot be
+read or names no mount for either path, the result is the `unreadable` of
+`/proc/self/mountinfo`.
+
+The check after `cp` in `run_move` uses the same seam. It reads the live mount table
+again just before the Move starts, so the copy is judged by the mounts of that moment.
+
+Rejected:
+
+- **Comparing filesystem UUIDs from `findmnt`/`lsblk`.** This would run two
+  processes per preflight. The mountinfo device names the same filesystem and comes
+  from the table preflight already reads.
+- **Comparing the mountinfo source (`/dev/...`).** Two filesystems can show the same
+  source string, such as `none` or `tmpfs`. The superblock device names one
+  filesystem.

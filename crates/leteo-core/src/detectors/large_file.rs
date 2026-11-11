@@ -35,7 +35,8 @@ pub const LIMIT: usize = 50;
 
 /// The caution on every Item.
 const NOTE: &str = "No tool owns this file, so nothing will bring it back. \
-     Check what it is before removing it.";
+     Check what it is before removing it. It can be moved to another disk \
+     instead.";
 
 /// One amber Item per unclaimed file in `files` above [`THRESHOLD_BYTES`]
 /// on disk, at most [`LIMIT`] of them: [`largest_with`] at the production
@@ -163,6 +164,7 @@ mod tests {
         assert_eq!(item.clean, CleanMethod::RemoveTree { path });
         assert!(!item.orphaned);
         assert_eq!(item.note, Some(NOTE));
+        assert!(NOTE.contains("moved to another disk"), "{NOTE}");
         assert_eq!(item.project, None);
         assert_eq!(item.recurrence_tip, None);
         assert_eq!(item.owner, None);

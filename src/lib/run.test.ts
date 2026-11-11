@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   answerGate,
   buildPlan,
+  type MoveRequest,
   type Plan,
   preflight,
   type RunEvent,
@@ -13,6 +14,7 @@ import {
 } from './run';
 
 const selection = ['/home/ana/.cache/uv', '/var/lib/systemd/coredump'];
+const moves: MoveRequest[] = [{ path: '/home/ana/vm/disk.img', targetDir: '/mnt/disk2' }];
 const fingerprint = '66ae756a965e368f';
 
 // The same Plan the core serde test pins, so a drift between the two is easy to spot.
@@ -82,6 +84,7 @@ const report: RunReport = {
   ],
   reconciliation: {
     deletedBytes: 3072,
+    movedBytes: 0,
     availBeforeBytes: 1_000_000,
     availAfterBytes: 999_000,
     gainedBytes: -1000,
@@ -108,10 +111,16 @@ function sentChannel(): Channel<RunEvent> {
 }
 
 describe('buildPlan', () => {
-  it('calls build_plan with the selection', async () => {
+  it('calls build_plan with the moves beside the selection', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(plan);
+    await buildPlan(selection, moves);
+    expect(invoke).toHaveBeenLastCalledWith('build_plan', { selection, moves });
+  });
+
+  it('sends no moves when given none', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(plan);
     await buildPlan(selection);
-    expect(invoke).toHaveBeenLastCalledWith('build_plan', { selection });
+    expect(invoke).toHaveBeenLastCalledWith('build_plan', { selection, moves: [] });
   });
 
   it('returns the resolved Plan unchanged', async () => {
@@ -126,18 +135,19 @@ describe('buildPlan', () => {
 });
 
 describe('preflight', () => {
-  it('calls preflight with the selection and the reviewed fingerprint', async () => {
+  it('calls preflight with the selection, the moves and the reviewed fingerprint', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(checks);
-    await preflight(selection, fingerprint);
+    await preflight(selection, moves, fingerprint);
     expect(invoke).toHaveBeenLastCalledWith('preflight', {
       selection,
+      moves,
       reviewedFingerprint: fingerprint,
     });
   });
 
   it('returns the resolved results unchanged', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(checks);
-    await expect(preflight(selection, fingerprint)).resolves.toEqual(checks);
+    await expect(preflight(selection, [], fingerprint)).resolves.toEqual(checks);
   });
 
   it('returns a user-protected refusal with its entry path', async () => {
@@ -153,23 +163,24 @@ describe('preflight', () => {
       },
     ];
     vi.mocked(invoke).mockResolvedValueOnce(userProtected);
-    await expect(preflight(selection, fingerprint)).resolves.toEqual(userProtected);
+    await expect(preflight(selection, [], fingerprint)).resolves.toEqual(userProtected);
   });
 
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('the Plan changed since it was reviewed');
-    await expect(preflight(selection, fingerprint)).rejects.toBe(
+    await expect(preflight(selection, [], fingerprint)).rejects.toBe(
       'the Plan changed since it was reviewed',
     );
   });
 });
 
 describe('startRun', () => {
-  it('calls start_run with the selection, the reviewed fingerprint and an event channel', async () => {
+  it('calls start_run with the selection, the moves, the reviewed fingerprint and an event channel', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(report);
-    await startRun(selection, fingerprint, () => {});
+    await startRun(selection, moves, fingerprint, () => {});
     expect(invoke).toHaveBeenLastCalledWith('start_run', {
       selection,
+      moves,
       reviewedFingerprint: fingerprint,
       onEvent: expect.any(Channel),
     });
@@ -177,13 +188,13 @@ describe('startRun', () => {
 
   it('returns the resolved report unchanged', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(report);
-    await expect(startRun(selection, fingerprint, () => {})).resolves.toEqual(report);
+    await expect(startRun(selection, [], fingerprint, () => {})).resolves.toEqual(report);
   });
 
   it('forwards each event to the callback', async () => {
     const onEvent = vi.fn();
     vi.mocked(invoke).mockResolvedValueOnce(report);
-    await startRun(selection, fingerprint, onEvent);
+    await startRun(selection, [], fingerprint, onEvent);
     sentChannel().onmessage(event);
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(event);
   });
@@ -192,14 +203,14 @@ describe('startRun', () => {
     const omitted: RunEvent = { kind: 'lines-omitted', step: 1, count: 99_000 };
     const onEvent = vi.fn();
     vi.mocked(invoke).mockResolvedValueOnce(report);
-    await startRun(selection, fingerprint, onEvent);
+    await startRun(selection, [], fingerprint, onEvent);
     sentChannel().onmessage(omitted);
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(omitted);
   });
 
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('a Run is already running');
-    await expect(startRun(selection, fingerprint, () => {})).rejects.toBe(
+    await expect(startRun(selection, [], fingerprint, () => {})).rejects.toBe(
       'a Run is already running',
     );
   });
@@ -243,10 +254,14 @@ describe('answerGate', () => {
 });
 
 describe('the mocked Run commands', () => {
-  it('answer without a per-test mock', async () => {
+  it('answer without a per-test mock, with or without moves', async () => {
     await expect(buildPlan([])).resolves.toEqual({ steps: [], fingerprint: '0000000000000000' });
-    await expect(preflight([], '0000000000000000')).resolves.toEqual([]);
-    await expect(startRun([], '0000000000000000', () => {})).resolves.toEqual({
+    await expect(buildPlan([], moves)).resolves.toEqual({
+      steps: [],
+      fingerprint: '0000000000000000',
+    });
+    await expect(preflight([], moves, '0000000000000000')).resolves.toEqual([]);
+    await expect(startRun([], moves, '0000000000000000', () => {})).resolves.toEqual({
       steps: [],
       reconciliation: {
         deletedBytes: 0,

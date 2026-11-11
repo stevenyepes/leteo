@@ -25,6 +25,7 @@ function run(
     steps: [],
     reconciliation: {
       deletedBytes: 0,
+      movedBytes: 0,
       availBeforeBytes: null,
       availAfterBytes: null,
       gainedBytes,

@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import { formatBytes } from '../lib/format';
-import { buildPlan, type Plan, preflight, type StepPreflight } from '../lib/run';
+import { buildPlan, type MoveRequest, type Plan, preflight, type StepPreflight } from '../lib/run';
 import { countResults, describeResult, type ResultGlyph, summarizePlan } from '../state/review';
 import {
   ChangedIcon,
@@ -15,6 +15,8 @@ import {
 
 interface ReviewSheetProps {
   paths: readonly string[];
+  /** The queued moves, sent beside the selection to `buildPlan` and `preflight`. */
+  moves: readonly MoveRequest[];
   mountPoint: string;
   onClose(): void;
   onStartRun(paths: readonly string[], plan: Plan): void;
@@ -37,9 +39,10 @@ const glyphs = {
   changed: ChangedIcon,
 } satisfies Record<ResultGlyph, typeof CheckIcon>;
 
-export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSheetProps) {
+export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: ReviewSheetProps) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const selection = useRef([...paths]);
+  const queuedMoves = useRef(moves.map((move) => ({ ...move })));
   const cancelRef = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const preflightAttempt = useRef(0);
@@ -48,7 +51,7 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
 
   useEffect(() => {
     let active = true;
-    buildPlan([...selection.current]).then(
+    buildPlan([...selection.current], [...queuedMoves.current]).then(
       (plan) => {
         if (active) setPhase({ kind: 'review', plan });
       },
@@ -76,7 +79,7 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
     const plan = phase.plan;
     const attempt = ++preflightAttempt.current;
     setPhase({ kind: 'preflighting', plan });
-    preflight([...selection.current], plan.fingerprint).then(
+    preflight([...selection.current], [...queuedMoves.current], plan.fingerprint).then(
       (results) => {
         if (attempt === preflightAttempt.current) setPhase({ kind: 'dry-run', plan, results });
       },
@@ -226,9 +229,12 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
                   const result = dryResults?.get(step.id);
                   const view = result ? describeResult(result) : null;
                   const Glyph = view ? glyphs[view.glyph] : null;
+                  // A Move runs as the user and is approved here, never through polkit (D262).
+                  const isMove = step.kind.kind === 'move';
+                  const gated = step.needsRoot && !isMove;
                   return (
                     <li
-                      className={`review-sheet__step${step.needsRoot ? ' review-sheet__step--gated' : ''}`}
+                      className={`review-sheet__step${gated ? ' review-sheet__step--gated' : ''}${isMove ? ' review-sheet__step--move' : ''}`}
                       key={step.id}
                     >
                       <span className="review-sheet__number mono">{index + 1}</span>
@@ -236,16 +242,25 @@ export function ReviewSheet({ paths, mountPoint, onClose, onStartRun }: ReviewSh
                         className={`review-sheet__step-icon${view ? ` review-sheet__step-icon--${view.tone}` : ''}`}
                         aria-hidden="true"
                       >
-                        {Glyph ? <Glyph size={14} /> : step.needsRoot && <LockIcon size={14} />}
+                        {Glyph ? <Glyph size={14} /> : gated && <LockIcon size={14} />}
                       </span>
                       <div className="review-sheet__step-content">
                         <div className="review-sheet__step-heading">
                           <span>{step.title}</span>
-                          {step.needsRoot && (
-                            <span className="review-sheet__badge mono">gated · admin</span>
-                          )}
+                          {gated && <span className="review-sheet__badge mono">gated · admin</span>}
+                          {isMove && <span className="review-sheet__badge mono">Move</span>}
                         </div>
-                        <code className="mono review-sheet__display">{step.display}</code>
+                        {isMove ? (
+                          // The four command lines exactly as they will run: copy, sync,
+                          // verify, then remove the source (D264).
+                          step.display.split('\n').map((line) => (
+                            <code className="mono review-sheet__display" key={line}>
+                              {line}
+                            </code>
+                          ))
+                        ) : (
+                          <code className="mono review-sheet__display">{step.display}</code>
+                        )}
                         {view?.detail && (
                           <code
                             className={`mono review-sheet__result-detail review-sheet__result-detail--${view.tone}`}

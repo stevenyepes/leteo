@@ -166,6 +166,80 @@ pub enum PreflightResult {
     /// The Step is a Gate and the helper is not installed: it can only be
     /// skipped, as [`GateSkipReason::HelperMissing`].
     GateNeedsPackage,
+    /// A Move Step's source is not a regular file; only a file is moved.
+    NotAFile {
+        /// The source.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+    },
+    /// A process holds a Move Step's source open, so it is not moved.
+    OpenBy {
+        /// The source.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// The process id.
+        pid: u32,
+        /// The process name.
+        comm: String,
+    },
+    /// A Move Step's destination already exists; it is never overwritten.
+    DestinationExists {
+        /// The destination.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+    },
+    /// A Move Step's target folder is gone; the Run never creates it (D265).
+    DestinationParentMissing {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+    },
+    /// A Move Step's target folder is not a directory.
+    DestinationNotDirectory {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+    },
+    /// A Move Step's target folder is on the source's filesystem, so moving
+    /// there frees nothing.
+    DestinationSameDevice {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+    },
+    /// A Move Step's target folder is on a pseudo filesystem, such as
+    /// `tmpfs` or a `fuse.*` mount, that the move target picker leaves out:
+    /// not a disk Volume the file would survive on (D270).
+    DestinationPseudoFs {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// The target filesystem's type, as `/proc/self/mounts` names it.
+        fs_type: String,
+    },
+    /// A Move Step's source is larger than the target folder's filesystem
+    /// can hold in one file (D266).
+    DestinationTooLarge {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// The source's size in bytes.
+        needed: u64,
+        /// The target filesystem's type, as `/proc/self/mounts` names it.
+        fs_type: String,
+    },
+    /// A Move Step's source does not fit on the target folder's filesystem
+    /// with the headroom left over (D266).
+    NoSpace {
+        /// The target folder.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// The source's size in bytes; the move also needs the headroom on
+        /// top of it (D266).
+        needed: u64,
+        /// The bytes available there now.
+        avail: u64,
+    },
 }
 
 /// Why a Step did not run.
@@ -237,6 +311,45 @@ pub enum StepOutcome {
         /// Why.
         reason: GateSkipReason,
     },
+    /// A Move Step's command at `stage` did not exit 0, or could not start.
+    /// The source is kept. The destination is reported, never deleted
+    /// (D267): it is left for the user to inspect or remove.
+    MoveFailed {
+        /// The stage that failed.
+        stage: MoveStage,
+        /// Its exit code, if it exited.
+        exit_code: Option<i32>,
+        /// The signal that ended it, if one did.
+        signal: Option<i32>,
+        /// The last lines it wrote to stderr.
+        stderr_tail: Vec<String>,
+        /// The destination, which may hold a partial copy.
+        #[serde(serialize_with = "lossy_path")]
+        destination: PathBuf,
+    },
+    /// The user stopped the Run during a Move Step's `stage`. The source is
+    /// kept. The destination is reported, never deleted (D267).
+    MoveStopped {
+        /// The stage that was running.
+        stage: MoveStage,
+        /// The destination, which may hold a partial copy.
+        #[serde(serialize_with = "lossy_path")]
+        destination: PathBuf,
+    },
+}
+
+/// One stage of a Move Step, in the order they run (D264).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MoveStage {
+    /// Copying the source to the destination.
+    Copy,
+    /// Flushing the destination to its disk.
+    Sync,
+    /// Comparing the destination with the source, byte for byte.
+    Verify,
+    /// Removing the source, once copy, sync and verify succeeded.
+    Remove,
 }
 
 /// One Step's preflight result.
@@ -668,6 +781,7 @@ mod tests {
             }],
             reconciliation: Reconciliation {
                 deleted_bytes: 30,
+                moved_bytes: 0,
                 avail_before_bytes: Some(1000),
                 avail_after_bytes: Some(1030),
                 gained_bytes: Some(30),
@@ -683,6 +797,7 @@ mod tests {
                 "steps": [{ "step": 1, "outcome": { "outcome": "done" }, "deletedBytes": 30 }],
                 "reconciliation": {
                     "deletedBytes": 30,
+                    "movedBytes": 0,
                     "availBeforeBytes": 1000,
                     "availAfterBytes": 1030,
                     "gainedBytes": 30,
@@ -813,6 +928,187 @@ mod tests {
                 "path": "/home/ana/proj/target",
                 "resolved": "/home/ana/other/target",
             })
+        );
+    }
+
+    #[test]
+    fn the_move_preflights_serialize_with_kebab_kinds_and_camel_case_fields() {
+        let path = || PathBuf::from("/mnt/data/vm.qcow2");
+        let cases = [
+            (
+                PreflightResult::NotAFile { path: path() },
+                serde_json::json!({ "kind": "not-a-file", "path": "/mnt/data/vm.qcow2" }),
+            ),
+            (
+                PreflightResult::OpenBy {
+                    path: path(),
+                    pid: 42,
+                    comm: "qemu-system-x86".to_string(),
+                },
+                serde_json::json!({
+                    "kind": "open-by",
+                    "path": "/mnt/data/vm.qcow2",
+                    "pid": 42,
+                    "comm": "qemu-system-x86",
+                }),
+            ),
+            (
+                PreflightResult::DestinationExists { path: path() },
+                serde_json::json!({ "kind": "destination-exists", "path": "/mnt/data/vm.qcow2" }),
+            ),
+            (
+                PreflightResult::DestinationParentMissing { path: path() },
+                serde_json::json!({
+                    "kind": "destination-parent-missing",
+                    "path": "/mnt/data/vm.qcow2",
+                }),
+            ),
+            (
+                PreflightResult::DestinationNotDirectory { path: path() },
+                serde_json::json!({
+                    "kind": "destination-not-directory",
+                    "path": "/mnt/data/vm.qcow2",
+                }),
+            ),
+            (
+                PreflightResult::DestinationSameDevice { path: path() },
+                serde_json::json!({
+                    "kind": "destination-same-device",
+                    "path": "/mnt/data/vm.qcow2",
+                }),
+            ),
+            (
+                PreflightResult::DestinationPseudoFs {
+                    path: path(),
+                    fs_type: "tmpfs".to_string(),
+                },
+                serde_json::json!({
+                    "kind": "destination-pseudo-fs",
+                    "path": "/mnt/data/vm.qcow2",
+                    "fsType": "tmpfs",
+                }),
+            ),
+            (
+                PreflightResult::DestinationTooLarge {
+                    path: path(),
+                    needed: 4_294_967_296,
+                    fs_type: "vfat".to_string(),
+                },
+                serde_json::json!({
+                    "kind": "destination-too-large",
+                    "path": "/mnt/data/vm.qcow2",
+                    "needed": 4_294_967_296_u64,
+                    "fsType": "vfat",
+                }),
+            ),
+            (
+                PreflightResult::NoSpace {
+                    path: path(),
+                    needed: 2_000,
+                    avail: 1_000,
+                },
+                serde_json::json!({
+                    "kind": "no-space",
+                    "path": "/mnt/data/vm.qcow2",
+                    "needed": 2_000,
+                    "avail": 1_000,
+                }),
+            ),
+        ];
+        for (result, json) in cases {
+            assert_eq!(serde_json::to_value(&result).unwrap(), json, "{result:?}");
+            assert_eq!(
+                serde_json::from_value::<PreflightResult>(json).unwrap(),
+                result
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_failed_outcome_serializes_its_stage_and_destination() {
+        let outcome = StepOutcome::MoveFailed {
+            stage: MoveStage::Verify,
+            exit_code: Some(1),
+            signal: None,
+            stderr_tail: vec!["cmp: EOF on /mnt/data/vm.qcow2".to_string()],
+            destination: PathBuf::from("/mnt/data/vm.qcow2"),
+        };
+        let json = serde_json::json!({
+            "outcome": "move-failed",
+            "stage": "verify",
+            "exitCode": 1,
+            "signal": null,
+            "stderrTail": ["cmp: EOF on /mnt/data/vm.qcow2"],
+            "destination": "/mnt/data/vm.qcow2",
+        });
+        assert_eq!(serde_json::to_value(&outcome).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<StepOutcome>(json).unwrap(),
+            outcome
+        );
+    }
+
+    #[test]
+    fn a_move_stopped_outcome_serializes_its_stage_and_destination() {
+        let outcome = StepOutcome::MoveStopped {
+            stage: MoveStage::Copy,
+            destination: PathBuf::from("/mnt/data/vm.qcow2"),
+        };
+        let json = serde_json::json!({
+            "outcome": "move-stopped",
+            "stage": "copy",
+            "destination": "/mnt/data/vm.qcow2",
+        });
+        assert_eq!(serde_json::to_value(&outcome).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<StepOutcome>(json).unwrap(),
+            outcome
+        );
+    }
+
+    #[test]
+    fn the_move_stages_serialize_as_kebab_case_words() {
+        let cases = [
+            (MoveStage::Copy, "copy"),
+            (MoveStage::Sync, "sync"),
+            (MoveStage::Verify, "verify"),
+            (MoveStage::Remove, "remove"),
+        ];
+        for (stage, word) in cases {
+            assert_eq!(
+                serde_json::to_value(stage).unwrap(),
+                serde_json::json!(word)
+            );
+            assert_eq!(
+                serde_json::from_value::<MoveStage>(serde_json::json!(word)).unwrap(),
+                stage
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_step_result_without_move_variants_still_deserializes() {
+        let json = r#"{
+            "step": 4,
+            "outcome": {
+                "outcome": "skipped",
+                "preflight": { "kind": "in-use", "pid": 7, "comm": "cargo", "cwd": "/home/ana/src" }
+            },
+            "deletedBytes": 0
+        }"#;
+        assert_eq!(
+            serde_json::from_str::<StepResult>(json).unwrap(),
+            StepResult {
+                step: StepId(4),
+                outcome: StepOutcome::Skipped {
+                    preflight: PreflightResult::InUse {
+                        pid: 7,
+                        comm: "cargo".to_string(),
+                        cwd: PathBuf::from("/home/ana/src"),
+                    },
+                },
+                deleted_bytes: 0,
+            }
         );
     }
 }

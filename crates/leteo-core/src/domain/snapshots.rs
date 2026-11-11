@@ -1295,13 +1295,14 @@ Qgroupid    Referenced    Exclusive   Max exclusive   Path
                 .unwrap()
         };
         assert_eq!(
-            crate::domain::Plan::from_selection(&scan, &[id("root", 412), id("home", 412)]),
+            crate::domain::Plan::from_selection(&scan, &[id("root", 412), id("home", 412)], &[]),
             Err(crate::domain::PlanError::Unavailable {
                 item: id("home", 412)
             })
         );
-        let plan = crate::domain::Plan::from_selection(&scan, &[id("root", 412), id("root", 413)])
-            .unwrap();
+        let plan =
+            crate::domain::Plan::from_selection(&scan, &[id("root", 412), id("root", 413)], &[])
+                .unwrap();
         let [step] = plan.steps() else {
             panic!("expected one Step, got {:?}", plan.steps());
         };

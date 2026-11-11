@@ -386,7 +386,7 @@ mod tests {
             .map(|(i, _)| i)
             .collect();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
-        let plan = Plan::from_selection(&scan, &[ItemId(0)]).expect("plans");
+        let plan = Plan::from_selection(&scan, &[ItemId(0)], &[]).expect("plans");
         assert_eq!(plan.steps().len(), 1);
         assert!(plan.steps()[0].needs_root());
         assert_eq!(

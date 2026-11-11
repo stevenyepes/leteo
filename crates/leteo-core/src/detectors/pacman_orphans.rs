@@ -296,7 +296,7 @@ mod tests {
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
         let ids = scan.ids_of(&paths).expect("every path is one Item's");
         assert_eq!(ids.len(), 3);
-        let plan = Plan::from_selection(&scan, &ids).expect("plans");
+        let plan = Plan::from_selection(&scan, &ids, &[]).expect("plans");
         assert_eq!(plan.steps().len(), 3);
         assert!(plan.steps().iter().all(|s| s.needs_root()));
     }
@@ -450,7 +450,7 @@ mod tests {
         let (item, _) = walked();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
         assert!(matches!(
-            Plan::from_selection(&scan, &[ItemId(0)]),
+            Plan::from_selection(&scan, &[ItemId(0)], &[]),
             Err(PlanError::InvalidOp { .. })
         ));
     }

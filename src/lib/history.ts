@@ -24,6 +24,11 @@ export interface PlannedStep {
   expectedBytes: number;
   /** True when the Step is a Gate. */
   gated: boolean;
+  /**
+   * Where a `move` Step copies its file to; null for any other Step. Absent from records
+   * written before moves.
+   */
+  destination?: string | null;
 }
 
 /** One finished Run as the history records it. */

@@ -5,6 +5,7 @@ import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
 import type { Plan } from '../lib/run';
 import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
+import { queueMove, resetMoves } from '../state/moves';
 import { beginRun, resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
 import { getSelection, resetSelection, setItemSelected } from '../state/selection';
@@ -242,6 +243,7 @@ describe('Overview', () => {
     act(() => {
       resetScan();
       resetSelection();
+      resetMoves();
       resetRun();
     });
     vi.mocked(getAppInfo)
@@ -946,6 +948,40 @@ describe('Overview', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       expect(invoke).toHaveBeenCalledWith('build_plan', {
         selection: ['/data/build/second'],
+        moves: [],
+      });
+    });
+
+    it('opens with only a queued move and sends the moves of the shown report', async () => {
+      await loadCachedReport(scanReport);
+      act(() => {
+        resetSelection();
+        queueMove('/elsewhere/disk.qcow2', '/mnt/archive');
+        queueMove('/data/build/second', '/mnt/archive');
+      });
+      mockReviewPlan();
+      render(<Overview volume={volume} onNavigate={navigate} />);
+      const button = screen.getByRole('button', { name: 'Review plan' });
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      expect(invoke).toHaveBeenCalledWith('build_plan', {
+        selection: [],
+        moves: [{ path: '/data/build/second', targetDir: '/mnt/archive' }],
+      });
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      await screen.findByRole('list', { name: 'Steps with preflight results' });
+      expect(invoke).toHaveBeenCalledWith('preflight', {
+        selection: [],
+        moves: [{ path: '/data/build/second', targetDir: '/mnt/archive' }],
+        reviewedFingerprint: reviewPlan.fingerprint,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+      expect(invoke).toHaveBeenCalledWith('start_run', {
+        selection: [],
+        moves: [{ path: '/data/build/second', targetDir: '/mnt/archive' }],
+        reviewedFingerprint: reviewPlan.fingerprint,
+        onEvent: expect.any(Channel),
       });
     });
 
@@ -970,7 +1006,7 @@ describe('Overview', () => {
       expect(button).toHaveAttribute('aria-expanded', 'false');
       expect(button.closest('.action-tooltip')).toBeNull();
       fireEvent.click(button);
-      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths });
+      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths, moves: [] });
       const dialog = await screen.findByRole('dialog', { name: /3 Steps on \/data/ });
       expect(dialog).toHaveAttribute('aria-modal', 'true');
       expect(dialog).toHaveAccessibleName(/3 Steps on \/data/);
@@ -1018,12 +1054,13 @@ describe('Overview', () => {
       render(<Overview volume={volume} onNavigate={navigate} onStartRun={onStartRun} />);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       await screen.findByRole('list', { name: 'Steps, in Run order' });
-      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths });
+      expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths, moves: [] });
       act(() => resetSelection());
       fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
       await screen.findByRole('list', { name: 'Steps with preflight results' });
       expect(invoke).toHaveBeenCalledWith('preflight', {
         selection: reviewPaths,
+        moves: [],
         reviewedFingerprint: reviewPlan.fingerprint,
       });
       expect(runCalls()).toHaveLength(0);
@@ -1031,6 +1068,7 @@ describe('Overview', () => {
       expect(runCalls()).toHaveLength(1);
       expect(invoke).toHaveBeenCalledWith('start_run', {
         selection: reviewPaths,
+        moves: [],
         reviewedFingerprint: 'a1b2c3d4e5f60718',
         onEvent: expect.any(Channel),
       });
@@ -1123,7 +1161,9 @@ describe('Overview', () => {
       );
       const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
       expect(dialog).toHaveAttribute('aria-modal', 'true');
-      expect(buildCalls()).toEqual([['build_plan', { selection: ['/data/build/second'] }]]);
+      expect(buildCalls()).toEqual([
+        ['build_plan', { selection: ['/data/build/second'], moves: [] }],
+      ]);
       expect(onReviewOpenChange).toHaveBeenCalledExactlyOnceWith(true);
       expect(onReviewRequestHandled).toHaveBeenCalledOnce();
       expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
@@ -1155,7 +1195,7 @@ describe('Overview', () => {
         if (cmd === 'build_plan') return reviewPlan;
         return defaultInvoke?.(cmd, args);
       });
-      act(() => beginRun(reviewPaths, reviewPlan));
+      act(() => beginRun(reviewPaths, [], reviewPlan));
       const onReviewOpenChange = vi.fn();
       const onReviewRequestHandled = vi.fn();
       render(

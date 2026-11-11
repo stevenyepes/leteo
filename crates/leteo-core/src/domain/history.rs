@@ -1,4 +1,4 @@
-use super::{Fingerprint, Plan, Reconciliation, RunReport, StepId, StepResult, Volume};
+use super::{Fingerprint, Plan, Reconciliation, RunReport, StepId, StepKind, StepResult, Volume};
 
 /// The version of one line of the Run history; a line with any other
 /// version is skipped on read.
@@ -59,6 +59,10 @@ pub struct PlannedStep {
     /// True when the Step is a Gate; see
     /// [`Step::needs_root`](super::Step::needs_root).
     pub gated: bool,
+    /// Where a Move Step copies its file to; `None` for any other Step.
+    /// Absent from records written before Moves, which read as `None`.
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 impl RunRecord {
@@ -93,6 +97,12 @@ impl RunRecord {
                     display: step.display().to_owned(),
                     expected_bytes: step.expected_bytes(),
                     gated: step.needs_root(),
+                    destination: match step.kind() {
+                        StepKind::Move { destination, .. } => {
+                            Some(destination.to_string_lossy().into_owned())
+                        }
+                        StepKind::UserCommand { .. } | StepKind::Privileged { .. } => None,
+                    },
                 })
                 .collect(),
             steps: report.steps.clone(),
@@ -107,9 +117,9 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        Category, CleanMethod, GateSkipReason, Item, ItemId, NotRunReason, PreflightResult,
-        PrivilegedOp, Protected, Safety, ScanResult, Staleness, StepOutcome, UnsafePath,
-        VolumeMount,
+        Category, CleanMethod, GateSkipReason, Item, ItemId, MoveRequest, MoveStage, NotRunReason,
+        PreflightResult, PrivilegedOp, Protected, Safety, ScanResult, Staleness, StepOutcome,
+        UnsafePath, VolumeMount,
     };
 
     const UV_CLEAN: &[&str] = &["uv", "cache", "clean", "--cache-dir", "/home/ana/.cache/uv"];
@@ -162,7 +172,7 @@ mod tests {
             ],
         );
         let all: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
-        Plan::from_selection(&scan, &all).unwrap()
+        Plan::from_selection(&scan, &all, &[]).unwrap()
     }
 
     fn volume(targets: &[&str]) -> Volume {
@@ -189,6 +199,7 @@ mod tests {
     fn reconciliation() -> Reconciliation {
         Reconciliation {
             deleted_bytes: 100,
+            moved_bytes: 40,
             avail_before_bytes: Some(1000),
             avail_after_bytes: Some(990),
             gained_bytes: Some(-10),
@@ -251,6 +262,7 @@ mod tests {
                     display: UV_CLEAN.join(" "),
                     expected_bytes: 3072,
                     gated: false,
+                    destination: None,
                 },
                 PlannedStep {
                     step: ids[1],
@@ -258,6 +270,7 @@ mod tests {
                     display: COREDUMP_CLEAN.into(),
                     expected_bytes: 300,
                     gated: true,
+                    destination: None,
                 },
             ]
         );
@@ -266,6 +279,68 @@ mod tests {
             vec![1, 2],
             "Plan order"
         );
+    }
+
+    #[test]
+    fn a_move_steps_planned_step_records_its_destination() {
+        let mut vm = item(
+            "/home/ana/vm/win11.qcow2",
+            Category::LargeFilesGames,
+            4096,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/vm/win11.qcow2"),
+            },
+        );
+        vm.detector = "vm-image";
+        let scan = ScanResult::new(
+            PathBuf::from("/home/ana"),
+            vec![PathBuf::from("/"), PathBuf::from("/mnt/data")],
+            vec![
+                item(
+                    "/home/ana/.cache/uv",
+                    Category::PackageCaches,
+                    3072,
+                    CleanMethod::ToolCommand {
+                        argv: UV_CLEAN.iter().map(|a| a.to_string()).collect(),
+                    },
+                ),
+                vm,
+            ],
+        );
+        let moves = [MoveRequest {
+            item: ItemId(1),
+            target_dir: PathBuf::from("/mnt/data/VMs"),
+        }];
+        let plan = Plan::from_selection(&scan, &[ItemId(0)], &moves).unwrap();
+        let ids: Vec<StepId> = plan.steps().iter().map(|step| step.id()).collect();
+        let report = RunReport {
+            steps: vec![
+                result(&ids[0], StepOutcome::Done, 3072),
+                result(&ids[1], StepOutcome::Done, 4096),
+            ],
+            reconciliation: reconciliation(),
+        };
+        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report);
+        let destinations: Vec<Option<&str>> = record
+            .planned_steps
+            .iter()
+            .map(|planned| planned.destination.as_deref())
+            .collect();
+        assert_eq!(destinations, [None, Some("/mnt/data/VMs/win11.qcow2")]);
+        assert_eq!(record.planned_steps[1].expected_bytes, 4096);
+        assert!(!record.planned_steps[1].gated);
+
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            value["plannedSteps"][0]["destination"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            value["plannedSteps"][1]["destination"],
+            "/mnt/data/VMs/win11.qcow2"
+        );
+        let line = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<RunRecord>(&line).unwrap(), record);
     }
 
     #[test]
@@ -361,6 +436,36 @@ mod tests {
                 },
                 0,
             ),
+            result(
+                &step,
+                StepOutcome::Skipped {
+                    preflight: PreflightResult::NoSpace {
+                        path: "/mnt/data".into(),
+                        needed: 2048,
+                        avail: 1024,
+                    },
+                },
+                0,
+            ),
+            result(
+                &step,
+                StepOutcome::MoveFailed {
+                    stage: MoveStage::Verify,
+                    exit_code: Some(1),
+                    signal: None,
+                    stderr_tail: vec!["differ".into()],
+                    destination: "/mnt/data/vm.qcow2".into(),
+                },
+                0,
+            ),
+            result(
+                &step,
+                StepOutcome::MoveStopped {
+                    stage: MoveStage::Copy,
+                    destination: "/mnt/data/vm.qcow2".into(),
+                },
+                0,
+            ),
         ];
         record.steps.extend(
             [
@@ -398,7 +503,9 @@ mod tests {
         let line = concat!(
             r#"{"schemaVersion":1,"id":"1-2-0","startedAt":1,"endedAt":2,"#,
             r#""volume":{"uuid":"3f1c","fsType":"btrfs","mountPoint":"/"},"#,
-            r#""fingerprint":"00000000000000ff","plannedSteps":[],"steps":["#,
+            r#""fingerprint":"00000000000000ff","plannedSteps":["#,
+            r#"{"step":1,"title":"Test","display":"rm -- /x","expectedBytes":5,"#,
+            r#""gated":false}],"steps":["#,
             r#"{"step":1,"outcome":{"outcome":"not-run","#,
             r#""reason":{"kind":"gate-not-available-yet"}},"deletedBytes":0},"#,
             r#"{"step":2,"outcome":{"outcome":"skipped","#,
@@ -411,6 +518,11 @@ mod tests {
         assert_eq!(record.schema_version, RUN_HISTORY_SCHEMA_VERSION);
         // Written before D219: no `mayBeCompressed`, which reads as false.
         assert!(!record.reconciliation.may_be_compressed);
+        // Written before Moves: no `movedBytes` or `destination`, which read
+        // as 0 and None, under the same schema version.
+        assert_eq!(record.reconciliation.moved_bytes, 0);
+        assert_eq!(record.planned_steps[0].destination, None);
+        assert_eq!(record.planned_steps[0].expected_bytes, 5);
         assert_eq!(
             record.steps[0].outcome,
             StepOutcome::NotRun {

@@ -20,7 +20,9 @@
 //!    [`libvirt::session`], [`libvirt::system`] and [`vm_image::images`] are
 //!    passes of the same kind over the regular files the walk reached, as
 //!    [`FileEntry`]s: a detector classifies directories only, and a disk image
-//!    is a file. No engine feeds them yet (D238).
+//!    is a file. The scan engine runs [`vm_image::images`] and
+//!    [`large_file::largest`] over the files it walked; nothing feeds the
+//!    libvirt passes yet (D238).
 //! 5. Last, [`scan::report`] runs the toolchain flag pass,
 //!    [`toolchains::flag_unpinned`], once over every detector's Items: an
 //!    installed toolchain version is flagged unpinned only when no pin in the

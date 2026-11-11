@@ -19,8 +19,8 @@ use leteo_core::detectors::{
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
-    PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult, Staleness,
-    StepKind, VolumeMount,
+    PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
+    SelectionError, Staleness, StepKind, VolumeMount,
 };
 
 use super::*;
@@ -1000,6 +1000,38 @@ fn the_stored_scan_takes_a_rescanned_category() {
 }
 
 #[test]
+fn the_stored_scan_gives_the_size_of_the_one_item_at_a_path() {
+    let root = fixture();
+    let tagged = root.join("home/proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &[0; 8192]);
+    let run = Run::new(&root);
+    let report = run.report(WALK_REGISTRY);
+    let category = report
+        .categories
+        .iter()
+        .find(|c| c.id == "cachedir-tag")
+        .unwrap()
+        .clone();
+    let size = category.items[0].item.size_bytes;
+    assert!(size >= 8192);
+    let last = LastScan::new(&run.input(WALK_REGISTRY), report);
+
+    assert_eq!(last.item_size(&tagged), Ok(size));
+    assert_eq!(
+        last.item_size(&root.join("home/proj")),
+        Err(SelectionError::UnknownPath(root.join("home/proj")))
+    );
+
+    let mut twice = last.clone();
+    twice.report.categories.push(category);
+    assert_eq!(
+        twice.item_size(&tagged),
+        Err(SelectionError::AmbiguousPath(tagged.clone()))
+    );
+}
+
+#[test]
 fn the_stored_scan_records_each_items_device_and_refreshes_a_rescanned_categorys() {
     let root = fixture();
     let tagged = root.join("home/proj/cache");
@@ -1193,7 +1225,7 @@ fn upserted_snapshots_of_one_config_plan_as_one_snapper_delete_step() {
         PathBuf::from("snapper:root/413"),
         PathBuf::from("snapper:root/412"),
     ];
-    let (_, plan) = crate::adapters::run::plan_for_selection(&session, &selection).unwrap();
+    let (_, plan) = crate::adapters::run::plan_for_selection(&session, &selection, &[]).unwrap();
     let [step] = plan.steps() else {
         panic!("expected one Step, got {:?}", plan.steps());
     };
@@ -2750,10 +2782,10 @@ fn a_non_utf8_pycache_stays_out_of_its_repositorys_aggregate() {
     );
     let ids: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
     assert_eq!(
-        Plan::from_selection(&scan, &ids[..1]),
+        Plan::from_selection(&scan, &ids[..1], &[]),
         Err(PlanError::NonUtf8ItemPath(ids[0]))
     );
-    assert!(Plan::from_selection(&scan, &ids[1..]).is_ok());
+    assert!(Plan::from_selection(&scan, &ids[1..], &[]).is_ok());
 }
 
 /// [`large_file::largest`] never lists a non-UTF-8 path, whose `rm` operand

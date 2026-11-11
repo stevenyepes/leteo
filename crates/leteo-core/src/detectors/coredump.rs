@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(item.staleness, Staleness::Unknown);
         assert!(!preselected(&item, NOW, &Settings::default()));
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
-        let plan = Plan::from_selection(&scan, &[ItemId(0)]).expect("plans");
+        let plan = Plan::from_selection(&scan, &[ItemId(0)], &[]).expect("plans");
         assert_eq!(plan.steps().len(), 1);
         assert!(plan.steps()[0].needs_root());
     }

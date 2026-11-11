@@ -597,7 +597,7 @@ client. Below sit Proton prefixes (amber), shader caches (emerald), VM images, A
 models from Hugging Face, Ollama and LM Studio, and the largest unclaimed files, all
 amber. VM images and unclaimed files offer "Move…", which opens a target-Volume
 picker with a free-space check (emerald when it fits, ruby when it doesn't); the
-copy-verify-remove Step is a Gate.
+artboard badges the copy-verify-remove Step as a Gate.
 
 The screen is built as an instance of the Category table (`LargeFiles`), grouped by
 **Section**: VM images, AI models (Hugging Face, Ollama and LM Studio) and Largest
@@ -606,8 +606,26 @@ unclaimed files, with anything else under Other. The largest unclaimed files are
 (D253); the walk feeds them and the VM images (D254). Every row is amber and **never
 pre-selected**: the user opts in, Item by Item, and Select all leaves them out. Each
 file's age is its mtime ("modified"). It draws no Steam, Proton or shader-cache
-rows and no "Move…", and a file's command is `rm -rf --one-file-system -- <path>`
-(Departures 61–63).
+rows, and a file's command is `rm -rf --one-file-system -- <path>`
+(Departures 61, 63).
+
+VM image and unclaimed-file rows end with a **Move…** button; AI models never get
+one. It is disabled when the Item is unavailable or protected, since a move ends by
+removing the file. It opens the **Move panel** beside the table, headed "Move to
+another Volume", with an amber **Move** badge, the file's path and size. The
+**Target Volume** radiogroup lists every other Volume that is mounted writable
+somewhere and is not a pseudo-filesystem. Each row reads `<mount> · <type> · <free>`
+in mono over its fit line: emerald "Fits · N left after", or ruby "Doesn't fit · N
+short" or "Doesn't fit · vfat holds no file over 4 GiB" (D266). A Volume the file
+doesn't fit on is `aria-disabled` and can't be checked. No target starts checked.
+Checking one fills the **Folder** field with its first mount target, and the hint
+says the folder must already exist (Departure 65). Below it are the four exact
+command lines (Departure 64). **Add move to plan** queues the move and closes the
+panel. The row then reads "Queued to `<folder>`" in amber, with a **Cancel**
+button, and the Will run panel shows the four lines with no gated mark. Queuing a
+move unticks that Item's removal, and ticking the Item cancels its move. The Review
+sheet shows the move as one Step with the **Move** badge and its four lines, and
+never counts it as gated (Departure 62, D262).
 
 ### Review sheet
 
@@ -1409,15 +1427,43 @@ Where the app knowingly differs from the canvas:
     §6 Gates, so the screen lists none of them yet. Steam's library files are
     left out of the largest unclaimed files too: Leteo never edits Steam's files
     (D17, D258).
-62. **No "Move…".** The artboard offers "Move…" on VM images and unclaimed files,
-    with a target-Volume picker and a copy-verify-remove Step. That Step is a new
-    deletion code path (AGENTS.md §6), so it waits for approval; a row can only
-    be removed.
+62. **"Move…" is the user's own Step, not a Gate.** The artboard offers "Move…"
+    on VM images and unclaimed files and badges the copy-verify-remove Step
+    "Gate". The app builds "Move…" on those rows only, never on an AI model. The
+    Step runs as the user, so it is not a Gate: it needs no admin rights, and in
+    this app "Gate" means polkit (D172). The panel, the Review sheet and the Will
+    run panel show it in the amber decision tone with a **Move** badge. It is never
+    counted as gated, and its copy never mentions polkit (D262). The user approves
+    it at the Review sheet, where its exact commands are shown, and the Plan
+    fingerprint binds that approval to them. The Run adds no pause before the `rm`.
+    Its final `rm -- <source>` is the one deletion path covered by the approval
+    this feature was commissioned under (D261). An image the user cannot remove,
+    such as one under `/var/lib/libvirt/images`, cannot be moved (D263). The
+    panel's heading reads "Move to another Volume", not the artboard's "Move".
 63. **A file is removed with `rm -rf --one-file-system --`.** The artboard shows a
     file's command as `rm <path>`. VM image and largest-unclaimed-file Items use
     `RemoveTree`, the method every walked Item uses, so the Will run line is the
     exact `rm -rf --one-file-system -- <path>` that runs. A file-only method is a
     new deletion code path that waits for approval (D256).
+64. **The Move commands carry their flags, a sync and `--`.** The artboard shows
+    three bare lines: `cp <src> /mnt/data/VMs/`, `cmp <src> <dst>` and
+    `rm <src>`. The app shows the four argvs that run, in order, each quoted as
+    the Plan displays it (D264):
+    `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- <src> <dst>`,
+    `sync --data -- <dst>`, `cmp --silent -- <src> <dst>` and `rm -- <src>`.
+    `cp` names the full destination rather than the folder. `sync` flushes the
+    copy before `cmp` reads it back. Each command runs only once the one before
+    it has exited 0. On the Run screen, a failed or stopped move names its stage
+    and says the source was kept and where the copy was left. That copy is never
+    deleted (D267).
+65. **The folder is typed, and no target starts checked.** The artboard draws
+    `/mnt/data` already checked, with the folder `/mnt/data/VMs/` only inside
+    the `cp` line and no way to choose it. The app checks no target until the
+    user picks one that fits. It then shows a **Folder** text field, pre-filled
+    with that Volume's first mount target and editable. The folder must already
+    exist: Leteo never runs `mkdir`, and the hint says so. There is no folder
+    chooser, since a native dialog needs `tauri-plugin-dialog` and a
+    `src-tauri/capabilities/` change, both AGENTS.md §6 Gates (D265).
 
 ## Fonts
 

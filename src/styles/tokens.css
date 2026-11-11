@@ -49,6 +49,8 @@
   --accent-ruby-glow: rgba(239, 68, 68, 0.2);
   --accent-ruby-tint: rgba(239, 68, 68, 0.1); /* measured: dry-run result fill */
   --accent-ruby-wash: rgba(239, 68, 68, 0.12); /* measured: dry-run icon fill */
+  --accent-ruby-300: #fca5a5; /* copied: the Move panel's "Doesn't fit" line */
+  --accent-ruby-line: rgba(239, 68, 68, 0.3); /* copied: a target that doesn't fit */
   --accent-sheet-backdrop: rgba(0, 0, 0, 0.6); /* measured: review sheet backdrop */
 
   /*
@@ -95,6 +97,8 @@
   --tone-error: var(--accent-ruby);
   --tone-error-fill: var(--accent-ruby-tint);
   --tone-error-icon-fill: var(--accent-ruby-wash);
+  --tone-error-text: var(--accent-ruby-300); /* light ruby text on a dark panel */
+  --tone-error-edge: var(--accent-ruby-line);
   --tone-inert: var(--text-muted); /* the canvas draws "queued" in gray-500 */
   --tone-label: var(--slate-400); /* small uppercase labels */
   --tone-selected: var(--accent-violet-tint); /* selected rail entry background */

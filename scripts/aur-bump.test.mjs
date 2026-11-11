@@ -106,7 +106,7 @@ describe('the PKGBUILD fields', () => {
   test('arch, license, dependencies, provides, conflicts and options', () => {
     assert.deepEqual(f.arch, ['x86_64']);
     assert.deepEqual(f.license, ['MIT']);
-    assert.deepEqual(f.depends, ['webkit2gtk-4.1', 'gtk3', 'polkit']);
+    assert.deepEqual(f.depends, ['webkit2gtk-4.1', 'gtk3', 'polkit', 'diffutils']);
     assert.equal(f.optdepends.length, 2, f.optdepends.join('\n'));
     assert.ok(f.optdepends[0].startsWith('pacman-contrib:'), f.optdepends[0]);
     assert.ok(f.optdepends[1].startsWith('snapper:'), f.optdepends[1]);

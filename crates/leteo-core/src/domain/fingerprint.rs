@@ -166,7 +166,7 @@ mod tests {
             vec![PathBuf::from("/"), PathBuf::from("/home")],
             vec![item],
         );
-        Plan::from_selection(&scan, &[ItemId(0)]).unwrap()
+        Plan::from_selection(&scan, &[ItemId(0)], &[]).unwrap()
     }
 
     #[test]

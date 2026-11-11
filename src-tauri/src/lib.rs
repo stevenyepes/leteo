@@ -45,6 +45,7 @@ pub fn run() {
             commands::snapshots::list_snapshots,
             commands::snapshots::snapshot_listing_gate,
             commands::volumes::list_volumes,
+            commands::volumes::move_targets,
         ])
         .run(tauri::generate_context!());
 

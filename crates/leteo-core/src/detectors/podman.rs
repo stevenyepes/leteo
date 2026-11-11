@@ -355,7 +355,7 @@ mod tests {
         for (id, item) in scan.items() {
             assert!(
                 matches!(
-                    Plan::from_selection(&scan, &[id]),
+                    Plan::from_selection(&scan, &[id], &[]),
                     Err(PlanError::UnlistedProgram { item, .. }) if item == id
                 ),
                 "{}",
@@ -487,6 +487,6 @@ mod tests {
         assert!(!matches!(item.clean, CleanMethod::RemoveTree { .. }));
         assert_eq!(argv(&item), ["/usr/bin/podman"]);
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
-        assert!(Plan::from_selection(&scan, &[ItemId(0)]).is_err());
+        assert!(Plan::from_selection(&scan, &[ItemId(0)], &[]).is_err());
     }
 }

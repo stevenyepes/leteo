@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import {
   answerGate,
   type GateDecision,
+  type MoveRequest,
   type Plan,
   type RunEvent,
   type RunReport,
@@ -9,6 +10,7 @@ import {
   type StepOutcome,
   startRun,
 } from '../lib/run';
+import { dropMoves } from './moveQueue';
 
 /**
  * A Step's state on the Run screen; queued, waiting and running are derived from events, not
@@ -199,8 +201,18 @@ export function answerGateDecision(step: StepId, decision: GateDecision): void {
   );
 }
 
-/** Starts the Run for the reviewed selection and Plan, checked against its fingerprint. */
-export function beginRun(selection: readonly string[], plan: Plan): void {
+/**
+ * Starts the Run for the reviewed selection, queued moves and Plan, checked against its
+ * fingerprint. When the Run ends, the move of each Move Step that ended `done` is dropped
+ * from the queue, so a second Review does not re-add it; a move whose Step failed, stopped
+ * or was skipped stays queued, and so does every move of a Run that errors or is
+ * superseded. The selection is left as it is; the next Scan clears it.
+ */
+export function beginRun(
+  selection: readonly string[],
+  moves: readonly MoveRequest[],
+  plan: Plan,
+): void {
   if (snapshot.phase === 'running') return;
   attempt += 1;
   const mine = attempt;
@@ -217,7 +229,7 @@ export function beginRun(selection: readonly string[], plan: Plan): void {
     events: [],
     dropped: 0,
   });
-  startRun([...selection], plan.fingerprint, (event) => {
+  startRun([...selection], [...moves], plan.fingerprint, (event) => {
     if (mine !== attempt || snapshot.phase !== 'running') return;
     const events = appendEvent(event);
     if (event.kind === 'gate-waiting') clearGateAnswer();
@@ -231,12 +243,23 @@ export function beginRun(selection: readonly string[], plan: Plan): void {
         steps: finalSteps(snapshot.steps, report),
         report,
       });
+      dropMoves(movedSources(plan, report));
     },
     (reason: unknown) => {
       if (mine !== attempt || snapshot.phase !== 'running') return;
       const message = typeof reason === 'string' ? reason : String(reason);
       publish({ ...snapshot, phase: 'error', message });
     },
+  );
+}
+
+/** The sources of `plan`'s Move Steps whose result in `report` is `done`. */
+function movedSources(plan: Plan, report: RunReport): string[] {
+  const done = new Set(
+    report.steps.filter((result) => result.outcome.outcome === 'done').map(({ step }) => step),
+  );
+  return plan.steps.flatMap((step) =>
+    step.kind.kind === 'move' && done.has(step.id) ? [step.kind.source] : [],
   );
 }
 

@@ -70,6 +70,13 @@ type CategoryTableProps = AgeProps & {
   sizeHeading?: string;
   /** Columns shown after the path, in order; none by default. */
   columns?: readonly TableColumn[];
+  /**
+   * A control at the end of a row, or `null` for none on that row. It is its own tab stop,
+   * outside the toggles' roving tabindex. No action column without it.
+   */
+  rowActionFor?: (item: ScanItem) => ReactNode | null;
+  /** Shown in the side panel after Selected, where the canvas puts the Move panel. */
+  aside?: ReactNode;
 };
 
 function sortOptions(
@@ -251,6 +258,8 @@ export function CategoryTable({
   showSize = true,
   sizeHeading = 'Size',
   columns = NO_COLUMNS,
+  rowActionFor,
+  aside,
 }: CategoryTableProps) {
   const selection = useSelection();
   const agesShown = showAge !== false;
@@ -378,6 +387,7 @@ export function CategoryTable({
     const id = idOf(row);
     // The protected reason comes first: protecting a path is the user's own choice.
     const reason = row.protected ? PROTECTED_REASON : row.unavailableReason;
+    const action = rowActionFor?.(item) ?? null;
     return (
       <li
         key={id}
@@ -440,6 +450,8 @@ export function CategoryTable({
             </span>
           </>
         ) : null}
+        {/* Last in the row, so a row without one leaves only its own cell empty. */}
+        {action !== null ? <span className="category-table__action">{action}</span> : null}
       </li>
     );
   }
@@ -485,7 +497,7 @@ export function CategoryTable({
         ref={tableRef}
         className={`category-table glass-panel${showSize ? '' : ' category-table--no-size'}${
           columns.length > 0 ? ' category-table--extra' : ''
-        }`}
+        }${rowActionFor ? ' category-table--action' : ''}`}
         aria-label={label}
       >
         <div className="category-table__toolbar">
@@ -545,6 +557,7 @@ export function CategoryTable({
               <span className="category-table__size">{sizeHeading}</span>
             </>
           ) : null}
+          {rowActionFor ? <span /> : null}
         </div>
         {noMatch ? (
           <p className="category-table__no-match">
@@ -597,6 +610,7 @@ export function CategoryTable({
             Update plan
           </button>
         </section>
+        {aside}
         {tips.length > 0 ? (
           <section className="category-view__tips" aria-label="Stop this from coming back">
             <p className="category-view__tips-head">Stop this from coming back</p>

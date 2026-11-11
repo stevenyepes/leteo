@@ -338,7 +338,7 @@ mod tests {
         let items: Vec<Item> = printed(LIST).items.into_iter().map(|(i, _)| i).collect();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
         assert!(matches!(
-            Plan::from_selection(&scan, &[ItemId(0)]),
+            Plan::from_selection(&scan, &[ItemId(0)], &[]),
             Err(PlanError::UnlistedProgram { .. })
         ));
     }

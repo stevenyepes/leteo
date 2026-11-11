@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
+import { getMoves, queueMove, resetMoves } from '../state/moves';
 import { resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
 import { resetSelection } from '../state/selection';
@@ -155,6 +156,7 @@ describe('LargeFiles', () => {
     act(() => {
       resetScan();
       resetSelection();
+      resetMoves();
       resetRun();
     });
     if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
@@ -215,6 +217,85 @@ describe('LargeFiles', () => {
     expect(
       within(row(ISO)).getByText(`rm -rf --one-file-system -- ${ISO}`, { exact: true }),
     ).toBeInTheDocument();
+  });
+
+  it('offers Move… on VM image and unclaimed file rows, and none on AI model rows', async () => {
+    await loadReport(report(largeFiles(ALL)));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    for (const item of [...VM_IMAGES, ...FILES]) {
+      expect(
+        within(row(item.path)).getByRole('button', { name: `Move ${item.path}` }),
+      ).toHaveTextContent('Move…');
+    }
+    for (const item of MODELS) {
+      expect(within(row(item.path)).queryByRole('button', { name: /^Move / })).toBeNull();
+    }
+    expect(screen.getAllByRole('button', { name: /^Move / })).toHaveLength(
+      VM_IMAGES.length + FILES.length,
+    );
+  });
+
+  it('opens the Move panel for the row on Move…, and queues nothing by itself', async () => {
+    await loadReport(report(largeFiles(ALL)));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    expect(screen.queryByRole('region', { name: 'Move' })).toBeNull();
+    const move = screen.getByRole('button', { name: `Move ${ISO}` });
+    expect(move).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(move);
+    const panel = screen.getByRole('region', { name: 'Move' });
+    expect(within(panel).getByText(ISO)).toBeInTheDocument();
+    expect(
+      await within(panel).findByRole('radiogroup', { name: 'Target Volume' }),
+    ).toBeInTheDocument();
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('move_targets', { path: ISO });
+    expect(move).toHaveAttribute('aria-expanded', 'true');
+    for (const radio of within(panel).getAllByRole('radio')) {
+      expect(radio).toHaveAttribute('aria-checked', 'false');
+    }
+    expect(getMoves()).toEqual([]);
+  });
+
+  it('closes the Move panel on Cancel without queueing a move', async () => {
+    await loadReport(report(largeFiles(ALL)));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: `Move ${ISO}` }));
+    const panel = screen.getByRole('region', { name: 'Move' });
+    await within(panel).findByRole('radiogroup', { name: 'Target Volume' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('region', { name: 'Move' })).toBeNull();
+    expect(getMoves()).toEqual([]);
+    expect(screen.getByRole('button', { name: `Move ${ISO}` })).toHaveFocus();
+  });
+
+  it('queues the move on Add move to plan, closes the panel and shows it on the row', async () => {
+    await loadReport(report(largeFiles(ALL)));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: `Move ${ISO}` }));
+    const panel = screen.getByRole('region', { name: 'Move' });
+    fireEvent.click(await within(panel).findByRole('radio', { name: /^\/mnt\/archive/ }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add move to plan' }));
+    expect(getMoves()).toEqual([{ path: ISO, targetDir: '/mnt/archive' }]);
+    expect(screen.queryByRole('region', { name: 'Move' })).toBeNull();
+    expect(within(row(ISO)).getByText('Queued to /mnt/archive')).toBeInTheDocument();
+    expect(within(row(ISO)).queryByRole('button', { name: `Move ${ISO}` })).toBeNull();
+  });
+
+  it('cancels a queued move from its row', async () => {
+    await loadReport(report(largeFiles(ALL)));
+    act(() => queueMove(ISO, '/mnt/archive'));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    fireEvent.click(within(row(ISO)).getByRole('button', { name: `Cancel the move of ${ISO}` }));
+    expect(getMoves()).toEqual([]);
+    expect(within(row(ISO)).getByRole('button', { name: `Move ${ISO}` })).toHaveFocus();
+  });
+
+  it('offers no Move… on a row whose Item is unavailable or protected', async () => {
+    const gone = scanItem('/home/u/isos/gone.iso', { unavailable: 'in use by qemu' });
+    const kept = scanItem('/home/u/isos/kept.iso', { protected: true });
+    await loadReport(report(largeFiles([...ALL, gone, kept])));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    expect(screen.getByRole('button', { name: `Move ${gone.path}` })).toBeDisabled();
+    expect(screen.getByRole('button', { name: `Move ${kept.path}` })).toBeDisabled();
   });
 
   it('shows its own empty state for a Scan without large files', async () => {

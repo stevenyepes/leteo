@@ -67,7 +67,7 @@ impl CleanMethod {
     pub fn display(&self) -> String {
         self.commands()
             .iter()
-            .map(|argv| argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "))
+            .map(|argv| display_argv(argv))
             .collect::<Vec<_>>()
             .join(" && ")
     }
@@ -76,6 +76,13 @@ impl CleanMethod {
     pub fn needs_root(&self) -> bool {
         matches!(self, Self::Privileged { .. })
     }
+}
+
+/// One argv as a shell-quoted line, its arguments joined by a space: the
+/// quoting [`CleanMethod::display`] uses, shared so a Move Step's lines are
+/// written the same way.
+pub(crate) fn display_argv(argv: &[String]) -> String {
+    argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
 
 /// The `--config` value that pins cargo's `build.build-dir` to `target_dir`:
