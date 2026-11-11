@@ -323,7 +323,8 @@ impl Tree {
     }
 
     /// One [`FileEntry`] per regular file a walk from the root reaches,
-    /// sized as declared, in path order: what the scan engine would hand the
+    /// sized as declared and with its [`mtime`](Self::mtime) if set, in path
+    /// order: what the scan engine would hand the
     /// post-passes over files. Like a walk, it never follows a symlink and
     /// never enters a directory on another device.
     pub fn files(&self) -> Vec<FileEntry> {
@@ -335,9 +336,10 @@ impl Tree {
     fn files_below(&self, rel: &Path, files: &mut Vec<FileEntry>) {
         for (path, node) in self.children(rel) {
             match node {
-                Node::File { size, .. } => files.push(FileEntry {
+                Node::File { size, mtime, .. } => files.push(FileEntry {
                     path: self.absolute(path),
                     size_bytes: *size,
+                    modified: *mtime,
                 }),
                 _ if self.may_enter(rel, node) => self.files_below(path, files),
                 _ => {}
@@ -1789,6 +1791,8 @@ mod tests {
             registry: REGISTRY,
             found,
             cache_items: Vec::new(),
+            vm_image_items: Vec::new(),
+            large_file_items: Vec::new(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 0,
@@ -3061,18 +3065,23 @@ mod tests {
             .dir_on("mnt", 2)
             .file("mnt/c.vmdk", 30)
             .file("real/d.vhd", 40)
+            .mtime("real/d.vhd", 1_700_000_000)
             .symlink("link", "real");
         let files: Vec<_> = tree
             .files()
             .into_iter()
-            .map(|f| (f.path, f.size_bytes))
+            .map(|f| (f.path, f.size_bytes, f.modified))
             .collect();
         assert_eq!(
             files,
             [
-                (PathBuf::from("/home/ana/a.qcow2"), 10),
-                (PathBuf::from("/home/ana/real/d.vhd"), 40),
-                (PathBuf::from("/home/ana/vms/b.vdi"), 20),
+                (PathBuf::from("/home/ana/a.qcow2"), 10, None),
+                (
+                    PathBuf::from("/home/ana/real/d.vhd"),
+                    40,
+                    Some(1_700_000_000)
+                ),
+                (PathBuf::from("/home/ana/vms/b.vdi"), 20, None),
             ]
         );
     }

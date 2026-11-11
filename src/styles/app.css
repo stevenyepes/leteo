@@ -975,24 +975,6 @@ svg {
   margin-top: var(--space-3);
 }
 
-/* Coming soon: one inert panel under the header for screens not built yet. */
-.coming-soon__body {
-  padding: var(--space-6) var(--space-8);
-}
-
-.coming-soon__panel {
-  padding: var(--space-6);
-}
-
-.coming-soon__panel .empty-state__title {
-  color: var(--tone-inert);
-}
-
-.coming-soon__hint {
-  font-size: var(--text-sm);
-  color: var(--tone-hint);
-}
-
 /* Category screen: the Category table, or why there is none, under the header. */
 .category-screen__body {
   display: grid;

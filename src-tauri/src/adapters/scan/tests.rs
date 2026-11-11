@@ -12,10 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, lm_studio,
-    mise, node_modules, npm, nvm, paru, pip, pnpm, pyenv, python_pycache, python_venv,
-    python_venv_unmanaged, rustup, sdkman, thumbnails, trash, uv, vscode, yarn, yay, zen,
-    Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, large_file,
+    lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, pyenv, python_pycache,
+    python_venv, python_venv_unmanaged, rustup, sdkman, thumbnails, trash, uv, vm_image, vscode,
+    yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -174,13 +174,14 @@ fn volume(root: &Path) -> Volume {
     }
 }
 
-/// A Scan of `root` with `root/home` as home, an empty host and default
-/// settings.
+/// A Scan of `root` with `root/home` as home, an empty host, default
+/// settings and the production file-pass thresholds.
 struct Run {
     root: PathBuf,
     home: PathBuf,
     host: HostContext,
     settings: Settings,
+    files: FileFloors,
 }
 
 impl Run {
@@ -190,6 +191,7 @@ impl Run {
             home: root.join("home"),
             host: HostContext::default(),
             settings: Settings::default(),
+            files: FileFloors::SCAN,
         }
     }
 
@@ -209,7 +211,13 @@ impl Run {
     }
 
     fn report(&self, registry: &'static [Detector]) -> ScanReport {
-        let outcome = scan(&self.input(registry), &AtomicBool::new(false), &mut |_| {});
+        let outcome = scan_with_clock(
+            &self.input(registry),
+            self.files,
+            &AtomicBool::new(false),
+            &mut || 0,
+            &mut |_| {},
+        );
         match outcome.unwrap() {
             ScanOutcome::Completed { report } => *report,
             ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
@@ -444,7 +452,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     assert_eq!(report.volume, volume(&root));
     let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
     let mut expected: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
-    expected.push(cache_remainder::ID);
+    expected.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
     assert_eq!(ids, expected);
 
     let trash = &report.categories[1];
@@ -455,7 +463,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
         du(&run.home.join(".local/share/Trash"))
     );
 
-    let remainder = report.categories.last().unwrap();
+    let remainder = result(&report, cache_remainder::ID);
     assert_eq!(remainder.items.len(), 1, "{remainder:?}");
     let group = &remainder.items[0];
     assert_eq!(group.item.path, cache);
@@ -518,6 +526,7 @@ fn scan_reports_progress_with_files_bytes_and_current_path() {
 
     let outcome = scan_with_clock(
         &run.input(WALK_REGISTRY),
+        FileFloors::SCAN,
         &AtomicBool::new(false),
         &mut clock,
         &mut |p| seen.push((now.get(), p)),
@@ -1249,6 +1258,7 @@ fn rescan_reruns_only_the_named_detector() {
     let mut full = Vec::new();
     let outcome = scan_with_clock(
         &input,
+        FileFloors::SCAN,
         &AtomicBool::new(false),
         &mut every_reading(),
         &mut |p| full.push(p),
@@ -2624,12 +2634,18 @@ fn a_disabled_probe_detector_is_not_run() {
     let report = run.report(registry);
 
     assert!(!marker.exists(), "the disabled probe ran");
-    assert_eq!(ids(&report), [cache_remainder::ID]);
+    assert_eq!(
+        ids(&report),
+        [cache_remainder::ID, vm_image::ID, large_file::ID]
+    );
 
     run.settings.disabled_detectors = Vec::new();
     let report = run.report(registry);
     assert!(marker.exists(), "the enabled probe did not run");
-    assert_eq!(ids(&report), ["docker", cache_remainder::ID]);
+    assert_eq!(
+        ids(&report),
+        ["docker", cache_remainder::ID, vm_image::ID, large_file::ID]
+    );
 }
 
 #[test]
@@ -2740,6 +2756,32 @@ fn a_non_utf8_pycache_stays_out_of_its_repositorys_aggregate() {
     assert!(Plan::from_selection(&scan, &ids[1..]).is_ok());
 }
 
+/// [`large_file::largest`] never lists a non-UTF-8 path, whose `rm` operand
+/// could only be shown lossily. leteo-core cannot build such a path, so this
+/// is tested here.
+#[test]
+fn a_non_utf8_large_file_is_not_listed() {
+    use leteo_core::detectors::{large_file, FileEntry};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let entry = |path: PathBuf| FileEntry {
+        path,
+        size_bytes: 2 << 30,
+        modified: None,
+    };
+    let home = PathBuf::from("/home/ana");
+    let files = [
+        entry(home.join(OsStr::from_bytes(b"\xff.bin"))),
+        entry(home.join("plain.bin")),
+    ];
+    let paths: Vec<_> = large_file::largest(&home, &files, &[])
+        .into_iter()
+        .map(|item| item.path)
+        .collect();
+    assert_eq!(paths, [home.join("plain.bin")]);
+}
+
 #[test]
 fn a_snapshot_path_has_no_device_even_when_the_working_directory_holds_one_named_like_it() {
     let config = format!("leteo-item-devs-{}", std::process::id());
@@ -2748,4 +2790,431 @@ fn a_snapshot_path_has_no_device_even_when_the_working_directory_holds_one_named
     let devs = item_devs(&[snapshot(&config, 5)]);
     let _ = fs::remove_dir_all(format!("snapper:{config}"));
     assert_eq!(devs, BTreeMap::new());
+}
+
+/// File-pass thresholds small enough for a fixture: a large file above
+/// 64 KiB on disk, an image above 128 KiB, the production limit.
+const SMALL_FILES: FileFloors = FileFloors {
+    large: 64 * 1024,
+    image: 128 * 1024,
+    cap: large_file::LIMIT,
+    uid: None,
+};
+
+/// A Scan of `root` with the [`SMALL_FILES`] thresholds.
+fn small_files_run(root: &Path) -> Run {
+    Run {
+        files: SMALL_FILES,
+        ..Run::new(root)
+    }
+}
+
+/// The paths of the Items in the result `id`.
+fn paths_in<'r>(report: &'r ScanReport, id: &str) -> Vec<&'r Path> {
+    result(report, id)
+        .items
+        .iter()
+        .map(|i| i.item.path.as_path())
+        .collect()
+}
+
+#[test]
+fn large_file_lists_an_unclaimed_file_with_on_disk_size() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let big = run.home.join("videos/big.bin");
+    let small = run.home.join("videos/notes.txt");
+    write(&big, &noise(96 * 1024, 41));
+    write(&small, &noise(8 * 1024, 42));
+    settle(&[big.clone(), small]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    let found = &result(&report, large_file::ID).items;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let listed = &found[0];
+    assert_eq!(listed.item.path, big);
+    assert_eq!(listed.item.size_bytes, disk(&big));
+    assert_eq!(listed.item.safety, Safety::YourCall);
+    assert!(!listed.preselected);
+    assert!(listed.size_complete);
+    let mtime = fs::symlink_metadata(&big).unwrap().mtime();
+    assert_eq!(
+        listed.item.staleness,
+        Staleness::EvidenceMtime {
+            file: "big.bin".into(),
+            at: mtime,
+        }
+    );
+}
+
+#[test]
+fn large_file_lists_only_a_file_the_owner_of_home_owns() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let big = run.home.join("videos/big.bin");
+    write(&big, &noise(96 * 1024, 45));
+    settle(std::slice::from_ref(&big));
+    let owner = |path: &Path| fs::symlink_metadata(path).unwrap().uid();
+    assert_eq!(owner(&run.home), owner(&big));
+
+    let report = run.report(WALK_REGISTRY);
+    assert_eq!(paths_in(&report, large_file::ID), [big.as_path()]);
+
+    // A home another user owns, as `/` is unless the test runs as root: the
+    // file is no candidate, though its bytes stay unclaimed.
+    let other = PathBuf::from("/");
+    if owner(&other) == owner(&big) {
+        return;
+    }
+    let foreign = Run {
+        home: other,
+        ..small_files_run(&root)
+    };
+    let report = foreign.report(WALK_REGISTRY);
+    assert_eq!(result(&report, large_file::ID).items, []);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn large_file_skips_a_file_inside_a_claimed_item() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let proj = run.home.join("proj");
+    write(&proj.join(".git/HEAD"), b"ref: refs/heads/main\n");
+    write(&proj.join("package.json"), b"{}");
+    let big = proj.join("node_modules/dep/big.bin");
+    write(&big, &noise(96 * 1024, 43));
+    settle(std::slice::from_ref(&big));
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(
+        paths_in(&report, node_modules::DETECTOR.id),
+        [proj.join("node_modules")]
+    );
+    assert_eq!(result(&report, large_file::ID).items, []);
+    assert!(disk(&big) > SMALL_FILES.large);
+}
+
+/// Steam owns its library's files, which Leteo never edits (D17).
+#[test]
+fn large_file_skips_a_file_in_a_steam_library() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let game = run
+        .home
+        .join(".local/share/Steam/steamapps/common/Game/big.bin");
+    let kept = run.home.join("videos/big.bin");
+    write(&game, &noise(96 * 1024, 79));
+    write(&kept, &noise(96 * 1024, 80));
+    settle(&[game.clone(), kept.clone()]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert!(disk(&game) > SMALL_FILES.large);
+}
+
+#[test]
+fn large_file_skips_a_hard_linked_file() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let kept = run.home.join("videos/kept.bin");
+    let linked = run.home.join("videos/linked.bin");
+    let second = run.home.join("backup/linked.bin");
+    write(&kept, &noise(96 * 1024, 51));
+    write(&linked, &noise(96 * 1024, 52));
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::hard_link(&linked, &second).unwrap();
+    settle(&[kept.clone(), linked.clone()]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert_eq!(fs::symlink_metadata(&linked).unwrap().nlink(), 2);
+    assert!(disk(&linked) > SMALL_FILES.large);
+}
+
+#[test]
+fn large_file_skips_an_excluded_path() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let kept = run.home.join("videos/kept.bin");
+    let excluded_dir = run.home.join("work");
+    let inside = excluded_dir.join("deep/big.bin");
+    let excluded_file = run.home.join("videos/excluded.bin");
+    write(&kept, &noise(96 * 1024, 53));
+    write(&inside, &noise(96 * 1024, 54));
+    write(&excluded_file, &noise(96 * 1024, 55));
+    settle(&[kept.clone(), inside.clone(), excluded_file.clone()]);
+    run.settings.excluded_paths = vec![excluded_dir, excluded_file.clone()];
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert!(disk(&inside) > SMALL_FILES.large);
+    assert!(disk(&excluded_file) > SMALL_FILES.large);
+}
+
+#[test]
+fn large_file_does_not_follow_a_symlink() {
+    let root = fixture();
+    let outside = fixture();
+    let run = small_files_run(&root);
+    let kept = run.home.join("videos/kept.bin");
+    let target = outside.join("big.bin");
+    let file_link = run.home.join("videos/link.bin");
+    let dir_link = run.home.join("linked-dir");
+    write(&kept, &noise(96 * 1024, 56));
+    write(&target, &noise(192 * 1024, 57));
+    symlink(&target, &file_link).unwrap();
+    symlink(&outside, &dir_link).unwrap();
+    settle(&[kept.clone(), target.clone()]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert!(items(&report).iter().all(|i| {
+        let path = &i.item.path;
+        !path.starts_with(&outside) && *path != file_link && !path.starts_with(&dir_link)
+    }));
+    assert!(disk(&target) > SMALL_FILES.large);
+}
+
+#[test]
+fn large_file_lists_exactly_the_limit_largest_first() {
+    let root = fixture();
+    let limit = 3;
+    let run = Run {
+        files: FileFloors {
+            cap: limit,
+            ..SMALL_FILES
+        },
+        ..Run::new(&root)
+    };
+    // Distinct sizes, written smallest first. `many` holds more than the
+    // limit, so its own top-N drops `f0`; `one` holds the second largest, so
+    // the merge across directories must keep it and drop `f1`.
+    let files: Vec<PathBuf> = (0..limit as u64 + 2)
+        .map(|i| {
+            let dir = if i == limit as u64 { "one" } else { "many" };
+            run.home.join(format!("{dir}/f{i}.bin"))
+        })
+        .collect();
+    for (i, path) in files.iter().enumerate() {
+        write(path, &noise((72 + 16 * i) * 1024, 60 + i as u64));
+    }
+    settle(&files);
+
+    let report = run.report(WALK_REGISTRY);
+
+    let found = &result(&report, large_file::ID).items;
+    let listed: Vec<(&Path, u64)> = found
+        .iter()
+        .map(|i| (i.item.path.as_path(), i.item.size_bytes))
+        .collect();
+    let expected: Vec<(&Path, u64)> = files
+        .iter()
+        .rev()
+        .take(limit)
+        .map(|p| (p.as_path(), disk(p)))
+        .collect();
+    assert_eq!(listed, expected);
+    assert!(expected.windows(2).all(|w| w[0].1 > w[1].1), "{expected:?}");
+    assert!(files.iter().all(|p| disk(p) > SMALL_FILES.large));
+}
+
+#[test]
+fn vm_image_over_threshold_is_listed_once_not_as_large_file() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let image = run.home.join("vms/disk.qcow2");
+    let between = run.home.join("vms/small.qcow2");
+    write(&image, &noise(192 * 1024, 44));
+    write(&between, &noise(96 * 1024, 45));
+    settle(&[image.clone(), between.clone()]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    let found = &result(&report, vm_image::ID).items;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].item.path, image);
+    assert_eq!(found[0].item.size_bytes, disk(&image));
+    // An image under the image threshold is still a large file.
+    assert_eq!(paths_in(&report, large_file::ID), [between.as_path()]);
+    let listed: Vec<&Path> = items(&report)
+        .iter()
+        .map(|i| i.item.path.as_path())
+        .filter(|p| *p == image)
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn a_disabled_vm_image_does_not_hand_its_image_to_large_file() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let image = run.home.join("vms/disk.qcow2");
+    write(&image, &noise(192 * 1024, 46));
+    settle(std::slice::from_ref(&image));
+    run.settings.disabled_detectors = disabling(&[vm_image::ID]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert!(!ids(&report).contains(&vm_image::ID), "{:?}", ids(&report));
+    assert_eq!(result(&report, large_file::ID).items, []);
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn a_disabled_detectors_directory_offers_no_file_to_the_file_passes() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let model = run.home.join(".lmstudio/models/acme/tiny-7b");
+    let weights = model.join("tiny-7b.gguf");
+    let nested = model.join("shards/q4/part.bin");
+    let image = model.join("disk.qcow2");
+    let kept = run.home.join("videos/big.bin");
+    write(&weights, &noise(96 * 1024, 70));
+    write(&nested, &noise(96 * 1024, 71));
+    write(&image, &noise(192 * 1024, 72));
+    write(&kept, &noise(96 * 1024, 73));
+    settle(&[weights.clone(), nested.clone(), image.clone(), kept.clone()]);
+    let enabled = run.report(WALK_REGISTRY);
+    assert_eq!(
+        paths_in(&enabled, lm_studio::DETECTOR.id),
+        [model.as_path()]
+    );
+
+    run.settings.disabled_detectors = disabling(&[lm_studio::DETECTOR.id]);
+    let report = run.report(WALK_REGISTRY);
+
+    // Only the file outside the model is listed, so the pass still runs.
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert_eq!(result(&report, vm_image::ID).items, []);
+    // Its bytes stay unclaimed (D197); only the listed file is an Item.
+    assert_eq!(report.unclaimed_bytes, du(&root) - disk(&kept));
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+    assert!([&weights, &nested]
+        .iter()
+        .all(|p| disk(p) > SMALL_FILES.large));
+    assert!(disk(&image) > SMALL_FILES.image);
+}
+
+#[test]
+fn a_disabled_ollama_does_not_hand_its_blobs_to_large_file() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let blob = run.home.join(".ollama/models/blobs/sha256-0123");
+    write(&blob, &noise(96 * 1024, 74));
+    settle(std::slice::from_ref(&blob));
+    run.settings.disabled_detectors = disabling(&[ollama::DETECTOR.id]);
+
+    let report = run.report(Box::leak(Box::new([ollama::DETECTOR])));
+
+    assert_eq!(result(&report, large_file::ID).items, []);
+    assert_eq!(report.unclaimed_bytes, du(&root));
+    assert!(disk(&blob) > SMALL_FILES.large);
+}
+
+#[test]
+fn a_disabled_cache_remainder_offers_no_cache_entry_file_to_large_file() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let big = run.home.join(".cache/some-app/nested/big.bin");
+    let kept = run.home.join("videos/big.bin");
+    write(&big, &noise(96 * 1024, 75));
+    write(&kept, &noise(96 * 1024, 76));
+    settle(&[big.clone(), kept.clone()]);
+    run.settings.disabled_detectors = disabling(&[cache_remainder::ID]);
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    // The entry's bytes stay unclaimed; only the listed file is an Item.
+    assert_eq!(report.unclaimed_bytes, du(&root) - disk(&kept));
+    assert!(disk(&big) > SMALL_FILES.large);
+}
+
+#[test]
+fn a_cache_entry_a_disabled_detector_would_claim_offers_no_file_to_large_file() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let thumbs = run.home.join(".cache/thumbnails");
+    let big = thumbs.join("large/big.png");
+    let kept = run.home.join("videos/big.bin");
+    write(&big, &noise(96 * 1024, 77));
+    write(&kept, &noise(96 * 1024, 78));
+    settle(&[big.clone(), kept.clone()]);
+    run.settings.disabled_detectors = disabling(&[thumbnails::DETECTOR.id]);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, large_file::ID), [kept.as_path()]);
+    assert_eq!(result(&report, cache_remainder::ID).items, []);
+    assert_eq!(report.unclaimed_bytes, du(&root) - disk(&kept));
+    assert!(disk(&big) > SMALL_FILES.large);
+}
+
+#[test]
+fn disabled_large_file_has_no_result_and_keeps_unclaimed_bytes() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let big = run.home.join("videos/big.bin");
+    write(&big, &noise(96 * 1024, 47));
+    settle(std::slice::from_ref(&big));
+    let enabled = run.report(WALK_REGISTRY);
+    assert_eq!(paths_in(&enabled, large_file::ID), [big.as_path()]);
+
+    run.settings.disabled_detectors = disabling(&[large_file::ID]);
+    let report = run.report(WALK_REGISTRY);
+
+    assert!(
+        !ids(&report).contains(&large_file::ID),
+        "{:?}",
+        ids(&report)
+    );
+    assert_eq!(report.unclaimed_bytes, enabled.unclaimed_bytes + disk(&big));
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn enabled_large_file_reduces_unclaimed_bytes() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let big = run.home.join("videos/big.bin");
+    write(&big, &noise(96 * 1024, 48));
+    settle(std::slice::from_ref(&big));
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(result(&report, large_file::ID).total_bytes, disk(&big));
+    assert_eq!(report.unclaimed_bytes, du(&root) - disk(&big));
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn rescan_of_large_file_is_unknown_category() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    write(&run.home.join("vms/disk.qcow2"), &noise(192 * 1024, 49));
+    write(&run.home.join("videos/big.bin"), &noise(96 * 1024, 50));
+    let report = run.report(WALK_REGISTRY);
+    assert_eq!(result(&report, vm_image::ID).items.len(), 1);
+    assert_eq!(result(&report, large_file::ID).items.len(), 1);
+
+    for id in [large_file::ID, vm_image::ID] {
+        let outcome = rescan(
+            &run.input(WALK_REGISTRY),
+            &report,
+            id,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(
+            matches!(&outcome, Err(ScanError::UnknownCategory(got)) if got == id),
+            "{id}: {outcome:?}"
+        );
+    }
 }

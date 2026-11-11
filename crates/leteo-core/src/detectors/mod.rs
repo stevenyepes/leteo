@@ -67,6 +67,7 @@ pub mod flatpak_user;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod journal;
+pub mod large_file;
 pub mod libvirt;
 pub mod lm_studio;
 pub mod mise;
@@ -107,14 +108,32 @@ use crate::domain::{
     ProjectContext, ProjectGroup, RecurrenceTip, Safety, Staleness,
 };
 
-/// One regular file the walk reached, sized by its own length: the input of
-/// the post-passes over files, [`libvirt`] and [`vm_image`].
+/// One regular file the walk reached, sized by the disk space it holds: the
+/// input of the post-passes over files, [`libvirt`] and [`vm_image`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
     /// The file's path.
     pub path: PathBuf,
-    /// Its size, in bytes.
+    /// Its size on disk, in bytes: `st_blocks * 512`, as the walk and D79
+    /// count, not the file's length. A sparse image counts what it holds,
+    /// not what it could grow to (D252).
     pub size_bytes: u64,
+    /// Its modification time, in Unix seconds, or `None` when it was not
+    /// read.
+    pub modified: Option<i64>,
+}
+
+/// The staleness of an Item that is one file: the mtime of `file` itself,
+/// named by its file name, or Unknown when the walk did not read it.
+pub(super) fn file_staleness(file: &FileEntry) -> Staleness {
+    let name = file.path.file_name().and_then(|n| n.to_str());
+    match (file.modified, name) {
+        (Some(at), Some(name)) => Staleness::EvidenceMtime {
+            file: name.to_string(),
+            at,
+        },
+        _ => Staleness::Unknown,
+    }
 }
 
 /// The file a [`Signature::CacheDirTag`] looks for.
@@ -683,12 +702,13 @@ pub struct DetectorInfo {
 }
 
 /// Every detector in [`REGISTRY`], in [`REGISTRY`] order, then the
-/// [`cache_remainder`] pass, which is not in the registry but can be turned
-/// off like one.
+/// [`cache_remainder`], [`vm_image`] and [`large_file`] passes, which are not
+/// in the registry but can be turned off like one (D197, D238).
 ///
 /// The remainder's own Items are amber above
 /// [`cache_remainder::THRESHOLD_BYTES`] and emerald below it; it is listed as
-/// the user's call, the more cautious of the two.
+/// the user's call, the more cautious of the two. Every VM image and large
+/// file Item is the user's call.
 pub fn detector_infos() -> Vec<DetectorInfo> {
     REGISTRY
         .iter()
@@ -698,12 +718,26 @@ pub fn detector_infos() -> Vec<DetectorInfo> {
             category: d.category,
             safety: d.safety,
         })
-        .chain(std::iter::once(DetectorInfo {
-            id: cache_remainder::ID,
-            label: cache_remainder::LABEL,
-            category: cache_remainder::CATEGORY,
-            safety: Safety::YourCall,
-        }))
+        .chain([
+            DetectorInfo {
+                id: cache_remainder::ID,
+                label: cache_remainder::LABEL,
+                category: cache_remainder::CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: vm_image::ID,
+                label: vm_image::LABEL,
+                category: vm_image::CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: large_file::ID,
+                label: large_file::LABEL,
+                category: large_file::CATEGORY,
+                safety: Safety::YourCall,
+            },
+        ])
         .collect()
 }
 
@@ -1126,10 +1160,10 @@ mod tests {
     }
 
     #[test]
-    fn detector_infos_list_the_registry_in_order_then_cache_remainder() {
+    fn detector_infos_list_the_registry_in_order_then_cache_remainder_then_file_passes() {
         let ids: Vec<&str> = detector_infos().iter().map(|d| d.id).collect();
         let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
-        expected.push(cache_remainder::ID);
+        expected.extend(["cache-remainder", "vm-image", "large-file"]);
         assert_eq!(ids, expected);
         assert_eq!(detector_ids(), expected);
         let unique: BTreeSet<&str> = ids.iter().copied().collect();
@@ -1144,15 +1178,25 @@ mod tests {
             assert_eq!(info.category, d.category);
             assert_eq!(info.safety, d.safety);
         }
-        let last = infos.last().expect("cache-remainder is listed");
-        assert_eq!(last.label, cache_remainder::LABEL);
-        assert_eq!(last.category, cache_remainder::CATEGORY);
-        assert_eq!(last.safety, Safety::YourCall);
+        let [remainder, image, large] = &infos[REGISTRY.len()..] else {
+            panic!("three passes follow the registry: {infos:?}");
+        };
+        assert_eq!(remainder.label, cache_remainder::LABEL);
+        assert_eq!(remainder.category, cache_remainder::CATEGORY);
+        assert_eq!(remainder.safety, Safety::YourCall);
+        assert_eq!(image.label, vm_image::LABEL);
+        assert_eq!(image.category, Category::LargeFilesGames);
+        assert_eq!(image.safety, Safety::YourCall);
+        assert_eq!(large.label, large_file::LABEL);
+        assert_eq!(large.category, Category::LargeFilesGames);
+        assert_eq!(large.safety, Safety::YourCall);
     }
 
     #[test]
     fn detector_info_serialises_in_camel_case_with_kebab_case_values() {
-        let json = serde_json::to_value(detector_infos().last()).expect("serialises");
+        let infos = detector_infos();
+        let remainder = infos.iter().find(|d| d.id == cache_remainder::ID);
+        let json = serde_json::to_value(remainder).expect("serialises");
         assert_eq!(
             json,
             serde_json::json!({
@@ -1953,6 +1997,50 @@ mod tests {
             &settings,
         );
         assert_eq!(result.items.len(), 7);
+        for i in &result.items {
+            assert!(!i.preselected, "{:?}", i.item.path);
+        }
+    }
+
+    /// Every VM image and large file Item is amber, in Large files & games,
+    /// and never pre-selected, even ten years unused.
+    #[test]
+    fn file_pass_items_are_the_users_call_and_never_preselected() {
+        const DECADE: u64 = 10 * 365 * 24 * 60 * 60;
+        let now = 1_800_000_000;
+        let decade_ago = now - DECADE as i64;
+        let file = |path: &str| FileEntry {
+            path: PathBuf::from(path),
+            size_bytes: 2 << 30,
+            modified: Some(decade_ago),
+        };
+        let home = Path::new("/home/ana");
+        let images = vm_image::images(home, &[file("/home/ana/vms/old.qcow2")], &[]);
+        let large = large_file::largest(home, &[file("/home/ana/Downloads/old.iso")], &images);
+        assert_eq!((images.len(), large.len()), (1, 1));
+
+        let settings = crate::domain::Settings::default();
+        let mut found = scan::Findings::default();
+        for item in images.into_iter().chain(large) {
+            assert_eq!(item.safety, Safety::YourCall, "{:?}", item.path);
+            assert_eq!(item.category, Category::LargeFilesGames, "{:?}", item.path);
+            assert_eq!(item.staleness.age_secs(now), Some(DECADE));
+            assert!(
+                !crate::domain::preselected(&item, now, &settings),
+                "{:?}",
+                item.path
+            );
+            found.items.push((item, true));
+        }
+        let result = scan::category_result(
+            "large-files",
+            Category::LargeFilesGames,
+            "Large files",
+            found,
+            now,
+            &settings,
+        );
+        assert_eq!(result.items.len(), 2);
         for i in &result.items {
             assert!(!i.preselected, "{:?}", i.item.path);
         }

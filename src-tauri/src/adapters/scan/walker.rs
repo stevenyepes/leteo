@@ -15,14 +15,24 @@
 //! - a non-directory with `st_nlink > 1` counts once per `(dev, ino)` in the
 //!   whole walk, for the owner it is first seen under (S6).
 //!
+//! A single-link regular file above a [`FileFloors`] floor, in a directory
+//! no detector claimed and that still [offers files](Unit::offers_files), is
+//! also kept as a candidate for the file passes after the walk, [`vm_image`]
+//! and [`large_file`]. Once the visitor turns a directory's offer off, as
+//! the engine does for a directory a disabled detector would claim, nothing
+//! in its subtree is offered, though its bytes still count. The large-file
+//! candidates are a top-N capped per directory and on the coordinator, so
+//! their number never grows with the Volume.
+//!
 //! Descent goes only through [`may_enter`]; a directory whose path is in
 //! [`WalkOptions::skip`] (another mount's target, S7) is not entered. An
 //! entry whose path is in [`WalkOptions::exclude`] (the user's excluded
 //! paths) is listed in its parent's evidence, so excluding it never changes
 //! how the parent is classified, but it is neither counted nor queued.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::OsString;
+use std::cmp;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io;
 use std::num::NonZeroUsize;
@@ -34,6 +44,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use leteo_core::detectors::walk::may_enter;
+use leteo_core::detectors::{large_file, vm_image, FileEntry};
 use leteo_core::domain::{DirEvidence, Entry, EntryKind, ProjectContext};
 
 use super::evidence::{entry_kind, note_file, Wanted};
@@ -64,6 +75,10 @@ pub struct Unit {
     pub parent: Option<Arc<DirEvidence>>,
     /// The repository context it was reached in: its parent's.
     pub project: Arc<ProjectContext>,
+    /// Whether its files may be candidates for the file passes: true for a
+    /// root, its parent's for a child, and off below any directory the
+    /// visitor turned it off for.
+    pub offers_files: bool,
     /// Its own on-disk bytes, from the lstat that found it.
     own_bytes: u64,
 }
@@ -87,6 +102,7 @@ impl Unit {
             owner: Owner::Unclaimed,
             parent,
             project,
+            offers_files: true,
             own_bytes: disk_bytes(meta.blocks()),
         })
     }
@@ -107,6 +123,10 @@ pub struct RawEntry {
     pub nlink: u64,
     /// Its `st_blocks`, in 512-byte units.
     pub blocks: u64,
+    /// Its `st_mtime`, in Unix seconds.
+    pub mtime: i64,
+    /// Its owner's `st_uid`.
+    pub uid: u32,
 }
 
 impl RawEntry {
@@ -118,6 +138,8 @@ impl RawEntry {
             ino: meta.ino(),
             nlink: meta.nlink(),
             blocks: meta.blocks(),
+            mtime: meta.mtime(),
+            uid: meta.uid(),
         }
     }
 }
@@ -135,6 +157,43 @@ pub struct Subdir {
     pub bytes: u64,
 }
 
+/// Which files the walk keeps for the file passes after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFloors {
+    /// A file larger than this on disk is a large-file candidate.
+    pub large: u64,
+    /// A file with a [`vm_image::EXTENSIONS`] extension larger than this on
+    /// disk is an image candidate instead.
+    pub image: u64,
+    /// The most large-file candidates kept, per directory and per walk.
+    pub cap: usize,
+    /// When set, only a file this uid owns is a large-file candidate, so a
+    /// whole root Volume does not offer system and package files the user
+    /// cannot remove. The engine sets the owner of home: `std` has no
+    /// `getuid`, and home's owner stands in for the user. Image candidates
+    /// and every byte count ignore it.
+    pub uid: Option<u32>,
+}
+
+impl FileFloors {
+    /// What a Scan keeps: the passes' own thresholds and
+    /// [`large_file::LIMIT`].
+    pub const SCAN: Self = Self {
+        large: large_file::THRESHOLD_BYTES,
+        image: vm_image::THRESHOLD_BYTES,
+        cap: large_file::LIMIT,
+        uid: None,
+    };
+
+    /// Keeps nothing: a rescan, and any directory a detector claimed.
+    pub const NONE: Self = Self {
+        large: u64::MAX,
+        image: u64::MAX,
+        cap: 0,
+        uid: None,
+    };
+}
+
 /// What [`list`] made of one directory's raw entries.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -148,6 +207,11 @@ pub struct Listing {
     pub subdirs: Vec<Subdir>,
     /// The children for [`DirEvidence::entries`].
     pub entries: Vec<Entry>,
+    /// The largest large-file candidates, at most [`FileFloors::cap`],
+    /// largest first.
+    pub large: Vec<FileEntry>,
+    /// The image candidates.
+    pub images: Vec<FileEntry>,
 }
 
 /// Sorts the raw entries of the directory `dir`, on `scan_dev`, into what to
@@ -162,14 +226,23 @@ pub struct Listing {
 /// mount's to count. Every other entry is counted, by
 /// `blocks * 512`; one with more than one link goes to
 /// [`Listing::linked`].
+///
+/// A counted regular file, so one on `scan_dev`, not excluded and with a
+/// single link, is a candidate when its bytes are above a floor of `floors`:
+/// an image candidate when its extension is an image's and it is above
+/// [`FileFloors::image`], a large-file one otherwise when it is above
+/// [`FileFloors::large`] and, if [`FileFloors::uid`] is set, owned by that
+/// uid. Only a candidate's path is allocated.
 pub fn list<'e>(
     dir: &Path,
     raw: impl IntoIterator<Item = &'e RawEntry>,
     scan_dev: u64,
     skip: &BTreeSet<PathBuf>,
     exclude: &BTreeSet<PathBuf>,
+    floors: &FileFloors,
 ) -> Listing {
     let mut listing = Listing::default();
+    let mut large = Top::new(floors.cap);
     for entry in raw {
         if entry.dev != scan_dev {
             continue;
@@ -192,9 +265,102 @@ pub fn list<'e>(
         } else {
             listing.files += 1;
             listing.bytes += bytes;
+            if entry.kind != EntryKind::File || (bytes <= floors.large && bytes <= floors.image) {
+                continue;
+            }
+            let file = FileEntry {
+                path: dir.join(&entry.name),
+                size_bytes: bytes,
+                modified: Some(entry.mtime),
+            };
+            if is_image(&entry.name) && bytes > floors.image {
+                listing.images.push(file);
+            } else if bytes > floors.large && floors.uid.is_none_or(|uid| uid == entry.uid) {
+                large.push(file);
+            }
         }
     }
+    listing.large = large.into_vec();
     listing
+}
+
+/// Whether `name` ends in one of [`vm_image::EXTENSIONS`], ignoring ASCII
+/// case.
+fn is_image(name: &OsStr) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| {
+            vm_image::EXTENSIONS
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(e))
+        })
+}
+
+/// A large-file candidate ranked best first: larger, then by path.
+#[derive(Debug)]
+struct Ranked(FileEntry);
+
+impl Ord for Ranked {
+    /// The greater is the one dropped first: smaller, or as large with a
+    /// later path.
+    fn cmp(&self, other: &Self) -> cmp::Ordering {
+        other
+            .0
+            .size_bytes
+            .cmp(&self.0.size_bytes)
+            .then_with(|| self.0.path.cmp(&other.0.path))
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == cmp::Ordering::Equal
+    }
+}
+
+impl Eq for Ranked {}
+
+/// The best `cap` candidates offered: a heap whose top is the one to drop.
+#[derive(Debug)]
+struct Top {
+    cap: usize,
+    heap: BinaryHeap<Ranked>,
+}
+
+impl Top {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            heap: BinaryHeap::new(),
+        }
+    }
+
+    /// Keeps `file` if it is among the best `cap` offered so far.
+    fn push(&mut self, file: FileEntry) {
+        if self.cap == 0 {
+            return;
+        }
+        self.heap.push(Ranked(file));
+        if self.heap.len() > self.cap {
+            self.heap.pop();
+        }
+    }
+
+    /// The kept candidates, largest first, ties by path.
+    fn into_vec(self) -> Vec<FileEntry> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|r| r.0)
+            .collect()
+    }
 }
 
 fn disk_bytes(blocks: u64) -> u64 {
@@ -223,6 +389,10 @@ pub enum Decision {
         owner: Owner,
         /// The context its children are reached in.
         project: Arc<ProjectContext>,
+        /// Whether the directory and its subtree may offer file candidates.
+        /// It only turns the offer off: it is ANDed with the directory's
+        /// [`Unit::offers_files`].
+        offers_files: bool,
     },
     /// Size the directory and its whole subtree as Item `n`, offering
     /// nothing inside it to the visitor.
@@ -269,6 +439,11 @@ pub struct Walked {
     /// Owners with a directory or entry that could not be read, so their
     /// size is a lower bound. A path that vanished mid-walk does not count.
     pub incomplete: BTreeSet<Owner>,
+    /// The largest large-file candidates in unclaimed directories, at most
+    /// [`FileFloors::cap`], largest first, ties by path.
+    pub large_files: Vec<FileEntry>,
+    /// Every image candidate in unclaimed directories, by path.
+    pub images: Vec<FileEntry>,
 }
 
 /// How a walk runs.
@@ -288,6 +463,8 @@ pub struct WalkOptions<'a> {
     pub exclude: &'a BTreeSet<PathBuf>,
     /// The file names whose mtime or contents a directory's evidence holds.
     pub wanted: &'a Wanted,
+    /// Which files in unclaimed directories are kept for the file passes.
+    pub files: FileFloors,
 }
 
 /// What a worker sends the coordinator for one directory it listed.
@@ -297,6 +474,9 @@ struct DirReport<R> {
     files: u64,
     bytes: u64,
     linked: Vec<Linked>,
+    /// Its large-file candidates, at most [`FileFloors::cap`].
+    large: Vec<FileEntry>,
+    images: Vec<FileEntry>,
     incomplete: bool,
     report: Option<R>,
 }
@@ -344,15 +524,28 @@ fn process<R>(
     visit: &(impl Fn(&Dir<'_>) -> Visit<R> + Sync),
 ) -> Option<(DirReport<R>, Vec<Unit>)> {
     let read = read(&unit.path)?;
-    let listing = list(
+    // Only a directory the visitor may leave unclaimed offers candidates.
+    let floors = if unit.owner == Owner::Unclaimed && unit.offers_files {
+        options.files
+    } else {
+        FileFloors::NONE
+    };
+    let mut listing = list(
         &unit.path,
         read.entries.iter().map(|(raw, _)| raw),
         unit.scan_dev,
         options.skip,
         options.exclude,
+        &floors,
     );
-    let (owner, project, parent, report) = if let Owner::Item(_) = unit.owner {
-        (unit.owner, Arc::clone(&unit.project), None, None)
+    let (owner, project, parent, offers_files, report) = if let Owner::Item(_) = unit.owner {
+        (
+            unit.owner,
+            Arc::clone(&unit.project),
+            None,
+            unit.offers_files,
+            None,
+        )
     } else {
         let evidence = dir_evidence(
             &unit.path,
@@ -367,17 +560,30 @@ fn process<R>(
             error: read.error.as_ref(),
         });
         match answer.decision {
-            Decision::Descend { owner, project } => {
-                (owner, project, Some(Arc::new(evidence)), answer.report)
-            }
+            Decision::Descend {
+                owner,
+                project,
+                offers_files,
+            } => (
+                owner,
+                project,
+                Some(Arc::new(evidence)),
+                unit.offers_files && offers_files,
+                answer.report,
+            ),
             Decision::Size(n) => (
                 Owner::Item(n),
                 Arc::clone(&unit.project),
                 None,
+                unit.offers_files,
                 answer.report,
             ),
         }
     };
+    if owner != Owner::Unclaimed || !offers_files {
+        listing.large.clear();
+        listing.images.clear();
+    }
     let children = listing
         .subdirs
         .into_iter()
@@ -387,6 +593,7 @@ fn process<R>(
             owner,
             parent: parent.clone(),
             project: Arc::clone(&project),
+            offers_files,
             own_bytes: sub.bytes,
         })
         .collect();
@@ -396,6 +603,8 @@ fn process<R>(
         files: listing.files + 1,
         bytes: listing.bytes + unit.own_bytes,
         linked: listing.linked,
+        large: listing.large,
+        images: listing.images,
         incomplete: read.incomplete || read.error.is_some(),
         report,
     };
@@ -418,6 +627,7 @@ pub fn evidence(
         scan_dev,
         &BTreeSet::new(),
         &BTreeSet::new(),
+        &FileFloors::NONE,
     );
     let evidence = dir_evidence(dir, scan_dev, listing.entries, &read.entries, wanted);
     Some((evidence, read.error))
@@ -580,6 +790,7 @@ where
 {
     let mut walked = Walked::default();
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    let mut large = Top::new(options.files.cap);
     let queue = Queue::new(roots, options.cancel);
     let (tx, rx) = mpsc::channel::<DirReport<R>>();
     let (spawn_error, panicked) = thread::scope(|scope| {
@@ -616,8 +827,8 @@ where
             }
         }
         drop(tx);
-        for report in rx {
-            absorb(&mut walked, &mut seen, &report);
+        for mut report in rx {
+            absorb(&mut walked, &mut seen, &mut large, &mut report);
             on_dir(Listed {
                 path: &report.path,
                 totals: &walked.totals,
@@ -638,12 +849,20 @@ where
     if options.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "Scan cancelled"));
     }
+    walked.large_files = large.into_vec();
+    walked.images.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walked)
 }
 
 /// Adds one directory's report to the walk, counting each hard link the
-/// first time its `(dev, ino)` is seen.
-fn absorb<R>(walked: &mut Walked, seen: &mut HashSet<(u64, u64)>, report: &DirReport<R>) {
+/// first time its `(dev, ino)` is seen, and takes its candidates: the
+/// large-file ones into the walk's `large`, the images into `walked`.
+fn absorb<R>(
+    walked: &mut Walked,
+    seen: &mut HashSet<(u64, u64)>,
+    large: &mut Top,
+    report: &mut DirReport<R>,
+) {
     let linked: u64 = report
         .linked
         .iter()
@@ -657,6 +876,10 @@ fn absorb<R>(walked: &mut Walked, seen: &mut HashSet<(u64, u64)>, report: &DirRe
     if report.incomplete {
         walked.incomplete.insert(report.owner);
     }
+    for file in report.large.drain(..) {
+        large.push(file);
+    }
+    walked.images.append(&mut report.images);
 }
 
 #[cfg(test)]
@@ -677,6 +900,7 @@ mod tests {
             owner: Owner::Unclaimed,
             parent: None,
             project: Arc::default(),
+            offers_files: true,
             own_bytes: 0,
         }
     }
@@ -689,6 +913,8 @@ mod tests {
             ino,
             nlink,
             blocks,
+            mtime: 0,
+            uid: 1000,
         }
     }
 
@@ -723,6 +949,7 @@ mod tests {
             skip,
             exclude: &EMPTY,
             wanted,
+            files: FileFloors::NONE,
         }
     }
 
@@ -731,6 +958,7 @@ mod tests {
             decision: Decision::Descend {
                 owner: dir.unit.owner,
                 project: Arc::clone(&dir.unit.project),
+                offers_files: true,
             },
             report: None,
         }
@@ -750,7 +978,7 @@ mod tests {
             raw("bound.txt", EntryKind::File, OTHER_DEV, 4, 1, 64),
         ];
 
-        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY);
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY, &FileFloors::NONE);
 
         assert_eq!(names(&listing), ["here-dir", "here.txt"]);
         assert_eq!(listing.files, 1);
@@ -774,7 +1002,7 @@ mod tests {
         ];
         let skip = BTreeSet::from([dir.join("boot")]);
 
-        let listing = list(dir, &raws, SCAN_DEV, &skip, &EMPTY);
+        let listing = list(dir, &raws, SCAN_DEV, &skip, &EMPTY, &FileFloors::NONE);
 
         let queued: Vec<&Path> = listing.subdirs.iter().map(|s| s.path.as_path()).collect();
         assert_eq!(queued, [dir.join("etc")]);
@@ -798,7 +1026,7 @@ mod tests {
             dir.join("shared.bin"),
         ]);
 
-        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &exclude);
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &exclude, &FileFloors::NONE);
 
         let queued: Vec<&Path> = listing.subdirs.iter().map(|s| s.path.as_path()).collect();
         assert_eq!(queued, [dir.join("etc")]);
@@ -841,7 +1069,14 @@ mod tests {
     #[test]
     fn symlinks_are_counted_but_never_queued() {
         let raws = [raw("link", EntryKind::Symlink, SCAN_DEV, 1, 1, 0)];
-        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &EMPTY, &EMPTY);
+        let listing = list(
+            Path::new("/scan"),
+            &raws,
+            SCAN_DEV,
+            &EMPTY,
+            &EMPTY,
+            &FileFloors::NONE,
+        );
         assert!(listing.subdirs.is_empty());
         assert_eq!(listing.files, 1);
         assert_eq!(names(&listing), ["link"]);
@@ -853,7 +1088,14 @@ mod tests {
             raw("a", EntryKind::File, SCAN_DEV, 42, 2, 8),
             raw("b", EntryKind::File, SCAN_DEV, 42, 2, 8),
         ];
-        let listing = list(Path::new("/scan"), &raws, SCAN_DEV, &EMPTY, &EMPTY);
+        let listing = list(
+            Path::new("/scan"),
+            &raws,
+            SCAN_DEV,
+            &EMPTY,
+            &EMPTY,
+            &FileFloors::NONE,
+        );
         assert_eq!(listing.bytes, 0);
         assert_eq!(listing.linked.len(), 2);
 
@@ -878,6 +1120,324 @@ mod tests {
         assert_eq!(walked.totals.bytes, expected);
         assert_eq!(walked.totals.files, 4);
         assert_eq!(walked.sizes.get(&Owner::Unclaimed), Some(&expected));
+    }
+
+    const FLOORS: FileFloors = FileFloors {
+        large: 100 * 512,
+        image: 200 * 512,
+        cap: 10,
+        uid: None,
+    };
+
+    fn candidate(dir: &Path, name: &str, blocks: u64, mtime: i64) -> FileEntry {
+        FileEntry {
+            path: dir.join(name),
+            size_bytes: blocks * 512,
+            modified: Some(mtime),
+        }
+    }
+
+    #[test]
+    fn only_a_single_link_regular_file_above_the_floor_is_a_candidate() {
+        let dir = Path::new("/scan");
+        let at = |entry: RawEntry, mtime: i64| RawEntry { mtime, ..entry };
+        let raws = [
+            at(
+                raw("big.bin", EntryKind::File, SCAN_DEV, 1, 1, 101),
+                1_700_000_000,
+            ),
+            raw("floor.bin", EntryKind::File, SCAN_DEV, 2, 1, 100),
+            raw("linked.bin", EntryKind::File, SCAN_DEV, 3, 2, 500),
+            raw("link", EntryKind::Symlink, SCAN_DEV, 4, 1, 500),
+            raw("dir", EntryKind::Dir, SCAN_DEV, 5, 2, 500),
+            raw("fifo", EntryKind::Other, SCAN_DEV, 6, 1, 500),
+            raw("excluded.bin", EntryKind::File, SCAN_DEV, 7, 1, 500),
+            raw("mounted.bin", EntryKind::File, OTHER_DEV, 8, 1, 500),
+            at(raw("disk.QCOW2", EntryKind::File, SCAN_DEV, 9, 1, 300), 5),
+            at(raw("small.qcow2", EntryKind::File, SCAN_DEV, 10, 1, 150), 6),
+        ];
+        let exclude = BTreeSet::from([dir.join("excluded.bin")]);
+
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &exclude, &FLOORS);
+
+        // An image under the image floor still competes as a large file.
+        assert_eq!(
+            listing.large,
+            [
+                candidate(dir, "small.qcow2", 150, 6),
+                candidate(dir, "big.bin", 101, 1_700_000_000),
+            ]
+        );
+        assert_eq!(listing.images, [candidate(dir, "disk.QCOW2", 300, 5)]);
+    }
+
+    #[test]
+    fn nothing_is_a_candidate_without_floors() {
+        let raws = [raw(
+            "big.bin",
+            EntryKind::File,
+            SCAN_DEV,
+            1,
+            1,
+            u64::MAX / 512,
+        )];
+        let listing = list(
+            Path::new("/scan"),
+            &raws,
+            SCAN_DEV,
+            &EMPTY,
+            &EMPTY,
+            &FileFloors::NONE,
+        );
+        assert!(listing.large.is_empty());
+        assert!(listing.images.is_empty());
+    }
+
+    /// A large file and an image, each above its floor, owned by `uid`.
+    fn owned_by(uid: u32, ino: u64) -> [RawEntry; 2] {
+        let owned = |entry: RawEntry| RawEntry { uid, ..entry };
+        [
+            owned(raw(
+                &format!("{uid}.bin"),
+                EntryKind::File,
+                SCAN_DEV,
+                ino,
+                1,
+                101,
+            )),
+            owned(raw(
+                &format!("{uid}.qcow2"),
+                EntryKind::File,
+                SCAN_DEV,
+                ino + 1,
+                1,
+                201,
+            )),
+        ]
+    }
+
+    #[test]
+    fn only_a_file_the_floors_uid_owns_is_a_large_file_candidate() {
+        let dir = Path::new("/scan");
+        let raws = [owned_by(0, 1), owned_by(1000, 3)].concat();
+        let floors = FileFloors {
+            uid: Some(1000),
+            ..FLOORS
+        };
+
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY, &floors);
+
+        assert_eq!(listing.large, [candidate(dir, "1000.bin", 101, 0)]);
+        // Images ignore the owner, and every file's bytes still count.
+        assert_eq!(
+            listing.images,
+            [
+                candidate(dir, "0.qcow2", 201, 0),
+                candidate(dir, "1000.qcow2", 201, 0),
+            ]
+        );
+        assert_eq!(listing.files, 4);
+        assert_eq!(listing.bytes, (101 + 201) * 2 * 512);
+    }
+
+    #[test]
+    fn without_a_uid_every_owner_offers_large_files() {
+        let dir = Path::new("/scan");
+        let raws = [owned_by(0, 1), owned_by(1000, 3)].concat();
+
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY, &FLOORS);
+
+        assert_eq!(FileFloors::SCAN.uid, None);
+        assert_eq!(FileFloors::NONE.uid, None);
+        assert_eq!(
+            listing.large,
+            [
+                candidate(dir, "0.bin", 101, 0),
+                candidate(dir, "1000.bin", 101, 0),
+            ]
+        );
+        assert_eq!(listing.images.len(), 2);
+    }
+
+    #[test]
+    fn a_directory_keeps_at_most_cap_candidates_largest_first() {
+        let dir = Path::new("/scan");
+        let raws = [
+            raw("c", EntryKind::File, SCAN_DEV, 1, 1, 101),
+            raw("b", EntryKind::File, SCAN_DEV, 2, 1, 200),
+            raw("d", EntryKind::File, SCAN_DEV, 3, 1, 300),
+            raw("a", EntryKind::File, SCAN_DEV, 4, 1, 200),
+        ];
+        let floors = FileFloors { cap: 2, ..FLOORS };
+
+        let listing = list(dir, &raws, SCAN_DEV, &EMPTY, &EMPTY, &floors);
+
+        assert_eq!(
+            listing.large,
+            [candidate(dir, "d", 300, 0), candidate(dir, "a", 200, 0)]
+        );
+    }
+
+    #[test]
+    fn the_coordinator_keeps_at_most_cap_candidates_largest_first() {
+        let dir = Path::new("/scan");
+        let report = |large: Vec<FileEntry>, images: Vec<FileEntry>| DirReport::<()> {
+            path: dir.to_path_buf(),
+            owner: Owner::Unclaimed,
+            files: 0,
+            bytes: 0,
+            linked: Vec::new(),
+            large,
+            images,
+            incomplete: false,
+            report: None,
+        };
+        let mut walked = Walked::default();
+        let mut seen = HashSet::new();
+        let mut large = Top::new(3);
+
+        for mut r in [
+            report(
+                vec![candidate(dir, "e", 500, 0), candidate(dir, "b", 200, 0)],
+                vec![candidate(dir, "x.vdi", 900, 0)],
+            ),
+            report(
+                vec![
+                    candidate(dir, "d", 400, 0),
+                    candidate(dir, "c", 200, 0),
+                    candidate(dir, "a", 100, 0),
+                ],
+                vec![candidate(dir, "y.vdi", 900, 0)],
+            ),
+        ] {
+            absorb(&mut walked, &mut seen, &mut large, &mut r);
+        }
+
+        assert_eq!(
+            large.into_vec(),
+            [
+                candidate(dir, "e", 500, 0),
+                candidate(dir, "d", 400, 0),
+                candidate(dir, "b", 200, 0),
+            ]
+        );
+        assert_eq!(walked.images.len(), 2);
+    }
+
+    /// On a real tree: only unclaimed files, at most `cap`, largest first.
+    /// Exact sizes are the pure tests' to check, since a compressing
+    /// filesystem (ZFS) reports `st_blocks` late.
+    #[test]
+    fn a_walk_keeps_the_largest_unclaimed_files() {
+        let root_dir = fixture();
+        let claimed = root_dir.join("claimed");
+        let sub = root_dir.join("sub");
+        fs::create_dir(&claimed).unwrap();
+        fs::create_dir(&sub).unwrap();
+        fs::write(claimed.join("huge"), vec![b'h'; 256 * 1024]).unwrap();
+        let loose = [root_dir.join("a"), root_dir.join("b"), sub.join("c")];
+        for path in &loose {
+            fs::write(path, vec![b'x'; 64 * 1024]).unwrap();
+        }
+        let image = sub.join("disk.vmdk");
+        fs::write(&image, vec![b'v'; 64 * 1024]).unwrap();
+        let (skip, wanted) = (BTreeSet::new(), Wanted::default());
+        let floors = FileFloors {
+            large: 0,
+            image: 0,
+            cap: 2,
+            uid: None,
+        };
+
+        let walked = walk(
+            vec![root(&root_dir)],
+            &WalkOptions {
+                files: floors,
+                ..options(&skip, &wanted)
+            },
+            |dir: &Dir<'_>| {
+                if dir.unit.path == claimed {
+                    Visit {
+                        decision: Decision::Size(0),
+                        report: None,
+                    }
+                } else {
+                    descend::<()>(dir)
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        let mtime = |path: &Path| Some(fs::symlink_metadata(path).unwrap().mtime());
+        assert_eq!(walked.large_files.len(), 2);
+        for file in &walked.large_files {
+            assert!(loose.contains(&file.path), "{file:?}");
+            assert_eq!(file.modified, mtime(&file.path));
+        }
+        assert!(walked
+            .large_files
+            .windows(2)
+            .all(|w| w[0].size_bytes >= w[1].size_bytes));
+        let images: Vec<&Path> = walked.images.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(images, [image.as_path()]);
+        assert_eq!(walked.images[0].modified, mtime(&image));
+    }
+
+    #[test]
+    fn a_directory_that_stops_offering_files_offers_none_below_it() {
+        let root_dir = fixture();
+        let off = root_dir.join("off");
+        let below = off.join("below");
+        fs::create_dir_all(&below).unwrap();
+        let kept = root_dir.join("kept.bin");
+        let hidden = [off.join("own.bin"), below.join("deep.bin")];
+        let image = below.join("disk.qcow2");
+        for path in hidden.iter().chain([&kept, &image]) {
+            fs::write(path, vec![b'x'; 64 * 1024]).unwrap();
+        }
+        let (skip, wanted) = (BTreeSet::new(), Wanted::default());
+        let floors = FileFloors {
+            large: 0,
+            image: 0,
+            cap: 8,
+            uid: None,
+        };
+
+        let walked = walk(
+            vec![root(&root_dir)],
+            &WalkOptions {
+                files: floors,
+                ..options(&skip, &wanted)
+            },
+            |dir: &Dir<'_>| Visit::<()> {
+                decision: Decision::Descend {
+                    owner: dir.unit.owner,
+                    project: Arc::clone(&dir.unit.project),
+                    // Asked to offer again below, which it cannot.
+                    offers_files: dir.unit.path != off,
+                },
+                report: None,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        let large: Vec<&Path> = walked
+            .large_files
+            .iter()
+            .map(|f| f.path.as_path())
+            .collect();
+        assert_eq!(large, [kept.as_path()]);
+        assert_eq!(walked.images, []);
+        // Its bytes still count, for the same owner.
+        let all = [&kept, &image].into_iter().chain(&hidden);
+        let files: u64 = all.map(|p| disk(p)).sum();
+        let dirs = [&root_dir, &off, &below]
+            .map(|p| disk(p))
+            .iter()
+            .sum::<u64>();
+        assert_eq!(walked.sizes.get(&Owner::Unclaimed), Some(&(files + dirs)));
     }
 
     #[test]

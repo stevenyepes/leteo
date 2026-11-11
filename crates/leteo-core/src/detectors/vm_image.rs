@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use super::libvirt::{self, SYSTEM_DIR};
-use super::FileEntry;
-use crate::domain::{is_unsafe_display_char, Category, CleanMethod, Item, Safety, Staleness};
+use super::{file_staleness, FileEntry};
+use crate::domain::{is_unsafe_display_char, Category, CleanMethod, Item, Safety};
 
 /// The id of every Item [`images`] returns.
 pub const ID: &str = "vm-image";
@@ -22,7 +22,9 @@ pub const LABEL: &str = "VM disk image";
 /// The rail screen every Item [`images`] returns is listed under.
 pub const CATEGORY: Category = Category::LargeFilesGames;
 
-/// The size above which an image is listed: 1 GiB. Exactly 1 GiB is not.
+/// The on-disk size above which an image is listed: 1 GiB. Exactly 1 GiB is
+/// not. A sparse image is measured by the blocks it holds, not by the length
+/// it could grow to (D252).
 pub const THRESHOLD_BYTES: u64 = 1 << 30;
 
 /// The extensions of a disk image, matched ignoring ASCII case.
@@ -33,19 +35,33 @@ const NOTE: &str = "A virtual machine's whole disk. Everything on it is lost. \
      Moving it to another disk is planned.";
 
 /// One amber Item per file in `files` with an image extension and above
-/// [`THRESHOLD_BYTES`], removed as a tree.
+/// [`THRESHOLD_BYTES`] on disk, removed as a tree: [`images_over`] at the
+/// production threshold.
+pub fn images(home: &Path, files: &[FileEntry], claimed: &[Item]) -> Vec<Item> {
+    images_over(home, files, claimed, THRESHOLD_BYTES)
+}
+
+/// One amber Item per file in `files` with an image extension and above
+/// `threshold_bytes` on disk, removed as a tree.
 ///
 /// A file is left out when it lies in either libvirt images directory, the
 /// session's under `home` or the system's, when it is inside a `claimed`
 /// Item, or when its path is not valid UTF-8 or holds a control or bidi
 /// formatting character (as [`classify_with`](super::classify_with) refuses).
-/// Every Item has Unknown staleness, so none is pre-selected (D16).
-pub fn images(home: &Path, files: &[FileEntry], claimed: &[Item]) -> Vec<Item> {
+/// An Item's staleness is the image's own mtime when the walk read it, and
+/// Unknown otherwise. Every Item is Your call, so none is pre-selected,
+/// however old (D16).
+pub fn images_over(
+    home: &Path,
+    files: &[FileEntry],
+    claimed: &[Item],
+    threshold_bytes: u64,
+) -> Vec<Item> {
     let session = libvirt::session_dir(home);
     files
         .iter()
         .filter(|f| {
-            f.size_bytes > THRESHOLD_BYTES
+            f.size_bytes > threshold_bytes
                 && is_image(&f.path)
                 && !f.path.starts_with(&session)
                 && !f.path.starts_with(SYSTEM_DIR)
@@ -62,7 +78,7 @@ pub fn images(home: &Path, files: &[FileEntry], claimed: &[Item]) -> Vec<Item> {
                 path: f.path.clone(),
             },
             size_bytes: f.size_bytes,
-            staleness: Staleness::Unknown,
+            staleness: file_staleness(f),
             orphaned: false,
             project: None,
             detector: ID,
@@ -89,7 +105,7 @@ mod tests {
     use super::*;
     use crate::detectors::fixture::{Tree, HOME};
     use crate::detectors::scan::{category_result, Findings};
-    use crate::domain::{ItemId, Plan, ScanResult, Settings};
+    use crate::domain::{ItemId, Plan, ScanResult, Settings, Staleness};
     use std::path::PathBuf;
 
     const GIB: u64 = 1 << 30;
@@ -133,6 +149,40 @@ mod tests {
     }
 
     #[test]
+    fn images_over_compares_against_the_given_threshold() {
+        let tree = Tree::new(HOME)
+            .file("at.qcow2", 4096)
+            .file("over.qcow2", 4097);
+        let paths: Vec<_> = images_over(Path::new(HOME), &tree.files(), &[], 4096)
+            .into_iter()
+            .map(|item| item.path)
+            .collect();
+        assert_eq!(paths, [PathBuf::from("/home/ana/over.qcow2")]);
+    }
+
+    #[test]
+    fn staleness_is_the_image_mtime_when_read_and_unknown_otherwise() {
+        let tree = Tree::new(HOME)
+            .file("old.qcow2", 2 * GIB)
+            .mtime("old.qcow2", 1_500_000_000)
+            .file("unread.qcow2", 2 * GIB);
+        let staleness: Vec<_> = images(Path::new(HOME), &tree.files(), &[])
+            .into_iter()
+            .map(|item| item.staleness)
+            .collect();
+        assert_eq!(
+            staleness,
+            [
+                Staleness::EvidenceMtime {
+                    file: "old.qcow2".into(),
+                    at: 1_500_000_000,
+                },
+                Staleness::Unknown,
+            ]
+        );
+    }
+
+    #[test]
     fn every_image_extension_matches_in_any_case_and_others_do_not() {
         let tree = Tree::new(HOME)
             .file("a.qcow2", 2 * GIB)
@@ -166,6 +216,7 @@ mod tests {
             &[FileEntry {
                 path: PathBuf::from("/home/ana/proj/target/disk.vmdk"),
                 size_bytes: 2 * GIB,
+                modified: None,
             }],
             &[],
         );
@@ -184,13 +235,16 @@ mod tests {
         let files = [FileEntry {
             path: PathBuf::from("/home/ana/a\u{202e}b.qcow2"),
             size_bytes: 2 * GIB,
+            modified: None,
         }];
         assert_eq!(images(Path::new(HOME), &files, &[]), []);
     }
 
     #[test]
     fn no_image_is_preselected_but_each_is_plannable() {
-        let tree = Tree::new(HOME).file("vms/arch.qcow2", 2 * GIB);
+        let tree = Tree::new(HOME)
+            .file("vms/arch.qcow2", 2 * GIB)
+            .mtime("vms/arch.qcow2", 1_500_000_000);
         let items = images(Path::new(HOME), &tree.files(), &[]);
         let found = Findings {
             items: items.iter().cloned().map(|i| (i, true)).collect(),

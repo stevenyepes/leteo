@@ -188,6 +188,7 @@ mod tests {
         let file = FileEntry {
             path: PathBuf::from(path),
             size_bytes: 1,
+            modified: None,
         };
         let clean = CleanMethod::RemoveTree {
             path: file.path.clone(),
@@ -297,6 +298,7 @@ mod tests {
         let files = [FileEntry {
             path: PathBuf::from("/var/lib/libvirt/images/a\u{202e}b.qcow2"),
             size_bytes: 1,
+            modified: None,
         }];
         assert_eq!(system(&files, &[]), Findings::default());
     }
