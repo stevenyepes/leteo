@@ -1,8 +1,9 @@
 //! The Run engine's I/O. A Plan is never taken from the webview: it is
-//! rebuilt from the Scan the user reviewed, for the paths they selected.
+//! rebuilt from the Scan the user reviewed, for the paths they selected
+//! and the moves they asked for.
 //!
 //! - [`plan_for_selection`]: the stored Scan's [`ScanResult`] and the Plan
-//!   of the selected Items in it.
+//!   of the selected and moved Items in it.
 //! - [`preflight_selection`]: that Plan checked against the reviewed
 //!   fingerprint, and each of its Steps preflighted. Nothing runs.
 //! - [`start`]: that Plan checked the same way, refused whole if any Step's
@@ -30,17 +31,17 @@ use std::sync::{Arc, Mutex};
 
 use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
-    may_be_compressed, may_still_be_settling, reconcile, touched_mounts, Fingerprint, GateDecision,
-    ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected, RunEvent,
-    RunRecord, RunReport, ScanResult, SelectionError, Step, StepId, StepKind, StepPreflight,
-    Volume,
+    may_be_compressed, may_still_be_settling, moved_bytes, reconcile, touched_mounts, Fingerprint,
+    GateDecision, MovePath, MoveRequest, ParseFingerprintError, Plan, PlanError, PreflightResult,
+    PrivilegedOp, Protected, RunEvent, RunRecord, RunReport, ScanResult, SelectionError, Step,
+    StepId, StepKind, StepPreflight, Volume,
 };
 
 use self::exec::{execute, Gates, StopHandle};
 use self::gate::GateWait;
 pub(crate) use self::gate::{capture_gate, gate_command, helper_installed, Captured};
 pub(crate) use self::preflight::read_mountinfo;
-use self::preflight::{homes, in_use, preflight_paths, MountPoints, ProcCwds};
+use self::preflight::{homes, preflight_live, preflight_paths, MountPoints, ProcCwds};
 use super::scan::{
     lock, unix_now, Holder, LastScan, RunGuard as ScanGuard, ScanError, ScanSession,
     LISTING_HOLDS_SLOTS,
@@ -117,8 +118,9 @@ impl std::error::Error for RunError {
     }
 }
 
-/// The Plan that removes the Items at `selection` in the last Scan stored in
-/// `scans`, with the [`ScanResult`] it was built from.
+/// The Plan that removes the Items at `selection` and moves those of
+/// `moves` in the last Scan stored in `scans`, with the [`ScanResult`] it
+/// was built from.
 ///
 /// The Plan comes from that stored Scan only, never from a fresh one, so it
 /// is the Plan the user reviewed as long as no rescan replaced a Category
@@ -127,23 +129,41 @@ impl std::error::Error for RunError {
 /// # Errors
 ///
 /// - [`RunError::NoScan`]: no Scan has completed in this session;
-/// - [`RunError::Selection`]: a path is not the path of exactly one Item;
-/// - [`RunError::Plan`]: [`Plan::from_selection`] refused the selection.
+/// - [`RunError::Selection`]: a selected or moved path is not the path of
+///   exactly one Item;
+/// - [`RunError::Plan`]: [`Plan::from_selection`] refused the selection or
+///   a move.
 pub fn plan_for_selection(
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
 ) -> Result<(ScanResult, Plan), RunError> {
     let scan = scans
         .read_last(LastScan::scan_result)
         .ok_or(RunError::NoScan)?;
-    plan_of(scan, selection)
+    plan_of(scan, selection, moves)
 }
 
-/// The Plan that removes the Items at `selection` in `scan`, with `scan`;
-/// see [`plan_for_selection`].
-fn plan_of(scan: ScanResult, selection: &[PathBuf]) -> Result<(ScanResult, Plan), RunError> {
+/// The Plan that removes the Items at `selection` and moves those of
+/// `moves` in `scan`, with `scan`; see [`plan_for_selection`].
+fn plan_of(
+    scan: ScanResult,
+    selection: &[PathBuf],
+    moves: &[MovePath],
+) -> Result<(ScanResult, Plan), RunError> {
     let ids = scan.ids_of(selection).map_err(RunError::Selection)?;
-    let plan = Plan::from_selection(&scan, &ids).map_err(RunError::Plan)?;
+    let moved: Vec<PathBuf> = moves.iter().map(|m| m.path.clone()).collect();
+    let requests: Vec<MoveRequest> = scan
+        .ids_of(&moved)
+        .map_err(RunError::Selection)?
+        .into_iter()
+        .zip(moves)
+        .map(|(item, m)| MoveRequest {
+            item,
+            target_dir: m.target_dir.clone(),
+        })
+        .collect();
+    let plan = Plan::from_selection(&scan, &ids, &requests).map_err(RunError::Plan)?;
     Ok((scan, plan))
 }
 
@@ -153,7 +173,8 @@ fn plan_of(scan: ScanResult, selection: &[PathBuf]) -> Result<(ScanResult, Plan)
 pub struct RunStep {
     /// The Step's id in its Plan.
     pub id: StepId,
-    /// The exact argv shown to the user, program first; empty for a Gate.
+    /// The exact argv shown to the user, program first; empty for a Gate
+    /// and for a Move, whose argvs its [`moving`](Self::moving) holds.
     pub argv: Vec<String>,
     /// Whether the Step is a Gate.
     pub gated: bool,
@@ -175,6 +196,22 @@ pub struct RunStep {
     /// The covered Items' scanned size; what the Step deletes when it ends
     /// done.
     pub expected_bytes: u64,
+    /// What a Move Step moves and where, which its preflight checks beside
+    /// the source's own path checks; `None` for any other Step.
+    pub moving: Option<RunMove>,
+}
+
+/// The paths a Move Step acts on (D264, D265).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunMove {
+    /// The moved file: the Item's path.
+    pub source: PathBuf,
+    /// Where it is copied to: the target folder joined with the source's
+    /// file name. The target folder is its parent.
+    pub destination: PathBuf,
+    /// The exact argvs shown to the user, program first: copy, sync,
+    /// verify and remove, in the order they run (D264).
+    pub argvs: Vec<Vec<String>>,
 }
 
 impl RunStep {
@@ -183,9 +220,22 @@ impl RunStep {
     /// An Item path `scan` has no Item at, by the Step's
     /// [`Step::item_ids`], occupies itself, so it is judged as any Item.
     pub fn of(step: &Step, scan: &ScanResult) -> Self {
-        let (argv, op) = match step.kind() {
-            StepKind::UserCommand { argv } => (argv.clone(), None),
-            StepKind::Privileged { op } => (Vec::new(), Some(op.clone())),
+        let (argv, op, moving) = match step.kind() {
+            StepKind::UserCommand { argv } => (argv.clone(), None, None),
+            StepKind::Privileged { op } => (Vec::new(), Some(op.clone()), None),
+            StepKind::Move {
+                source,
+                destination,
+                argvs,
+            } => (
+                Vec::new(),
+                None,
+                Some(RunMove {
+                    source: source.clone(),
+                    destination: destination.clone(),
+                    argvs: argvs.clone(),
+                }),
+            ),
         };
         Self {
             id: step.id(),
@@ -209,6 +259,7 @@ impl RunStep {
             removed_operands: step.removed_operands(),
             project_roots: step.project_roots(),
             expected_bytes: step.expected_bytes(),
+            moving,
         }
     }
 }
@@ -216,7 +267,7 @@ impl RunStep {
 /// What a preflight checks paths against. Taken from the stored Scan, never
 /// from the process environment, so tests choose it; only Leteo's own pid
 /// comes from the running process.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PreflightContext {
     /// The user's home directory, as the Scan saw it.
     pub home: PathBuf,
@@ -230,6 +281,21 @@ pub struct PreflightContext {
     /// The user's protected paths, as the Settings list them when the
     /// preflight is asked for, never as the Scan saw them.
     pub protected_paths: Vec<PathBuf>,
+    /// Whether a Move Step's source and its target folder, each as lstat
+    /// reads it now with the resolved folder that holds it, are on one
+    /// filesystem by those and the live mount table; an error, such as an
+    /// unreadable table, refuses the move. [`preflight::same_device`]
+    /// outside tests, which cannot put a second filesystem under the temp
+    /// dir.
+    pub same_device: fn(
+        preflight::OnDevice<'_>,
+        preflight::OnDevice<'_>,
+        &MountPoints,
+    ) -> Result<bool, PreflightResult>,
+    /// The bytes available now on the filesystem of a Move Step's target
+    /// folder, `None` when they cannot be read; [`preflight::target_avail`],
+    /// one `df` reading, outside tests, which cannot fill a filesystem.
+    pub target_avail: fn(&Path) -> Option<u64>,
 }
 
 impl PreflightContext {
@@ -242,12 +308,15 @@ impl PreflightContext {
             item_devs: last.item_devs.clone(),
             own_pid: std::process::id(),
             protected_paths: Vec::new(),
+            same_device: preflight::same_device,
+            target_avail: preflight::target_avail,
         }
     }
 }
 
 /// The preflight of every Step of the Plan that removes the Items at
-/// `selection` in the last Scan stored in `scans`, in Plan order, with
+/// `selection` and moves those of `moves` in the last Scan stored in
+/// `scans`, in Plan order, with
 /// `protected_paths` the user's protected paths as the Settings list them
 /// now.
 ///
@@ -265,12 +334,14 @@ impl PreflightContext {
 pub fn preflight_selection(
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
 ) -> Result<Vec<StepPreflight>, RunError> {
     preflight_selection_reading(
         scans,
         selection,
+        moves,
         reviewed,
         protected_paths,
         &mut read_mountinfo,
@@ -284,12 +355,13 @@ pub fn preflight_selection(
 fn preflight_selection_reading(
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     helper_installed: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<StepPreflight>, RunError> {
-    let (_, steps, ctx, _) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
+    let (_, steps, ctx, _) = reviewed_plan(scans, selection, moves, reviewed, protected_paths)?;
     let mounts = MountPoints::read(&ctx, read_mountinfo);
     Ok(preflight_all(
         &steps,
@@ -300,8 +372,8 @@ fn preflight_selection_reading(
     ))
 }
 
-/// Runs the Plan that removes the Items at `selection` in the last Scan
-/// stored in `scans`, Step by Step, sending each Step's start and end to
+/// Runs the Plan that removes the Items at `selection` and moves those of
+/// `moves` in the last Scan stored in `scans`, Step by Step, sending each Step's start and end to
 /// `on_event`. `protected_paths` are the user's protected paths as the
 /// Settings list them now; every preflight of the Run checks against them.
 ///
@@ -340,10 +412,15 @@ fn preflight_selection_reading(
 /// Step, path and reason of the first Step whose preflight is
 /// [`PreflightResult::Protected`]. On any error no Step started and no event
 /// was sent.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the selection and the moves are both what the user reviewed, so each is its own input"
+)]
 pub fn start(
     run: RunGuard,
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
     history_dir: Option<&Path>,
@@ -353,6 +430,7 @@ pub fn start(
         run,
         scans,
         selection,
+        moves,
         reviewed,
         protected_paths,
         &mut df::avail,
@@ -402,6 +480,7 @@ fn start_reading(
     run: RunGuard,
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
     read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
@@ -412,7 +491,8 @@ fn start_reading(
     record: &mut dyn FnMut(&RunRecord) -> io::Result<()>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Result<RunReport, RunError> {
-    let (plan, steps, ctx, volume) = reviewed_plan(scans, selection, reviewed, protected_paths)?;
+    let (plan, steps, ctx, volume) =
+        reviewed_plan(scans, selection, moves, reviewed, protected_paths)?;
     let homes = homes(&ctx.home);
     let mounts = MountPoints::read(&ctx, read_mountinfo);
     if let Some(refused) = steps.iter().find_map(|step| {
@@ -467,10 +547,14 @@ fn start_reading(
     let deleted_bytes = results
         .iter()
         .fold(0u64, |sum, r| sum.saturating_add(r.deleted_bytes));
+    // A Move's destination is never a df target: the Reconciliation measures
+    // the source Volume, which a done Move frees like any removal (D267).
+    let moved = moved_bytes(&plan, &results);
     let report = RunReport {
         steps: results,
         reconciliation: reconcile(
             deleted_bytes,
+            moved,
             &avail_before,
             &avail_after,
             measured_at,
@@ -527,13 +611,15 @@ fn read_on_volume(
         .collect()
 }
 
-/// The Plan for `selection` in the last Scan stored in `scans`, once its
-/// fingerprint is shown to be `reviewed`, with the Run's view of its Steps,
-/// in Plan order, the context their preflights run in, holding
+/// The Plan for `selection` and `moves` in the last Scan stored in `scans`,
+/// once its fingerprint is shown to be `reviewed`, so a move whose target
+/// folder changed since the review is refused, with the Run's view of its
+/// Steps, in Plan order, the context their preflights run in, holding
 /// `protected_paths`, and the scanned Volume.
 fn reviewed_plan(
     scans: &ScanSession,
     selection: &[PathBuf],
+    moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
 ) -> Result<(Plan, Vec<RunStep>, PreflightContext, Volume), RunError> {
@@ -549,7 +635,7 @@ fn reviewed_plan(
             (scan, ctx, last.volume.clone())
         })
         .ok_or(RunError::NoScan)?;
-    let (scan, plan) = plan_of(scan, selection)?;
+    let (scan, plan) = plan_of(scan, selection, moves)?;
     plan.check_fingerprint(reviewed).map_err(RunError::Plan)?;
     let steps = plan
         .steps()
@@ -560,8 +646,9 @@ fn reviewed_plan(
 }
 
 /// The preflight of each of `steps`, in order: its
-/// [`preflight_paths`] against `mounts`, then, once those pass, whether a
-/// process in `procs` holds it. Home is resolved once for the pass, and
+/// [`preflight_paths`] against `mounts`, then, once those pass, its
+/// [`preflight_live`]: whether a process in `procs` holds it and, for a
+/// Move, whether its source fits. Home is resolved once for the pass, and
 /// every Step is checked against the one mount table snapshot `mounts` and
 /// the one `/proc` snapshot `procs`. A Gate's preflight is whether
 /// `helper_installed` says the helper is installed; see [`preflight_paths`].
@@ -577,7 +664,7 @@ fn preflight_all(
         .iter()
         .map(|step| {
             let result = match preflight_paths(step, ctx, &homes, mounts, helper_installed) {
-                PreflightResult::Ok => in_use(step, procs),
+                PreflightResult::Ok => preflight_live(step, ctx, mounts, procs),
                 held => held,
             };
             StepPreflight {

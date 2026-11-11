@@ -49,7 +49,7 @@ use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
     CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item, Pin, PinIndex,
     ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome, ScanProgress,
-    ScanReport, ScanResult, Settings, ToolchainDefaults, Volume, HF_HUB,
+    ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume, HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -401,6 +401,27 @@ impl LastScan {
         self.item_devs
             .retain(|path, _| kept.contains(path.as_path()));
         self.item_devs.extend(devs);
+    }
+
+    /// The size, as the Scan measured it, of the one Item at `path`: the
+    /// `needed` a move of it is fitted against (D266).
+    ///
+    /// # Errors
+    ///
+    /// [`SelectionError::UnknownPath`] if no Item is at `path`, and
+    /// [`SelectionError::AmbiguousPath`] if more than one is.
+    pub fn item_size(&self, path: &Path) -> Result<u64, SelectionError> {
+        let mut at_path = self
+            .report
+            .categories
+            .iter()
+            .flat_map(|c| &c.items)
+            .filter(|i| i.item.path == path);
+        match (at_path.next(), at_path.next()) {
+            (Some(found), None) => Ok(found.item.size_bytes),
+            (Some(_), Some(_)) => Err(SelectionError::AmbiguousPath(path.to_path_buf())),
+            (None, _) => Err(SelectionError::UnknownPath(path.to_path_buf())),
+        }
     }
 
     /// The Scan as a Plan reads it: `home`, every Item of the report in

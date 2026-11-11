@@ -189,7 +189,7 @@ pub struct HostContext {
     pub steam_libraries: BTreeSet<PathBuf>,
     /// The app ids with an `appmanifest_<appid>.acf` in any Steam library: the
     /// installed games. `None` when the manifests were not read, so no Proton
-    /// prefix is called orphaned (D262).
+    /// prefix is called orphaned (D273).
     pub steam_apps: Option<BTreeSet<u32>>,
 }
 

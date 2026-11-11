@@ -200,7 +200,7 @@ mod tests {
         let found = printed(USER);
         let items: Vec<Item> = found.items.iter().map(|(i, _)| i.clone()).collect();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
-        let plan = Plan::from_selection(&scan, &[ItemId(0)]).expect("plans");
+        let plan = Plan::from_selection(&scan, &[ItemId(0)], &[]).expect("plans");
         assert_eq!(plan.steps().len(), 1);
         assert!(!plan.steps()[0].needs_root());
 
@@ -219,7 +219,7 @@ mod tests {
     fn the_walked_installation_is_the_same_listed_uninstall() {
         let (item, _) = walked();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
-        assert!(Plan::from_selection(&scan, &[ItemId(0)]).is_ok());
+        assert!(Plan::from_selection(&scan, &[ItemId(0)], &[]).is_ok());
         let widened = CleanMethod::ToolCommand {
             argv: [UNINSTALL, &["--delete-data"]]
                 .concat()
@@ -231,7 +231,7 @@ mod tests {
         item.clean = widened;
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
         assert!(matches!(
-            Plan::from_selection(&scan, &[ItemId(0)]),
+            Plan::from_selection(&scan, &[ItemId(0)], &[]),
             Err(PlanError::UnlistedProgram { .. })
         ));
     }

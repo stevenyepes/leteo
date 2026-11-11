@@ -4,8 +4,12 @@
 //! only through the helper's launch.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+use std::mem;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -13,13 +17,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use leteo_core::domain::{
-    blocking_dependency, gate_launch, GateDecision, GateSkipReason, NotRunReason, OutputStream,
-    PreflightResult, RunEvent, StepId, StepOutcome, StepResult,
+    blocking_dependency, gate_launch, GateDecision, GateSkipReason, MoveStage, NotRunReason,
+    OutputStream, PreflightResult, RunEvent, StepId, StepOutcome, StepResult,
 };
 
 use super::gate::{run_gate, GateWait};
-use super::preflight::preflight_step;
-use super::{PreflightContext, RunStep};
+use super::preflight::{preflight_step, MountPoints, OnDevice};
+use super::{PreflightContext, RunMove, RunStep};
 
 /// How often a running Step is checked for exit, as `adapters::process` does.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -129,7 +133,8 @@ pub struct Gates<'a> {
 /// preflight against `ctx` and the live mount table, read through
 /// `read_mountinfo` for that Step alone, just before it would start is not
 /// [`PreflightResult::Ok`]: in use is [`StepOutcome::InUse`], anything else
-/// [`StepOutcome::Skipped`]. Otherwise it is spawned, see [`run_argv`]. A
+/// [`StepOutcome::Skipped`]. Otherwise it is spawned, see [`run_argv`], or,
+/// for a Move, each of its argvs in turn, see [`run_move`]. A
 /// Gate is not preflighted here: it waits for the user's decision through
 /// `gates`, see [`run_gated`].
 ///
@@ -220,7 +225,280 @@ fn outcome_of(
         return stopped;
     }
     on_event(RunEvent::StepStarted { step: step.id });
-    run_argv(step.id, &step.argv, stop, on_event)
+    match &step.moving {
+        Some(moving) => {
+            let mounts = MountPoints::read(ctx, read_mountinfo);
+            run_move(step.id, moving, ctx, &mounts, stop, on_event)
+        }
+        None => run_argv(step.id, &step.argv, stop, on_event),
+    }
+}
+
+/// The stages of a Move Step, in the order its argvs run (D264).
+const MOVE_STAGES: [MoveStage; 4] = [
+    MoveStage::Copy,
+    MoveStage::Sync,
+    MoveStage::Verify,
+    MoveStage::Remove,
+];
+
+/// Runs `moving`'s argvs, copy, sync, verify and remove, as Step `step`:
+/// each in turn as its own program, as [`run_argv`] runs one, and the next
+/// only once it exits 0. [`StepOutcome::Done`] once all four have.
+///
+/// Each of the four is spawned in its own process group, not one group for
+/// the whole Move (D269); a stop signals the group of the stage that is
+/// running, and no later stage starts.
+///
+/// - One that does not exit 0, or cannot start, ends the Step
+///   [`StepOutcome::MoveFailed`] at its stage, with its exit code or signal
+///   and its own last [`STDERR_TAIL_LINES`] stderr lines.
+/// - A stop requested while one runs ends the Step
+///   [`StepOutcome::MoveStopped`] at its stage, as [`run_argv`] stops it;
+///   one requested between two ends it at the stage that would have
+///   started next.
+/// - A stop that ends `rm` once it had unlinked the source, which an lstat
+///   finding nothing at the source shows, ends the Step
+///   [`StepOutcome::Done`] (D269): copy, sync and verify exited 0 and both
+///   checks below held, so the move is complete and [`execute`] counts its
+///   bytes. When the source is still there, or the lstat fails any other
+///   way, it stays MoveStopped at remove, and the Run says the source may
+///   already be removed rather than that it is kept.
+///
+/// Exit codes alone do not make the source safe to remove (D268): a
+/// destination that is a symlink to the source lets `cp --no-clobber` skip
+/// it and `cmp` compare the source with itself, both exiting 0. So the
+/// source is lstat'd before copy, and the destination is lstat'd twice,
+/// neither followed:
+///
+/// - once copy exits 0, it must be a regular file, another file than the
+///   source by device and inode, and not on the source's filesystem by
+///   `ctx`'s [`PreflightContext::same_device`] against the live mount
+///   table `mounts`; its device and inode are kept;
+/// - once verify exits 0, it must still be that regular file, and the
+///   source still the regular file it was before copy.
+///
+/// A check that fails ends the Step [`StepOutcome::MoveFailed`] at copy or
+/// verify, with no exit code and one line saying why.
+///
+/// Either way nothing after it runs, so the source is removed only once
+/// copy, sync and verify all exited 0 and both checks held (D261), and the
+/// destination, which may hold a partial copy, is reported and never
+/// touched (D267). A Step without exactly four argvs runs none of them and fails at copy.
+///
+/// Its commands' lines go to `on_event` as one Step's, under one
+/// [`STEP_LINE_LIMIT`].
+pub(super) fn run_move(
+    step: StepId,
+    moving: &RunMove,
+    ctx: &PreflightContext,
+    mounts: &MountPoints,
+    stop: &StopHandle,
+    on_event: &mut dyn FnMut(RunEvent),
+) -> StepOutcome {
+    let mut output = Output::new(step, on_event);
+    let outcome = move_stages(moving, ctx, mounts, stop, &mut output);
+    output.finish();
+    outcome
+}
+
+/// How `moving`'s stages end, their lines taken into `output`; see
+/// [`run_move`].
+fn move_stages(
+    moving: &RunMove,
+    ctx: &PreflightContext,
+    mounts: &MountPoints,
+    stop: &StopHandle,
+    output: &mut Output<'_>,
+) -> StepOutcome {
+    let destination = &moving.destination;
+    if moving.argvs.len() != MOVE_STAGES.len() {
+        return move_refused(
+            MoveStage::Copy,
+            "the Move Step does not have its four commands".to_owned(),
+            destination,
+        );
+    }
+    let source = match regular_file(&moving.source) {
+        Ok(source) => source,
+        Err(why) => {
+            return move_refused(
+                MoveStage::Copy,
+                format!(
+                    "nothing was copied to {}: the source {}",
+                    destination.display(),
+                    why
+                ),
+                destination,
+            )
+        }
+    };
+    // The copy's device and inode, as the check after copy read them.
+    let mut copied = None;
+    for (stage, argv) in MOVE_STAGES.into_iter().zip(&moving.argvs) {
+        if stop.is_requested() {
+            return StepOutcome::MoveStopped {
+                stage,
+                destination: destination.clone(),
+            };
+        }
+        // Each stage's tail is its own.
+        output.tail.clear();
+        match run_command(argv, stop, output) {
+            StepOutcome::Done => {}
+            StepOutcome::Failed {
+                exit_code,
+                signal,
+                stderr_tail,
+            } => {
+                return StepOutcome::MoveFailed {
+                    stage,
+                    exit_code,
+                    signal,
+                    stderr_tail,
+                    destination: destination.clone(),
+                }
+            }
+            // Stopped, the only other outcome a command ends with. A stop
+            // that landed once `rm` had unlinked the source ends a Move that
+            // is complete: its copy was checked and verified (D269).
+            _ if stage == MoveStage::Remove && source_is_gone(&moving.source) => {
+                return StepOutcome::Done
+            }
+            _ => {
+                return StepOutcome::MoveStopped {
+                    stage,
+                    destination: destination.clone(),
+                }
+            }
+        }
+        let checked = match stage {
+            MoveStage::Copy => {
+                copy_in_place(moving, &source, ctx, mounts).map(|id| copied = Some(id))
+            }
+            MoveStage::Verify => still_in_place(moving, &source, copied),
+            MoveStage::Sync | MoveStage::Remove => Ok(()),
+        };
+        if let Err(why) = checked {
+            return move_refused(stage, why, destination);
+        }
+    }
+    StepOutcome::Done
+}
+
+/// Whether lstat finds nothing at `path`: any other error, or anything
+/// there, symlink or not, is not gone.
+fn source_is_gone(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// A file's device and inode, as lstat reads them.
+type FileId = (u64, u64);
+
+/// The device and inode of a regular file.
+fn file_id(meta: &fs::Metadata) -> FileId {
+    (meta.dev(), meta.ino())
+}
+
+/// `path`'s lstat when it is a regular file, never following a symlink;
+/// else why not, as the end of a sentence about it.
+fn regular_file(path: &Path) -> Result<fs::Metadata, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(meta),
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{} is a symlink, not a regular file",
+            path.display()
+        )),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
+    }
+}
+
+/// The device and inode of `moving`'s destination once copy exited 0, or
+/// why the source must not be removed: it is not a regular file, is the
+/// source itself, or is on the source's filesystem by `ctx` and `mounts`,
+/// or that cannot be told.
+fn copy_in_place(
+    moving: &RunMove,
+    source: &fs::Metadata,
+    ctx: &PreflightContext,
+    mounts: &MountPoints,
+) -> Result<FileId, String> {
+    let copy = regular_file(&moving.destination)
+        .map_err(|why| format!("the source is kept: the destination {why}"))?;
+    let dst = moving.destination.display();
+    if file_id(&copy) == file_id(source) {
+        return Err(format!(
+            "the source is kept: the destination {dst} is the source itself"
+        ));
+    }
+    let kept = |path: &Path, e: io::Error| {
+        format!("the source is kept: {} cannot be read: {e}", path.display())
+    };
+    let resolved_dir = |path: &Path| {
+        // The Plan's paths are absolute files, so each has a parent.
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        fs::canonicalize(dir).map_err(|e| kept(dir, e))
+    };
+    let source_dir = resolved_dir(&moving.source)?;
+    let copy_dir = resolved_dir(&moving.destination)?;
+    let on = |dir, meta| OnDevice { dir, meta };
+    match (ctx.same_device)(on(&source_dir, source), on(&copy_dir, &copy), mounts) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(format!(
+                "the source is kept: the destination {dst} is on the source's filesystem"
+            ))
+        }
+        Err(PreflightResult::Unreadable { path, error }) => {
+            return Err(format!(
+                "the source is kept: {} cannot be read: {error}",
+                path.display()
+            ))
+        }
+        Err(other) => return Err(format!("the source is kept: {other:?}")),
+    }
+    Ok(file_id(&copy))
+}
+
+/// Whether, once verify exited 0, `moving`'s destination is still the
+/// regular file `copied` and its source still the regular file `source`;
+/// else why the source must not be removed.
+fn still_in_place(
+    moving: &RunMove,
+    source: &fs::Metadata,
+    copied: Option<FileId>,
+) -> Result<(), String> {
+    let dst = moving.destination.display();
+    let copy = regular_file(&moving.destination)
+        .map_err(|why| format!("the source is kept: the destination {why}"))?;
+    if Some(file_id(&copy)) != copied {
+        return Err(format!(
+            "the source is kept: the destination {dst} was replaced after it was copied"
+        ));
+    }
+    let now = regular_file(&moving.source).map_err(|why| {
+        format!("the source {why}, so it is not removed; the copy is left at {dst}")
+    })?;
+    if file_id(&now) != file_id(source) {
+        return Err(format!(
+            "the source {} was replaced after it was copied, so it is not removed; the copy is left at {dst}",
+            moving.source.display()
+        ));
+    }
+    Ok(())
+}
+
+/// A Move Step ended at `stage` by Leteo's own check, not a command's exit:
+/// [`StepOutcome::MoveFailed`] with no exit code and `why` as its one line.
+fn move_refused(stage: MoveStage, why: String, destination: &Path) -> StepOutcome {
+    StepOutcome::MoveFailed {
+        stage,
+        exit_code: None,
+        signal: None,
+        stderr_tail: vec![why],
+        destination: destination.to_path_buf(),
+    }
 }
 
 /// How `step`, a Gate whose dependencies all ended Done, ends once the user
@@ -335,6 +613,16 @@ fn run_argv(
     stop: &StopHandle,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> StepOutcome {
+    let mut output = Output::new(step, on_event);
+    let outcome = run_command(argv, stop, &mut output);
+    output.finish();
+    outcome
+}
+
+/// [`run_argv`], taking the lines `argv` writes into `output`, which the
+/// caller finishes: a failure's tail is the stderr lines `output` holds
+/// when it ends, which it takes.
+fn run_command(argv: &[String], stop: &StopHandle, output: &mut Output<'_>) -> StepOutcome {
     let Some(mut command) = step_command(argv) else {
         return failed(VecDeque::new(), "the Step has no command".to_owned());
     };
@@ -345,7 +633,6 @@ fn run_argv(
     let (sender, lines) = mpsc::channel();
     drain(child.stdout.take(), OutputStream::Stdout, sender.clone());
     drain(child.stderr.take(), OutputStream::Stderr, sender);
-    let mut output = Output::new(step, on_event);
     // When SIGTERM, then SIGKILL, was sent once the stop was seen.
     let mut terminated: Option<Instant> = None;
     let mut killed: Option<Instant> = None;
@@ -362,7 +649,7 @@ fn run_argv(
                 // Best effort: the error that matters is the one returned.
                 let _ = child.kill();
                 let _ = child.try_wait();
-                return failed(output.finish(), e.to_string());
+                return failed(mem::take(&mut output.tail), e.to_string());
             }
         }
         match (terminated, killed) {
@@ -378,16 +665,15 @@ fn run_argv(
             }
             (_, Some(since)) if since.elapsed() >= KILL_WAIT => {
                 // Stuck in the kernel: left unreaped, never waited on.
-                read_rest(&lines, &mut output);
-                output.finish();
+                read_rest(&lines, output);
                 return StepOutcome::Stopped;
             }
             _ => {}
         }
         thread::sleep(POLL_INTERVAL);
     };
-    read_rest(&lines, &mut output);
-    let tail = output.finish();
+    read_rest(&lines, output);
+    let tail = mem::take(&mut output.tail);
     if terminated.is_some() {
         StepOutcome::Stopped
     } else if status.success() {

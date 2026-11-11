@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use leteo_core::domain::{
-    Fingerprint, GateDecision, Plan, RunEvent, RunReport, StepId, StepPreflight,
+    Fingerprint, GateDecision, MovePath, Plan, RunEvent, RunReport, StepId, StepPreflight,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -10,27 +10,29 @@ use crate::adapters::run::{self, RunError, RunSession};
 use crate::adapters::scan::ScanSession;
 use crate::adapters::settings_store;
 
-/// The Plan that removes the Items at the `selection` paths in the last
-/// Scan: the Steps the user reviews and the fingerprint a Run is checked
-/// against. Nothing runs and nothing is deleted. Built on a blocking thread,
-/// so no async worker waits on it.
+/// The Plan that removes the Items at the `selection` paths and moves those
+/// of `moves`, each `{ path, targetDir }`, in the last Scan: the Steps the
+/// user reviews and the fingerprint a Run is checked against. Nothing runs
+/// and nothing is deleted. Built on a blocking thread, so no async worker
+/// waits on it.
 #[tauri::command]
 pub async fn build_plan(
     selection: Vec<String>,
+    moves: Vec<MovePath>,
     scans: State<'_, ScanSession>,
 ) -> Result<Plan, String> {
     let selection: Vec<PathBuf> = selection.into_iter().map(PathBuf::from).collect();
     let scans = scans.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        run::plan_for_selection(&scans, &selection).map(|(_, plan)| plan)
+        run::plan_for_selection(&scans, &selection, &moves).map(|(_, plan)| plan)
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
-/// The preflight of every Step of the Plan for the `selection` paths in the
-/// last Scan, refused unless that Plan's fingerprint is
+/// The preflight of every Step of the Plan for the `selection` paths and
+/// the `moves` in the last Scan, refused unless that Plan's fingerprint is
 /// `reviewed_fingerprint`. A dry run: nothing runs and nothing is deleted.
 /// It reads the settings in `app_config_dir()` afresh for the user's
 /// protected paths, and the disk and `/proc`, on a blocking thread, so no
@@ -38,6 +40,7 @@ pub async fn build_plan(
 #[tauri::command]
 pub async fn preflight(
     selection: Vec<String>,
+    moves: Vec<MovePath>,
     reviewed_fingerprint: String,
     scans: State<'_, ScanSession>,
     app: AppHandle,
@@ -48,16 +51,22 @@ pub async fn preflight(
     let scans = scans.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let settings = settings_store::load(&config_dir).map_err(|e| e.to_string())?;
-        run::preflight_selection(&scans, &selection, reviewed, &settings.protected_paths)
-            .map_err(|e| e.to_string())
+        run::preflight_selection(
+            &scans,
+            &selection,
+            &moves,
+            reviewed,
+            &settings.protected_paths,
+        )
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Runs the Plan for the `selection` paths in the last Scan, refused unless
-/// that Plan's fingerprint is `reviewed_fingerprint`, sending each Step's
-/// start, output lines and end on `on_event`.
+/// Runs the Plan for the `selection` paths and the `moves` in the last
+/// Scan, refused unless that Plan's fingerprint is `reviewed_fingerprint`,
+/// sending each Step's start, output lines and end on `on_event`.
 ///
 /// The Run's busy slot and the Scan's are taken before the Run moves to a
 /// blocking thread, so a second start, or one while a Scan runs, is refused
@@ -74,6 +83,7 @@ pub async fn preflight(
 #[tauri::command]
 pub async fn start_run(
     selection: Vec<String>,
+    moves: Vec<MovePath>,
     reviewed_fingerprint: String,
     on_event: Channel<RunEvent>,
     runs: State<'_, RunSession>,
@@ -98,6 +108,7 @@ pub async fn start_run(
             run,
             &scans,
             &selection,
+            &moves,
             reviewed,
             &settings.protected_paths,
             data_dir.as_deref(),

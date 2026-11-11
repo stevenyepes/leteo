@@ -30,9 +30,12 @@ pub const THRESHOLD_BYTES: u64 = 1 << 30;
 /// The extensions of a disk image, matched ignoring ASCII case.
 pub const EXTENSIONS: [&str; 5] = ["qcow2", "vdi", "vmdk", "vhd", "vhdx"];
 
-/// The caution on every Item.
+/// The caution on every Item. A move keeps the image but breaks any VM
+/// definition that names its path, so the note says so.
 const NOTE: &str = "A virtual machine's whole disk. Everything on it is lost. \
-     Moving it to another disk is planned.";
+     It can be moved to another disk instead, but a VM defined in \
+     virt-manager, GNOME Boxes or VirtualBox that points at this path will \
+     break, and the VM must be shut down first.";
 
 /// One amber Item per file in `files` with an image extension and above
 /// [`THRESHOLD_BYTES`] on disk, removed as a tree: [`images_over`] at the
@@ -262,6 +265,19 @@ mod tests {
         assert_eq!(result.items.len(), 1);
         assert!(!result.items[0].preselected);
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
-        assert!(Plan::from_selection(&scan, &[ItemId(0)]).is_ok());
+        assert!(Plan::from_selection(&scan, &[ItemId(0)], &[]).is_ok());
+    }
+
+    #[test]
+    fn the_note_offers_a_move_and_warns_a_vm_definition_breaks() {
+        let tree = Tree::new(HOME).file("vms/arch.qcow2", 2 * GIB);
+        let items = images(Path::new(HOME), &tree.files(), &[]);
+        let note = items[0].note.unwrap_or_default();
+        assert!(!note.contains("planned"), "{note}");
+        assert!(note.contains("moved to another disk"), "{note}");
+        for manager in ["virt-manager", "GNOME Boxes", "VirtualBox"] {
+            assert!(note.contains(manager), "{note}");
+        }
+        assert!(note.contains("shut down"), "{note}");
     }
 }

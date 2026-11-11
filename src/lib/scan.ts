@@ -37,7 +37,7 @@ export type CleanMethod =
   | { kind: 'tool-command'; argv: string[] }
   | { kind: 'remove-tree'; path: string }
   | { kind: 'privileged'; op: PrivilegedOp }
-  /** Nothing Leteo runs: the user acts in Steam (D261). */
+  /** Nothing Leteo runs: the user acts in Steam (D272). */
   | { kind: 'in-steam'; actions: SteamAction[] };
 
 /** When an Item was last put to use. Times are Unix seconds. */

@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import {
+  deselectPath,
   getProtectedPaths,
   getSelection,
   keepSelectionWithin,
@@ -353,6 +354,25 @@ describe('setItemSelected', () => {
     setItemSelected({ ...unavailablePre, unavailable: null }, true);
     setItemSelected(unavailablePre, false);
     expect(getSelection().has(unavailablePre.path)).toBe(false);
+  });
+});
+
+describe('deselectPath', () => {
+  it('unticks only that path', () => {
+    seedSelection(report([mixed, other]));
+    deselectPath(safePre.path);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('publishes nothing when the path is not ticked', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    const listener = vi.fn();
+    const unsubscribe = subscribeSelection(listener);
+    deselectPath(safePre.path);
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+    expect(getSelection()).toBe(before);
   });
 });
 

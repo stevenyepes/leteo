@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SECS_PER_DAY } from '../lib/format';
 import type { ScanItem } from '../lib/scan';
@@ -70,6 +71,8 @@ function renderTable(
     showSize?: boolean;
     sizeHeading?: string;
     columns?: readonly TableColumn[];
+    rowActionFor?: (item: ScanItem) => ReactNode | null;
+    aside?: ReactNode;
   } = {},
 ) {
   return render(
@@ -766,6 +769,62 @@ describe('CategoryTable', () => {
       ]);
       expect(screen.getAllByText(SNIPPET)).toHaveLength(1);
       expect(screen.getAllByRole('button', { name: 'Copy' })).toHaveLength(1);
+    });
+  });
+
+  describe('row action and aside slot', () => {
+    const moveFor = (item: ScanItem) =>
+      item.safety === 'your-call' || item.path === MID ? (
+        <button type="button">Move {item.path}</button>
+      ) : null;
+
+    function rowOf(path: string): HTMLElement {
+      return toggleFor(path).closest('li') as HTMLElement;
+    }
+
+    it("renders rowActionFor's node in its row, and nothing where it returns null", () => {
+      renderTable(items, [], () => {}, { rowActionFor: moveFor });
+      expect(within(rowOf(BETA)).getByRole('button', { name: `Move ${BETA}` })).toBeVisible();
+      expect(within(rowOf(MID)).getByRole('button', { name: `Move ${MID}` })).toBeVisible();
+      for (const path of [ZETA, ALPHA]) {
+        expect(within(rowOf(path)).queryByRole('button', { name: /^Move / })).toBeNull();
+        expect(rowOf(path).querySelector('.category-table__action')).toBeNull();
+      }
+      expect(screen.getAllByRole('button', { name: /^Move / })).toHaveLength(2);
+    });
+
+    it('renders no action cell or column without rowActionFor', () => {
+      renderTable();
+      const region = screen.getByRole('region', { name: 'Test Items' });
+      expect(region.querySelector('.category-table__action')).toBeNull();
+      expect(region).not.toHaveClass('category-table--action');
+    });
+
+    it('keeps the row action a tab stop of its own, outside the toggles roving tabindex', () => {
+      renderTable(items, [], () => {}, { rowActionFor: moveFor });
+      const action = screen.getByRole('button', { name: `Move ${BETA}` });
+      expect(action).not.toHaveAttribute('tabindex', '-1');
+      // One tab stop over the toggles still, and the arrows still move among them only.
+      expect(toggles().filter((toggle) => toggle.tabIndex === 0)).toHaveLength(1);
+      toggleFor(ZETA).focus();
+      fireEvent.keyDown(toggleFor(ZETA), { key: 'ArrowDown' });
+      expect(toggleFor(MID)).toHaveFocus();
+    });
+
+    it('renders the aside slot in the side panel, after Selected and before Will run', () => {
+      renderTable(items, [], () => {}, {
+        aside: <section aria-label="Move">Move panel</section>,
+      });
+      const panel = screen.getByRole('region', { name: 'Move' });
+      expect(panel).toHaveTextContent('Move panel');
+      const side = panel.closest('aside') as HTMLElement;
+      const order = [...side.children].map((child) => child.getAttribute('aria-label'));
+      expect(order).toEqual(['Selected', 'Move', 'Will run']);
+    });
+
+    it('renders no aside content without the slot', () => {
+      renderTable();
+      expect(screen.queryByRole('region', { name: 'Move' })).toBeNull();
     });
   });
 });

@@ -1,0 +1,52 @@
+[
+  {
+    "source": "/home/ana/vm/win11.qcow2",
+    "targetDir": "/mnt/data/VMs",
+    "lines": [
+      "cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2",
+      "sync --data -- /mnt/data/VMs/win11.qcow2",
+      "cmp --silent -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2",
+      "rm -- /home/ana/vm/win11.qcow2"
+    ]
+  },
+  {
+    "source": "/home/ana/Videos/old trip.mkv",
+    "targetDir": "/mnt/data",
+    "lines": [
+      "cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- '/home/ana/Videos/old trip.mkv' '/mnt/data/old trip.mkv'",
+      "sync --data -- '/mnt/data/old trip.mkv'",
+      "cmp --silent -- '/home/ana/Videos/old trip.mkv' '/mnt/data/old trip.mkv'",
+      "rm -- '/home/ana/Videos/old trip.mkv'"
+    ]
+  },
+  {
+    "source": "/home/ana/vm/it's.img",
+    "targetDir": "/mnt/data",
+    "lines": [
+      "cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- '/home/ana/vm/it'\\''s.img' '/mnt/data/it'\\''s.img'",
+      "sync --data -- '/mnt/data/it'\\''s.img'",
+      "cmp --silent -- '/home/ana/vm/it'\\''s.img' '/mnt/data/it'\\''s.img'",
+      "rm -- '/home/ana/vm/it'\\''s.img'"
+    ]
+  },
+  {
+    "source": "/home/ana/vm/win11.qcow2",
+    "targetDir": "/",
+    "lines": [
+      "cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- /home/ana/vm/win11.qcow2 /win11.qcow2",
+      "sync --data -- /win11.qcow2",
+      "cmp --silent -- /home/ana/vm/win11.qcow2 /win11.qcow2",
+      "rm -- /home/ana/vm/win11.qcow2"
+    ]
+  },
+  {
+    "source": "/home/ana/vm/a\tb​.img",
+    "targetDir": "/mnt/data",
+    "lines": [
+      "cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- $'/home/ana/vm/a\\tb\\u200b.img' $'/mnt/data/a\\tb\\u200b.img'",
+      "sync --data -- $'/mnt/data/a\\tb\\u200b.img'",
+      "cmp --silent -- $'/home/ana/vm/a\\tb\\u200b.img' $'/mnt/data/a\\tb\\u200b.img'",
+      "rm -- $'/home/ana/vm/a\\tb\\u200b.img'"
+    ]
+  }
+]

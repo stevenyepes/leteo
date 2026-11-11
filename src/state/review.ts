@@ -1,3 +1,4 @@
+import { formatBytes } from '../lib/format';
 import type { Plan, PreflightResult, StepPreflight } from '../lib/run';
 
 /** The semantic tone a dry-run result is drawn in. */
@@ -20,13 +21,16 @@ export interface PlanSummary {
   userCount: number;
 }
 
-/** Summarizes the Steps the user is reviewing. */
+/**
+ * Summarizes the Steps the user is reviewing. A Move Step runs as the user and is never
+ * counted as gated: the user approves it here, not through polkit (D262).
+ */
 export function summarizePlan(plan: Plan): PlanSummary {
   let totalBytes = 0;
   let gatedCount = 0;
   for (const step of plan.steps) {
     totalBytes += step.expectedBytes;
-    if (step.needsRoot) gatedCount += 1;
+    if (step.needsRoot && step.kind.kind !== 'move') gatedCount += 1;
   }
 
   const stepCount = plan.steps.length;
@@ -82,6 +86,62 @@ export function describeResult(result: PreflightResult): ResultView {
         label: 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
         tone: 'inert',
         glyph: 'lock',
+      };
+    case 'not-a-file':
+      return { label: 'not a file', tone: 'error', glyph: 'changed', detail: result.path };
+    case 'open-by':
+      return {
+        label: 'open in a program',
+        tone: 'decision',
+        glyph: 'pause',
+        detail: `PID ${result.pid} · ${result.comm}`,
+      };
+    case 'destination-exists':
+      // Never overwritten: the user decides what to do with the file already there.
+      return {
+        label: 'destination already exists',
+        tone: 'decision',
+        glyph: 'shield',
+        detail: result.path,
+      };
+    case 'destination-parent-missing':
+      return { label: 'target folder is gone', tone: 'inert', glyph: 'dash', detail: result.path };
+    case 'destination-not-directory':
+      return {
+        label: 'target is not a folder',
+        tone: 'error',
+        glyph: 'changed',
+        detail: result.path,
+      };
+    case 'destination-same-device':
+      return {
+        label: 'target is on the same Volume',
+        tone: 'inert',
+        glyph: 'dash',
+        detail: `${result.path} · moving there frees nothing`,
+      };
+    case 'destination-pseudo-fs':
+      // A typed folder is held to the picker's pseudo-filesystem rule (D270).
+      return {
+        label: 'target is not a disk Volume',
+        tone: 'error',
+        glyph: 'dash',
+        detail: `${result.path} · is on ${result.fsType}, not a disk Volume the file would survive on`,
+      };
+    case 'destination-too-large':
+      return {
+        label: 'too large for the target',
+        tone: 'error',
+        glyph: 'dash',
+        detail: `${result.path} · ${result.fsType} cannot hold one file of ${formatBytes(result.needed)}`,
+      };
+    case 'no-space':
+      // `needed` excludes the headroom a move also leaves free (D266).
+      return {
+        label: 'not enough space',
+        tone: 'error',
+        glyph: 'dash',
+        detail: `${result.path} · needs ${formatBytes(result.needed)} plus room to spare, ${formatBytes(result.avail)} free`,
       };
     default: {
       const exhaustive: never = result;

@@ -625,7 +625,7 @@ mod tests {
                 "command",
                 "detector",
                 // Always null here: no engine feeds the Steam games pass yet
-                // (D261), and an older file lacking the key is still this
+                // (D272), and an older file lacking the key is still this
                 // shape.
                 "game",
                 "label",

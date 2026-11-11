@@ -1384,10 +1384,10 @@ mod tests {
             let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
             for (id, item) in scan.items() {
                 assert!(
-                    Plan::from_selection(&scan, &[id]).is_ok(),
+                    Plan::from_selection(&scan, &[id], &[]).is_ok(),
                     "{}: {:?}",
                     item.path.display(),
-                    Plan::from_selection(&scan, &[id]).err()
+                    Plan::from_selection(&scan, &[id], &[]).err()
                 );
                 checked += 1;
             }
@@ -2714,9 +2714,9 @@ mod tests {
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
         let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
         assert!(
-            Plan::from_selection(&scan, &ids).is_ok(),
+            Plan::from_selection(&scan, &ids, &[]).is_ok(),
             "{:?}",
-            Plan::from_selection(&scan, &ids).err()
+            Plan::from_selection(&scan, &ids, &[]).err()
         );
     }
 
@@ -2769,9 +2769,9 @@ mod tests {
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], vec![item]);
         let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
         assert!(
-            Plan::from_selection(&scan, &ids).is_ok(),
+            Plan::from_selection(&scan, &ids, &[]).is_ok(),
             "{:?}",
-            Plan::from_selection(&scan, &ids).err()
+            Plan::from_selection(&scan, &ids, &[]).err()
         );
     }
 
@@ -2959,7 +2959,7 @@ mod tests {
 
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
         let (id, _) = scan.items().next().unwrap();
-        let plan = Plan::from_selection(&scan, &[id]);
+        let plan = Plan::from_selection(&scan, &[id], &[]);
         assert!(plan.is_ok(), "{:?}", plan.err());
     }
 

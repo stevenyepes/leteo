@@ -1,7 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
+import type { MoveRequest } from '../lib/run';
 import type { NavId } from '../nav';
+import { getMoves, useMoves } from '../state/moves';
 import { useNow } from '../state/now';
 import {
   deriveOverview,
@@ -266,6 +268,7 @@ export function Overview({
     volumeId: string;
     mountPoint: string;
     paths: string[];
+    moves: MoveRequest[];
   } | null>(null);
   const reviewPlanRef = useRef<HTMLButtonElement>(null);
   const reviewWasOpen = useRef(false);
@@ -274,6 +277,7 @@ export function Overview({
   const { run, report, staleAfterSecs } = useScan();
   const activeRun = useRun();
   const selection = useSelection();
+  const queuedMoves = useMoves();
   const protectedPaths = useProtectedPaths();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
@@ -331,14 +335,18 @@ export function Overview({
   const hasSelectedItem = Boolean(
     reportItemPaths && [...reportItemPaths].some((path) => selection.has(path)),
   );
+  // A queued move alone is enough to review: its Step is in the Plan with or without removals.
+  const hasQueuedMove = Boolean(
+    reportItemPaths && [...queuedMoves.keys()].some((path) => reportItemPaths.has(path)),
+  );
   const age = report ? scanAgeSecs(report.scannedAt, now) : null;
   const canReview = Boolean(
     volume && data && run.phase !== 'scanning' && activeRun.phase !== 'running',
   );
 
-  const openReview = (paths: string[]) => {
+  const openReview = (paths: string[], moves: MoveRequest[] = []) => {
     if (!volume) return;
-    setReview({ volumeId: volume.id, mountPoint: volume.mountPoint, paths });
+    setReview({ volumeId: volume.id, mountPoint: volume.mountPoint, paths, moves });
     setReviewNotice(null);
     onReviewOpenChange?.(true);
   };
@@ -389,9 +397,12 @@ export function Overview({
               rescanDisabledReason={disabledReason}
               reviewPlanDisabledReason={activeRun.phase === 'running' ? RUNNING_REASON : undefined}
               onReviewPlan={
-                canReview && hasSelectedItem
+                canReview && (hasSelectedItem || hasQueuedMove)
                   ? () =>
-                      openReview(Array.from(selection).filter((path) => reportItemPaths?.has(path)))
+                      openReview(
+                        Array.from(selection).filter((path) => reportItemPaths?.has(path)),
+                        getMoves().filter((move) => reportItemPaths?.has(move.path)),
+                      )
                   : undefined
               }
               reviewPlanExpanded={activeReview !== null}
@@ -524,6 +535,7 @@ export function Overview({
       {activeReview !== null && (
         <ReviewSheet
           paths={activeReview.paths}
+          moves={activeReview.moves}
           mountPoint={activeReview.mountPoint}
           onClose={() => {
             setReview(null);
@@ -531,7 +543,8 @@ export function Overview({
           }}
           onStartRun={(paths, plan) => {
             if (volume?.id !== activeReview.volumeId) return;
-            beginRun(paths, plan);
+            // The moves the sheet was opened with, so the Run matches the reviewed Plan.
+            beginRun(paths, activeReview.moves, plan);
             setReview(null);
             onReviewOpenChange?.(false);
             onStartRun?.();

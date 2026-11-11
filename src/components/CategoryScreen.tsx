@@ -39,6 +39,10 @@ type CategoryScreenProps = AgeProps & {
   sizeHeading?: string;
   /** Columns after the path; keep it module-level or memoised, as the callbacks are. */
   columns?: readonly TableColumn[];
+  /** A control at the end of a row, or `null` for none; see CategoryTable. */
+  rowActionFor?: (item: ScanItem) => ReactNode | null;
+  /** Shown in the table's side panel after Selected; only drawn with the table. */
+  aside?: ReactNode;
   /** One line of the "Not measured" list. */
   deniedCopy?: (result: CategoryResult) => string;
   /** Replaces the "Detector errors" list; only called when a result failed. */
@@ -118,6 +122,8 @@ export function CategoryScreen({
   showSize,
   sizeHeading,
   columns,
+  rowActionFor,
+  aside,
   deniedCopy = defaultDeniedCopy,
   renderErrors = defaultErrors,
   renderExtra,
@@ -222,6 +228,8 @@ export function CategoryScreen({
                 showSize={showSize}
                 sizeHeading={sizeHeading}
                 columns={columns}
+                rowActionFor={rowActionFor}
+                aside={aside}
               />
             ) : empty ? (
               <section className="category-screen__panel glass-panel">

@@ -158,7 +158,8 @@ crate.
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
 │           │   ├── toolchain.rs       Toolchain, ToolchainManager, ToolchainDefaults, UNPINNED_TOOLTIP: an installed version and its flag (D230)
-│           │   ├── plan.rs            Plan, Step, StepKind, PlanError: from_selection (D53–D56)
+│           │   ├── plan.rs            Plan, Step, StepKind, MoveRequest, MovePath, PlanError: from_selection (D53–D56, D264)
+│           │   ├── move_target.rs     MOVE_HEADROOM_BYTES, fits, too_large_for_fs, MoveTarget, MoveFit, move_targets (D265, D266)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
@@ -191,7 +192,7 @@ crate.
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
 │           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB on disk, Large files & games (D238, D252, D254)
 │           │   ├── large_file.rs      largest(): the largest-unclaimed-files post-pass, the 50 largest over 512 MiB on disk, amber, Large files & games (D253, D254)
-│           │   ├── steam.rs           games(): the Steam games post-pass over app manifests, unavailable InSteam Items; PREFIX and SHADER_CACHE: compatdata/<appid> and shadercache/<appid> in every library_roots() library (D261, D262)
+│           │   ├── steam.rs           games(): the Steam games post-pass over app manifests, unavailable InSteam Items; PREFIX and SHADER_CACHE: compatdata/<appid> and shadercache/<appid> in every library_roots() library (D272, D273)
 │           │   ├── journal.rs         journalctl --disk-usage into one amber gated journal-vacuum Item over 500 MiB; retarget(); claims /var/log/journal (D239)
 │           │   ├── coredump.rs        /var/lib/systemd/coredump as the gated coredump-clean Item, coredumpctl list as a zero-byte count (D239)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
@@ -231,7 +232,7 @@ crate.
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
 │               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
-│               ├── vdf.rs             parse(): Valve KeyValues text; library_paths(): libraryfolders.vdf; AppManifest::parse(): an appmanifest_<appid>.acf (D262)
+│               ├── vdf.rs             parse(): Valve KeyValues text; library_paths(): libraryfolders.vdf; AppManifest::parse(): an appmanifest_<appid>.acf (D273)
 │               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
 │               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
@@ -280,8 +281,8 @@ crate.
 │       │   │   └── tests.rs   real-filesystem tests on temp-dir fixtures
 │       │   └── run/           the Run engine: the first code path that deletes
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
-│       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use
-│       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait
+│       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use; a Move's destination, open handles and fit
+│       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait, a Move's four argvs
 │       │       ├── gate.rs    gate_command(), run_gate(), capture_gate(), helper_installed(), GateWait: the pkexec launch and its capture mode (D244)
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
@@ -292,7 +293,7 @@ crate.
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
 │           ├── snapshots.rs   list_snapshots
-│           └── volumes.rs     list_volumes
+│           └── volumes.rs     list_volumes, move_targets
 ├── src/                       React frontend
 │   ├── main.tsx
 │   ├── App.tsx
@@ -314,6 +315,8 @@ crate.
 │   │   ├── SystemApps.test.tsx
 │   │   ├── LargeFiles.tsx     Large files & games screen: VM images, AI models and the largest unclaimed files, grouped by Section, none pre-selected
 │   │   ├── LargeFiles.test.tsx
+│   │   ├── MovePanel.tsx      Large files' Move panel: target Volume radiogroup, fit lines, Folder field, the four commands
+│   │   ├── MovePanel.test.tsx
 │   │   ├── Snapshots.tsx      Snapshots screen: the List snapshots Gate, snapper rows grouped by Config, the quotas note, the read-only btrfs panels
 │   │   ├── Snapshots.test.tsx
 │   │   ├── GateCard.tsx       the amber "Needs admin rights" Gate card, shared by RunView and Snapshots
@@ -325,11 +328,11 @@ crate.
 │   ├── lib/
 │   │   ├── appInfo.ts         typed wrapper for get_app_info
 │   │   ├── appInfo.test.ts
-│   │   ├── volumes.ts         Volume types and the typed wrapper for list_volumes
+│   │   ├── volumes.ts         Volume and MoveTarget types and the typed wrappers for list_volumes and move_targets
 │   │   ├── volumes.test.ts
 │   │   ├── scan.ts            Scan types and the typed wrappers for start_scan, cancel_scan, rescan_category
 │   │   ├── scan.test.ts
-│   │   ├── run.ts             Run types and the typed wrappers for build_plan, preflight, start_run, stop_run, answer_gate
+│   │   ├── run.ts             Run types, MoveRequest and the typed wrappers for build_plan, preflight, start_run, stop_run, answer_gate
 │   │   ├── run.test.ts
 │   │   ├── settings.ts        Settings, DetectorInfo, the validate*() mirrors and the typed wrappers for every settings command
 │   │   ├── settings.test.ts
@@ -344,6 +347,9 @@ crate.
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
 │   │   ├── selection.ts       selected Item paths, reseeded on each new report, re-seeded by delta on a threshold change
+│   │   ├── moveQueue.ts       the raw queued-moves store, path → target folder; only selection.ts and moves.ts import it
+│   │   ├── moves.ts           queueMove(), cancelMove(), getMoves(), useMoves(): a queued move unticks that Item's removal
+│   │   ├── moves.test.ts
 │   │   ├── settings.ts        the shared Settings and DetectorInfo[] store the Settings screen, App and BuildArtifacts read
 │   │   ├── snapshots.ts       the List snapshots Gate's phase and listed view; merges the snapper Category into the Scan
 │   │   ├── snapshots.test.ts
@@ -505,7 +511,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
   nothing feeds `libvirt` yet. `detectors/steam.rs` holds two detectors and
   `games()`, a post-pass over the Steam app manifests the engine reads, which
-  nothing feeds yet (D261).
+  nothing feeds yet (D272).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.
@@ -858,20 +864,23 @@ are checked by hand, not by `npm run checks`.
 
 ## Plans
 
-A Plan turns the Items the user ticked into ordered Steps. It is built in the core
-and is pure: nothing in `domain/plan.rs` runs, deletes or checks the disk.
+A Plan turns the Items the user ticked, and the moves the user queued, into ordered
+Steps. It is built in the core and is pure: nothing in `domain/plan.rs` runs, deletes
+or checks the disk.
 
 **The input is a `ScanResult`.** `domain/scan_result.rs` holds what one Scan found:
 the Items in Scan order, the home directory and every mount point of every detected
 Volume. An `ItemId` is an Item's position in that one `ScanResult`. Ids are not
 stable across Scans (D58).
 
-**The flow: `Plan::from_selection(scan, selected)`.**
+**The flow: `Plan::from_selection(scan, selected, moves)`.** `moves` is a list of
+`MoveRequest { item, target_dir }`; every caller with no move passes `&[]`.
 
 1. The Scan's context is checked before the selection is read: an unusable home
    or mount list is `InvalidScanContext`, whatever is selected. The selection is a
-   set: order and repeats do not matter. An empty one is `EmptySelection`, and an
-   id the Scan does not hold is `UnknownItem`.
+   set: order and repeats do not matter. An empty selection with no moves is
+   `EmptySelection`; either may be empty alone. An id the Scan does not hold is
+   `UnknownItem`.
 2. Every selected Item is checked, in id order, and the first failure refuses the
    whole selection. The checks are below.
 3. Items are grouped into Steps. Items merge when they share the key
@@ -888,18 +897,41 @@ stable across Scans (D58).
    two user-level Steps may run the same command (`DuplicateCommand`) or remove
    equal or nested trees (`OverlappingRemoval`), since either would count the same
    bytes twice (D69).
-4. Steps are ordered: user-level Steps first, then gated ones. Inside each group
+4. Each move then becomes one `StepKind::Move` Step, in request order, after every
+   selected Item has passed. A Move Step never merges and is never compared with
+   the removal Steps for `DuplicateCommand` or `OverlappingRemoval`; the move
+   refusals below cover it.
+5. Steps are ordered: user-level Steps first, then gated ones. Inside each group
    they sort by Category (rail order), then expected bytes, largest first, then
    `display`, then their first Item id. That key is a total order, so the same
    selection always yields the same Plan. Steps are numbered from 1 in that order
    (D55).
-5. The ordered Steps are fingerprinted (D57).
+6. The ordered Steps are fingerprinted (D57).
 
 A Step's argv comes from `CleanMethod::commands()` and its `display` from
 `CleanMethod::display()`, never rewritten after (D27). `StepKind` is
-`UserCommand { argv }` or `Privileged { op }`; there is no kind that holds a shell
-string, and `needs_root` is true exactly for `Privileged`, which makes the Step a
-Gate (D53).
+`UserCommand { argv }`, `Privileged { op }` or `Move { source, destination, argvs }`;
+there is no kind that holds a shell string, and `needs_root` is true exactly for
+`Privileged`, which makes the Step a Gate (D53).
+
+**A Move Step** (D261–D264) copies one file to another Volume, verifies the copy, then
+removes the source. It runs as the user and is not a Gate: `needs_root` is false
+and the user approves it at the Review sheet (D262). `source` is the Item's path,
+and `destination` is `target_dir` joined with the source's file name. `argvs` are
+exactly four, in the order they run, built only by `move_argvs`:
+
+1. `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- <src> <dst>`
+2. `sync --data -- <dst>`
+3. `cmp --silent -- <src> <dst>`
+4. `rm -- <src>`
+
+The argvs are pinned. No `USER_PROGRAMS` row admits `cp`, `sync`, `cmp` or a bare
+`rm --`, so no Item's `CleanMethod` can run one. Only a Move Step carries them, and
+the `rm` has no `-r`, so it never removes a directory (D264). Its `display` is the
+four argvs, each shell-quoted, joined by `\n`. `dry_run` joins them with ` && `.
+Its `title` is the Item's label, and its `expected_bytes` are the Item's size.
+`removed_operands` is the source alone: the destination is written, never removed.
+Only `vm-image` and `large-file` Items may move (`MOVABLE_DETECTORS`, D261).
 
 **Refusals.** `PlanError` names the Item and why:
 
@@ -986,18 +1018,45 @@ Gate (D53).
   A Step covering one Item is not checked: the `~/.cache` remainder's Item is
   `~/.cache` itself while its `rm` names the children (D68).
 
+Moves are checked after every selected Item, in request order (step 4), and the
+first failure refuses the whole Plan. For each move, in this order:
+
+- `MovedAndRemoved { id }`: the Item is also selected for removal. An Item is moved
+  or removed, never both.
+- `UnknownItem`, `NonUtf8ItemPath` and `Unavailable`, as for a selected Item.
+- `MoveNotAllowed { id }`: the Item was not found by the `vm-image` or `large-file`
+  detector.
+- `UnsafeRemovePath`: the source fails the same remove-path refusals as an `rm`
+  operand (`Relative`, `ParentComponent`, `Root`, `Home`, `HomeAncestor`,
+  `MountRoot`, `HoldsMountPoint`, `NotCanonical`), since the last argv removes it.
+- `UnsafeMoveTarget { id, reason }`: `target_dir` is not UTF-8 (`NonUtf8`), is
+  relative (`Relative`), has a `..` (`ParentComponent`), is not canonical
+  (`NotCanonical`), or holds shell syntax (`ShellSyntax`). `ShellSyntax` is used
+  only for a move's target folder.
+- `MoveOntoSource { id }`: the destination is the source or lies inside it.
+- `ShellString`: any of the four argvs fails the shell rule.
+- `DuplicateMoveDestination { destination }`: an earlier move already writes that
+  destination.
+
+These checks are lexical. The target folder's existence, type, device and space are
+the Run's preflight (D265; see [Runs](#runs)).
+
 **Fingerprint.** `domain/fingerprint.rs` hashes the ordered Steps with FNV-1a 64
 over a versioned, length-prefixed encoding: for each Step its kind, its argvs, root,
 Category, `display`, Item paths, expected bytes and dependencies. Titles and Item ids
 are left out. It shows and serialises as 16 lower-case hex characters. It detects
-drift; it is not a tamper seal (D57).
+drift; it is not a tamper seal (D57). The version tag is `leteo-plan-v2`
+(`FINGERPRINT_VERSION` in `plan.rs`). `v2` added the Move kind, tagged `2`, which
+hashes its source and destination before its four argvs. A reviewed approval of a
+move is therefore bound to its exact commands and destination, and any Plan
+reviewed under `v1` no longer matches.
 
 **Dry run.** `Plan::dry_run()` renders one line per Step, `"{id}. {display}"`, with
 `[gate] ` before the display of a gated Step. It renders only and checks nothing.
 
 **The run engine never accepts a Plan from the webview.** `Plan` has no
-`Deserialize`. The webview shows the Plan and sends back the selection and the
-fingerprint the user reviewed. The run engine (`src-tauri/src/adapters/run/`, see
+`Deserialize`. The webview shows the Plan and sends back the selection, the queued
+moves as `{ path, targetDir }` (`MovePath`) and the fingerprint the user reviewed. The run engine (`src-tauri/src/adapters/run/`, see
 [Runs](#runs)) rebuilds the Plan with `from_selection` from the `ScanResult` the
 reviewed Plan was built from, and runs it only if `Plan::check_fingerprint(reviewed)`
 is `Ok`; otherwise it stops with `FingerprintMismatch`. A fresh Scan would not do:
@@ -1027,22 +1086,27 @@ engine is the I/O adapter `src-tauri/src/adapters/run/`; its pure rules and type
 are in `leteo-core`'s `domain/run.rs` and `domain/gate.rs`, and the five commands
 in `src-tauri/src/commands/run.rs` only parse, call it and map errors.
 
-**The input is a selection and a reviewed fingerprint** (D129). The webview sends
-the selected Item paths, as its selection store holds them (D97), and the 16-hex
-fingerprint of the Plan it showed. The engine takes one snapshot of the stored Scan
+**The input is a selection, the queued moves and a reviewed fingerprint** (D129).
+The webview sends the selected Item paths, as its selection store holds them (D97),
+the queued moves as `{ path, targetDir }`, and the 16-hex fingerprint of the Plan it
+showed. The engine takes one snapshot of the stored Scan
 (`ScanSession::last_scan()`), turns it into a `ScanResult` (`LastScan::scan_result`:
 home, every walked root, skipped path and mount of the scanned Volume as mount
 points, the Items in report order) and maps each path to the one Item that has it
-(`ScanResult::ids_of`). A path no Item has, or that two Items share, refuses the
-request. `Plan::from_selection` then rebuilds the Plan, and `check_fingerprint`
-refuses it unless it is the one reviewed. A rescan that replaced a Category since
+(`ScanResult::ids_of`). Each move's `path` is mapped the same way, into a
+`MoveRequest` with its `targetDir`. A path no Item has, or that two Items share,
+refuses the request. `Plan::from_selection` then rebuilds the Plan, and
+`check_fingerprint` refuses it unless it is the one reviewed. A move rebuilt with
+another target folder has another destination and argvs, so its fingerprint
+differs and nothing runs. A rescan that replaced a Category since
 the review changes the Plan, so its fingerprint catches it.
 
-- `build_plan(selection)` returns that Plan, for review. Nothing runs.
-- `preflight(selection, reviewedFingerprint)` returns every Step's preflight, in
-  Plan order. A dry run: it reads the disk and `/proc` and nothing else.
-- `start_run(selection, reviewedFingerprint, onEvent)` runs the Plan and returns a
-  `RunReport`, streaming `RunEvent`s over a `Channel`.
+- `build_plan(selection, moves)` returns that Plan, for review. Nothing runs.
+- `preflight(selection, moves, reviewedFingerprint)` returns every Step's preflight,
+  in Plan order. A dry run: it reads the disk and `/proc`, and runs `df` on a Move's
+  target folder, and nothing else.
+- `start_run(selection, moves, reviewedFingerprint, onEvent)` runs the Plan and
+  returns a `RunReport`, streaming `RunEvent`s over a `Channel`.
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
 - `answer_gate(step, decision)` answers the Gate the Run is waiting on with `skip`
   or `authenticate`; `true` only when the answer was accepted (see
@@ -1052,6 +1116,9 @@ the review changes the Plan, so its fingerprint catches it.
 - `list_privileged_actions()`, in the same file, takes no arguments and returns
   the helper's audit log entries, newest first (see the audit log below).
   Read-only.
+- `move_targets(path)`, in `src-tauri/src/commands/volumes.rs`, lists the Volumes
+  the Item at `path` in the stored Scan could be moved to, each with its fit (see
+  the Move preflight below). Nothing is moved.
 - `list_snapshots()`, in `src-tauri/src/commands/snapshots.rs`, takes no arguments,
   launches the helper's read-only query ops and puts snapper's snapshots into the
   stored Scan (see [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing
@@ -1124,6 +1191,68 @@ working directory is inside an Item path or one of the Step's project roots
 process Leteo may not inspect is passed over, and a cwd that was already removed
 is not counted.
 
+**A Move Step's preflight** (D265–D267). A Move's source is both its Item path and
+its one removed operand, so it meets every check above first. `RunStep.moving` holds
+its `RunMove { source, destination, argvs }`. Once the source's checks pass,
+`preflight_move` checks the source and the target folder, the destination's parent.
+Nothing but the folder's ancestors is followed, and nothing is created. The first
+result that is not `ok` is the Step's:
+
+- `not-a-file`: `lstat` finds the source is not a regular file.
+- `destination-exists`: `lstat` finds anything at the destination. It is never
+  overwritten.
+- `destination-parent-missing`: the folder, or one of its ancestors, is not there.
+  Leteo never runs `mkdir` (D265).
+- `symlink`, naming the folder: the folder is a symlink.
+- `destination-not-directory`: the folder is not a directory.
+- `protected`, naming the folder: the folder, as named or as resolved, is or lies
+  under a floor directory (`FLOOR_DIRS`) or one of the user's protected paths. Unlike
+  a removal, a folder that only holds a protected path is not refused. This result
+  refuses the whole Run like any other `protected`.
+- `destination-same-device`: the source and the folder are on one filesystem, so the
+  move would free nothing. They are when they share an `st_dev`, or when the live
+  mounts that hold the source's resolved parent and the resolved folder have the
+  same `major:minor`, the third field of `/proc/self/mountinfo`. Each btrfs
+  subvolume has its own `st_dev`, but every subvolume and bind mount of one
+  filesystem shares that device, so a folder under `/srv` (`@`) is refused for a
+  source under `/home` (`@home`) (D271). When the `st_dev`s differ and either mount
+  cannot be found, the result is the `unreadable` of `/proc/self/mountinfo`.
+  `PreflightContext.same_device` is the seam tests replace.
+- `unreadable`: any other `lstat` or `canonicalize` failure.
+
+The live checks come after the cwd `in-use` check, in `preflight_live`, which both
+the per-Step pass and the `preflight` dry run use. The whole-Run pass skips them, so
+it neither reads `/proc` nor runs `df`:
+
+- `open-by`, with the PID and `comm`: a process other than Leteo has the source open.
+  `ProcCwds::holding` reads each listed process's `/proc/<pid>/fd` entries and
+  compares each link with the source as `canonicalize` resolves it now. A running VM
+  holds its disk image this way, not as a working directory. A process whose `fd`
+  cannot be read, such as one owned by another user, is passed over.
+- `destination-pseudo-fs`, with the filesystem type: the folder, as resolved, is on a
+  pseudo filesystem that `is_pseudo_fs` names, such as `tmpfs`, `ramfs` or any
+  `fuse.*`. These are the filesystems the picker leaves out. A typed folder is held to
+  the same rule here, whatever its space or device (D270).
+- `destination-too-large`, with `needed` and the filesystem type: the target is
+  `vfat` and the source is over 4 GiB − 1, whatever the free space.
+- `no-space`, with `needed` and `avail`: `needed + MOVE_HEADROOM_BYTES` (64 MiB) is
+  more than `avail` (D266). `needed` is the source's current `st_len` from a fresh
+  `lstat`, its apparent length, so a sparse file that grows on the target is
+  covered. The filesystem type comes from the live mount table at the folder as
+  resolved. `avail` is one fresh `df -B1 --output=avail` of the folder
+  (`PreflightContext.target_avail`, the seam tests replace).
+
+These checks fail closed. A source or folder that cannot be read, a folder that no
+mount in the live table holds, or a `df` that returns no figure is `unreadable`,
+never a fit.
+
+`move_targets` applies the same fit rule ahead of time, with the Item's scanned size
+as `needed` and the `findmnt`/`lsblk` free space it reads on every call. The pure
+`leteo_core::domain::move_targets` leaves out the scanned Volume, any Volume with no
+mount or whose mounts are all `ro`, and pseudo-filesystems. It returns the rest in Volume order,
+each as `fits { leftAfterBytes }`, `short { shortBytes }` or `too-large-for-fs`. The
+Run never trusts those figures: preflight reads them again (D266).
+
 **Executing a Step** (`exec.rs`). Steps run in Plan order. Before each one:
 
 - once a stop was requested, it is `not-run` (`stopped`);
@@ -1151,6 +1280,43 @@ their number is sent as one `RunEvent::LinesOmitted` before the Step's
 each cut to 4 KiB. A program that cannot start is `failed`
 with no code. A Step that fails, or does not start, never stops the Steps after it,
 except those that depend on it.
+
+**Executing a Move Step** (`run_move`, D264, D268). A Step whose `moving` is set has an
+empty `argv`. Its four argvs run in order, as one Step, each spawned the way any
+Step's argv is: same working directory, `PATH`, stdin, process group and line limits.
+It sends one `StepStarted`, and all four commands share one Step's 1000-line budget.
+The next command runs only once the one before it exits 0:
+
+- All four exit 0 → `done`. Its deleted bytes are its expected bytes.
+- The first that exits non-zero, is ended by a signal, or cannot start ends the Step
+  `move-failed`. The outcome carries its `stage` (`copy`, `sync`, `verify` or
+  `remove`), its exit code or signal, its own last 20 stderr lines and the
+  `destination`. Nothing after it runs, so the `rm` runs only once `cp`, `sync` and
+  `cmp` have all exited 0 (D261).
+- A Step that does not hold exactly four argvs runs none of them and fails at `copy`
+  with no exit code.
+- Exit codes alone do not make `rm` safe: a destination that became a symlink to the
+  source after preflight lets `cp --no-clobber` skip it and `cmp` compare the source
+  with itself, both exiting 0 (D268). So `run_move` takes the `PreflightContext` and
+  `lstat`s, never following a symlink:
+  - **the source, before `cp`**, keeping its device and inode. It must be a regular
+    file, or nothing runs;
+  - **the destination, once `cp` exits 0**. It must be a regular file whose device
+    and inode differ from the source's, and not on the source's filesystem by the
+    context's `same_device` against the live mount table, read again for the Move.
+    Its device and inode are kept;
+  - **both, once `cmp` exits 0**. The destination must still be that regular file
+    and the source the one read before `cp`.
+
+  A check that fails ends the Step `move-failed` at `copy` or `verify`, with no exit
+  code and one line naming the destination and why, and `rm` never runs. The Step's
+  safety does not depend on `--no-clobber`'s exit status when it skips a file. A
+  swap between the last check and `rm` stays open (OPEN_QUESTIONS §18).
+
+The source is kept in every case but `done`. The destination, which may hold a
+partial or unverified copy, is reported and never deleted. The Run screen shows its
+path for the user to inspect or remove (D267). A failed Move never stops the Steps
+after it, like any failed Step.
 
 **A Gate** (`exec.rs`, `gate.rs`). A gated Step whose dependencies all ended
 `done`, with no Stop pending, runs through `run_gated` (D172):
@@ -1207,7 +1373,9 @@ except those that depend on it.
 **Outcomes.** These are DESIGN's Run states: `done`, `failed`, `skipped` (a path
 changed, vanished or turned protected since the whole-Run pass), `in-use` (held, not
 failed), `gate-skipped` (a Gate that did not run as root, with its reason, drawn
-slate and never counted as ran, D177), `not-run` (with its reason) and `stopped`. An in-use Step is not retried in
+slate and never counted as ran, D177), `not-run` (with its reason) and `stopped`. A
+Move Step can also end `move-failed` or `move-stopped`, each with its stage and
+destination (D267). They are drawn as `failed` and `stopped`. An in-use Step is not retried in
 place: a retry is a new Plan over that Step's Items (D136).
 
 **Stop** (D131). `stop_run` sets the Run's stop flag and returns at once. The Run's
@@ -1222,6 +1390,19 @@ Step is `stopped` however it exits, and every Step after it is `not-run`
 finished its work: it is reported `stopped` with 0 deleted bytes, so for it the
 Reconciliation must rely on the Volume's available bytes before and after the Run,
 not on the deleted bytes.
+
+A Stop during a Move Step ends it `move-stopped`. If a command is running, it is
+stopped as any Step's argv is, and the stage is that command's. If the Stop lands
+between two commands, the stage is the one that would have started next, and it does
+not start. Every Step after it is `not-run` (`stopped`). Each of a Move's four
+commands is spawned in its own process group, so a Stop signals the group of the
+stage that is running. A Stop during the `rm` may land after the source was already
+removed. Leteo then `lstat`s the source: if nothing is there, the copy was already
+checked and verified, so the Move is complete and the Step ends `done`, counting its
+expected bytes as deleted and moved. If the source is still there, or the `lstat`
+fails any other way, the Step is `move-stopped` at `remove` with 0 deleted and 0 moved
+bytes, and the Run says the source may already be removed rather than that it is
+kept (D269).
 
 A Stop during a Gate (D174) depends on whether it was launched. While the Run waits
 on the user, a Stop ends the Gate `not-run` (`stopped`), launches nothing, and every
@@ -1256,7 +1437,12 @@ removed operands, compared component by component. When they touch none, the
 Volume's first mount is read instead (D138). A Volume is one filesystem, so every mount point reports the
 same space: the readings are never summed, and the Reconciliation reports the first
 before reading and the first after reading that exist, whatever their mount point
-(D138). It carries `deletedBytes`, the sum of the Steps' deleted bytes; `gainedBytes`, after
+(D138). A Move Step's targets are its source only. Its destination is never read,
+so the Reconciliation measures only the source Volume, which a `done` Move frees
+like any removal (D267). It carries `deletedBytes`, the sum of the Steps' deleted
+bytes, a `done` Move's included; `movedBytes`, the expected bytes of the Move Steps
+that ended `done` (`moved_bytes`), already counted in `deletedBytes` and outside the
+arithmetic, and `0` in records written before Moves; `gainedBytes`, after
 minus before of those two readings, negative when something else wrote meanwhile;
 `notYetReturnedBytes`, deleted minus gained and never below 0; the two readings
 themselves; and `measuredAt`, in Unix seconds, read once just after the last
@@ -1284,7 +1470,9 @@ version 1, an id `{startedAt}-{pid}-{n}`, `startedAt` (the clock read just after
 the whole-Run check, before the first `df` reading), `endedAt` (the
 Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type and
 first mount target), the reviewed Plan's fingerprint, every Plan Step in Plan order
-with its title, exact `display`, expected bytes and whether it is a Gate, and the
+with its title, exact `display`, expected bytes, whether it is a Gate and, for a Move
+Step, its `destination` (`null` for any other Step; older records lack the key and
+read as `null`), and the
 report's Step results and Reconciliation unchanged. It is camelCase JSON, the same
 shape the IPC sends. A non-UTF-8 path in a Step result is written with U+FFFD in
 place of each invalid sequence (D155); it is for display only and never read back
@@ -1352,6 +1540,17 @@ with a shortened grace. A Run on a real Volume, the in-use check against
 processes in other mount namespaces (flatpak, containers), and a `cargo` or `uv`
 config file that moves the removed tree (OPEN_QUESTIONS §7) are checked by hand, not
 by `npm run checks`.
+
+A Move Step's tests run the real `cp`, `sync`, `cmp` and `rm` on a temp-dir fixture.
+The fixture's source and target folder are on one device, so `same_device` and
+`target_avail` are replaced with seams. The btrfs subvolume rule is tested by
+calling the production `same_device` with another filesystem's `lstat` for the
+folder and an injected mount table. A failed verify is shown by swapping the
+`sync` argv for a `truncate` of the copy. The `open-by` check is shown with the test
+process holding the source open, its own PID allowed in, and with a fake `/proc`.
+These are checked by hand, not by `npm run checks`: a move to a real second Volume,
+`--preserve=timestamps` on an exFAT or vfat target, `cp --no-clobber` on CI's older
+coreutils, and a running VM holding its image (OPEN_QUESTIONS §18).
 
 A Gate's tests never run `pkexec` or the helper. `launch` is a seam: they run a fake
 launcher, the test binary itself, which records the stdin it read to EOF, its
@@ -1595,7 +1794,7 @@ This feature only refuses: it adds no delete path and nothing that runs as root.
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
 module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
-`src/lib/volumes.ts`, exporting `listVolumes()`, `src/lib/scan.ts`, exporting
+`src/lib/volumes.ts`, exporting `listVolumes()` and `moveTargets()`, `src/lib/scan.ts`, exporting
 `startScan()`, `cancelScan()`, `rescanCategory()` and `loadCachedScan()`, and
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
 `stopRun()`, `src/lib/snapshots.ts`, exporting `listSnapshots()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
@@ -1603,6 +1802,22 @@ and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/hist
 exporting `listRuns()`, and `src/lib/audit.ts`, exporting `listPrivilegedActions()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
+
+Moves travel as a `moves` argument beside the selection. `build_plan(selection,
+moves)`, `preflight(selection, moves, reviewedFingerprint)` and `start_run(selection,
+moves, reviewedFingerprint, onEvent)` each take a list of `{ path, targetDir }`.
+In Rust that is `leteo_core::domain::MovePath`, which rejects unknown fields; it is
+defined in core because `src-tauri` has no `serde` dependency. The wrappers
+`buildPlan()`, `preflight()` and `startRun()` take a `MoveRequest[]`. The webview
+holds queued moves in `src/state/moves.ts` and sends `getMoves()`, limited to the
+reviewed report's paths, beside the selection. The Run starts with the moves the
+Review sheet was opened with, so the fingerprint matches. `move_targets(path)` takes
+an Item's path, never a Volume or a folder. It returns `MoveTarget[]`
+(`{ uuid, mountPoint, fsType, availBytes, fit }`), and its wrapper checks each
+element with `isMoveTarget`. Its errors are "no Scan has run yet" and the selection
+error for a path that matches no Item or more than one. A Plan and its `StepKind::Move`
+are still never sent back: the Run rebuilds the Move Step from the stored Scan, the
+path and `targetDir`.
 
 The existing Scan IPC result has four additive fields. `ScanItem.command` is
 `CleanMethod::display()` built in `leteo-core`, so the frontend displays that

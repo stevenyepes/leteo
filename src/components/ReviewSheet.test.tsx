@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBytes } from '../lib/format';
-import type { Plan, StepPreflight } from '../lib/run';
+import type { MoveRequest, Plan, StepPreflight } from '../lib/run';
 import { ReviewSheet } from './ReviewSheet';
 
 const paths = ['/data/a', '/data/b', '/var/cache/pacman/pkg'];
@@ -50,11 +50,49 @@ const plan: Plan = {
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const onClose = vi.fn();
 const onStartRun = vi.fn<(paths: readonly string[], plan: Plan) => void>();
-function setup() {
+function setup(moves: readonly MoveRequest[] = []) {
   return render(
-    <ReviewSheet paths={paths} mountPoint="/data" onClose={onClose} onStartRun={onStartRun} />,
+    <ReviewSheet
+      paths={paths}
+      moves={moves}
+      mountPoint="/data"
+      onClose={onClose}
+      onStartRun={onStartRun}
+    />,
   );
 }
+const moveSource = '/data/vms/win11.qcow2';
+const moveDestination = '/run/media/ana/Archive/vms/win11.qcow2';
+const moveLines = [
+  `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- ${moveSource} ${moveDestination}`,
+  `sync --data -- ${moveDestination}`,
+  `cmp --silent -- ${moveSource} ${moveDestination}`,
+  `rm -- ${moveSource}`,
+];
+const moves: MoveRequest[] = [{ path: moveSource, targetDir: '/run/media/ana/Archive/vms' }];
+const movePlan: Plan = {
+  fingerprint: 'f0e1d2c3b4a59687',
+  steps: [
+    plan.steps[0],
+    {
+      id: 2,
+      title: 'win11.qcow2',
+      category: 'large-files',
+      itemIds: [7],
+      itemPaths: [moveSource],
+      display: moveLines.join('\n'),
+      kind: {
+        kind: 'move',
+        source: moveSource,
+        destination: moveDestination,
+        argvs: moveLines.map((line) => line.split(' ')),
+      },
+      needsRoot: false,
+      expectedBytes: 40_000_000_000,
+      dependsOn: [],
+    },
+  ],
+};
 function mockBuild(
   answer: Plan | Error | Promise<Plan>,
   preflightAnswer?: StepPreflight[] | Error | Promise<StepPreflight[]>,
@@ -99,7 +137,7 @@ describe('ReviewSheet', () => {
     expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await act(async () => resolve(plan));
-    expect(invoke).toHaveBeenCalledWith('build_plan', { selection: paths });
+    expect(invoke).toHaveBeenCalledWith('build_plan', { selection: paths, moves: [] });
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Dry run' })).toBeEnabled();
     const rows = within(screen.getByRole('list', { name: 'Steps, in Run order' })).getAllByRole(
@@ -176,6 +214,7 @@ describe('ReviewSheet', () => {
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'preflight')).toHaveLength(1);
     expect(invoke).toHaveBeenCalledWith('preflight', {
       selection: paths,
+      moves: [],
       reviewedFingerprint: 'a1b2c3d4e5f60718',
     });
     const rows = within(
@@ -352,6 +391,54 @@ describe('ReviewSheet', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus());
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledOnce();
+    expectNoRun();
+  });
+
+  it('shows a Move Step as its four command lines, with no Gate badge and no op line', async () => {
+    mockBuild(movePlan);
+    setup(moves);
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps, in Run order' }),
+    ).getAllByRole('listitem');
+    expect(invoke).toHaveBeenCalledWith('build_plan', { selection: paths, moves });
+    const lines = Array.from(rows[1].querySelectorAll('code.review-sheet__display'));
+    expect(lines.map((line) => line.textContent)).toStrictEqual(moveLines);
+    for (const line of lines) expect(line).toHaveClass('mono');
+    expect(rows[1]).toHaveClass('review-sheet__step--move');
+    expect(rows[1]).not.toHaveClass('review-sheet__step--gated');
+    expect(within(rows[1]).getByText('Move')).toHaveClass('review-sheet__badge');
+    expect(rows[1]).not.toHaveTextContent('gated · admin');
+    expect(rows[1].querySelector('.review-sheet__op')).toBeNull();
+    expect(rows[1]).toHaveTextContent(formatBytes(40_000_000_000));
+    expect(screen.getByRole('status', { name: /^0 gated Steps\./ })).toHaveTextContent(
+      '0 gated · need admin rights',
+    );
+    expect(screen.getByText('2 run as you')).toBeInTheDocument();
+    expectNoRun();
+  });
+
+  it('preflights with the queued moves and shows a destination that already exists', async () => {
+    mockBuild(movePlan, [
+      { step: 1, result: { kind: 'ok' } },
+      { step: 2, result: { kind: 'destination-exists', path: moveDestination } },
+    ]);
+    setup(moves);
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps with preflight results' }),
+    ).getAllByRole('listitem');
+    expect(invoke).toHaveBeenCalledWith('preflight', {
+      selection: paths,
+      moves,
+      reviewedFingerprint: 'f0e1d2c3b4a59687',
+    });
+    expect(rows[1]).toHaveTextContent('destination already exists');
+    expect(rows[1].querySelector('.review-sheet__step-icon--decision svg')).not.toBeNull();
+    expect(rows[1].querySelector('code.review-sheet__result-detail--decision')).toHaveTextContent(
+      moveDestination,
+    );
+    expect(rows[1]).not.toHaveTextContent('gated · admin');
     expectNoRun();
   });
 

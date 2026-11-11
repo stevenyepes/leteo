@@ -7,12 +7,14 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use leteo_core::adapters::mountinfo;
+use leteo_core::adapters::mountinfo::{self, Mount};
 use leteo_core::domain::{
-    is_snapshot_identifier, protected_reason, protecting_entry, PreflightResult, Protected,
+    fits, is_pseudo_fs, is_snapshot_identifier, protected_reason, protecting_entry,
+    too_large_for_fs, PreflightResult, Protected, FLOOR_DIRS,
 };
 
-use super::{PreflightContext, RunStep};
+use super::{PreflightContext, RunMove, RunStep};
+use crate::adapters::df;
 
 /// Where the kernel lists the mounts Leteo sees now.
 pub const MOUNTINFO: &str = "/proc/self/mountinfo";
@@ -24,10 +26,10 @@ pub fn read_mountinfo() -> io::Result<String> {
 }
 
 /// What stops `step` from starting now, or [`PreflightResult::Ok`]: its
-/// [`preflight_paths`], then, once every path passes, whether a process
-/// holds it ([`in_use`]) as `/proc` reads now. Resolves home, reads the
-/// live mount table through `read_mountinfo`, and `/proc` afresh, and
-/// asks `helper_installed` as [`preflight_paths`] does, so it reflects the
+/// [`preflight_paths`], then, once every path passes, its
+/// [`preflight_live`] as `/proc` reads now. Resolves home, reads the live
+/// mount table through `read_mountinfo`, and `/proc` afresh, and asks
+/// `helper_installed` as [`preflight_paths`] does, so it reflects the
 /// moment it is called; a pass over many Steps takes one [`MountPoints`]
 /// and one [`ProcCwds`] and resolves home once instead.
 pub fn preflight_step(
@@ -38,9 +40,39 @@ pub fn preflight_step(
 ) -> PreflightResult {
     let mounts = MountPoints::read(ctx, read_mountinfo);
     match preflight_paths(step, ctx, &homes(&ctx.home), &mounts, helper_installed) {
-        PreflightResult::Ok => in_use(step, &ProcCwds::read(ctx.own_pid)),
+        PreflightResult::Ok => preflight_live(step, ctx, &mounts, &ProcCwds::read(ctx.own_pid)),
         held => held,
     }
+}
+
+/// What stops `step`, whose [`preflight_paths`] passed, from starting now
+/// by what other processes do and, for a Move, by the target's space, or
+/// [`PreflightResult::Ok`]. The first that holds is the result:
+///
+/// - a process in `procs` works inside the Step's paths: see [`in_use`];
+/// - for a Move, a process in `procs` holds its source open:
+///   [`PreflightResult::OpenBy`]; see [`ProcCwds::holding`];
+/// - for a Move, its source does not fit in its target folder now: see
+///   [`preflight_fit`].
+///
+/// Only a Move reads its target's space, so only a Move runs `df` here.
+pub fn preflight_live(
+    step: &RunStep,
+    ctx: &PreflightContext,
+    mounts: &MountPoints,
+    procs: &ProcCwds,
+) -> PreflightResult {
+    let held = in_use(step, procs);
+    let Some(moving) = &step.moving else {
+        return held;
+    };
+    if held != PreflightResult::Ok {
+        return held;
+    }
+    if let Some(open) = procs.holding(&moving.source) {
+        return open;
+    }
+    preflight_fit(moving, ctx, mounts)
 }
 
 /// The mount points one preflight pass checks paths against: every one the
@@ -52,8 +84,17 @@ pub fn preflight_step(
 /// When the live table cannot be read or parsed the pass fails closed:
 /// every path's preflight is the [`PreflightResult::Unreadable`] of
 /// [`MOUNTINFO`], never a check against the Scan's mount points alone.
+///
+/// The live table's mounts are also kept with their filesystem types, so a
+/// Move's target folder is judged by the filesystem mounted there now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MountPoints(Result<Vec<PathBuf>, PreflightResult>);
+pub struct MountPoints {
+    /// Every mount point, or why the live table could not be read.
+    points: Result<Vec<PathBuf>, PreflightResult>,
+    /// The live table's mounts, in the kernel's order; none when it could
+    /// not be read.
+    live: Vec<Mount>,
+}
 
 impl MountPoints {
     /// The mount points of `ctx` and of the table `read_mountinfo` returns,
@@ -62,20 +103,53 @@ impl MountPoints {
         ctx: &PreflightContext,
         read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     ) -> Self {
-        let unreadable = |error: String| PreflightResult::Unreadable {
-            path: PathBuf::from(MOUNTINFO),
-            error,
-        };
         let live = read_mountinfo()
-            .map_err(|e| unreadable(e.to_string()))
-            .and_then(|text| mountinfo::mount_points(&text).map_err(|e| unreadable(e.to_string())));
-        Self(live.map(|live| {
-            let mut points = ctx.mount_points.clone();
-            points.extend(live.into_iter().map(PathBuf::from));
-            points.sort();
-            points.dedup();
-            points
-        }))
+            .map_err(|e| unreadable_table(e.to_string()))
+            .and_then(|text| mountinfo::mounts(&text).map_err(|e| unreadable_table(e.to_string())));
+        match live {
+            Ok(live) => {
+                let mut points = ctx.mount_points.clone();
+                points.extend(live.iter().map(|mount| PathBuf::from(&mount.mount_point)));
+                points.sort();
+                points.dedup();
+                Self {
+                    points: Ok(points),
+                    live,
+                }
+            }
+            Err(unreadable) => Self {
+                points: Err(unreadable),
+                live: Vec::new(),
+            },
+        }
+    }
+
+    /// The type of the filesystem the live table mounts at `path`, a path
+    /// with no symlink in it; see [`mountinfo::fs_type_at`]. When the table
+    /// could not be read, or names no mount that holds `path`, the
+    /// [`PreflightResult::Unreadable`] of [`MOUNTINFO`].
+    fn fs_type_at(&self, path: &Path) -> Result<&str, PreflightResult> {
+        self.mount_at(path).map(|mount| mount.fs_type.as_str())
+    }
+
+    /// The live table's mount that holds `path`, a path with no symlink in
+    /// it; see [`mountinfo::mount_at`]. When the table could not be read,
+    /// or names no mount that holds `path`, the
+    /// [`PreflightResult::Unreadable`] of [`MOUNTINFO`].
+    fn mount_at(&self, path: &Path) -> Result<&Mount, PreflightResult> {
+        if let Err(unreadable) = &self.points {
+            return Err(unreadable.clone());
+        }
+        mountinfo::mount_at(&self.live, path)
+            .ok_or_else(|| unreadable_table(format!("no mount holds {}", path.display())))
+    }
+}
+
+/// The [`PreflightResult::Unreadable`] of [`MOUNTINFO`], with `error`.
+fn unreadable_table(error: String) -> PreflightResult {
+    PreflightResult::Unreadable {
+        path: PathBuf::from(MOUNTINFO),
+        error,
     }
 }
 
@@ -148,6 +222,10 @@ pub fn homes(home: &Path) -> Vec<PathBuf> {
 /// protected path as protected, which refuses a whole Run, rather than as
 /// moved or as resolving elsewhere.
 ///
+/// A Move Step's source is its Item path and its removed operand, so it
+/// meets every check above first; once they all pass, [`preflight_move`]
+/// checks it as a file to move and its destination.
+///
 /// The resolved path detects a protected target and a symlinked ancestor;
 /// the Step still acts on the path as named, and never through a symlink
 /// but home's own. Mount points are compared as the kernel lists them, the
@@ -168,7 +246,7 @@ pub fn preflight_paths(
             None => PreflightResult::GateNeedsPackage,
         };
     }
-    let mount_points = match &mounts.0 {
+    let mount_points = match &mounts.points {
         Ok(points) => points,
         Err(unreadable) => return unreadable.clone(),
     };
@@ -177,14 +255,301 @@ pub fn preflight_paths(
         (path, Some(&ctx.item_devs), judged)
     });
     let operands = step.removed_operands.iter().map(|path| (path, None, true));
-    items
+    let paths = items
         .chain(operands)
         .map(|(path, devs, judged)| {
             let user = judged.then_some(&user);
             preflight_path(path, devs, homes, mount_points, user)
         })
         .find(|result| *result != PreflightResult::Ok)
-        .unwrap_or(PreflightResult::Ok)
+        .unwrap_or(PreflightResult::Ok);
+    match (&step.moving, paths) {
+        (Some(moving), PreflightResult::Ok) => preflight_move(moving, ctx, homes, &user, mounts),
+        (_, result) => result,
+    }
+}
+
+/// One side of a same-device check: a file or folder as lstat reads it
+/// now, and the folder that holds it, resolved now with no symlink in it.
+/// For a target folder, `dir` is the folder itself.
+#[derive(Debug, Clone, Copy)]
+pub struct OnDevice<'a> {
+    /// The resolved folder that holds it, or is it.
+    pub dir: &'a Path,
+    /// Its lstat now.
+    pub meta: &'a fs::Metadata,
+}
+
+/// Whether `source` and `folder` are on one filesystem, where a move frees
+/// nothing (D271): lstat's `st_dev` of each is the same, or the live mounts
+/// in `mounts` that hold their `dir`s have the same device. Each btrfs
+/// subvolume has its own `st_dev`, but every subvolume and bind mount of
+/// one filesystem shares its mountinfo `major:minor`, so a folder on
+/// another subvolume of the source's filesystem is on its device. The
+/// production [`PreflightContext::same_device`].
+///
+/// # Errors
+///
+/// When the `st_dev`s differ and the table could not be read, or names no
+/// mount that holds either `dir`, the [`PreflightResult::Unreadable`] of
+/// [`MOUNTINFO`]: never a different device.
+pub fn same_device(
+    source: OnDevice<'_>,
+    folder: OnDevice<'_>,
+    mounts: &MountPoints,
+) -> Result<bool, PreflightResult> {
+    if source.meta.dev() == folder.meta.dev() {
+        return Ok(true);
+    }
+    let source_mount = mounts.mount_at(source.dir)?;
+    let folder_mount = mounts.mount_at(folder.dir)?;
+    Ok(source_mount.device == folder_mount.device)
+}
+
+/// What stops a Move Step from copying `moving.source` to
+/// `moving.destination` now, once the source's own path checks passed, or
+/// [`PreflightResult::Ok`]. The target folder is the destination's parent.
+/// Nothing is followed but the folder's ancestors, and nothing is created:
+/// a missing folder is refused, never made (D265). The first that holds is
+/// the result:
+///
+/// - lstat finds the source is not a regular file:
+///   [`PreflightResult::NotAFile`];
+/// - lstat finds something at the destination, which is never overwritten
+///   (D267): [`PreflightResult::DestinationExists`];
+/// - lstat finds no target folder, or a non-directory among its
+///   ancestors: [`PreflightResult::DestinationParentMissing`];
+/// - the target folder is a symlink: [`PreflightResult::Symlink`] naming
+///   the folder;
+/// - the target folder is not a directory:
+///   [`PreflightResult::DestinationNotDirectory`];
+/// - the folder as named or as resolved is or is under a floor directory
+///   of one of `homes`, or then one of `user`'s protected paths:
+///   [`PreflightResult::Protected`] naming the folder; see
+///   [`destination_protected`];
+/// - `ctx`'s [`same_device`](PreflightContext::same_device), given the
+///   source's resolved parent, the resolved folder and the live table in
+///   `mounts`, says the source and the folder are on one filesystem, where
+///   a move frees nothing: [`PreflightResult::DestinationSameDevice`].
+///
+/// Any other lstat or canonicalize failure is
+/// [`PreflightResult::Unreadable`] of the path it was read for, and a
+/// same-device check that cannot read the mount table is its error.
+///
+/// Whether a process holds the source open and whether it fits in the
+/// folder are read later, by [`preflight_live`], so the whole-Run check of
+/// [`preflight_paths`] reads neither `/proc` nor `df`.
+fn preflight_move(
+    moving: &RunMove,
+    ctx: &PreflightContext,
+    homes: &[PathBuf],
+    user: &UserEntries<'_>,
+    mounts: &MountPoints,
+) -> PreflightResult {
+    let unreadable = |path: &Path, e: io::Error| PreflightResult::Unreadable {
+        path: path.to_path_buf(),
+        error: e.to_string(),
+    };
+    // Gone, or a missing or non-directory ancestor: nothing is there.
+    let absent = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
+    let source = match fs::symlink_metadata(&moving.source) {
+        Ok(meta) if meta.file_type().is_file() => meta,
+        Ok(_) => {
+            return PreflightResult::NotAFile {
+                path: moving.source.clone(),
+            }
+        }
+        Err(e) => return unreadable(&moving.source, e),
+    };
+    match fs::symlink_metadata(&moving.destination) {
+        Ok(_) => {
+            return PreflightResult::DestinationExists {
+                path: moving.destination.clone(),
+            }
+        }
+        Err(e) if absent(&e) => {}
+        Err(e) => return unreadable(&moving.destination, e),
+    }
+    let Some(folder) = moving.destination.parent() else {
+        // The Plan joins a file name to the folder, so this never holds.
+        return PreflightResult::DestinationParentMissing {
+            path: moving.destination.clone(),
+        };
+    };
+    let folder_meta = match fs::symlink_metadata(folder) {
+        Err(e) if absent(&e) => {
+            return PreflightResult::DestinationParentMissing {
+                path: folder.to_path_buf(),
+            }
+        }
+        Err(e) => return unreadable(folder, e),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return PreflightResult::Symlink {
+                path: folder.to_path_buf(),
+            }
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return PreflightResult::DestinationNotDirectory {
+                path: folder.to_path_buf(),
+            }
+        }
+        Ok(meta) => meta,
+    };
+    let resolved = match fs::canonicalize(folder) {
+        Ok(resolved) => resolved,
+        Err(e) => return unreadable(folder, e),
+    };
+    if let Some(protected) = destination_protected(folder, &resolved, homes, user) {
+        return PreflightResult::Protected {
+            path: folder.to_path_buf(),
+            resolved,
+            protected,
+        };
+    }
+    // The Plan's source is absolute, so it always has a parent.
+    let source_dir = moving.source.parent().unwrap_or(Path::new("/"));
+    let source_dir = match fs::canonicalize(source_dir) {
+        Ok(resolved) => resolved,
+        Err(e) => return unreadable(source_dir, e),
+    };
+    let on = |dir, meta| OnDevice { dir, meta };
+    match (ctx.same_device)(
+        on(&source_dir, &source),
+        on(&resolved, &folder_meta),
+        mounts,
+    ) {
+        Ok(true) => PreflightResult::DestinationSameDevice {
+            path: folder.to_path_buf(),
+        },
+        Ok(false) => PreflightResult::Ok,
+        Err(unreadable) => unreadable,
+    }
+}
+
+/// The bytes available on the filesystem of the target `folder` now, by
+/// one [`df::avail`] reading; `None` when `df` gives none or `folder` is
+/// not UTF-8, which `df`'s argv cannot carry. The production
+/// [`PreflightContext::target_avail`].
+pub fn target_avail(folder: &Path) -> Option<u64> {
+    let folder = folder.to_str()?.to_owned();
+    df::avail(&[folder]).into_iter().next().flatten()
+}
+
+/// Whether `moving`'s source fits in its target folder now, by the fit rule
+/// of D266: [`PreflightResult::Ok`] when it does. `needed` is the source's
+/// length as lstat reads it now, its apparent length, which a sparse file
+/// may grow to on a target that cannot keep it sparse. The folder's
+/// filesystem type is that of the live mount table in `mounts` at the
+/// folder as resolved, and its available bytes those `ctx`'s
+/// [`target_avail`](PreflightContext::target_avail) reads now.
+///
+/// - a pseudo filesystem the move target picker leaves out, such as
+///   `tmpfs` or a `fuse.*` mount: [`PreflightResult::DestinationPseudoFs`],
+///   so a typed folder is held to the picker's rule (D270); see
+///   [`is_pseudo_fs`];
+/// - a filesystem that cannot hold a file of `needed` bytes, `vfat` over
+///   4 GiB − 1: [`PreflightResult::DestinationTooLarge`], whatever its
+///   space; see [`too_large_for_fs`];
+/// - `needed` and the headroom do not fit in the available bytes:
+///   [`PreflightResult::NoSpace`]; see [`fits`].
+///
+/// It fails closed: a source or folder that cannot be read now, a table
+/// with no mount that holds the folder, or no available bytes read is
+/// [`PreflightResult::Unreadable`], never a fit.
+fn preflight_fit(
+    moving: &RunMove,
+    ctx: &PreflightContext,
+    mounts: &MountPoints,
+) -> PreflightResult {
+    let unreadable = |path: &Path, error: String| PreflightResult::Unreadable {
+        path: path.to_path_buf(),
+        error,
+    };
+    let Some(folder) = moving.destination.parent() else {
+        // The Plan joins a file name to the folder, so this never holds.
+        return PreflightResult::DestinationParentMissing {
+            path: moving.destination.clone(),
+        };
+    };
+    let needed = match fs::symlink_metadata(&moving.source) {
+        Ok(meta) => meta.len(),
+        Err(e) => return unreadable(&moving.source, e.to_string()),
+    };
+    let resolved = match fs::canonicalize(folder) {
+        Ok(resolved) => resolved,
+        Err(e) => return unreadable(folder, e.to_string()),
+    };
+    let fs_type = match mounts.fs_type_at(&resolved) {
+        Ok(fs_type) => fs_type,
+        Err(unreadable) => return unreadable,
+    };
+    if is_pseudo_fs(fs_type) {
+        return PreflightResult::DestinationPseudoFs {
+            path: folder.to_path_buf(),
+            fs_type: fs_type.to_owned(),
+        };
+    }
+    if too_large_for_fs(needed, fs_type) {
+        return PreflightResult::DestinationTooLarge {
+            path: folder.to_path_buf(),
+            needed,
+            fs_type: fs_type.to_owned(),
+        };
+    }
+    let Some(avail) = (ctx.target_avail)(folder) else {
+        return unreadable(folder, "df gave no available bytes".to_owned());
+    };
+    if fits(needed, avail, fs_type) {
+        PreflightResult::Ok
+    } else {
+        PreflightResult::NoSpace {
+            path: folder.to_path_buf(),
+            needed,
+            avail,
+        }
+    }
+}
+
+/// Why writing a file into the target `folder`, as named or as `resolved`,
+/// is protected, if it is: [`Protected::Floor`] when either form is or is
+/// under one of `homes` joined to a [`FLOOR_DIRS`] entry, else
+/// [`Protected::User`] when either is or is under one of `user`'s forms,
+/// naming the entry as stored.
+///
+/// Unlike [`protected_reason`], which guards a removal, a folder that
+/// merely holds a floor directory, a protected path or a mount point is
+/// not refused: a new file written into it touches none of them, and a
+/// target Volume's mount point is the folder a move is offered by default
+/// (D265).
+fn destination_protected(
+    folder: &Path,
+    resolved: &Path,
+    homes: &[PathBuf],
+    user: &UserEntries<'_>,
+) -> Option<Protected> {
+    let forms = [folder, resolved];
+    let floor = forms.iter().find_map(|form| {
+        homes
+            .iter()
+            .flat_map(|home| FLOOR_DIRS.iter().map(move |dir| home.join(dir)))
+            .find(|floor| form.starts_with(floor))
+    });
+    if let Some(floor) = floor {
+        return Some(Protected::Floor { floor });
+    }
+    forms
+        .iter()
+        .find_map(|form| user.forms.iter().find(|entry| form.starts_with(entry)))
+        .map(|entry| {
+            user.as_stored(Protected::User {
+                protected_path: entry.clone(),
+            })
+        })
 }
 
 /// [`PreflightResult::InUse`] when a process in `procs` works inside one of
@@ -208,7 +573,9 @@ pub fn in_use(step: &RunStep, procs: &ProcCwds) -> PreflightResult {
 }
 
 /// The working directory of every process but Leteo's own, read from
-/// `/proc` once, so a pass over many Steps sweeps it once.
+/// `/proc` once, so a pass over many Steps sweeps it once. Those processes
+/// are the ones whose open files [`holding`](Self::holding) reads, for a
+/// Move only.
 ///
 /// A process this one may not inspect, such as another user's, or one that
 /// exits mid-read is passed over, so only what can be seen holds a Step.
@@ -266,14 +633,47 @@ impl ProcCwds {
             if fs::metadata(dir.join("cwd")).ok()?.nlink() == 0 {
                 return None;
             }
-            let comm = fs::read_to_string(dir.join("comm")).unwrap_or_default();
             Some(PreflightResult::InUse {
                 pid: *pid,
-                comm: comm.trim_end().to_owned(),
+                comm: comm(&dir),
                 cwd: cwd.clone(),
             })
         })
     }
+
+    /// The first process that holds `file` open, as
+    /// [`PreflightResult::OpenBy`] naming `file` as given: one of whose
+    /// `fd` entries, read now, links to `file` as resolved now (as given
+    /// when it cannot be resolved). A running VM holds its disk image so,
+    /// not as a working directory.
+    ///
+    /// Only the processes listed when `self` was read are looked at, so
+    /// Leteo's own is never one; a process whose `fd` cannot be read, gone
+    /// since or not this user's, is passed over.
+    pub fn holding(&self, file: &Path) -> Option<PreflightResult> {
+        let target = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        self.cwds.iter().find_map(|(pid, _)| {
+            let dir = self.proc.join(pid.to_string());
+            let open = fs::read_dir(dir.join("fd"))
+                .ok()?
+                .flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|link| link == target));
+            open.then(|| PreflightResult::OpenBy {
+                path: file.to_path_buf(),
+                pid: *pid,
+                comm: comm(&dir),
+            })
+        })
+    }
+}
+
+/// The name of the process whose `/proc` entry is `dir`, or empty when it
+/// cannot be read.
+fn comm(dir: &Path) -> String {
+    fs::read_to_string(dir.join("comm"))
+        .unwrap_or_default()
+        .trim_end()
+        .to_owned()
 }
 
 /// The user's protected paths one preflight checks against: each entry as

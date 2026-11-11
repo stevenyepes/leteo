@@ -281,10 +281,10 @@ mod tests {
         let items: Vec<Item> = found.items.into_iter().map(|(item, _)| item).collect();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
         assert!(matches!(
-            Plan::from_selection(&scan, &[ItemId(0)]),
+            Plan::from_selection(&scan, &[ItemId(0)], &[]),
             Err(PlanError::UnlistedProgram { .. })
         ));
-        assert!(Plan::from_selection(&scan, &[ItemId(1)]).is_ok());
+        assert!(Plan::from_selection(&scan, &[ItemId(1)], &[]).is_ok());
     }
 
     #[test]
@@ -346,7 +346,7 @@ mod tests {
             vec![PathBuf::from("/")],
             vec![item.clone()],
         );
-        assert!(Plan::from_selection(&scan, &[ItemId(0)]).is_err());
+        assert!(Plan::from_selection(&scan, &[ItemId(0)], &[]).is_err());
         let available = Item {
             unavailable: None,
             ..item.clone()
@@ -357,7 +357,7 @@ mod tests {
             vec![available],
         );
         assert!(
-            Plan::from_selection(&scan, &[ItemId(0)]).is_err(),
+            Plan::from_selection(&scan, &[ItemId(0)], &[]).is_err(),
             "sudo is refused even without the unavailable mark"
         );
         assert_eq!(preselected(found, SYSTEM_ID), [false]);

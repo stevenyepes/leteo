@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import moveFixture from '../../crates/leteo-core/src/domain/fixtures/move-command-lines.json';
 import type { CategoryResult, Owner, ScanItem, ScanReport } from '../lib/scan';
 import {
   AMBIGUOUS_PATH_REASON,
@@ -7,6 +8,7 @@ import {
   deriveTable,
   type GroupKey,
   isStaleWorktree,
+  moveCommandLines,
   projectKeyOf,
   type SortKey,
   type WillRunLine,
@@ -57,6 +59,7 @@ function derive(
     ungroupedLabel?: string;
     unavailableReasonFor?: (item: ScanItem) => string | null;
     ambiguousPaths?: ReadonlySet<string>;
+    moves?: ReadonlyMap<string, string>;
   } = {},
 ) {
   return deriveTable({
@@ -71,6 +74,7 @@ function derive(
     ungroupedLabel: options.ungroupedLabel,
     unavailableReasonFor: options.unavailableReasonFor,
     ambiguousPaths: options.ambiguousPaths,
+    moves: options.moves,
   });
 }
 
@@ -370,6 +374,100 @@ describe('deriveTable willRun', () => {
       { command: 'pkexec docker system prune', gated: true },
       { command: 'pip cache purge', gated: false },
     ]);
+  });
+});
+
+describe('deriveTable willRun with a queued move', () => {
+  const vm = item('/home/ana/vm/win11.qcow2', 9, {
+    category: 'large-files',
+    safety: 'your-call',
+    detector: 'vm-image',
+    command: 'rm -rf -- /home/ana/vm/win11.qcow2',
+  });
+  const video = item('/home/ana/Videos/old trip.mkv', 5, {
+    category: 'large-files',
+    safety: 'your-call',
+    detector: 'large-file',
+    command: "rm -rf -- '/home/ana/Videos/old trip.mkv'",
+  });
+  const other = item('/home/ana/big.iso', 1, { command: 'rm -rf -- /home/ana/big.iso' });
+  const items = [vm, video, other];
+
+  // The four lines plan.rs's `a_move_step_displays_its_four_lines_quoting_a_path_with_a_space`
+  // pins for the same source and target folder.
+  const videoLines = [
+    'cp --no-dereference --no-target-directory --no-clobber --sparse=auto ' +
+      "--preserve=timestamps -- '/home/ana/Videos/old trip.mkv' " +
+      "'/mnt/data/My Videos/old trip.mkv'",
+    "sync --data -- '/mnt/data/My Videos/old trip.mkv'",
+    "cmp --silent -- '/home/ana/Videos/old trip.mkv' '/mnt/data/My Videos/old trip.mkv'",
+    "rm -- '/home/ana/Videos/old trip.mkv'",
+  ];
+
+  it('shows the four Move command lines, ungated, in place of the Item’s own command', () => {
+    const table = derive(items, { moves: new Map([[video.path, '/mnt/data/My Videos']]) });
+    expect(table.willRun).toEqual(videoLines.map((command) => ({ command, gated: false })));
+  });
+
+  it('keeps sort order across moved and selected Items', () => {
+    const table = derive(items, {
+      selection: [vm.path, other.path],
+      moves: new Map([[video.path, '/mnt/data/My Videos']]),
+    });
+    expect(table.willRun.map((line) => line.command)).toEqual([
+      'rm -rf -- /home/ana/vm/win11.qcow2',
+      ...videoLines,
+      'rm -rf -- /home/ana/big.iso',
+    ]);
+  });
+
+  it('never gates a move, even of an Item whose own removal is privileged', () => {
+    const rootOwned = item('/var/lib/libvirt/images/a.qcow2', 3, {
+      clean: { kind: 'privileged', op: { op: 'docker-prune', all: false } },
+      command: 'pkexec rm -- /var/lib/libvirt/images/a.qcow2',
+    });
+    const table = derive([rootOwned], { moves: new Map([[rootOwned.path, '/mnt/data/VMs']]) });
+    expect(table.willRun).toHaveLength(4);
+    expect(table.willRun.every((line) => !line.gated)).toBe(true);
+  });
+
+  it('leaves the Will run lines unchanged without a move for the Item', () => {
+    const selection = [vm.path, video.path];
+    const without = derive(items, { selection });
+    expect(without.willRun).toEqual([
+      { command: 'rm -rf -- /home/ana/vm/win11.qcow2', gated: false },
+      { command: "rm -rf -- '/home/ana/Videos/old trip.mkv'", gated: false },
+    ]);
+    const elsewhere = derive(items, {
+      selection,
+      moves: new Map([['/home/ana/not-listed.img', '/mnt/data']]),
+    });
+    expect(elsewhere.willRun).toEqual(without.willRun);
+  });
+});
+
+describe('moveCommandLines', () => {
+  // The same golden file plan.rs's `a_move_step_displays_the_shared_fixture_lines` checks
+  // the Move Step display against, so the panel cannot drift from what runs.
+  it.each(moveFixture)('matches core’s Move Step display: $source into $targetDir', (c) => {
+    expect(moveCommandLines(c.source, c.targetDir)).toEqual(c.lines);
+  });
+
+  it('matches plan.rs’s argvs for plain paths, with or without a trailing slash', () => {
+    const expected = [
+      'cp --no-dereference --no-target-directory --no-clobber --sparse=auto ' +
+        '--preserve=timestamps -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2',
+      'sync --data -- /mnt/data/VMs/win11.qcow2',
+      'cmp --silent -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2',
+      'rm -- /home/ana/vm/win11.qcow2',
+    ];
+    expect(moveCommandLines('/home/ana/vm/win11.qcow2', '/mnt/data/VMs')).toEqual(expected);
+    expect(moveCommandLines('/home/ana/vm/win11.qcow2', '/mnt/data/VMs/')).toEqual(expected);
+  });
+
+  it('quotes as the core display does: single quotes, then ANSI-C for unsafe chars', () => {
+    expect(moveCommandLines("/h/it's.img", '/mnt')[3]).toBe("rm -- '/h/it'\\''s.img'");
+    expect(moveCommandLines('/h/a\tb\u200b.img', '/mnt')[3]).toBe("rm -- $'/h/a\\tb\\u200b.img'");
   });
 });
 

@@ -521,13 +521,13 @@ mod tests {
         let ids: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
         for (id, item) in scan.items() {
             assert!(
-                Plan::from_selection(&scan, &[id]).is_ok(),
+                Plan::from_selection(&scan, &[id], &[]).is_ok(),
                 "{}: {:?}",
                 item.label,
                 item.clean
             );
         }
-        let all = Plan::from_selection(&scan, &ids).map(|plan| plan.steps().len());
+        let all = Plan::from_selection(&scan, &ids, &[]).map(|plan| plan.steps().len());
         assert_eq!(all, Ok(5));
     }
 

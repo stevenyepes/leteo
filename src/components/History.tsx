@@ -83,6 +83,10 @@ function stepState(result: StepResult | undefined): {
       return { Glyph: StopIcon, text: 'stopped', tone: 'stopped' };
     case 'gate-skipped':
       return { Glyph: SkipIcon, text: 'skipped · gate', tone: 'inert' };
+    case 'move-failed':
+      return { Glyph: CrossIcon, text: `failed · ${outcome.stage}`, tone: 'failed' };
+    case 'move-stopped':
+      return { Glyph: StopIcon, text: `stopped · ${outcome.stage}`, tone: 'stopped' };
   }
 }
 
