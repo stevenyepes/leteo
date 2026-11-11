@@ -22,7 +22,9 @@
 //!    [`FileEntry`]s: a detector classifies directories only, and a disk image
 //!    is a file. The scan engine runs [`vm_image::images`] and
 //!    [`large_file::largest`] over the files it walked; nothing feeds the
-//!    libvirt passes yet (D238).
+//!    libvirt passes yet (D238). [`steam::games`] is one over the Steam app
+//!    manifests the engine reads, which the walk never lists as Items: Steam
+//!    owns its games (D272). No engine feeds it yet either.
 //! 5. Last, [`scan::report`] runs the toolchain flag pass,
 //!    [`toolchains::flag_unpinned`], once over every detector's Items: an
 //!    installed toolchain version is flagged unpinned only when no pin in the
@@ -91,6 +93,7 @@ pub mod python_venv_unmanaged;
 pub mod rustup;
 pub mod scan;
 pub mod sdkman;
+pub mod steam;
 pub mod thumbnails;
 pub mod toolchains;
 pub mod trash;
@@ -275,6 +278,15 @@ pub enum Signature {
         /// depend on the commands the host has.
         read: fn(ProbeRun<'_>, Vec<(Item, bool)>, &HostContext) -> scan::Findings,
     },
+    /// A directory named by a Steam app id (ASCII digits only, fitting a
+    /// `u32`) directly inside `<library>/steamapps/<dir>`, for each Steam
+    /// library [`steam::library_roots`] gives: the defaults and those in
+    /// [`HostContext::steam_libraries`]. `<dir>` itself and anything deeper
+    /// are never matched.
+    SteamLibraryChild {
+        /// The directory under `steamapps`, such as `compatdata`.
+        dir: &'static str,
+    },
 }
 
 impl Signature {
@@ -283,7 +295,8 @@ impl Signature {
     /// [`PathPattern`](Signature::PathPattern),
     /// [`ToolPath`](Signature::ToolPath),
     /// [`ToolPathChild`](Signature::ToolPathChild),
-    /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir) and
+    /// [`ConfiguredTargetDir`](Signature::ConfiguredTargetDir),
+    /// [`SteamLibraryChild`](Signature::SteamLibraryChild) and
     /// [`Probe`](Signature::Probe) 3, [`MarkerBeside`](Signature::MarkerBeside),
     /// [`DirNamed`](Signature::DirNamed),
     /// [`HoldsFile`](Signature::HoldsFile) and
@@ -297,6 +310,7 @@ impl Signature {
             | Self::ToolPath { .. }
             | Self::ToolPathChild { .. }
             | Self::ConfiguredTargetDir
+            | Self::SteamLibraryChild { .. }
             | Self::Probe { .. } => 3,
             Self::MarkerBeside { .. }
             | Self::DirNamed { .. }
@@ -458,6 +472,7 @@ impl Detector {
             Signature::Probe { claims, .. } => {
                 claims.is_some_and(|p| c.dir.path == expand_home(p, c.home))
             }
+            Signature::SteamLibraryChild { dir } => steam::is_library_child(c, dir),
         }
     }
 
@@ -563,6 +578,7 @@ impl Claim<'_> {
             unavailable: None,
             toolchain: toolchains::identity(d.id, &self.candidate),
             snapshot: None,
+            game: None,
         }
     }
 }
@@ -611,6 +627,8 @@ pub static REGISTRY: &[Detector] = &[
     cargo_target::DETECTOR,
     paru::DETECTOR,
     yay::DETECTOR,
+    steam::PREFIX,
+    steam::SHADER_CACHE,
     cachedir_tag::DETECTOR,
 ];
 
@@ -704,13 +722,14 @@ pub struct DetectorInfo {
 }
 
 /// Every detector in [`REGISTRY`], in [`REGISTRY`] order, then the
-/// [`cache_remainder`], [`vm_image`] and [`large_file`] passes, which are not
-/// in the registry but can be turned off like one (D197, D238).
+/// [`cache_remainder`], [`vm_image`], [`large_file`] and [`steam::games`]
+/// passes, which are not in the registry but can be turned off like one
+/// (D197, D238, D272).
 ///
 /// The remainder's own Items are amber above
 /// [`cache_remainder::THRESHOLD_BYTES`] and emerald below it; it is listed as
-/// the user's call, the more cautious of the two. Every VM image and large
-/// file Item is the user's call.
+/// the user's call, the more cautious of the two. Every VM image, large
+/// file and Steam game Item is the user's call.
 pub fn detector_infos() -> Vec<DetectorInfo> {
     REGISTRY
         .iter()
@@ -737,6 +756,12 @@ pub fn detector_infos() -> Vec<DetectorInfo> {
                 id: large_file::ID,
                 label: large_file::LABEL,
                 category: large_file::CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: steam::GAME_ID,
+                label: steam::GAME_LABEL,
+                category: steam::GAME_CATEGORY,
                 safety: Safety::YourCall,
             },
         ])
@@ -1118,6 +1143,8 @@ mod tests {
         commands: BTreeSet::new(),
         tool_paths: BTreeMap::new(),
         cargo_target_dirs: BTreeSet::new(),
+        steam_libraries: BTreeSet::new(),
+        steam_apps: None,
     };
 
     fn candidate<'a>(
@@ -1165,7 +1192,7 @@ mod tests {
     fn detector_infos_list_the_registry_in_order_then_cache_remainder_then_file_passes() {
         let ids: Vec<&str> = detector_infos().iter().map(|d| d.id).collect();
         let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
-        expected.extend(["cache-remainder", "vm-image", "large-file"]);
+        expected.extend(["cache-remainder", "vm-image", "large-file", "steam-game"]);
         assert_eq!(ids, expected);
         assert_eq!(detector_ids(), expected);
         let unique: BTreeSet<&str> = ids.iter().copied().collect();
@@ -1180,8 +1207,8 @@ mod tests {
             assert_eq!(info.category, d.category);
             assert_eq!(info.safety, d.safety);
         }
-        let [remainder, image, large] = &infos[REGISTRY.len()..] else {
-            panic!("three passes follow the registry: {infos:?}");
+        let [remainder, image, large, game] = &infos[REGISTRY.len()..] else {
+            panic!("four passes follow the registry: {infos:?}");
         };
         assert_eq!(remainder.label, cache_remainder::LABEL);
         assert_eq!(remainder.category, cache_remainder::CATEGORY);
@@ -1192,6 +1219,9 @@ mod tests {
         assert_eq!(large.label, large_file::LABEL);
         assert_eq!(large.category, Category::LargeFilesGames);
         assert_eq!(large.safety, Safety::YourCall);
+        assert_eq!(game.label, steam::GAME_LABEL);
+        assert_eq!(game.category, Category::LargeFilesGames);
+        assert_eq!(game.safety, Safety::YourCall);
     }
 
     #[test]
@@ -1939,12 +1969,14 @@ mod tests {
     }
 
     /// Every Item an AI model detector makes is amber, in Large files &
-    /// games, and never pre-selected, even orphaned and long unused.
+    /// games, and never pre-selected, even orphaned and long unused. So is
+    /// every other detector's in that Category, but for Steam's shader
+    /// caches, which Steam rebuilds (D273).
     #[test]
     fn model_items_are_the_users_call_and_never_preselected() {
         for d in REGISTRY
             .iter()
-            .filter(|d| d.category == Category::LargeFilesGames)
+            .filter(|d| d.category == Category::LargeFilesGames && d.id != steam::SHADER_CACHE.id)
         {
             assert_eq!(d.safety, Safety::YourCall, "{}", d.id);
         }

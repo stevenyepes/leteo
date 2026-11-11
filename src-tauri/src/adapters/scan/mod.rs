@@ -1261,8 +1261,12 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The walked root `path` lies under, with that root's device, when `lstat`
-/// finds a directory at `path` on that device and `path` is not at or below
-/// a skipped path strictly inside that root. A skipped path at or above the
+/// finds a directory at `path` on that device, no component between that
+/// root and `path` is a symlink, and `path` is not at or below a skipped path
+/// strictly inside that root. A rescan root is built by joining names, so
+/// without the component check `~/.steam/steam/steamapps/...` would reach
+/// the native library through the `~/.steam/steam` link, which the walk never
+/// follows. A skipped path at or above the
 /// root (`/`, the root itself, another Volume's mount above it) never
 /// rejects: as in the walk, a root is never skipped itself (D77). A root at
 /// or under one of `excluded` is not walked, so it is never the answer.
@@ -1281,6 +1285,14 @@ fn walk_root_of<'r>(
         .filter(|(root, _)| !is_excluded(root, excluded))
         .find(|(root, dev)| path.starts_with(root) && meta.dev() == *dev)
         .copied()?;
+    let linked = path
+        .ancestors()
+        .skip(1)
+        .take_while(|a| *a != root)
+        .any(|a| !fs::symlink_metadata(a).is_ok_and(|m| m.is_dir()));
+    if linked {
+        return None;
+    }
     let skipped = skip
         .iter()
         .any(|s| s != root && s.starts_with(root) && path.starts_with(s));

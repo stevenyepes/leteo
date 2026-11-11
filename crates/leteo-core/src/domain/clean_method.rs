@@ -37,7 +37,28 @@ pub enum CleanMethod {
         /// The op to run.
         op: PrivilegedOp,
     },
+    /// Nothing Leteo runs: the user acts in Steam, which owns the game and
+    /// its library (D17, D272). It has no command, so its Item is
+    /// unavailable and a Plan never holds it.
+    InSteam {
+        /// The links that open Steam where the user acts, in the order shown.
+        actions: Vec<SteamAction>,
+    },
 }
+
+/// One link that hands the user to Steam, shown as a button.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamAction {
+    /// The button's text.
+    pub label: &'static str,
+    /// The `steam://` URL it opens.
+    pub url: String,
+}
+
+/// The URL behind "Move in Steam": Steam's storage manager, where a game is
+/// moved to another library. Unverified against a real Steam client (D272).
+pub const STEAM_MOVE_URL: &str = "steam://open/storage";
 
 impl CleanMethod {
     /// Every argv this method runs, in order. The single source both
@@ -53,6 +74,7 @@ impl CleanMethod {
                 path.to_string_lossy().into_owned(),
             ]],
             Self::Privileged { op } => op.commands(),
+            Self::InSteam { .. } => Vec::new(),
         }
     }
 
@@ -75,6 +97,24 @@ impl CleanMethod {
     /// Whether this method runs as root. This is what makes the Step a Gate.
     pub fn needs_root(&self) -> bool {
         matches!(self, Self::Privileged { .. })
+    }
+
+    /// The Steam actions for the game `appid`: "Uninstall in Steam", which
+    /// opens `steam://uninstall/<appid>`, then "Move in Steam", which opens
+    /// [`STEAM_MOVE_URL`].
+    pub fn in_steam(appid: u32) -> Self {
+        Self::InSteam {
+            actions: vec![
+                SteamAction {
+                    label: "Uninstall in Steam",
+                    url: format!("steam://uninstall/{appid}"),
+                },
+                SteamAction {
+                    label: "Move in Steam",
+                    url: STEAM_MOVE_URL.to_owned(),
+                },
+            ],
+        }
     }
 }
 
@@ -307,6 +347,29 @@ mod tests {
             op: PrivilegedOp::CoredumpClean,
         }
         .needs_root());
+    }
+
+    #[test]
+    fn in_steam_runs_nothing_and_links_to_uninstall_and_move() {
+        let method = CleanMethod::in_steam(570);
+        let CleanMethod::InSteam { actions } = &method else {
+            panic!("not in-steam: {method:?}");
+        };
+        let shown: Vec<_> = actions.iter().map(|a| (a.label, a.url.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Uninstall in Steam", "steam://uninstall/570"),
+                ("Move in Steam", STEAM_MOVE_URL),
+            ]
+        );
+        assert!(method.commands().is_empty());
+        assert_eq!(method.display(), "");
+        assert!(!method.needs_root());
+        assert_eq!(
+            serde_json::to_string(&method).unwrap(),
+            r#"{"kind":"in-steam","actions":[{"label":"Uninstall in Steam","url":"steam://uninstall/570"},{"label":"Move in Steam","url":"steam://open/storage"}]}"#
+        );
     }
 
     #[test]

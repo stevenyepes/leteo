@@ -6675,3 +6675,102 @@ Rejected:
 - **Comparing the mountinfo source (`/dev/...`).** Two filesystems can show the same
   source string, such as `none` or `tmpfs`. The superblock device names one
   filesystem.
+
+## 2026-11-11 — D272: a Steam game is an unavailable Item that only Steam removes
+
+Steam games are listed in Large files & games, but Leteo never removes or edits
+them (D17). `detectors::steam::games` is a pure pass over the text of each
+library's `appmanifest_<appid>.acf` (parsed by `adapters::vdf`). It makes one
+amber Item per game:
+
+- its path is `<library>/steamapps/common/<installdir>`, shown only;
+- its size is the manifest's `SizeOnDisk`, and its staleness the manifest's
+  `LastPlayed`, or Unknown for a game never played;
+- its `clean` is the new `CleanMethod::InSteam { actions }`, which has no
+  command: "Uninstall in Steam" opens `steam://uninstall/<appid>` and "Move in
+  Steam" opens `STEAM_MOVE_URL`;
+- it is `unavailable` ("Uninstall or move it in Steam."), so it has no toggle,
+  is never pre-selected, and a Plan refuses it. Were it ever marked available,
+  its empty argv would still stop the Plan (`EmptyArgv`);
+- it carries `Item::game`: the app id, the manifest's name and the library.
+
+The pass can be turned off like the other passes, as `steam-game`. No engine
+feeds it yet.
+
+`STEAM_MOVE_URL` is `steam://open/storage`, Steam's storage manager, as the
+ticket suggested. DESIGN.md draws `steam://nav/games/details/<appid>`. Neither
+was checked against a real Steam client; the steam-opener-actions ticket
+checks it, and it lives in one const so the fix is one line.
+
+Rejected:
+
+- **Listing a game with a `RemoveTree` clean**, which breaks the game behind
+  Steam's back (D17, D258).
+- **Leaving games out**, which hides the largest Items most gamers have.
+- **A `ToolCommand` running `steam steam://uninstall/<appid>`**, which would
+  make Leteo run Steam, and put it in a Plan.
+
+## 2026-11-11 — D273: Proton prefixes and shader caches are claimed in every Steam library (amends D258)
+
+Two registry detectors claim a directory named by an app id directly inside a
+library's `steamapps/<dir>`, through the new `Signature::SteamLibraryChild`
+(specificity 3):
+
+- `proton-prefix`, `steamapps/compatdata/<appid>`: the game's Wine prefix.
+  It holds the game's Windows user profile, where many games keep their
+  saves, so it is amber with the note "Can hold save games.", and removed as
+  a tree. It is orphaned — "game not installed" — only when
+  `HostContext::steam_apps` is `Some` and lacks the app id. With `None`, the
+  manifests were not read, and nothing is called orphaned. An app id with the
+  high bit set is a non-Steam game added as a shortcut, which never has a
+  manifest, so it is never orphaned. Being amber, an orphaned prefix is still
+  never pre-selected.
+- `steam-shader-cache`, `steamapps/shadercache/<appid>`: emerald, since Steam
+  rebuilds it the next time the game runs, removed as a tree, and never
+  orphaned. It is the one emerald detector in Large files & games. Its
+  staleness is Unknown, so it is never pre-selected either.
+
+The libraries are `steam::library_roots`: `~/.local/share/Steam`,
+`~/.steam/steam` and the Flatpak's
+`~/.var/app/com.valvesoftware.Steam/.local/share/Steam`, then
+`HostContext::steam_libraries`, which the engine fills from
+`libraryfolders.vdf` through `vdf::library_paths`. A relative path, one with
+`..` or with an unsafe display character is dropped. The walk never follows
+symlinks, so `~/.steam/steam` linking to the native root lists nothing twice.
+
+This amends D258, which rejected parsing `libraryfolders.vdf`: the
+`steamapps` component was enough to keep `large-file` out of every library,
+but a prefix in a second library can only be found by knowing the library.
+`large-file` is unchanged.
+
+Rejected:
+
+- **A `PathPattern` on the default roots**, which misses the prefixes and
+  shader caches of a second library, where Steam keeps them beside the game.
+- **Calling a prefix orphaned when the manifests were not read**, which would
+  say "game not installed" of every prefix.
+- **Calling a shader cache with no manifest orphaned**, which would pre-select it,
+  as it is emerald. Left for when the engine reads the manifests.
+- **Staleness from the newest child mtime**, which could pre-select a shader
+  cache of a game played last week.
+
+## 2026-11-11 — D274: a rescan refuses a root reached through a symlink (amends D273)
+
+A rescan builds its roots by joining names: `known_roots` patterns, expanded
+with `read_dir`. `read_dir` follows a symlink anywhere in the path, and
+`lstat` only refuses one as the last component. So the `~/.steam/steam`
+pattern reached the native library through the link, and a rescan of
+`proton-prefix` or `steam-shader-cache` listed each directory a second
+time, under the link. D273's "lists nothing twice" held for the walk only.
+
+`walk_root_of` now `lstat`s every component between the walk root and the
+rescan root and refuses the root if any is not a real directory. This covers
+every detector's patterns, not only Steam's, and makes a rescan match the
+walk, which never follows symlinks (AGENTS.md §2).
+
+`appid` also refuses a zero-padded name: `compatdata/0570` is not app 570.
+
+Rejected:
+
+- **Dropping `.steam/steam` from the default roots**, which fixes only this
+  one link and leaves every other pattern able to follow one.

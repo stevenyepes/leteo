@@ -1,0 +1,7 @@
+"LibraryFolders"
+{
+	"TimeNextStatsReport"		"1580000000"
+	"ContentStatsID"		"-4170396468617335240"
+	"1"		"/mnt/old"
+	"2"		"/mnt/other\\library"
+}

@@ -14,8 +14,8 @@ use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, large_file,
     lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, pyenv, python_pycache,
-    python_venv, python_venv_unmanaged, rustup, sdkman, thumbnails, trash, uv, vm_image, vscode,
-    yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    python_venv, python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash, uv, vm_image,
+    vscode, yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -63,6 +63,8 @@ static WALK_REGISTRY: &[Detector] = &[
     cargo_target::DETECTOR,
     paru::DETECTOR,
     yay::DETECTOR,
+    steam::PREFIX,
+    steam::SHADER_CACHE,
     cachedir_tag::DETECTOR,
 ];
 
@@ -1114,6 +1116,7 @@ fn snapshot(config: &str, number: u32) -> ScanItem {
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     };
     let command = item.clean.display();
     ScanItem {
@@ -1604,6 +1607,94 @@ fn rescan_does_not_run_a_claiming_probe_whose_path_is_off_the_walk() {
     assert!(category.readings.is_empty(), "{:?}", category.readings);
     assert!(category.items.is_empty(), "{:?}", category.items);
     assert_eq!(category.total_bytes, 0);
+}
+
+/// A native Steam install: the library under `~/.local/share/Steam`, which
+/// `~/.steam/steam` links to, with a prefix and a shader cache for app 570.
+fn steam_library(run: &Run) -> (PathBuf, PathBuf) {
+    let library = run.home.join(".local/share/Steam/steamapps");
+    let prefix = library.join("compatdata/570");
+    let shaders = library.join("shadercache/570");
+    write(&prefix.join("pfx/user.reg"), &[b'r'; 8192]);
+    write(&shaders.join("fozpipelinesv6/cache.foz"), &[b's'; 8192]);
+    fs::create_dir_all(run.home.join(".steam")).unwrap();
+    symlink(
+        run.home.join(".local/share/Steam"),
+        run.home.join(".steam/steam"),
+    )
+    .unwrap();
+    (prefix, shaders)
+}
+
+#[test]
+fn steam_prefix_and_shader_cache_are_listed_once_through_the_link() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let (prefix, shaders) = steam_library(&run);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(paths_in(&report, steam::PREFIX.id), [prefix.as_path()]);
+    assert_eq!(
+        paths_in(&report, steam::SHADER_CACHE.id),
+        [shaders.as_path()]
+    );
+    assert_eq!(result(&report, steam::PREFIX.id).total_bytes, du(&prefix));
+}
+
+/// A rescan builds `~/.steam/steam/steamapps/...` by name, so it must refuse
+/// what lies behind the link as the walk does.
+#[test]
+fn steam_rescan_does_not_follow_the_steam_link() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let (prefix, shaders) = steam_library(&run);
+    let input = run.input(WALK_REGISTRY);
+    let report = run.report(WALK_REGISTRY);
+
+    for (id, path) in [
+        (steam::PREFIX.id, &prefix),
+        (steam::SHADER_CACHE.id, &shaders),
+    ] {
+        let category = rescanned(rescan(
+            &input,
+            &report,
+            id,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        ));
+        let paths: Vec<_> = category.items.iter().map(|i| &i.item.path).collect();
+        assert_eq!(paths, [path], "{id}");
+        assert_eq!(category.total_bytes, du(path), "{id}");
+    }
+}
+
+#[test]
+fn rescan_refuses_a_root_below_a_symlinked_directory() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let pattern = run.home.join("linked/cache/*");
+    let pattern: &'static str = Box::leak(pattern.display().to_string().into_boxed_str());
+    let registry: &'static [Detector] = Box::leak(Box::new([test_detector(
+        "test-pattern",
+        Signature::PathPattern {
+            patterns: Box::leak(Box::new([pattern])),
+        },
+    )]));
+    let input = run.input(registry);
+    let report = run.report(registry);
+    write(&run.home.join("real/cache/entry/blob"), &[b'e'; 4096]);
+    symlink(run.home.join("real"), run.home.join("linked")).unwrap();
+
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        "test-pattern",
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+
+    assert!(category.items.is_empty(), "{:?}", category.items);
 }
 
 #[test]
@@ -2395,6 +2486,7 @@ fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Fi
                 unavailable: None,
                 toolchain: None,
                 snapshot: None,
+                game: None,
             };
             (item, true)
         })

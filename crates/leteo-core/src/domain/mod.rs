@@ -31,8 +31,8 @@ mod volume;
 pub use app_info::AppInfo;
 pub use audit::{AuditEntry, AuditResult};
 pub use category::Category;
-pub use clean_method::CleanMethod;
 pub(crate) use clean_method::{cargo_build_dir_config, display_argv, is_unsafe_display_char};
+pub use clean_method::{CleanMethod, SteamAction, STEAM_MOVE_URL};
 pub use evidence::{
     DirEvidence, Entry, EntryKind, HostContext, ProjectContext, HF_HUB, MAX_READ_BYTES, PIP_CACHE,
     PNPM_STORE, UV_CACHE, YARN_CACHE,
@@ -43,7 +43,7 @@ pub use gate::{
     PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
 };
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
-pub use item::{Item, RecurrenceTip, SnapshotMeta};
+pub use item::{Item, RecurrenceTip, SnapshotMeta, SteamGame};
 pub use move_target::{
     fits, move_targets, too_large_for_fs, MoveFit, MoveTarget, MOVE_HEADROOM_BYTES,
     VFAT_MAX_FILE_BYTES,

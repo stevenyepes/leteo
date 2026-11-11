@@ -144,6 +144,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         }
     }
 

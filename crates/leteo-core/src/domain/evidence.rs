@@ -182,6 +182,15 @@ pub struct HostContext {
     /// [`crate::adapters::cargo_config::target_dir`]) and from `CARGO_TARGET_DIR` /
     /// `CARGO_BUILD_TARGET_DIR`. Filled by the engine before the walk.
     pub cargo_target_dirs: BTreeSet<PathBuf>,
+    /// The Steam library folders `libraryfolders.vdf` lists (parsed by
+    /// [`crate::adapters::vdf::library_paths`]), beside the default ones
+    /// `detectors::steam::library_roots` adds. Filled by the engine
+    /// before the walk.
+    pub steam_libraries: BTreeSet<PathBuf>,
+    /// The app ids with an `appmanifest_<appid>.acf` in any Steam library: the
+    /// installed games. `None` when the manifests were not read, so no Proton
+    /// prefix is called orphaned (D273).
+    pub steam_apps: Option<BTreeSet<u32>>,
 }
 
 impl HostContext {

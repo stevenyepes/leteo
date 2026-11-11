@@ -404,6 +404,7 @@ mod tests {
                 unpinned: false,
             }),
             snapshot: None,
+            game: None,
         }
     }
 

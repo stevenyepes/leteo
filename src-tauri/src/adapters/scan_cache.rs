@@ -525,6 +525,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         };
         let command = item.clean.display();
         let mut report = report(UUID, 1);
@@ -623,6 +624,10 @@ mod tests {
                 "clean",
                 "command",
                 "detector",
+                // Always null here: no engine feeds the Steam games pass yet
+                // (D272), and an older file lacking the key is still this
+                // shape.
+                "game",
                 "label",
                 "note",
                 "orphaned",

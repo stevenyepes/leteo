@@ -44,6 +44,9 @@
 //! - [`journalctl`]: the parser for `journalctl --disk-usage` into the bytes
 //!   the journals take up, and the classifier for a journal permission denial.
 //! - [`coredumpctl`]: the count of core dumps `coredumpctl list` lists.
+//! - [`vdf`]: the parser for Valve's KeyValues text, with the readers for
+//!   Steam's `libraryfolders.vdf` into library paths and an
+//!   `appmanifest_<appid>.acf` into an installed game.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -69,5 +72,6 @@ pub mod snapper;
 pub mod snapshots;
 mod toml_subset;
 pub mod toolchain_defaults;
+pub mod vdf;
 pub mod virsh;
 pub mod volumes;

@@ -1,0 +1,31 @@
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"/home/ana/.local/share/Steam"
+		"label"		""
+		"contentid"		"4893520187412377640"
+		"totalsize"		"0"
+		"update_clean_bytes_tally"		"1290123"
+		"time_last_update_verified"		"1730000000"
+		"apps"
+		{
+			"228980"		"351567788"
+			"570"		"39512345678"
+			"620"		"12873293463"
+		}
+	}
+	"1"
+	{
+		"path"		"/mnt/games/SteamLibrary"
+		"label"		"Ana's \"fast\" SSD"
+		"contentid"		"7712093318472210945"
+		"totalsize"		"1000203820032"
+		"update_clean_bytes_tally"		"0"
+		"time_last_update_verified"		"0"
+		"apps"
+		{
+			"1091500"		"70867181568"
+		}
+	}
+}

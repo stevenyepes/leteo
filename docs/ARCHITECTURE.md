@@ -192,6 +192,7 @@ crate.
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
 │           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB on disk, Large files & games (D238, D252, D254)
 │           │   ├── large_file.rs      largest(): the largest-unclaimed-files post-pass, the 50 largest over 512 MiB on disk, amber, Large files & games (D253, D254)
+│           │   ├── steam.rs           games(): the Steam games post-pass over app manifests, unavailable InSteam Items; PREFIX and SHADER_CACHE: compatdata/<appid> and shadercache/<appid> in every library_roots() library (D272, D273)
 │           │   ├── journal.rs         journalctl --disk-usage into one amber gated journal-vacuum Item over 500 MiB; retarget(); claims /var/log/journal (D239)
 │           │   ├── coredump.rs        /var/lib/systemd/coredump as the gated coredump-clean Item, coredumpctl list as a zero-byte count (D239)
 │           │   ├── hugging_face.rs    each HF hub repo dir, one amber Item each; $HF_HOME through HF_HUB (D227)
@@ -231,6 +232,7 @@ crate.
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
 │               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
+│               ├── vdf.rs             parse(): Valve KeyValues text; library_paths(): libraryfolders.vdf; AppManifest::parse(): an appmanifest_<appid>.acf (D273)
 │               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
 │               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
@@ -507,7 +509,9 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   `detectors/vm_image.rs` and `detectors/large_file.rs` are post-passes over
   the regular files the walk reached, `FileEntry`s, each sized on disk with
   its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
-  nothing feeds `libvirt` yet.
+  nothing feeds `libvirt` yet. `detectors/steam.rs` holds two detectors and
+  `games()`, a post-pass over the Steam app manifests the engine reads, which
+  nothing feeds yet (D272).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.

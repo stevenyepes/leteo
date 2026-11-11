@@ -131,6 +131,7 @@ fn unused(walked: &Item, detector: &'static Detector, clean: CleanMethod) -> Ite
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     }
 }
 

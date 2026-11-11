@@ -522,6 +522,7 @@ fn snapshot_item(
             cleanup: row.cleanup,
             pre_number: row.pre_number,
         }),
+        game: None,
     };
     ScanItem {
         preselected: false,
