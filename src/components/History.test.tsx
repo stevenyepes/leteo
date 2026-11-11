@@ -16,6 +16,7 @@ function localSecs(year: number, month: number, day: number, hour: number, minut
 function reconciliation(overrides: Partial<Reconciliation> = {}): Reconciliation {
   return {
     deletedBytes: 92_000_000_000,
+    movedBytes: 0,
     availBeforeBytes: 600_000_000_000,
     availAfterBytes: 688_000_000_000,
     gainedBytes: 88_000_000_000,
@@ -431,6 +432,35 @@ describe('History', () => {
       'failed',
     ]);
     expect(screen.queryByText(/may still have been settling/)).not.toBeInTheDocument();
+  });
+
+  it('names the stage a failed or stopped move Step ended at', async () => {
+    const destination = '/mnt/big/vms/win.qcow2';
+    mockRuns([
+      runOf(localSecs(2026, 10, 5, 18, 40), [
+        {
+          title: 'a',
+          display: 'cmp',
+          outcome: {
+            outcome: 'move-failed',
+            stage: 'verify',
+            exitCode: 1,
+            signal: null,
+            stderrTail: [],
+            destination,
+          },
+        },
+        {
+          title: 'b',
+          display: 'cp',
+          outcome: { outcome: 'move-stopped', stage: 'copy', destination },
+        },
+      ]),
+    ]);
+    render(<History />);
+    const toggle = await screen.findByRole('button', { name: /^Steps of the Run on/ });
+    fireEvent.click(toggle);
+    expect(stepItems(toggle).map((item) => item[2])).toEqual(['failed · verify', 'stopped · copy']);
   });
 
   it('heads the screen with the Runs since the oldest and the signed total freed', async () => {

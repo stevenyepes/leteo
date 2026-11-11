@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::fingerprint::Encoder;
 use super::{
-    cargo_build_dir_config, Category, CleanMethod, Fingerprint, Item, ItemId, OpError, OwnerKind,
-    PrivilegedOp, ScanResult,
+    cargo_build_dir_config, display_argv, Category, CleanMethod, Fingerprint, Item, ItemId,
+    OpError, OwnerKind, PrivilegedOp, ScanResult,
 };
 
 /// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
@@ -42,6 +42,43 @@ pub enum StepKind {
         /// The op to run.
         op: PrivilegedOp,
     },
+    /// Copy-verify-remove of one file, run as the user and approved at the
+    /// Review sheet, not a Gate (D262). `argvs` are exactly the four pinned
+    /// ones of D264, in the order they run: `cp`, `sync`, `cmp`, then
+    /// `rm -- <source>`. The Run stops at the first non-zero exit, so the
+    /// source is removed only once the copy is synced and verified.
+    Move {
+        /// The moved file: the Item's path.
+        source: PathBuf,
+        /// Where it is copied to: the target folder joined with the
+        /// source's file name.
+        destination: PathBuf,
+        /// The four argvs, program first, in order.
+        argvs: Vec<Vec<String>>,
+    },
+}
+
+/// A move the user asked for: the Item's file is copied into `target_dir`,
+/// verified, then removed from where it was (D261, D264, D265).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveRequest {
+    /// The Item to move.
+    pub item: ItemId,
+    /// The folder the file is copied into; it must already exist (D265).
+    pub target_dir: PathBuf,
+}
+
+/// A move as the webview sends it, `{ path, targetDir }`: the Item at
+/// `path` in the stored Scan, copied into `target_dir`. The Run adapter
+/// maps `path` to its Item the way it maps a selected path, then plans a
+/// [`MoveRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MovePath {
+    /// The Item's path in the stored Scan.
+    pub path: PathBuf,
+    /// The folder the file is copied into.
+    pub target_dir: PathBuf,
 }
 
 /// One action in a [`Plan`], covering one or more Items that run the same
@@ -93,7 +130,8 @@ impl Step {
 
     /// The exact command line shown to the user: [`CleanMethod::display`] of
     /// the covered Items, or of the merged op for merged `SnapperDelete`
-    /// Items. Shown only, never run.
+    /// Items. A Move Step shows its four argvs, one quoted line each, joined
+    /// by `\n`. Shown only, never run.
     pub fn display(&self) -> &str {
         &self.display
     }
@@ -124,9 +162,10 @@ impl Step {
     /// remove-path refusals read them: the `rm` operands, the `find`
     /// starting points, the `cargo clean --target-dir`, the
     /// `uv cache clean --cache-dir` and the `pip cache purge --cache-dir`.
-    /// A `RemoveTree` Item's path shows up as its `rm` operand. Empty for a
-    /// gated Step and for a command that names no tree, such as
-    /// `gio trash --empty` or a `docker … prune`.
+    /// A `RemoveTree` Item's path shows up as its `rm` operand, and a Move
+    /// Step's source as the operand of its final `rm --`; its destination
+    /// is written, never removed. Empty for a gated Step and for a command
+    /// that names no tree, such as `gio trash --empty` or a `docker … prune`.
     pub fn removed_operands(&self) -> Vec<PathBuf> {
         match &self.kind {
             StepKind::UserCommand { argv } => match command_trees(argv) {
@@ -134,6 +173,7 @@ impl Step {
                 _ => Vec::new(),
             },
             StepKind::Privileged { .. } => Vec::new(),
+            StepKind::Move { source, .. } => vec![source.clone()],
         }
     }
 
@@ -169,7 +209,8 @@ pub struct Plan {
     fingerprint: Fingerprint,
 }
 
-/// Why a remove path in [`PlanError::UnsafeRemovePath`] was refused.
+/// Why a remove path in [`PlanError::UnsafeRemovePath`], or a move's
+/// target folder in [`PlanError::UnsafeMoveTarget`], was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UnsafePath {
@@ -196,6 +237,10 @@ pub enum UnsafePath {
     /// compare it as a [`Path`], which drops these, but the raw string runs,
     /// and a trailing `/` makes `rm` and `find` follow a symlink.
     NotCanonical,
+    /// The path holds shell syntax, such as `;`, `|` or `$(`. Only a move's
+    /// target folder is refused for this; a remove path that holds it fails
+    /// the shell rule as [`PlanError::ShellString`].
+    ShellSyntax,
 }
 
 /// Why the context in [`PlanError::InvalidScanContext`] is unusable. Each
@@ -301,6 +346,37 @@ pub enum PlanError {
         /// The Step's display.
         step_display: String,
     },
+    /// A move was asked for an Item that is not a VM image or a large file,
+    /// the only Items a Move Step may copy and remove (D261).
+    MoveNotAllowed {
+        /// The Item.
+        id: ItemId,
+    },
+    /// A move's target folder cannot be shown exactly or would run as shell
+    /// syntax. Checked lexically; the Run's preflight resolves it (D265).
+    UnsafeMoveTarget {
+        /// The Item.
+        id: ItemId,
+        /// Why the folder was refused.
+        reason: UnsafePath,
+    },
+    /// A move's destination is its source, or lies inside it.
+    MoveOntoSource {
+        /// The Item.
+        id: ItemId,
+    },
+    /// An Item is both selected for removal and asked to be moved, so one
+    /// of the two would act on a file already gone.
+    MovedAndRemoved {
+        /// The Item.
+        id: ItemId,
+    },
+    /// Two moves would write the same destination; the second copy would
+    /// find the first's file there (D267).
+    DuplicateMoveDestination {
+        /// The destination both moves name.
+        destination: PathBuf,
+    },
     /// The Plan is not the one the user reviewed.
     FingerprintMismatch {
         /// The fingerprint of the Plan the user reviewed.
@@ -325,6 +401,7 @@ impl fmt::Display for UnsafePath {
                 write!(f, "no path is named, so the working directory would be")
             }
             Self::NotCanonical => write!(f, "it is not written in canonical form"),
+            Self::ShellSyntax => write!(f, "it holds shell syntax"),
         }
     }
 }
@@ -398,6 +475,33 @@ impl fmt::Display for PlanError {
                     item.0
                 )
             }
+            Self::MoveNotAllowed { id } => {
+                write!(
+                    f,
+                    "Item {} cannot be moved: only a VM image or a large file can",
+                    id.0
+                )
+            }
+            Self::UnsafeMoveTarget { id, reason } => {
+                write!(
+                    f,
+                    "Item {} cannot be moved into that folder: {reason}",
+                    id.0
+                )
+            }
+            Self::MoveOntoSource { id } => {
+                write!(f, "Item {} would be moved onto itself or into itself", id.0)
+            }
+            Self::MovedAndRemoved { id } => {
+                write!(
+                    f,
+                    "Item {} is both selected for removal and to be moved",
+                    id.0
+                )
+            }
+            Self::DuplicateMoveDestination { destination } => {
+                write!(f, "two moves would write to {destination:?}")
+            }
             Self::FingerprintMismatch { reviewed, actual } => {
                 write!(
                     f,
@@ -411,7 +515,8 @@ impl fmt::Display for PlanError {
 impl std::error::Error for PlanError {}
 
 impl Plan {
-    /// Builds the Plan that removes the `selected` Items of `scan`.
+    /// Builds the Plan that removes the `selected` Items of `scan` and moves
+    /// the Items named in `moves`.
     ///
     /// The Scan's home and mount list are checked first, before the
     /// selection is read: an unusable one refuses every selection.
@@ -427,15 +532,38 @@ impl Plan {
     /// remove every covered Item's path, and no two user-level Steps may run
     /// the same command or remove nested trees, or the selection is refused
     /// too.
-    pub fn from_selection(scan: &ScanResult, selected: &[ItemId]) -> Result<Self, PlanError> {
+    ///
+    /// Each of `moves` adds one [`StepKind::Move`] Step, in request order
+    /// before ordering; pass `&[]` for a Plan with no move.
+    ///
+    /// Either `selected` or `moves` may be empty, not both. A move is
+    /// refused unless its Item exists, has a UTF-8 path, can be selected and
+    /// was found by the `vm-image` or `large-file` detector
+    /// ([`PlanError::MoveNotAllowed`]). Its source passes the same
+    /// remove-path refusals as an `rm` operand, since the Step's last argv
+    /// removes it. Its target folder must be absolute, UTF-8, canonical and
+    /// free of shell syntax ([`PlanError::UnsafeMoveTarget`]), and its
+    /// destination must not be or lie inside its source
+    /// ([`PlanError::MoveOntoSource`]); every argv passes the shell rule. An
+    /// Item may not be both selected and moved
+    /// ([`PlanError::MovedAndRemoved`]), and no two moves may share a
+    /// destination ([`PlanError::DuplicateMoveDestination`]). These checks
+    /// are lexical; the Run's preflight resolves the paths. A Move Step never
+    /// merges with another Step. Every selected Item is checked before any
+    /// move; moves are checked in request order.
+    pub fn from_selection(
+        scan: &ScanResult,
+        selected: &[ItemId],
+        moves: &[MoveRequest],
+    ) -> Result<Self, PlanError> {
         check_scan_context(scan)?;
         let ids: BTreeSet<ItemId> = selected.iter().copied().collect();
-        if ids.is_empty() {
+        if ids.is_empty() && moves.is_empty() {
             return Err(PlanError::EmptySelection);
         }
         let items = ids
-            .into_iter()
-            .map(|id| {
+            .iter()
+            .map(|&id| {
                 scan.item(id)
                     .map(|item| (id, item))
                     .ok_or(PlanError::UnknownItem(id))
@@ -454,6 +582,21 @@ impl Plan {
             if let Some(&(id, lead)) = group.first() {
                 steps.push(build_step(id, lead, &group, scan.home())?);
             }
+        }
+        let mut destinations = BTreeSet::new();
+        for request in moves {
+            if ids.contains(&request.item) {
+                return Err(PlanError::MovedAndRemoved { id: request.item });
+            }
+            let step = build_move_step(scan, request)?;
+            if let StepKind::Move { destination, .. } = &step.kind {
+                if !destinations.insert(destination.clone()) {
+                    return Err(PlanError::DuplicateMoveDestination {
+                        destination: destination.clone(),
+                    });
+                }
+            }
+            steps.push(step);
         }
         let steps = order(steps);
         let fingerprint = fingerprint(&steps);
@@ -484,14 +627,18 @@ impl Plan {
     }
 
     /// One line per Step, in order: `"{id}. {display}"`, or
-    /// `"{id}. [gate] {display}"` for a gated Step. Renders only; checks
-    /// nothing.
+    /// `"{id}. [gate] {display}"` for a gated Step. A Move Step's display
+    /// lines are joined by ` && `, as they run: each only after the one
+    /// before it succeeds. Renders only; checks nothing.
     pub fn dry_run(&self) -> Vec<String> {
         self.steps
             .iter()
-            .map(|step| {
-                let gate = if step.needs_root { "[gate] " } else { "" };
-                format!("{}. {gate}{}", step.id.0, step.display)
+            .map(|step| match &step.kind {
+                StepKind::UserCommand { .. } => format!("{}. {}", step.id.0, step.display),
+                StepKind::Privileged { .. } => format!("{}. [gate] {}", step.id.0, step.display),
+                StepKind::Move { .. } => {
+                    format!("{}. {}", step.id.0, step.display.replace('\n', " && "))
+                }
             })
             .collect()
     }
@@ -740,9 +887,7 @@ fn check_shell_rule(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
         || WRAPPERS.contains(&name)
         || INTERPRETERS.contains(&name)
         || (name == "find" && args.iter().any(|a| FIND_EXEC_ACTIONS.contains(&a.as_str())))
-        || args
-            .iter()
-            .any(|a| SHELL_SUBSTRINGS.iter().any(|s| a.contains(s)));
+        || args.iter().any(|a| has_shell_syntax(a));
     if refused {
         return Err(PlanError::ShellString {
             item: id,
@@ -750,6 +895,11 @@ fn check_shell_rule(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
         });
     }
     Ok(())
+}
+
+/// Whether `arg` holds one of [`SHELL_SUBSTRINGS`].
+fn has_shell_syntax(arg: &str) -> bool {
+    SHELL_SUBSTRINGS.iter().any(|s| arg.contains(s))
 }
 
 /// Whether `argv` matches a row of [`USER_PROGRAMS`]: its program is the
@@ -1074,6 +1224,18 @@ fn flag_values<'a>(args: &'a [String], flag: &str) -> Option<Vec<&'a str>> {
     Some(values)
 }
 
+/// Why a move's `target_dir` is refused, if it is: it is not UTF-8,
+/// [`lexical_reason`], it is not canonical, or it holds shell syntax. Only
+/// lexical; the Run's preflight resolves the folder (D265).
+fn unsafe_target_reason(target_dir: &Path) -> Option<UnsafePath> {
+    let Some(target) = target_dir.to_str() else {
+        return Some(UnsafePath::NonUtf8);
+    };
+    lexical_reason(target_dir)
+        .or_else(|| (!is_canonical(target)).then_some(UnsafePath::NotCanonical))
+        .or_else(|| has_shell_syntax(target).then_some(UnsafePath::ShellSyntax))
+}
+
 /// Why `path` cannot be shown exactly, if it cannot: it is relative, or has
 /// a `..` component.
 fn lexical_reason(path: &Path) -> Option<UnsafePath> {
@@ -1209,7 +1371,8 @@ fn basename(program: &str) -> &str {
 }
 
 /// The Step covering `group`, whose lowest-id Item is `lead`. Its id is
-/// assigned by [`order`].
+/// assigned by [`order`]. Only Items' [`CleanMethod`]s reach it, so its
+/// catch-all user arm never builds a Move Step; [`build_move_step`] does.
 fn build_step(
     lead_id: ItemId,
     lead: &Item,
@@ -1247,6 +1410,115 @@ fn build_step(
             .fold(0, |sum: u64, (_, item)| sum.saturating_add(item.size_bytes)),
         depends_on: Vec::new(),
         project_roots: project_roots(group, home),
+    })
+}
+
+/// The detectors whose Items a Move Step may copy and remove (D261): the
+/// `vm-image` and `large-file` detectors' ids.
+const MOVABLE_DETECTORS: &[&str] = &["vm-image", "large-file"];
+
+/// The leading arguments of a Move Step's four argvs, each followed by its
+/// operands: `<src> <dst>`, `<dst>`, `<src> <dst>` and `<src>` (D264). No
+/// [`USER_PROGRAMS`] row admits any of them, so an Item's [`CleanMethod`]
+/// can never run one; only [`move_argvs`] writes them.
+const MOVE_COPY: &[&str] = &[
+    "cp",
+    "--no-dereference",
+    "--no-target-directory",
+    "--no-clobber",
+    "--sparse=auto",
+    "--preserve=timestamps",
+    "--",
+];
+/// See [`MOVE_COPY`].
+const MOVE_SYNC: &[&str] = &["sync", "--data", "--"];
+/// See [`MOVE_COPY`].
+const MOVE_VERIFY: &[&str] = &["cmp", "--silent", "--"];
+/// See [`MOVE_COPY`]. File-only: no `-r`, so it never removes a directory.
+const MOVE_REMOVE: &[&str] = &["rm", "--"];
+
+/// The four pinned argvs that move `source` to `destination`, in the order
+/// they run (D264).
+fn move_argvs(source: &str, destination: &str) -> Vec<Vec<String>> {
+    let argv = |prefix: &[&str], operands: &[&str]| -> Vec<String> {
+        prefix
+            .iter()
+            .chain(operands)
+            .map(|arg| arg.to_string())
+            .collect()
+    };
+    vec![
+        argv(MOVE_COPY, &[source, destination]),
+        argv(MOVE_SYNC, &[destination]),
+        argv(MOVE_VERIFY, &[source, destination]),
+        argv(MOVE_REMOVE, &[source]),
+    ]
+}
+
+/// The Move Step for `request`: one Step of its own, never merged, run as
+/// the user (D262), expecting to free the Item's size. Its id is assigned by
+/// [`order`]. Refuses an unknown Item, a non-UTF-8 path, an Item that cannot
+/// be selected, an Item no movable detector found, a source the remove-path
+/// rule refuses, an unsafe target folder, a destination that is or lies
+/// inside the source, and an argv the shell rule refuses.
+fn build_move_step(scan: &ScanResult, request: &MoveRequest) -> Result<Step, PlanError> {
+    let id = request.item;
+    let item = scan.item(id).ok_or(PlanError::UnknownItem(id))?;
+    let Some(source) = item.path.to_str() else {
+        return Err(PlanError::NonUtf8ItemPath(id));
+    };
+    if item.unavailable.is_some() {
+        return Err(PlanError::Unavailable { item: id });
+    }
+    if !MOVABLE_DETECTORS.contains(&item.detector) {
+        return Err(PlanError::MoveNotAllowed { id });
+    }
+    let refuse = |reason| PlanError::UnsafeRemovePath {
+        item: id,
+        path: source.to_string(),
+        reason,
+    };
+    if let Some(reason) = unsafe_reason(scan, source) {
+        return Err(refuse(reason));
+    }
+    // `/` and a trailing `..` have no file name; both were refused above.
+    let name = item
+        .path
+        .file_name()
+        .ok_or_else(|| refuse(UnsafePath::MissingOperand))?;
+    if let Some(reason) = unsafe_target_reason(&request.target_dir) {
+        return Err(PlanError::UnsafeMoveTarget { id, reason });
+    }
+    let destination = request.target_dir.join(name);
+    if destination.starts_with(&item.path) {
+        return Err(PlanError::MoveOntoSource { id });
+    }
+    let argvs = move_argvs(source, &destination.to_string_lossy());
+    for argv in &argvs {
+        check_shell_rule(id, argv)?;
+    }
+    let display = argvs
+        .iter()
+        .map(|argv| display_argv(argv))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let group = [(id, item)];
+    Ok(Step {
+        id: StepId(0),
+        title: item.label.to_string(),
+        category: item.category,
+        item_ids: vec![id],
+        item_paths: vec![item.path.clone()],
+        display,
+        kind: StepKind::Move {
+            source: item.path.clone(),
+            destination,
+            argvs,
+        },
+        needs_root: false,
+        expected_bytes: item.size_bytes,
+        depends_on: Vec::new(),
+        project_roots: project_roots(&group, scan.home()),
     })
 }
 
@@ -1336,7 +1608,8 @@ fn order(steps: Vec<Step>) -> Vec<Step> {
 
 /// The version tag every fingerprint starts with. Bump it when the encoding
 /// below changes.
-const FINGERPRINT_VERSION: &str = "leteo-plan-v1";
+/// `v2` added the Move kind, tagged `2`, with its source and destination.
+const FINGERPRINT_VERSION: &str = "leteo-plan-v2";
 
 /// Hashes what each ordered Step does and to what. Titles are cosmetic and
 /// Item ids are Scan-scoped, so neither is hashed.
@@ -1353,6 +1626,18 @@ fn fingerprint(steps: &[Step]) -> Fingerprint {
             StepKind::Privileged { op } => {
                 encoder.u8(1);
                 op.commands()
+            }
+            StepKind::Move {
+                source,
+                destination,
+                argvs,
+            } => {
+                encoder.u8(2);
+                // from_selection refuses a non-UTF-8 source; the destination
+                // is hashed as its argvs hold it.
+                encoder.str(&source.to_string_lossy());
+                encoder.str(&destination.to_string_lossy());
+                argvs.clone()
             }
         };
         encoder.len(commands.len());
@@ -1482,7 +1767,7 @@ mod tests {
 
     fn plan_all(scan: &ScanResult) -> Plan {
         let all: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
-        Plan::from_selection(scan, &all).unwrap()
+        Plan::from_selection(scan, &all, &[]).unwrap()
     }
 
     /// Privileged and user-level Items across five Categories, a Privileged
@@ -1550,7 +1835,7 @@ mod tests {
                 tool(UV_CLEAN),
             ),
         ]);
-        let plan = Plan::from_selection(&scan, &ids(&[1, 0, 1])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[1, 0, 1]), &[]).unwrap();
         let [step] = plan.steps() else {
             panic!("expected one Step, got {:?}", plan.steps());
         };
@@ -1594,14 +1879,14 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&uv, &ids(&[0, 1])),
+            Plan::from_selection(&uv, &ids(&[0, 1]), &[]),
             Err(PlanError::ItemOutsideStep {
                 item: ItemId(1),
                 step_display: "uv cache clean --cache-dir /home/ana/.cache/uv".into(),
             })
         );
         // Alone, either Item is one Step and is not checked against its tree.
-        assert!(Plan::from_selection(&uv, &ids(&[1])).is_ok());
+        assert!(Plan::from_selection(&uv, &ids(&[1]), &[]).is_ok());
 
         // `gio trash --empty` names no tree: it empties the Trash through gio,
         // so Items at unrelated paths still merge.
@@ -1740,7 +2025,7 @@ mod tests {
     fn an_unknown_item_id_is_refused() {
         let scan = mixed_scan();
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0, 9, 7])),
+            Plan::from_selection(&scan, &ids(&[0, 9, 7]), &[]),
             Err(PlanError::UnknownItem(ItemId(7)))
         );
     }
@@ -1770,12 +2055,12 @@ mod tests {
 
         // Control: the same Item plans when it is available.
         let available = scan(vec![target(), pacman(None)]);
-        assert!(Plan::from_selection(&available, &ids(&[0, 1])).is_ok());
+        assert!(Plan::from_selection(&available, &ids(&[0, 1]), &[]).is_ok());
 
         let missing = scan(vec![target(), pacman(Some("Install the tool."))]);
-        let refused = Plan::from_selection(&missing, &ids(&[0, 1]));
+        let refused = Plan::from_selection(&missing, &ids(&[0, 1]), &[]);
         assert_eq!(refused, Err(PlanError::Unavailable { item: ItemId(1) }));
-        assert!(Plan::from_selection(&missing, &ids(&[0])).is_ok());
+        assert!(Plan::from_selection(&missing, &ids(&[0]), &[]).is_ok());
     }
 
     #[test]
@@ -1800,13 +2085,13 @@ mod tests {
             game(Some("Uninstall or move it in Steam.")),
         ]);
         assert_eq!(
-            Plan::from_selection(&listed, &ids(&[0, 1])),
+            Plan::from_selection(&listed, &ids(&[0, 1]), &[]),
             Err(PlanError::Unavailable { item: ItemId(1) })
         );
         // Even marked available, it has no command to run.
         let forced = scan(vec![target, game(None)]);
         assert_eq!(
-            Plan::from_selection(&forced, &ids(&[0, 1])),
+            Plan::from_selection(&forced, &ids(&[0, 1]), &[]),
             Err(PlanError::EmptyArgv { item: ItemId(1) })
         );
     }
@@ -1899,14 +2184,14 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[2, 1, 0])),
+            Plan::from_selection(&scan, &ids(&[2, 1, 0]), &[]),
             Err(PlanError::DuplicateCommand {
                 first: ItemId(1),
                 second: ItemId(2),
             })
         );
         // Either one alone still plans.
-        assert!(Plan::from_selection(&scan, &ids(&[0, 2])).is_ok());
+        assert!(Plan::from_selection(&scan, &ids(&[0, 2]), &[]).is_ok());
     }
 
     #[test]
@@ -1918,7 +2203,7 @@ mod tests {
                 item("/home/ana/x", Category::PackageCaches, 10, inner),
                 item("/home/ana/y", Category::BuildArtifacts, 20, outer),
             ]);
-            Plan::from_selection(&scan, &ids(&[0, 1]))
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[])
         };
         let refused = Err(PlanError::OverlappingRemoval {
             outer: ItemId(1),
@@ -1961,7 +2246,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&equal, &ids(&[0, 1])),
+            Plan::from_selection(&equal, &ids(&[0, 1]), &[]),
             Err(PlanError::OverlappingRemoval {
                 outer: ItemId(0),
                 inner: ItemId(1),
@@ -1995,7 +2280,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&two, &ids(&[0, 1, 2, 3])),
+            Plan::from_selection(&two, &ids(&[0, 1, 2, 3]), &[]),
             Err(PlanError::OverlappingRemoval {
                 outer: ItemId(0),
                 inner: ItemId(3),
@@ -2109,7 +2394,7 @@ mod tests {
     fn snapshots_of_one_config_merge_into_one_snapper_delete_step() {
         let scan = scan(vec![snapshot("root", 412), snapshot("root", 413)]);
         for selection in [ids(&[0, 1]), ids(&[1, 0])] {
-            let plan = Plan::from_selection(&scan, &selection).unwrap();
+            let plan = Plan::from_selection(&scan, &selection, &[]).unwrap();
             let [step] = plan.steps() else {
                 panic!("expected one Step, got {:?}", plan.steps());
             };
@@ -2192,8 +2477,8 @@ mod tests {
     #[test]
     fn the_fingerprint_covers_every_merged_snapshot() {
         let scan = scan(vec![snapshot("root", 412), snapshot("root", 413)]);
-        let one = Plan::from_selection(&scan, &ids(&[0])).unwrap();
-        let both = Plan::from_selection(&scan, &ids(&[0, 1])).unwrap();
+        let one = Plan::from_selection(&scan, &ids(&[0]), &[]).unwrap();
+        let both = Plan::from_selection(&scan, &ids(&[0, 1]), &[]).unwrap();
         assert_ne!(one.fingerprint(), both.fingerprint());
     }
 
@@ -2205,10 +2490,10 @@ mod tests {
         };
         let scan = scan(vec![snapshot("root", 412), pinned]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
             Err(PlanError::Unavailable { item: ItemId(1) })
         );
-        assert!(Plan::from_selection(&scan, &ids(&[0])).is_ok());
+        assert!(Plan::from_selection(&scan, &ids(&[0]), &[]).is_ok());
     }
 
     #[test]
@@ -2264,7 +2549,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[2, 1, 0])),
+            Plan::from_selection(&scan, &ids(&[2, 1, 0]), &[]),
             Err(PlanError::DuplicateCommand {
                 first: ItemId(0),
                 second: ItemId(2),
@@ -2287,7 +2572,7 @@ mod tests {
     #[test]
     fn an_empty_selection_is_refused() {
         assert_eq!(
-            Plan::from_selection(&mixed_scan(), &[]),
+            Plan::from_selection(&mixed_scan(), &[], &[]),
             Err(PlanError::EmptySelection)
         );
     }
@@ -2326,17 +2611,17 @@ mod tests {
         for (home, mounts, error) in rows {
             let scan = context(home, mounts);
             assert_eq!(
-                Plan::from_selection(&scan, &ids(&[0])),
+                Plan::from_selection(&scan, &ids(&[0]), &[]),
                 Err(PlanError::InvalidScanContext(error)),
                 "{home:?} {mounts:?}"
             );
             // The context is checked before the selection is read.
             assert_eq!(
-                Plan::from_selection(&scan, &[]),
+                Plan::from_selection(&scan, &[], &[]),
                 Err(PlanError::InvalidScanContext(error))
             );
         }
-        assert!(Plan::from_selection(&context(HOME, &mounts), &ids(&[0])).is_ok());
+        assert!(Plan::from_selection(&context(HOME, &mounts), &ids(&[0]), &[]).is_ok());
     }
 
     #[test]
@@ -2359,7 +2644,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
             Err(PlanError::InvalidOp {
                 item: ItemId(1),
                 error: OpError::SnapshotIdZero,
@@ -2407,7 +2692,7 @@ mod tests {
                 ),
             ]);
             assert_eq!(
-                Plan::from_selection(&scan, &ids(&[0, 1])),
+                Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
                 Err(PlanError::ShellString {
                     item: ItemId(1),
                     argv: argv.iter().map(|a| a.to_string()).collect(),
@@ -2422,7 +2707,7 @@ mod tests {
             tool(&[]),
         )]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0])),
+            Plan::from_selection(&scan, &ids(&[0]), &[]),
             Err(PlanError::EmptyArgv { item: ItemId(0) })
         );
     }
@@ -2765,7 +3050,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&outer_rm, &ids(&[0, 1])),
+            Plan::from_selection(&outer_rm, &ids(&[0, 1]), &[]),
             Err(PlanError::OverlappingRemoval {
                 outer: ItemId(1),
                 inner: ItemId(0),
@@ -2792,7 +3077,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&inner_rm, &ids(&[0, 1])),
+            Plan::from_selection(&inner_rm, &ids(&[0, 1]), &[]),
             Err(PlanError::OverlappingRemoval {
                 outer: ItemId(1),
                 inner: ItemId(0),
@@ -2813,7 +3098,7 @@ mod tests {
                 tree("/home/ana/.cache/x"),
             ),
         ]);
-        assert!(Plan::from_selection(&sibling, &ids(&[0, 1])).is_ok());
+        assert!(Plan::from_selection(&sibling, &ids(&[0, 1]), &[]).is_ok());
     }
 
     /// The Trash detector's own clean method for a Trash holding `files/`
@@ -2925,7 +3210,7 @@ mod tests {
         let scan = scan(items);
         for (id, item) in scan.items() {
             assert!(
-                Plan::from_selection(&scan, &[id]).is_ok(),
+                Plan::from_selection(&scan, &[id], &[]).is_ok(),
                 "{:?}",
                 item.clean
             );
@@ -2945,7 +3230,7 @@ mod tests {
             ),
             item("/home/ana/.cache/x", Category::BuildArtifacts, 10, clean),
         ]);
-        Plan::from_selection(&scan, &ids(&[0, 1]))
+        Plan::from_selection(&scan, &ids(&[0, 1]), &[])
     }
 
     fn unsafe_path(path: &str, reason: UnsafePath) -> Result<Plan, PlanError> {
@@ -3429,7 +3714,7 @@ mod tests {
             detector_item(&paru::DETECTOR, "/home/ana/.cache/paru/clone"),
             detector_item(&yay::DETECTOR, "/home/ana/.cache/yay"),
         ]);
-        let plan = Plan::from_selection(&scan, &ids(&[0, 1])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1]), &[]).unwrap();
         assert_eq!(plan.steps().len(), 2);
         for step in plan.steps() {
             assert!(!step.needs_root(), "{step:?}");
@@ -3772,7 +4057,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
             Err(PlanError::OverlappingRemoval {
                 outer: ItemId(0),
                 inner: ItemId(1),
@@ -3814,7 +4099,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            Plan::from_selection(&scan, &ids(&[0, 1])),
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
             Err(PlanError::DuplicateCommand {
                 first: ItemId(0),
                 second: ItemId(1),
@@ -3861,23 +4146,23 @@ mod tests {
     #[test]
     fn the_fingerprint_is_stable_and_tracks_the_selection() {
         let scan = fingerprint_scan();
-        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4])).unwrap();
-        let again = Plan::from_selection(&scan, &ids(&[4, 3, 2, 1, 0, 2])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4]), &[]).unwrap();
+        let again = Plan::from_selection(&scan, &ids(&[4, 3, 2, 1, 0, 2]), &[]).unwrap();
         assert_eq!(again.fingerprint(), plan.fingerprint());
 
-        let one_uv = Plan::from_selection(&scan, &ids(&[0, 2, 3, 4])).unwrap();
+        let one_uv = Plan::from_selection(&scan, &ids(&[0, 2, 3, 4]), &[]).unwrap();
         assert_eq!(one_uv.steps().len(), plan.steps().len());
         assert_ne!(one_uv.fingerprint(), plan.fingerprint());
 
-        let one_tree = Plan::from_selection(&scan, &ids(&[0, 1, 2, 4])).unwrap();
+        let one_tree = Plan::from_selection(&scan, &ids(&[0, 1, 2, 4]), &[]).unwrap();
         assert_ne!(one_tree.fingerprint(), plan.fingerprint());
     }
 
     #[test]
     fn an_item_selected_twice_yields_the_plan_for_it_selected_once() {
         let scan = mixed_scan();
-        let once = Plan::from_selection(&scan, &ids(&[0, 1, 2])).unwrap();
-        let twice = Plan::from_selection(&scan, &ids(&[0, 1, 1, 2, 1])).unwrap();
+        let once = Plan::from_selection(&scan, &ids(&[0, 1, 2]), &[]).unwrap();
+        let twice = Plan::from_selection(&scan, &ids(&[0, 1, 1, 2, 1]), &[]).unwrap();
         assert_eq!(twice, once);
         assert_eq!(twice.fingerprint(), once.fingerprint());
         let holding: Vec<&[ItemId]> = twice
@@ -3895,8 +4180,8 @@ mod tests {
     #[test]
     fn check_fingerprint_refuses_a_different_plan() {
         let scan = fingerprint_scan();
-        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4])).unwrap();
-        let other = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3, 4]), &[]).unwrap();
+        let other = Plan::from_selection(&scan, &ids(&[0, 1, 2, 3]), &[]).unwrap();
         assert_eq!(plan.check_fingerprint(plan.fingerprint()), Ok(()));
         assert_eq!(
             plan.check_fingerprint(other.fingerprint()),
@@ -3928,12 +4213,31 @@ mod tests {
     }
 
     #[test]
+    fn a_move_path_reads_the_webviews_path_and_target_dir_and_nothing_else() {
+        let read: MovePath =
+            serde_json::from_str(r#"{"path":"/home/ana/vm.img","targetDir":"/mnt/disk2"}"#)
+                .unwrap();
+        assert_eq!(
+            read,
+            MovePath {
+                path: PathBuf::from("/home/ana/vm.img"),
+                target_dir: PathBuf::from("/mnt/disk2"),
+            }
+        );
+        assert!(serde_json::from_str::<MovePath>(
+            r#"{"path":"/home/ana/vm.img","target_dir":"/mnt/disk2"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<MovePath>(r#"{"path":"/home/ana/vm.img"}"#).is_err());
+    }
+
+    #[test]
     fn plan_serialises_to_the_pinned_json_shape() {
         let scan = fingerprint_scan();
-        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 4])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[0, 1, 4]), &[]).unwrap();
         // Pinned: a change here means every reviewed Plan stops matching, so
         // bump FINGERPRINT_VERSION with it.
-        assert_eq!(plan.fingerprint().to_string(), "66ae756a965e368f");
+        assert_eq!(plan.fingerprint().to_string(), "0258d7415b7b9d1a");
         let expected = concat!(
             r#"{"steps":["#,
             r#"{"id":1,"title":"Test","category":"package-caches","itemIds":[0,1],"#,
@@ -3948,7 +4252,7 @@ mod tests {
             r#"-maxdepth 1 -type f -name 'core.*' -delete","#,
             r#""kind":{"kind":"privileged","op":{"op":"coredump-clean"}},"#,
             r#""needsRoot":true,"expectedBytes":300,"dependsOn":[]}],"#,
-            r#""fingerprint":"66ae756a965e368f"}"#,
+            r#""fingerprint":"0258d7415b7b9d1a"}"#,
         );
         assert_eq!(serde_json::to_string(&plan).unwrap(), expected);
     }
@@ -3956,7 +4260,7 @@ mod tests {
     /// The one Step a single user-level Item with `clean` at `path` plans to.
     fn only_step(path: &str, clean: CleanMethod) -> Step {
         let scan = scan(vec![item(path, Category::BuildArtifacts, 10, clean)]);
-        let plan = Plan::from_selection(&scan, &ids(&[0])).unwrap();
+        let plan = Plan::from_selection(&scan, &ids(&[0]), &[]).unwrap();
         let [step] = plan.steps() else {
             panic!("expected one Step, got {:?}", plan.steps());
         };
@@ -4051,7 +4355,7 @@ mod tests {
                 Some("/home/ana/aur/foo"),
             ),
         ]);
-        let plan = Plan::from_selection(&owners, &ids(&[0, 1, 2, 3, 4])).unwrap();
+        let plan = Plan::from_selection(&owners, &ids(&[0, 1, 2, 3, 4]), &[]).unwrap();
         let [step] = plan.steps() else {
             panic!("expected one Step, got {:?}", plan.steps());
         };
@@ -4073,7 +4377,7 @@ mod tests {
                 cargo_clean("/home/ana/wt"),
             )
         };
-        let plan = Plan::from_selection(&scan(vec![cargo]), &ids(&[0])).unwrap();
+        let plan = Plan::from_selection(&scan(vec![cargo]), &ids(&[0]), &[]).unwrap();
         assert_eq!(plan.steps()[0].project_roots(), paths(&["/home/ana/wt"]));
 
         let bare = only_step("/home/ana/p/target", tree("/home/ana/p/target"));
@@ -4097,12 +4401,12 @@ mod tests {
             owned("/home/ana/target", "/home", cargo_clean(HOME)),
         ];
         for row in rows {
-            let plan = Plan::from_selection(&scan(vec![row]), &ids(&[0])).unwrap();
+            let plan = Plan::from_selection(&scan(vec![row]), &ids(&[0]), &[]).unwrap();
             assert_eq!(plan.steps()[0].project_roots(), Vec::<PathBuf>::new());
         }
 
         let nested = owned("/home/ana/p/target", HOME, cargo_clean("/home/ana/p"));
-        let plan = Plan::from_selection(&scan(vec![nested]), &ids(&[0])).unwrap();
+        let plan = Plan::from_selection(&scan(vec![nested]), &ids(&[0]), &[]).unwrap();
         assert_eq!(plan.steps()[0].project_roots(), paths(&["/home/ana/p"]));
     }
 
@@ -4134,5 +4438,416 @@ mod tests {
             serde_json::to_string(&UnsafePath::HoldsMountPoint).unwrap(),
             r#""holds-mount-point""#
         );
+    }
+
+    /// A file Item found by `detector`, as a move takes it.
+    fn movable(path: &str, detector: &'static str, size: u64) -> Item {
+        Item {
+            detector,
+            label: "VM image",
+            ..item(path, Category::LargeFilesGames, size, tree(path))
+        }
+    }
+
+    fn move_to(item: usize, target_dir: &str) -> MoveRequest {
+        MoveRequest {
+            item: ItemId(item),
+            target_dir: PathBuf::from(target_dir),
+        }
+    }
+
+    /// A VM image, a large file with a space in its name, and a uv cache.
+    fn move_scan() -> ScanResult {
+        scan(vec![
+            movable("/home/ana/vm/win11.qcow2", "vm-image", 40 << 30),
+            movable("/home/ana/Videos/old trip.mkv", "large-file", 6 << 30),
+            item(
+                "/home/ana/.cache/uv",
+                Category::PackageCaches,
+                100,
+                tool(UV_CLEAN),
+            ),
+        ])
+    }
+
+    fn strings(argv: &[&str]) -> Vec<String> {
+        argv.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn a_move_builds_one_user_level_step_with_the_four_pinned_argvs() {
+        let scan = move_scan();
+        let plan = Plan::from_selection(&scan, &[], &[move_to(0, "/mnt/data/VMs")]).unwrap();
+        let [step] = plan.steps() else {
+            panic!("expected one Step, got {:?}", plan.steps());
+        };
+        let src = "/home/ana/vm/win11.qcow2";
+        let dst = "/mnt/data/VMs/win11.qcow2";
+        assert_eq!(
+            step.kind(),
+            &StepKind::Move {
+                source: PathBuf::from(src),
+                destination: PathBuf::from(dst),
+                argvs: vec![
+                    strings(&[
+                        "cp",
+                        "--no-dereference",
+                        "--no-target-directory",
+                        "--no-clobber",
+                        "--sparse=auto",
+                        "--preserve=timestamps",
+                        "--",
+                        src,
+                        dst,
+                    ]),
+                    strings(&["sync", "--data", "--", dst]),
+                    strings(&["cmp", "--silent", "--", src, dst]),
+                    strings(&["rm", "--", src]),
+                ],
+            }
+        );
+        assert!(!step.needs_root());
+        assert_eq!(step.expected_bytes(), 40 << 30);
+        assert_eq!(step.item_ids(), [ItemId(0)]);
+        assert_eq!(step.item_paths(), [PathBuf::from(src)]);
+        assert_eq!(step.removed_operands(), [PathBuf::from(src)]);
+        assert_eq!(step.category(), Category::LargeFilesGames);
+        assert_eq!(step.title(), "VM image");
+    }
+
+    /// The golden Move command lines; `src/state/categoryTable.test.ts`
+    /// pins the panel's `moveCommandLines` to the same file.
+    const MOVE_COMMAND_LINES: &str = include_str!("fixtures/move-command-lines.json");
+
+    #[test]
+    fn a_move_step_displays_the_shared_fixture_lines() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(MOVE_COMMAND_LINES).unwrap();
+        assert!(cases.len() >= 4);
+        for case in cases {
+            let source = case["source"].as_str().unwrap();
+            let target_dir = case["targetDir"].as_str().unwrap();
+            let lines: Vec<&str> = case["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| line.as_str().unwrap())
+                .collect();
+            let scan = scan(vec![movable(source, "large-file", 1 << 30)]);
+            let plan = Plan::from_selection(&scan, &[], &[move_to(0, target_dir)]).unwrap();
+            let [step] = plan.steps() else {
+                panic!("expected one Step, got {:?}", plan.steps());
+            };
+            assert_eq!(
+                step.display().split('\n').collect::<Vec<_>>(),
+                lines,
+                "{source} into {target_dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_step_serialises_with_kind_move() {
+        let scan = move_scan();
+        let plan = Plan::from_selection(&scan, &[], &[move_to(0, "/mnt/data/VMs")]).unwrap();
+        let expected = concat!(
+            r#"{"kind":"move","source":"/home/ana/vm/win11.qcow2","#,
+            r#""destination":"/mnt/data/VMs/win11.qcow2","argvs":["#,
+            r#"["cp","--no-dereference","--no-target-directory","--no-clobber","#,
+            r#""--sparse=auto","--preserve=timestamps","--","#,
+            r#""/home/ana/vm/win11.qcow2","/mnt/data/VMs/win11.qcow2"],"#,
+            r#"["sync","--data","--","/mnt/data/VMs/win11.qcow2"],"#,
+            r#"["cmp","--silent","--","/home/ana/vm/win11.qcow2","/mnt/data/VMs/win11.qcow2"],"#,
+            r#"["rm","--","/home/ana/vm/win11.qcow2"]]}"#,
+        );
+        assert_eq!(
+            serde_json::to_string(plan.steps()[0].kind()).unwrap(),
+            expected
+        );
+        let json = serde_json::to_string(&plan.steps()[0]).unwrap();
+        assert!(json.contains(r#""needsRoot":false"#), "{json}");
+    }
+
+    #[test]
+    fn a_move_step_displays_its_four_lines_quoting_a_path_with_a_space() {
+        let scan = move_scan();
+        let plan = Plan::from_selection(&scan, &[], &[move_to(1, "/mnt/data/My Videos")]).unwrap();
+        let lines: Vec<&str> = plan.steps()[0].display().lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "cp --no-dereference --no-target-directory --no-clobber --sparse=auto \
+                 --preserve=timestamps -- '/home/ana/Videos/old trip.mkv' \
+                 '/mnt/data/My Videos/old trip.mkv'",
+                "sync --data -- '/mnt/data/My Videos/old trip.mkv'",
+                "cmp --silent -- '/home/ana/Videos/old trip.mkv' \
+                 '/mnt/data/My Videos/old trip.mkv'",
+                "rm -- '/home/ana/Videos/old trip.mkv'",
+            ]
+        );
+    }
+
+    #[test]
+    fn plans_differing_only_in_target_dir_differ_in_fingerprint() {
+        assert_eq!(FINGERPRINT_VERSION, "leteo-plan-v2");
+        let scan = move_scan();
+        let to_data =
+            Plan::from_selection(&scan, &ids(&[2]), &[move_to(0, "/mnt/data/VMs")]).unwrap();
+        let to_backup =
+            Plan::from_selection(&scan, &ids(&[2]), &[move_to(0, "/mnt/backup")]).unwrap();
+        let again =
+            Plan::from_selection(&scan, &ids(&[2]), &[move_to(0, "/mnt/data/VMs")]).unwrap();
+        assert_eq!(again.fingerprint(), to_data.fingerprint());
+        assert_ne!(to_backup.fingerprint(), to_data.fingerprint());
+        assert_eq!(
+            to_data.check_fingerprint(to_backup.fingerprint()),
+            Err(PlanError::FingerprintMismatch {
+                reviewed: to_backup.fingerprint(),
+                actual: to_data.fingerprint(),
+            })
+        );
+        assert_eq!(to_data.check_fingerprint(to_data.fingerprint()), Ok(()));
+    }
+
+    #[test]
+    fn a_move_step_never_merges() {
+        let scan = scan(vec![
+            movable("/home/ana/vm/a.qcow2", "vm-image", 10),
+            movable("/home/ana/vm/b.qcow2", "vm-image", 10),
+            movable("/home/ana/old/c.iso", "large-file", 10),
+        ]);
+        let plan = Plan::from_selection(
+            &scan,
+            &ids(&[2]),
+            &[move_to(0, "/mnt/data"), move_to(1, "/mnt/data")],
+        )
+        .unwrap();
+        assert_eq!(plan.steps().len(), 3);
+        for step in plan.steps() {
+            assert_eq!(step.item_ids().len(), 1, "{step:?}");
+        }
+        let moves = plan
+            .steps()
+            .iter()
+            .filter(|step| matches!(step.kind(), StepKind::Move { .. }))
+            .count();
+        assert_eq!(moves, 2);
+    }
+
+    #[test]
+    fn dry_run_renders_a_move_step_on_one_line() {
+        let scan = move_scan();
+        let plan = Plan::from_selection(&scan, &ids(&[2]), &[move_to(0, "/mnt/data/VMs")]).unwrap();
+        assert_eq!(
+            plan.dry_run(),
+            [
+                "1. uv cache clean --cache-dir /home/ana/.cache/uv".to_string(),
+                "2. cp --no-dereference --no-target-directory --no-clobber --sparse=auto \
+                 --preserve=timestamps -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2 \
+                 && sync --data -- /mnt/data/VMs/win11.qcow2 \
+                 && cmp --silent -- /home/ana/vm/win11.qcow2 /mnt/data/VMs/win11.qcow2 \
+                 && rm -- /home/ana/vm/win11.qcow2"
+                    .to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_of_an_item_no_movable_detector_found_is_refused() {
+        let scan = scan(vec![
+            movable("/home/ana/models/llama.gguf", "ollama", 10),
+            movable("/home/ana/vm/a.qcow2", "vm-image", 10),
+        ]);
+        let refused = Plan::from_selection(
+            &scan,
+            &[],
+            &[move_to(1, "/mnt/data"), move_to(0, "/mnt/data")],
+        );
+        assert_eq!(refused, Err(PlanError::MoveNotAllowed { id: ItemId(0) }));
+        assert_eq!(
+            PlanError::MoveNotAllowed { id: ItemId(0) }.to_string(),
+            "Item 0 cannot be moved: only a VM image or a large file can"
+        );
+    }
+
+    #[test]
+    fn a_move_refuses_an_unknown_or_unavailable_item_and_an_unsafe_source() {
+        let mut unavailable = movable("/home/ana/vm/b.qcow2", "vm-image", 10);
+        unavailable.unavailable = Some("missing tool");
+        let scan = scan(vec![movable("/mnt/data", "large-file", 10), unavailable]);
+        assert_eq!(
+            Plan::from_selection(&scan, &[], &[move_to(7, "/mnt/backup")]),
+            Err(PlanError::UnknownItem(ItemId(7)))
+        );
+        assert_eq!(
+            Plan::from_selection(&scan, &[], &[move_to(1, "/mnt/backup")]),
+            Err(PlanError::Unavailable { item: ItemId(1) })
+        );
+        assert_eq!(
+            Plan::from_selection(&scan, &[], &[move_to(0, "/mnt/backup")]),
+            Err(PlanError::UnsafeRemovePath {
+                item: ItemId(0),
+                path: "/mnt/data".to_string(),
+                reason: UnsafePath::MountRoot,
+            })
+        );
+    }
+
+    /// Asserts that moving Item 0 of [`move_scan`] into `target_dir` builds
+    /// no Plan and is refused as an unsafe target for `reason`.
+    fn assert_unsafe_target(target_dir: &str, reason: UnsafePath) {
+        let scan = move_scan();
+        let refused = Plan::from_selection(&scan, &[], &[move_to(0, target_dir)]);
+        assert_eq!(
+            refused,
+            Err(PlanError::UnsafeMoveTarget {
+                id: ItemId(0),
+                reason,
+            }),
+            "{target_dir}"
+        );
+    }
+
+    #[test]
+    fn a_move_into_a_relative_folder_is_refused() {
+        assert_unsafe_target("mnt/data", UnsafePath::Relative);
+        assert_unsafe_target("./data", UnsafePath::Relative);
+        assert_eq!(
+            PlanError::UnsafeMoveTarget {
+                id: ItemId(0),
+                reason: UnsafePath::Relative,
+            }
+            .to_string(),
+            "Item 0 cannot be moved into that folder: it is not absolute"
+        );
+    }
+
+    #[test]
+    fn a_move_into_a_folder_with_a_parent_component_is_refused() {
+        assert_unsafe_target("/mnt/data/../backup", UnsafePath::ParentComponent);
+        assert_unsafe_target("/mnt/data/..", UnsafePath::ParentComponent);
+    }
+
+    #[test]
+    fn a_move_into_a_folder_with_a_dot_component_is_refused() {
+        assert_unsafe_target("/mnt/./data", UnsafePath::NotCanonical);
+        assert_unsafe_target("/mnt/data/.", UnsafePath::NotCanonical);
+    }
+
+    #[test]
+    fn a_move_into_a_non_canonical_folder_is_refused() {
+        assert_unsafe_target("/mnt/data/", UnsafePath::NotCanonical);
+        assert_unsafe_target("/mnt//data", UnsafePath::NotCanonical);
+    }
+
+    #[test]
+    fn a_move_into_a_folder_with_shell_syntax_is_refused() {
+        for target in [
+            "/mnt/a;b",
+            "/mnt/$(id)",
+            "/mnt/a|b",
+            "/mnt/a>b",
+            "/mnt/`id`",
+        ] {
+            assert_unsafe_target(target, UnsafePath::ShellSyntax);
+        }
+        assert_eq!(UnsafePath::ShellSyntax.to_string(), "it holds shell syntax");
+        assert_eq!(
+            serde_json::to_string(&UnsafePath::ShellSyntax).unwrap(),
+            r#""shell-syntax""#
+        );
+    }
+
+    #[test]
+    fn a_move_onto_or_into_its_own_source_is_refused() {
+        let scan = move_scan();
+        for target in [
+            "/home/ana/vm",
+            "/home/ana/vm/win11.qcow2",
+            "/home/ana/vm/win11.qcow2/inner",
+        ] {
+            assert_eq!(
+                Plan::from_selection(&scan, &[], &[move_to(0, target)]),
+                Err(PlanError::MoveOntoSource { id: ItemId(0) }),
+                "{target}"
+            );
+        }
+        assert_eq!(
+            PlanError::MoveOntoSource { id: ItemId(0) }.to_string(),
+            "Item 0 would be moved onto itself or into itself"
+        );
+    }
+
+    #[test]
+    fn an_item_both_selected_and_moved_is_refused() {
+        let scan = move_scan();
+        let refused = Plan::from_selection(&scan, &ids(&[0, 2]), &[move_to(0, "/mnt/data/VMs")]);
+        assert_eq!(refused, Err(PlanError::MovedAndRemoved { id: ItemId(0) }));
+        assert_eq!(
+            PlanError::MovedAndRemoved { id: ItemId(0) }.to_string(),
+            "Item 0 is both selected for removal and to be moved"
+        );
+    }
+
+    #[test]
+    fn two_moves_to_one_destination_are_refused() {
+        let scan = scan(vec![
+            movable("/home/ana/vm/a.qcow2", "vm-image", 10),
+            movable("/home/ana/old/a.qcow2", "large-file", 10),
+        ]);
+        let refused = Plan::from_selection(
+            &scan,
+            &[],
+            &[move_to(0, "/mnt/data"), move_to(1, "/mnt/data")],
+        );
+        assert_eq!(
+            refused,
+            Err(PlanError::DuplicateMoveDestination {
+                destination: PathBuf::from("/mnt/data/a.qcow2"),
+            })
+        );
+        assert_eq!(
+            Plan::from_selection(
+                &scan,
+                &[],
+                &[move_to(0, "/mnt/data"), move_to(0, "/mnt/data")],
+            ),
+            Err(PlanError::DuplicateMoveDestination {
+                destination: PathBuf::from("/mnt/data/a.qcow2"),
+            })
+        );
+        assert_eq!(
+            PlanError::DuplicateMoveDestination {
+                destination: PathBuf::from("/mnt/data/a.qcow2"),
+            }
+            .to_string(),
+            "two moves would write to \"/mnt/data/a.qcow2\""
+        );
+    }
+
+    #[test]
+    fn no_clean_method_can_run_a_move_argv() {
+        for argv in move_argvs("/home/ana/vm/a.qcow2", "/mnt/data/a.qcow2") {
+            assert!(!is_listed(&argv), "{argv:?}");
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let scan = scan(vec![movable("/home/ana/vm/a.qcow2", "vm-image", 10)]);
+            let scan = ScanResult::new(
+                PathBuf::from(HOME),
+                scan.mount_points().to_vec(),
+                vec![Item {
+                    clean: tool(&refs),
+                    ..scan.item(ItemId(0)).unwrap().clone()
+                }],
+            );
+            assert!(matches!(
+                Plan::from_selection(&scan, &ids(&[0]), &[]),
+                Err(PlanError::UnlistedProgram { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn movable_detectors_are_the_vm_image_and_large_file_ids() {
+        use crate::detectors::{large_file, vm_image};
+        assert_eq!(MOVABLE_DETECTORS, [vm_image::ID, large_file::ID]);
     }
 }

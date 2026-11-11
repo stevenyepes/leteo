@@ -1,5 +1,12 @@
 import { formatBytes } from '../lib/format';
-import type { GateSkipReason, NotRunReason, Reconciliation, Step, StepOutcome } from '../lib/run';
+import type {
+  GateSkipReason,
+  MoveStage,
+  NotRunReason,
+  Reconciliation,
+  Step,
+  StepOutcome,
+} from '../lib/run';
 import { describeResult } from './review';
 import type { RunState, StepState } from './run';
 
@@ -46,6 +53,42 @@ function failedDetail(exitCode: number | null, signal: number | null): string {
   if (exitCode !== null) return `exit ${exitCode}`;
   if (signal !== null) return `signal ${signal}`;
   return 'could not start';
+}
+
+/** A Move stage's name at the start of a sentence. */
+export const MOVE_STAGE: Record<MoveStage, string> = {
+  copy: 'Copy',
+  sync: 'Sync',
+  verify: 'Verify',
+  remove: 'Remove',
+};
+
+/**
+ * What a failed or stopped Move left behind; the destination is never deleted (D267).
+ * At `remove`, `rm` may have unlinked the source before it ended, so the source is
+ * not promised to be kept (D269).
+ */
+function moveLeft(stage: MoveStage, destination: string): string {
+  const source = stage === 'remove' ? 'the source may already be removed' : 'source kept';
+  return `${source}; copy left at ${destination}`;
+}
+
+/** The last component of `path`, or `path` itself when it has none. */
+function baseName(path: string): string {
+  const trimmed = path.replace(/\/+$/, '');
+  return trimmed.slice(trimmed.lastIndexOf('/') + 1) || path;
+}
+
+/** The folder holding `path`; `/` for a path directly under the root. */
+function parentDir(path: string): string {
+  const trimmed = path.replace(/\/+$/, '');
+  const slash = trimmed.lastIndexOf('/');
+  return slash > 0 ? trimmed.slice(0, slash) : '/';
+}
+
+/** "Move <file name> to <target folder>", for a Move Step. */
+export function moveSummary(source: string, destination: string): string {
+  return `Move ${baseName(source)} to ${parentDir(destination)}`;
 }
 
 /** Why a Gate was skipped, as the detail after "Skipped". */
@@ -140,6 +183,22 @@ function describeOutcome(outcome: StepOutcome): StepView {
         glyph: 'skip',
         detail: GATE_SKIPPED[outcome.reason],
       };
+    case 'move-failed':
+      return {
+        key: 'failed',
+        label: 'Failed',
+        tone: 'error',
+        glyph: 'cross',
+        detail: `${MOVE_STAGE[outcome.stage]} failed (${failedDetail(outcome.exitCode, outcome.signal)}) — ${moveLeft(outcome.stage, outcome.destination)}`,
+      };
+    case 'move-stopped':
+      return {
+        key: 'stopped',
+        label: 'Stopped',
+        tone: 'error',
+        glyph: 'stop',
+        detail: `Stopped by you during ${outcome.stage} — ${moveLeft(outcome.stage, outcome.destination)}`,
+      };
     default: {
       const exhaustive: never = outcome;
       return exhaustive;
@@ -160,6 +219,10 @@ const RUN_ENDED: StepView = {
  * `runEnded` is set, a Step still queued, waiting or running never ran: the Run failed before it.
  */
 export function describeStep(step: Step, state: StepState, runEnded = false): StepView {
+  const moveDetail =
+    step.kind.kind === 'move'
+      ? { detail: moveSummary(step.kind.source, step.kind.destination) }
+      : {};
   switch (state.state) {
     case 'queued':
       if (runEnded) return RUN_ENDED;
@@ -171,7 +234,7 @@ export function describeStep(step: Step, state: StepState, runEnded = false): St
             glyph: 'lock',
             detail: 'needs admin rights',
           }
-        : { key: 'queued', label: 'Queued', tone: 'inert', glyph: 'ring-dashed' };
+        : { key: 'queued', label: 'Queued', tone: 'inert', glyph: 'ring-dashed', ...moveDetail };
     case 'waiting':
       return runEnded
         ? RUN_ENDED
@@ -179,7 +242,7 @@ export function describeStep(step: Step, state: StepState, runEnded = false): St
     case 'running':
       return runEnded
         ? RUN_ENDED
-        : { key: 'running', label: 'Running', tone: 'live', glyph: 'ring-spin' };
+        : { key: 'running', label: 'Running', tone: 'live', glyph: 'ring-spin', ...moveDetail };
     case 'finished':
       return describeOutcome(state.outcome);
     default: {
@@ -247,7 +310,7 @@ export type RunOutcome =
 /**
  * A Step outcome always wins on a done Run (Failed > Stopped > Incomplete), and an all-Done Run
  * is Finished whatever `mayStillBeSettling` says (D165). Settling now means the live btrfs wait
- * before the final reading (D264): a running Run that has a `settling` figure. A Step waiting
+ * before the final reading (D275): a running Run that has a `settling` figure. A Step waiting
  * at its Gate still wins: the Run is waiting on the user.
  */
 export function runOutcome(run: RunState): RunOutcome {
@@ -261,8 +324,8 @@ export function runOutcome(run: RunState): RunOutcome {
       return 'Failed';
     case 'done': {
       const outcomes = run.report.steps.map((step) => step.outcome.outcome);
-      if (outcomes.includes('failed')) return 'Failed';
-      if (outcomes.includes('stopped')) return 'Stopped';
+      if (outcomes.includes('failed') || outcomes.includes('move-failed')) return 'Failed';
+      if (outcomes.includes('stopped') || outcomes.includes('move-stopped')) return 'Stopped';
       if (outcomes.some((outcome) => outcome !== 'done')) return 'Incomplete';
       return 'Finished';
     }
@@ -271,7 +334,7 @@ export function runOutcome(run: RunState): RunOutcome {
 
 /**
  * Whole seconds left until the final reading at `settleBy` (Unix seconds), rounded up and
- * never below 0, for the Settling pill's countdown (D264).
+ * never below 0, for the Settling pill's countdown (D275).
  */
 export function settleRemainingSecs(settleBy: number, nowMs: number): number {
   return Math.max(0, Math.ceil(settleBy - nowMs / 1000));

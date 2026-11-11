@@ -38,7 +38,7 @@ pub enum CleanMethod {
         op: PrivilegedOp,
     },
     /// Nothing Leteo runs: the user acts in Steam, which owns the game and
-    /// its library (D17, D261). It has no command, so its Item is
+    /// its library (D17, D272). It has no command, so its Item is
     /// unavailable and a Plan never holds it.
     InSteam {
         /// The links that open Steam where the user acts, in the order shown.
@@ -57,7 +57,7 @@ pub struct SteamAction {
 }
 
 /// The URL behind "Move in Steam": Steam's storage manager, where a game is
-/// moved to another library. Unverified against a real Steam client (D261).
+/// moved to another library. Unverified against a real Steam client (D272).
 pub const STEAM_MOVE_URL: &str = "steam://open/storage";
 
 impl CleanMethod {
@@ -89,7 +89,7 @@ impl CleanMethod {
     pub fn display(&self) -> String {
         self.commands()
             .iter()
-            .map(|argv| argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "))
+            .map(|argv| display_argv(argv))
             .collect::<Vec<_>>()
             .join(" && ")
     }
@@ -116,6 +116,13 @@ impl CleanMethod {
             ],
         }
     }
+}
+
+/// One argv as a shell-quoted line, its arguments joined by a space: the
+/// quoting [`CleanMethod::display`] uses, shared so a Move Step's lines are
+/// written the same way.
+pub(crate) fn display_argv(argv: &[String]) -> String {
+    argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
 }
 
 /// The `--config` value that pins cargo's `build.build-dir` to `target_dir`:

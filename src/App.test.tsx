@@ -714,6 +714,7 @@ describe('App', () => {
         steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 }],
         reconciliation: {
           deletedBytes: 40_000_000,
+          movedBytes: 0,
           availBeforeBytes: 100_000_000,
           availAfterBytes: 110_000_000,
           gainedBytes: 10_000_000,
@@ -892,6 +893,7 @@ describe('App', () => {
         ],
         reconciliation: {
           deletedBytes: 0,
+          movedBytes: 0,
           availBeforeBytes: 100_000_000,
           availAfterBytes: 100_000_000,
           gainedBytes: 0,
@@ -910,7 +912,7 @@ describe('App', () => {
     const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
     expect(await within(dialog).findByText('rm -- /data/build')).toBeInTheDocument();
     expect(buildCalls()).toHaveLength(2);
-    expect(buildCalls()[1]?.[1]).toEqual({ selection: ['/data/build'] });
+    expect(buildCalls()[1]?.[1]).toEqual({ selection: ['/data/build'], moves: [] });
     expect(startCalls()).toHaveLength(1);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -960,7 +962,7 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], buildPlan));
+    act(() => beginRun(['/data/build'], [], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(
       await screen.findByText('Failed', { selector: '.run-view__status' }),
@@ -995,7 +997,7 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], buildPlan));
+    act(() => beginRun(['/data/build'], [], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(
       await screen.findByText('Stopped', { selector: '.run-view__status' }),
@@ -1071,6 +1073,7 @@ describe('App', () => {
         ],
         reconciliation: {
           deletedBytes: 40_000_000,
+          movedBytes: 0,
           availBeforeBytes: 100_000_000,
           availAfterBytes: 110_000_000,
           gainedBytes: 10_000_000,
@@ -1086,7 +1089,7 @@ describe('App', () => {
       });
       render(<App />);
       await volumesDetected();
-      act(() => beginRun(['/data/build', '/data/old'], twoStepPlan));
+      act(() => beginRun(['/data/build', '/data/old'], [], twoStepPlan));
       fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
 
       expect(
@@ -1113,7 +1116,7 @@ describe('App', () => {
     });
     render(<App />);
     await volumesDetected();
-    act(() => beginRun(['/data/build'], buildPlan));
+    act(() => beginRun(['/data/build'], [], buildPlan));
     fireEvent.click(await screen.findByRole('button', { name: 'View Run' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('fingerprint changed');
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));

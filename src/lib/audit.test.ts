@@ -29,6 +29,7 @@ function run(startedAt: number, endedAt: number): RunRecord {
     steps: [],
     reconciliation: {
       deletedBytes: 0,
+      movedBytes: 0,
       availBeforeBytes: null,
       availAfterBytes: null,
       gainedBytes: null,

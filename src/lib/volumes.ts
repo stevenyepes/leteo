@@ -42,3 +42,68 @@ export function toVolumeOption(v: Volume): VolumeOption {
     free: formatBytes(v.availBytes),
   };
 }
+
+/** Whether an Item fits on a {@link MoveTarget}, as core's `MoveFit` reports it. */
+export type MoveFit =
+  /** It fits, leaving this much free after the move and its headroom. */
+  | { kind: 'fits'; leftAfterBytes: number }
+  /** It doesn't fit: this much more space is needed. */
+  | { kind: 'short'; shortBytes: number }
+  /** The filesystem cannot hold a file this large (`vfat` over 4 GiB − 1). */
+  | { kind: 'too-large-for-fs' };
+
+/** One Volume an Item could be moved to, as `move_targets` reports it (D265, D266). */
+export interface MoveTarget {
+  uuid: string;
+  /** The Volume's first mount target, the folder the picker pre-fills. */
+  mountPoint: string;
+  fsType: string;
+  availBytes: number;
+  fit: MoveFit;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isMoveFit(value: unknown): value is MoveFit {
+  if (!isRecord(value)) return false;
+  switch (value.kind) {
+    case 'fits':
+      return isFiniteNumber(value.leftAfterBytes);
+    case 'short':
+      return isFiniteNumber(value.shortBytes);
+    case 'too-large-for-fs':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Whether `value` has the shape of a MoveTarget in every field. */
+export function isMoveTarget(value: unknown): value is MoveTarget {
+  return (
+    isRecord(value) &&
+    typeof value.uuid === 'string' &&
+    typeof value.mountPoint === 'string' &&
+    typeof value.fsType === 'string' &&
+    isFiniteNumber(value.availBytes) &&
+    isMoveFit(value.fit)
+  );
+}
+
+/**
+ * The Volumes the Item at `path` in the last Scan could be moved to, each with whether
+ * it fits there. The backend rules eligibility and fit; this only checks the shape.
+ */
+export async function moveTargets(path: string): Promise<MoveTarget[]> {
+  const value = await invoke<unknown>('move_targets', { path });
+  if (!Array.isArray(value) || !value.every(isMoveTarget)) {
+    throw new Error('move_targets returned targets of an unexpected shape');
+  }
+  return value;
+}

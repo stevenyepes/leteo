@@ -19,16 +19,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use leteo_core::detectors::python_pycache;
 use leteo_core::domain::{
     gate_launch, Category, CategoryResult, CleanMethod, ConfigListing, FilesystemListing,
-    GateDecision, GateSkipReason, Item, Listing, NotRunReason, OutputStream, PinIndex, PlanError,
-    PreflightResult, PrivilegedOp, Protected, ProtectedSnapshots, QgroupReading, QuotaState,
-    Reconciliation, Safety, ScanItem, ScanReport, ScanResult, SelectionError, SnapshotListing,
-    SnapshotsOutcome, SnapshotsView, Staleness, StepId, StepOutcome, StepResult, UnsafePath,
-    Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
+    GateDecision, GateSkipReason, Item, Listing, MovePath, MoveRequest, MoveStage, NotRunReason,
+    OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
+    ProtectedSnapshots, QgroupReading, QuotaState, Reconciliation, Safety, ScanItem, ScanReport,
+    ScanResult, SelectionError, SnapshotListing, SnapshotsOutcome, SnapshotsView, Staleness,
+    StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
+    MOVE_HEADROOM_BYTES, VFAT_MAX_FILE_BYTES,
 };
 
-use super::exec::{execute, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
+use super::exec::{execute, run_move, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
 use super::gate::helper_installed_in;
-use super::preflight::{preflight_step, read_mountinfo, MountPoints, MOUNTINFO};
+use super::preflight::{
+    in_use, preflight_step, read_mountinfo, same_device, target_avail, MountPoints, OnDevice,
+    MOUNTINFO,
+};
 use super::*;
 use crate::adapters::run_history;
 use crate::adapters::scan::{item_devs, LastScan, ScanError};
@@ -187,7 +191,7 @@ fn plan_for_selection_with_no_stored_scan_is_refused() {
     let session = ScanSession::default();
     let selection = [root.join("home/a/target")];
     assert!(matches!(
-        plan_for_selection(&session, &selection),
+        plan_for_selection(&session, &selection, &[]),
         Err(RunError::NoScan),
     ));
 }
@@ -202,7 +206,7 @@ fn plan_for_selection_refuses_a_path_the_stored_scan_has_no_item_at() {
         &root,
         vec![category("test", vec![item(&known, 10)])],
     ));
-    match plan_for_selection(&session, std::slice::from_ref(&unknown)) {
+    match plan_for_selection(&session, std::slice::from_ref(&unknown), &[]) {
         Err(RunError::Selection(SelectionError::UnknownPath(path))) => assert_eq!(path, unknown),
         other => panic!("expected an unknown path, got {other:?}"),
     }
@@ -218,7 +222,7 @@ fn plan_for_selection_refuses_an_empty_selection_as_the_plan_does() {
         vec![category("test", vec![item(&known, 10)])],
     ));
     assert!(matches!(
-        plan_for_selection(&session, &[]),
+        plan_for_selection(&session, &[], &[]),
         Err(RunError::Plan(PlanError::EmptySelection)),
     ));
 }
@@ -240,7 +244,7 @@ fn plan_for_selection_plans_the_selected_item_from_the_stored_scan() {
     let session = ScanSession::default();
     session.store(last.clone());
 
-    let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&selected)).unwrap();
+    let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&selected), &[]).unwrap();
 
     assert_eq!(scan, last.scan_result());
     let covered: Vec<&Path> = plan
@@ -258,7 +262,7 @@ fn plan_for_selection_plans_the_selected_item_from_the_stored_scan() {
 /// The fingerprint of the Plan for `selection` in `session`'s stored Scan:
 /// the one the user reviewed.
 fn reviewed(session: &ScanSession, selection: &[PathBuf]) -> Fingerprint {
-    plan_for_selection(session, selection)
+    plan_for_selection(session, selection, &[])
         .unwrap()
         .1
         .fingerprint()
@@ -277,7 +281,8 @@ fn preflight_one_protecting(
     protected_paths: &[PathBuf],
 ) -> PreflightResult {
     let fingerprint = reviewed(session, selection);
-    let results = preflight_selection(session, selection, fingerprint, protected_paths).unwrap();
+    let results =
+        preflight_selection(session, selection, &[], fingerprint, protected_paths).unwrap();
     let [only] = results.as_slice() else {
         panic!("expected one Step, got {results:?}");
     };
@@ -322,7 +327,7 @@ fn preflight_rejects_a_path_that_became_a_symlink_after_the_scan() {
     std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
 
     let results =
-        preflight_selection(&session, std::slice::from_ref(&path), fingerprint, &[]).unwrap();
+        preflight_selection(&session, std::slice::from_ref(&path), &[], fingerprint, &[]).unwrap();
     assert_eq!(
         results.iter().map(|r| r.result.clone()).collect::<Vec<_>>(),
         [PreflightResult::Symlink { path: path.clone() }],
@@ -533,7 +538,7 @@ fn preflight_asks_polkit_or_needs_the_package_for_a_gate_and_checks_the_others()
         )],
     ));
     let selection = [tree.clone(), gone.clone(), dumps.clone()];
-    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    let (_, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
     assert_eq!(
         plan.steps().iter().filter(|step| step.needs_root()).count(),
         1
@@ -547,6 +552,7 @@ fn preflight_asks_polkit_or_needs_the_package_for_a_gate_and_checks_the_others()
         let results = preflight_selection_reading(
             &session,
             &selection,
+            &[],
             plan.fingerprint(),
             &[],
             &mut read_mountinfo,
@@ -637,7 +643,7 @@ fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() 
         let root = fixture();
         let (dumps, entry) = set_up(&root);
         let (session, tree_path, selection) = scan_with_a_gate(&root, &dumps);
-        let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+        let (_, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
         let gate = plan.steps().iter().find(|step| step.needs_root()).unwrap();
         let protected_paths = [entry.clone()];
         let resolved = fs::canonicalize(&dumps).unwrap_or_else(|_| dumps.clone());
@@ -646,6 +652,7 @@ fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() 
         let preflight = preflight_selection_reading(
             &session,
             &selection,
+            &[],
             plan.fingerprint(),
             &protected_paths,
             &mut || Ok(table.clone()),
@@ -678,6 +685,7 @@ fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() 
             runs.begin(&session).unwrap(),
             &session,
             &selection,
+            &[],
             plan.fingerprint(),
             &protected_paths,
             &mut |targets| vec![Some(100); targets.len()],
@@ -722,7 +730,7 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
     fs::create_dir_all(home.join(".ssh")).unwrap();
     std::os::unix::fs::symlink(&dumps, root.join("link")).unwrap();
     let (session, tree_path, selection) = scan_with_a_gate(&root, &dumps);
-    let (scan, plan) = plan_for_selection(&session, &selection).unwrap();
+    let (scan, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
     let fingerprint = plan.fingerprint();
     // The user protects paths beside the Gate's, none that is, is under or
     // holds it; the Gate's path holds a live mount, which refuses a
@@ -783,6 +791,7 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
     let preflight = preflight_selection_reading(
         &session,
         &selection,
+        &[],
         fingerprint,
         &protected_paths,
         &mut || Ok(table.clone()),
@@ -801,6 +810,7 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
         runs.begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         fingerprint,
         &protected_paths,
         &mut |targets| vec![Some(100); targets.len()],
@@ -850,7 +860,7 @@ fn preflight_selection_refuses_a_fingerprint_other_than_the_plans_and_deletes_no
     .parse()
     .unwrap();
 
-    match preflight_selection(&session, std::slice::from_ref(&path), other, &[]) {
+    match preflight_selection(&session, std::slice::from_ref(&path), &[], other, &[]) {
         Err(RunError::Plan(PlanError::FingerprintMismatch {
             reviewed,
             actual: rebuilt,
@@ -861,6 +871,119 @@ fn preflight_selection_refuses_a_fingerprint_other_than_the_plans_and_deletes_no
         other => panic!("expected a fingerprint mismatch, got {other:?}"),
     }
     assert_eq!(fs::read(path.join("out")).unwrap(), b"out");
+}
+
+/// The move of the Item at `path` into `target_dir`, as the webview asks.
+fn move_to(path: &Path, target_dir: &Path) -> MovePath {
+    MovePath {
+        path: path.to_path_buf(),
+        target_dir: target_dir.to_path_buf(),
+    }
+}
+
+#[test]
+fn plan_for_selection_plans_a_move_of_an_item_from_the_stored_scan() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category("test", vec![movable(&source, 10)])],
+    ));
+
+    let (_, plan) = plan_for_selection(&session, &[], &[move_to(&source, &target)]).unwrap();
+
+    let [step] = plan.steps() else {
+        panic!("expected one Step, got {:?}", plan.steps());
+    };
+    match step.kind() {
+        StepKind::Move {
+            source: moved,
+            destination,
+            ..
+        } => {
+            assert_eq!(moved, &source);
+            assert_eq!(destination, &target.join("disk.img"));
+        }
+        other => panic!("expected a Move Step, got {other:?}"),
+    }
+    // Planning reads the stored Scan only: nothing on disk changes.
+    assert_eq!(fs::read(&source).unwrap(), b"image");
+    assert!(!target.exists());
+}
+
+#[test]
+fn plan_for_selection_refuses_a_move_of_a_path_the_stored_scan_has_no_item_at() {
+    let root = fixture();
+    let source = move_source(&root);
+    let unknown = root.join("home/vm/other.img");
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category("test", vec![movable(&source, 10)])],
+    ));
+
+    match plan_for_selection(&session, &[], &[move_to(&unknown, &root.join("disk2"))]) {
+        Err(RunError::Selection(SelectionError::UnknownPath(path))) => assert_eq!(path, unknown),
+        other => panic!("expected an unknown path, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_reviewed_move_rebuilt_with_another_target_folder_is_refused_and_moves_nothing() {
+    let root = fixture();
+    let source = move_source(&root);
+    let (target, changed) = (root.join("disk2"), root.join("disk3"));
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&changed).unwrap();
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category("test", vec![movable(&source, 10)])],
+    ));
+    let reviewed_moves = [move_to(&source, &target)];
+    let fingerprint = plan_for_selection(&session, &[], &reviewed_moves)
+        .unwrap()
+        .1
+        .fingerprint();
+    let changed_moves = [move_to(&source, &changed)];
+    let rebuilt = plan_for_selection(&session, &[], &changed_moves)
+        .unwrap()
+        .1
+        .fingerprint();
+    assert_ne!(rebuilt, fingerprint);
+    // The reviewed moves still pass the check.
+    assert!(preflight_selection(&session, &[], &reviewed_moves, fingerprint, &[]).is_ok());
+
+    let mismatch = |refused: Result<_, RunError>| match refused {
+        Err(RunError::Plan(PlanError::FingerprintMismatch { reviewed, actual })) => {
+            assert_eq!(reviewed, fingerprint);
+            assert_eq!(actual, rebuilt);
+        }
+        other => panic!("expected a fingerprint mismatch, got {other:?}"),
+    };
+    mismatch(preflight_selection(&session, &[], &changed_moves, fingerprint, &[]).map(|_| ()));
+    let runs = RunSession::default();
+    let mut events = Vec::new();
+    mismatch(
+        start(
+            runs.begin(&session).unwrap(),
+            &session,
+            &[],
+            &changed_moves,
+            fingerprint,
+            &[],
+            None,
+            &mut |event| events.push(event),
+        )
+        .map(|_| ()),
+    );
+
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(fs::read(&source).unwrap(), b"image");
+    assert!(!target.join("disk.img").exists());
+    assert!(!changed.join("disk.img").exists());
 }
 
 /// A `/usr/bin/sleep 30` whose working directory is `cwd`, killed and
@@ -985,8 +1108,9 @@ fn preflight_all_checks_every_step_against_one_proc_snapshot() {
         .collect();
     let session = ScanSession::default();
     session.store(last_scan(&root, vec![category("test", items)]));
-    let (_, plan) = plan_for_selection(&session, &paths).unwrap();
-    let (plan, steps, ctx, _) = reviewed_plan(&session, &paths, plan.fingerprint(), &[]).unwrap();
+    let (_, plan) = plan_for_selection(&session, &paths, &[]).unwrap();
+    let (plan, steps, ctx, _) =
+        reviewed_plan(&session, &paths, &[], plan.fingerprint(), &[]).unwrap();
     let [first, second, third] = plan.steps() else {
         panic!("expected three Steps, got {:?}", plan.steps());
     };
@@ -1043,7 +1167,7 @@ fn step_and_context(
         root,
         vec![category("test", vec![item(path, 10)])],
     ));
-    let (scan, plan) = plan_for_selection(&session, &[path.to_path_buf()]).unwrap();
+    let (scan, plan) = plan_for_selection(&session, &[path.to_path_buf()], &[]).unwrap();
     let step = RunStep {
         project_roots,
         ..RunStep::of(&plan.steps()[0], &scan)
@@ -1112,6 +1236,635 @@ fn preflight_step_asks_the_probe_it_is_given_for_a_gate() {
     }
 }
 
+/// A file Item at `path`, as the large-file detector finds one: an Item a
+/// Move may take.
+fn movable(path: &Path, size_bytes: u64) -> Item {
+    Item {
+        detector: "large-file",
+        ..item(path, size_bytes)
+    }
+}
+
+/// The Move Step that moves the one Item at `source` in a Scan of `root`
+/// into `target_dir`, and the context its preflight would run in, with
+/// `protected_paths` the user's protected paths.
+fn move_step(
+    root: &Path,
+    source: &Path,
+    target_dir: &Path,
+    protected_paths: &[PathBuf],
+) -> (RunStep, PreflightContext) {
+    let session = ScanSession::default();
+    session.store(last_scan(
+        root,
+        vec![category("test", vec![movable(source, 10)])],
+    ));
+    let last = session.last_scan().unwrap();
+    let scan = last.scan_result();
+    let ids = scan.ids_of(&[source.to_path_buf()]).unwrap();
+    let request = MoveRequest {
+        item: ids[0],
+        target_dir: target_dir.to_path_buf(),
+    };
+    let plan = Plan::from_selection(&scan, &[], &[request]).unwrap();
+    let step = RunStep::of(&plan.steps()[0], &scan);
+    let ctx = PreflightContext {
+        protected_paths: protected_paths.to_vec(),
+        ..PreflightContext::of(&last, &scan)
+    };
+    (step, ctx)
+}
+
+/// A mount table with only `/`, on btrfs, so that a fixture folder lies on
+/// a disk filesystem even where the temp dir is `tmpfs`, which a Move's
+/// preflight refuses as a target (D270).
+const ROOT_ON_DISK: &str = "22 1 0:21 / / rw,relatime shared:1 - btrfs /dev/mapper/root rw\n";
+
+/// Reads [`ROOT_ON_DISK`], in place of the live mount table.
+fn root_on_disk() -> std::io::Result<String> {
+    Ok(ROOT_ON_DISK.to_owned())
+}
+
+/// The preflight of `step` against [`ROOT_ON_DISK`] and the live `/proc`.
+fn preflight_moving(step: &RunStep, ctx: &PreflightContext) -> PreflightResult {
+    preflight_step(step, ctx, &mut root_on_disk, &mut || true)
+}
+
+/// A source file, `root/home/vm/disk.img`, ready to be moved.
+fn move_source(root: &Path) -> PathBuf {
+    let source = root.join("home/vm/disk.img");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, b"image").unwrap();
+    source
+}
+
+/// `ctx` with the source and every target folder on other filesystems, as
+/// a second disk would be, with all the space a file could need; the temp
+/// dir holds only one filesystem, which tests cannot fill.
+fn on_another_device(ctx: PreflightContext) -> PreflightContext {
+    PreflightContext {
+        same_device: |_, _, _| Ok(false),
+        target_avail: |_| Some(u64::MAX),
+        ..ctx
+    }
+}
+
+#[test]
+fn a_move_step_carries_its_source_destination_and_four_argvs_and_no_single_argv() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    let (step, _) = move_step(&root, &source, &target, &[]);
+
+    let (src, dst) = (
+        source.display().to_string(),
+        target.join("disk.img").display().to_string(),
+    );
+    let argv = |args: &[&str]| args.iter().map(|&a| a.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        step.moving,
+        Some(RunMove {
+            source: source.clone(),
+            destination: target.join("disk.img"),
+            argvs: vec![
+                argv(&[
+                    "cp",
+                    "--no-dereference",
+                    "--no-target-directory",
+                    "--no-clobber",
+                    "--sparse=auto",
+                    "--preserve=timestamps",
+                    "--",
+                    &src,
+                    &dst,
+                ]),
+                argv(&["sync", "--data", "--", &dst]),
+                argv(&["cmp", "--silent", "--", &src, &dst]),
+                argv(&["rm", "--", &src]),
+            ],
+        })
+    );
+    assert!(step.argv.is_empty());
+    assert!(!step.gated);
+}
+
+#[test]
+fn preflight_passes_a_move_to_an_existing_folder_on_another_device() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::Ok
+    );
+    assert!(source.is_file());
+    assert!(!target.join("disk.img").exists());
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_source_is_not_a_regular_file() {
+    let root = fixture();
+    let source = root.join("home/vm/disk.img");
+    fs::create_dir_all(&source).unwrap();
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::NotAFile { path: source }
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_destination_already_exists() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let destination = target.join("disk.img");
+    // A dangling symlink still exists: lstat does not follow it.
+    std::os::unix::fs::symlink(root.join("nowhere"), &destination).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::DestinationExists { path: destination }
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_target_folder_is_missing_and_never_creates_it() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2/new");
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::DestinationParentMissing {
+            path: target.clone()
+        }
+    );
+    assert!(!root.join("disk2").exists());
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_target_folder_is_a_symlink() {
+    let root = fixture();
+    let source = move_source(&root);
+    let real = root.join("real");
+    fs::create_dir(&real).unwrap();
+    let target = root.join("link");
+    std::os::unix::fs::symlink(&real, &target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::Symlink { path: target }
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_target_folder_is_not_a_directory() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::write(&target, b"a file").unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::DestinationNotDirectory { path: target }
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_into_a_floor_directory_or_a_user_protected_path() {
+    let root = fixture();
+    let source = move_source(&root);
+    let home = root.join("home");
+    let floor = home.join(".ssh");
+    let keep = root.join("keep");
+    let under_keep = keep.join("sub");
+    fs::create_dir_all(&floor).unwrap();
+    fs::create_dir_all(&under_keep).unwrap();
+
+    let (step, ctx) = move_step(&root, &source, &floor, &[]);
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::Protected {
+            path: floor.clone(),
+            resolved: fs::canonicalize(&floor).unwrap(),
+            protected: Protected::Floor {
+                floor: floor.clone()
+            },
+        }
+    );
+
+    let (step, ctx) = move_step(&root, &source, &under_keep, std::slice::from_ref(&keep));
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::Protected {
+            path: under_keep.clone(),
+            resolved: fs::canonicalize(&under_keep).unwrap(),
+            protected: Protected::User {
+                protected_path: keep.clone()
+            },
+        }
+    );
+
+    // A folder that only holds a protected path or a floor directory, and
+    // a mount point such as the Scan's root, takes a new file.
+    let (step, ctx) = move_step(&root, &source, &root, std::slice::from_ref(&under_keep));
+    assert_eq!(
+        preflight_moving(&step, &on_another_device(ctx)),
+        PreflightResult::Ok
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_to_a_folder_on_the_sources_device() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    // The production check: the temp dir is one filesystem.
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+
+    assert_eq!(
+        preflight_moving(&step, &ctx),
+        PreflightResult::DestinationSameDevice { path: target }
+    );
+}
+
+/// A live table with `/` and two mounts, `root/home` on the device `home`
+/// and `root/srv` on `srv`, each a btrfs subvolume when they are alike.
+fn subvolume_table(root: &Path, home: &str, srv: &str) -> String {
+    let (root, mut text) = (root.display(), ROOT_ON_DISK.to_owned());
+    text += &format!("40 22 {home} /@home {root}/home rw - btrfs /dev/sda2 rw,subvol=/@home\n");
+    text += &format!("41 22 {srv} /@srv {root}/srv rw - btrfs /dev/sda2 rw,subvol=/@srv\n");
+    text
+}
+
+/// Another filesystem's lstat than any under the temp dir: `/proc`'s, as a
+/// btrfs subvolume's anonymous `st_dev` differs from its siblings'.
+fn another_st_dev() -> fs::Metadata {
+    fs::symlink_metadata("/proc").unwrap()
+}
+
+/// The production [`same_device`] with the folder's `st_dev` another than
+/// the source's, as on two btrfs subvolumes, so only the mounts decide.
+fn same_device_apart_by_st_dev(
+    source: OnDevice<'_>,
+    folder: OnDevice<'_>,
+    mounts: &MountPoints,
+) -> Result<bool, PreflightResult> {
+    let elsewhere = another_st_dev();
+    same_device(
+        source,
+        OnDevice {
+            meta: &elsewhere,
+            ..folder
+        },
+        mounts,
+    )
+}
+
+#[test]
+fn same_device_holds_for_a_folder_on_another_subvolume_of_the_sources_filesystem() {
+    let root = fs::canonicalize(fixture()).unwrap();
+    let source = move_source(&root);
+    let source_dir = source.parent().unwrap();
+    let folder = root.join("srv/vm");
+    fs::create_dir_all(&folder).unwrap();
+    let (source_meta, folder_meta) = (fs::symlink_metadata(&source).unwrap(), another_st_dev());
+    assert_ne!(source_meta.dev(), folder_meta.dev());
+    let (_, ctx) = move_step(&root, &source, &folder, &[]);
+    let check = |table: String| {
+        let mounts = MountPoints::read(&ctx, &mut || Ok(table.clone()));
+        same_device(
+            OnDevice {
+                dir: source_dir,
+                meta: &source_meta,
+            },
+            OnDevice {
+                dir: &folder,
+                meta: &folder_meta,
+            },
+            &mounts,
+        )
+    };
+
+    // Two subvolumes of one btrfs filesystem: one superblock device.
+    assert_eq!(check(subvolume_table(&root, "0:45", "0:45")), Ok(true));
+    // Two filesystems.
+    assert_eq!(check(subvolume_table(&root, "0:45", "8:17")), Ok(false));
+    // No table: never another device.
+    let mounts = MountPoints::read(&ctx, &mut || Err(std::io::Error::other("no table")));
+    let unreadable = same_device(
+        OnDevice {
+            dir: source_dir,
+            meta: &source_meta,
+        },
+        OnDevice {
+            dir: &folder,
+            meta: &folder_meta,
+        },
+        &mounts,
+    );
+    assert!(
+        matches!(&unreadable, Err(PreflightResult::Unreadable { path, .. }) if path == Path::new(MOUNTINFO)),
+        "{unreadable:?}"
+    );
+    // One `st_dev` is one filesystem, whatever the table says.
+    assert_eq!(
+        same_device(
+            OnDevice {
+                dir: source_dir,
+                meta: &source_meta,
+            },
+            OnDevice {
+                dir: &folder,
+                meta: &source_meta,
+            },
+            &mounts,
+        ),
+        Ok(true)
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_to_a_folder_on_another_subvolume_of_the_sources_filesystem() {
+    let root = fs::canonicalize(fixture()).unwrap();
+    let source = move_source(&root);
+    let target = root.join("srv");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let ctx = PreflightContext {
+        same_device: same_device_apart_by_st_dev,
+        target_avail: |_| Some(u64::MAX),
+        ..ctx
+    };
+    let preflight =
+        |table: String| preflight_step(&step, &ctx, &mut || Ok(table.clone()), &mut || true);
+
+    assert_eq!(
+        preflight(subvolume_table(&root, "0:45", "0:45")),
+        PreflightResult::DestinationSameDevice { path: target }
+    );
+    assert_eq!(
+        preflight(subvolume_table(&root, "0:45", "8:17")),
+        PreflightResult::Ok
+    );
+}
+
+#[test]
+fn a_move_whose_copy_lands_on_another_subvolume_of_the_sources_filesystem_keeps_the_source() {
+    let root = fs::canonicalize(fixture()).unwrap();
+    let source = move_source(&root);
+    let target = root.join("srv");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let ctx = PreflightContext {
+        same_device: same_device_apart_by_st_dev,
+        ..ctx
+    };
+    let table = subvolume_table(&root, "0:45", "0:45");
+
+    let outcome = run_move(
+        step.id,
+        step.moving.as_ref().unwrap(),
+        &ctx,
+        &MountPoints::read(&ctx, &mut || Ok(table.clone())),
+        &StopHandle::default(),
+        &mut |_| {},
+    );
+
+    match &outcome {
+        StepOutcome::MoveFailed {
+            stage, stderr_tail, ..
+        } => {
+            assert_eq!(*stage, MoveStage::Copy);
+            assert!(
+                stderr_tail[0].contains("on the source's filesystem"),
+                "{stderr_tail:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(source.exists());
+}
+
+#[test]
+fn preflight_refuses_a_move_whose_source_this_process_holds_open() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    // No process has pid 0, so the real `/proc` lists this one too.
+    let ctx = PreflightContext {
+        own_pid: 0,
+        ..on_another_device(ctx)
+    };
+    assert_eq!(preflight_moving(&step, &ctx), PreflightResult::Ok);
+
+    let held = fs::File::open(&source).unwrap();
+    let comm = fs::read_to_string("/proc/self/comm").unwrap();
+
+    assert_eq!(
+        preflight_moving(&step, &ctx),
+        PreflightResult::OpenBy {
+            path: source.clone(),
+            pid: std::process::id(),
+            comm: comm.trim_end().to_owned(),
+        }
+    );
+    drop(held);
+    assert_eq!(preflight_moving(&step, &ctx), PreflightResult::Ok);
+}
+
+/// `pid` in the fake `/proc` at `proc` holds `file` open as its fd `fd`.
+fn fake_open_file(proc: &Path, pid: u32, fd: u32, file: &Path) {
+    let dir = proc.join(pid.to_string()).join("fd");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(file, dir.join(fd.to_string())).unwrap();
+}
+
+#[test]
+fn preflight_all_reads_open_files_from_the_proc_it_is_given_but_leteos_own() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let ctx = on_another_device(ctx);
+    let resolved = fs::canonicalize(&source).unwrap();
+    let elsewhere = fs::canonicalize(&root).unwrap();
+    let proc = root.join("proc");
+    // Leteo itself holding the source never refuses it, nor does a process
+    // holding only another file, nor one whose fds cannot be read.
+    fake_process(&proc, ctx.own_pid, "leteo", &elsewhere);
+    fake_open_file(&proc, ctx.own_pid, 3, &resolved);
+    fake_process(&proc, 4141, "vim", &elsewhere);
+    fake_open_file(&proc, 4141, 3, &root.join("home/notes"));
+    fake_process(&proc, 4242, "qemu-system-x86", &elsewhere);
+    fake_open_file(&proc, 4242, 0, &root.join("home/other.img"));
+    fake_open_file(&proc, 4242, 17, &resolved);
+    let mounts = MountPoints::read(&ctx, &mut root_on_disk);
+    let preflight = |procs: &ProcCwds| {
+        preflight_all(
+            std::slice::from_ref(&step),
+            &ctx,
+            &mounts,
+            procs,
+            &mut || true,
+        )[0]
+        .result
+        .clone()
+    };
+
+    assert_eq!(
+        preflight(&ProcCwds::read_from(&proc, ctx.own_pid)),
+        PreflightResult::OpenBy {
+            path: source.clone(),
+            pid: 4242,
+            comm: "qemu-system-x86".to_owned(),
+        }
+    );
+    fs::remove_file(proc.join("4242/fd/17")).unwrap();
+    assert_eq!(
+        preflight(&ProcCwds::read_from(&proc, ctx.own_pid)),
+        PreflightResult::Ok
+    );
+}
+
+#[test]
+fn preflight_refuses_a_move_that_does_not_fit_with_the_headroom_by_a_fresh_df() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let needed = fs::symlink_metadata(&source).unwrap().len();
+    assert_eq!(needed, 5);
+
+    let short = PreflightContext {
+        target_avail: |_| Some(MOVE_HEADROOM_BYTES + 4),
+        ..on_another_device(ctx.clone())
+    };
+    assert_eq!(
+        preflight_moving(&step, &short),
+        PreflightResult::NoSpace {
+            path: target.clone(),
+            needed,
+            avail: MOVE_HEADROOM_BYTES + 4,
+        }
+    );
+
+    let exact = PreflightContext {
+        target_avail: |_| Some(MOVE_HEADROOM_BYTES + 5),
+        ..on_another_device(ctx.clone())
+    };
+    assert_eq!(preflight_moving(&step, &exact), PreflightResult::Ok);
+
+    // No reading is never a fit.
+    let unread = PreflightContext {
+        target_avail: |_| None,
+        ..on_another_device(ctx)
+    };
+    assert_eq!(
+        preflight_moving(&step, &unread),
+        PreflightResult::Unreadable {
+            path: target,
+            error: "df gave no available bytes".to_owned(),
+        }
+    );
+}
+
+/// A live mount table with `/` on btrfs and a filesystem of type `fs_type`
+/// mounted at `target`, which holds no space, tab, newline or backslash.
+fn table_with(target: &Path, fs_type: &str) -> String {
+    format!(
+        "22 1 0:21 / / rw,relatime shared:1 - btrfs /dev/mapper/root rw\n\
+         50 22 8:33 / {} rw,relatime shared:40 - {fs_type} /dev/sdc1 rw\n",
+        fs::canonicalize(target).unwrap().display()
+    )
+}
+
+#[test]
+fn preflight_refuses_a_move_too_large_for_a_vfat_target_whatever_its_space() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("usb");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let ctx = on_another_device(ctx);
+    let file = fs::File::options().write(true).open(&source).unwrap();
+    let preflight_on = |fs_type: &str| {
+        let table = table_with(&target, fs_type);
+        preflight_step(&step, &ctx, &mut || Ok(table.clone()), &mut || true)
+    };
+
+    // Sparse: its apparent length, not its blocks, is what is needed.
+    file.set_len(VFAT_MAX_FILE_BYTES + 1).unwrap();
+    assert_eq!(
+        preflight_on("vfat"),
+        PreflightResult::DestinationTooLarge {
+            path: target.clone(),
+            needed: VFAT_MAX_FILE_BYTES + 1,
+            fs_type: "vfat".to_owned(),
+        }
+    );
+    assert_eq!(preflight_on("ext4"), PreflightResult::Ok);
+
+    file.set_len(VFAT_MAX_FILE_BYTES).unwrap();
+    assert_eq!(preflight_on("vfat"), PreflightResult::Ok);
+}
+
+/// A typed folder is held to the picker's pseudo-filesystem rule (D270):
+/// on another device and with room, a folder on `tmpfs` or a `fuse.*`
+/// mount is still refused, and one on a disk Volume is not.
+#[test]
+fn preflight_refuses_a_move_whose_folder_is_on_a_pseudo_filesystem() {
+    let root = fixture();
+    let source = move_source(&root);
+    let target = root.join("typed");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(&root, &source, &target, &[]);
+    let ctx = on_another_device(ctx);
+    let preflight_on = |fs_type: &str| {
+        let table = table_with(&target, fs_type);
+        preflight_step(&step, &ctx, &mut || Ok(table.clone()), &mut || true)
+    };
+
+    for fs_type in ["tmpfs", "fuse.sshfs"] {
+        assert_eq!(
+            preflight_on(fs_type),
+            PreflightResult::DestinationPseudoFs {
+                path: target.clone(),
+                fs_type: fs_type.to_owned(),
+            }
+        );
+    }
+    for fs_type in ["ext4", "fuseblk"] {
+        assert_eq!(preflight_on(fs_type), PreflightResult::Ok, "{fs_type}");
+    }
+}
+
+#[test]
+fn the_production_target_avail_reads_a_real_folder_and_not_a_non_utf8_one() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = fixture();
+
+    assert!(target_avail(&root).is_some());
+    assert_eq!(target_avail(&root.join(OsStr::from_bytes(b"\xff"))), None);
+}
+
 /// A mountinfo line mounting a filesystem at `target`, which holds no
 /// space, tab, newline or backslash, under ` /mnt\040disk`.
 fn mountinfo_line(id: u32, target: &Path) -> String {
@@ -1149,13 +1902,14 @@ fn preflight_protects_an_item_that_holds_a_mount_made_after_the_scan() {
     let selection = [path.clone()];
     let fingerprint = reviewed(&session, &selection);
     // The Scan's snapshot has no mount inside the Item; only the live table does.
-    let (_, _, ctx, _) = reviewed_plan(&session, &selection, fingerprint, &[]).unwrap();
+    let (_, _, ctx, _) = reviewed_plan(&session, &selection, &[], fingerprint, &[]).unwrap();
     assert!(!ctx.mount_points.iter().any(|m| m.starts_with(&path)));
     let table = live_table(&[&path]);
 
     let results = preflight_selection_reading(
         &session,
         &selection,
+        &[],
         fingerprint,
         &[],
         &mut || Ok(table.clone()),
@@ -1199,6 +1953,7 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         fingerprint,
         &[],
         &mut |_| unreachable!("a refused Run reads no available bytes"),
@@ -1302,6 +2057,7 @@ fn an_unreadable_or_unparsable_mount_table_fails_every_ungated_step_closed() {
         let results = preflight_selection_reading(
             &session,
             &selection,
+            &[],
             fingerprint,
             &[],
             &mut read,
@@ -1349,6 +2105,7 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
     let results = preflight_selection_reading(
         &session,
         &paths,
+        &[],
         fingerprint,
         &[],
         &mut counted,
@@ -1367,6 +2124,7 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         fingerprint,
         &[],
         &mut |_| Vec::new(),
@@ -1411,7 +2169,7 @@ fn run_steps(root: &Path, paths: &[PathBuf]) -> (Vec<RunStep>, PreflightContext)
         .collect();
     let session = ScanSession::default();
     session.store(last_scan(root, vec![category("test", items)]));
-    let (scan, plan) = plan_for_selection(&session, paths).unwrap();
+    let (scan, plan) = plan_for_selection(&session, paths, &[]).unwrap();
     let steps = paths
         .iter()
         .map(|path| {
@@ -1444,7 +2202,7 @@ fn execute_all(steps: &[RunStep], ctx: &PreflightContext) -> (Vec<StepResult>, V
             helper_installed: &mut || true,
             launch: &mut no_launch,
         },
-        &mut read_mountinfo,
+        &mut root_on_disk,
         &mut |event| events.push(event),
     );
     (results, events)
@@ -1879,7 +2637,7 @@ fn a_step_whose_path_is_gone_is_skipped_and_the_run_goes_on() {
 fn a_step_whose_path_resolves_elsewhere_is_skipped_and_deletes_nothing() {
     let root = fixture();
     let (session, path, other) = scan_then_swap_an_ancestor_for_a_symlink(&root);
-    let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&path)).unwrap();
+    let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&path), &[]).unwrap();
     let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
     let mut step = RunStep::of(&plan.steps()[0], &scan);
     step.argv = rm(&path);
@@ -2120,6 +2878,7 @@ fn a_plan_whose_fingerprint_differs_from_the_reviewed_one_is_refused_and_deletes
         runs.begin(&session).unwrap(),
         &session,
         std::slice::from_ref(&path),
+        &[],
         other,
         &[],
         None,
@@ -2162,7 +2921,7 @@ fn a_run_with_a_protected_path_is_refused_whole_before_any_step_starts() {
         )],
     ));
     let selection = [ordinary.clone(), keys.clone()];
-    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    let (_, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
     assert_eq!(
         plan.steps()[0].item_paths(),
         std::slice::from_ref(&ordinary)
@@ -2173,6 +2932,7 @@ fn a_run_with_a_protected_path_is_refused_whole_before_any_step_starts() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         plan.fingerprint(),
         &[],
         None,
@@ -2320,8 +3080,14 @@ fn a_pycache_aggregate_in_a_dotfiles_home_is_neither_protected_nor_held_by_home(
 
     // Someone working in home, beside the `__pycache__`, does not hold the
     // Step; someone working inside it does.
-    let (_, steps, ctx, _) =
-        reviewed_plan(&session, &selection, reviewed(&session, &selection), &[]).unwrap();
+    let (_, steps, ctx, _) = reviewed_plan(
+        &session,
+        &selection,
+        &[],
+        reviewed(&session, &selection),
+        &[],
+    )
+    .unwrap();
     let [step] = steps.as_slice() else {
         panic!("expected one Step, got {steps:?}");
     };
@@ -2495,7 +3261,7 @@ fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
         )],
     ));
     let selection = [ordinary.clone(), kept.clone()];
-    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    let (_, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
     assert_eq!(
         plan.steps()[0].item_paths(),
         std::slice::from_ref(&ordinary)
@@ -2507,6 +3273,7 @@ fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
         runs.begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         plan.fingerprint(),
         std::slice::from_ref(&entry),
         None,
@@ -2601,6 +3368,7 @@ fn start_faked(
         run,
         session,
         selection,
+        &[],
         fingerprint,
         &[],
         &mut |targets| {
@@ -2824,6 +3592,7 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         fingerprint,
         &[],
         &mut |_| Vec::new(),
@@ -2919,7 +3688,7 @@ fn a_privileged_step_carries_its_op_and_no_argv() {
         )],
     ));
 
-    let (scan, plan) = plan_for_selection(&session, &[dumps.clone(), tree.clone()]).unwrap();
+    let (scan, plan) = plan_for_selection(&session, &[dumps.clone(), tree.clone()], &[]).unwrap();
     let steps: Vec<RunStep> = plan
         .steps()
         .iter()
@@ -3561,6 +4330,19 @@ fn stop_while_first_runs(
     wait: Duration,
 ) -> (Vec<StepResult>, Duration) {
     steps[0].argv = argv.iter().map(|&a| a.to_owned()).collect();
+    stop_once_first_started(steps, ctx, stop, handle, wait)
+}
+
+/// Executes `steps` on a new thread with `handle` as their stop handle,
+/// and calls `stop` `wait` after the first Step has started; returns how
+/// each Step ended and how long the Run took.
+fn stop_once_first_started(
+    steps: Vec<RunStep>,
+    ctx: PreflightContext,
+    stop: impl FnOnce() + Send + 'static,
+    handle: impl AsRef<StopHandle> + Send + 'static,
+    wait: Duration,
+) -> (Vec<StepResult>, Duration) {
     let first = steps[0].id;
     let (sender, events) = mpsc::channel();
     let started = Instant::now();
@@ -3574,7 +4356,7 @@ fn stop_while_first_runs(
                 helper_installed: &mut || true,
                 launch: &mut no_launch,
             },
-            &mut read_mountinfo,
+            &mut root_on_disk,
             &mut |event| {
                 let _ = sender.send(event);
             },
@@ -3675,6 +4457,348 @@ fn a_stopped_step_that_ignores_sigterm_is_killed_after_the_grace() {
     );
     assert!(x.join("keep").exists());
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// A Move of a 64 KiB file, `root/home/vm/disk.img`, into the existing
+/// folder `root/disk2`, with the context it runs in: the target on another
+/// device than the source, with room; see [`on_another_device`]. Returns
+/// the source, its bytes, the Step and the context.
+fn a_move_to_run(root: &Path) -> (PathBuf, Vec<u8>, RunStep, PreflightContext) {
+    let source = root.join("home/vm/disk.img");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    let bytes: Vec<u8> = (0..64 * 1024u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&source, &bytes).unwrap();
+    let target = root.join("disk2");
+    fs::create_dir(&target).unwrap();
+    let (step, ctx) = move_step(root, &source, &target, &[]);
+    (source, bytes, step, on_another_device(ctx))
+}
+
+/// The destination of `step`, a Move Step.
+fn destination_of(step: &RunStep) -> PathBuf {
+    step.moving.as_ref().unwrap().destination.clone()
+}
+
+#[test]
+fn a_move_copies_syncs_verifies_then_removes_the_source() {
+    let root = fixture();
+    let (source, bytes, step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+
+    let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
+
+    assert_eq!(outcomes(&results), [StepOutcome::Done], "{events:?}");
+    assert_eq!(results[0].deleted_bytes, step.expected_bytes);
+    assert_eq!(fs::read(&destination).unwrap(), bytes);
+    assert!(!source.exists());
+    let started = events
+        .iter()
+        .filter(|e| **e == RunEvent::StepStarted { step: step.id })
+        .count();
+    assert_eq!(started, 1, "one Step, however many commands it runs");
+}
+
+#[test]
+fn a_move_whose_copy_does_not_verify_keeps_the_source_and_the_destination() {
+    let root = fixture();
+    let (source, bytes, mut step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    // The seam: the sync stage alters the copy, so the real `cmp` that
+    // follows finds it differs.
+    let dst = destination.display().to_string();
+    step.moving.as_mut().unwrap().argvs[1] = ["truncate", "--size=1", "--", &dst]
+        .map(str::to_owned)
+        .to_vec();
+
+    let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
+
+    assert_eq!(
+        outcomes(&results),
+        [StepOutcome::MoveFailed {
+            stage: MoveStage::Verify,
+            exit_code: Some(1),
+            signal: None,
+            stderr_tail: Vec::new(),
+            destination: destination.clone(),
+        }],
+        "{events:?}"
+    );
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert_eq!(fs::read(&source).unwrap(), bytes, "rm never ran");
+    assert_eq!(
+        fs::read(&destination).unwrap(),
+        &bytes[..1],
+        "left as it is"
+    );
+}
+
+#[test]
+fn a_move_whose_copy_fails_keeps_the_source_and_runs_nothing_after_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = fixture();
+    let (source, bytes, step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    let target = destination.parent().unwrap().to_path_buf();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(target.join("probe"), b"").is_ok() {
+        // Running as root, or with a capability that ignores the mode.
+        eprintln!("skipped: an unwritable folder is writable here");
+        return;
+    }
+
+    let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+
+    match &results[0].outcome {
+        StepOutcome::MoveFailed {
+            stage,
+            exit_code,
+            stderr_tail,
+            destination: reported,
+            ..
+        } => {
+            assert_eq!(*stage, MoveStage::Copy);
+            assert_eq!(*exit_code, Some(1));
+            assert!(!stderr_tail.is_empty(), "cp says why");
+            assert_eq!(*reported, destination);
+        }
+        other => panic!("{other:?} {events:?}"),
+    }
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert!(!destination.exists());
+}
+
+/// How `step`, a Move Step whose preflight already passed, ends when its
+/// real argvs run now, with nothing preflighted again: as when its
+/// destination was planted after preflight.
+fn run_move_now(step: &RunStep, ctx: &PreflightContext) -> (StepOutcome, Vec<RunEvent>) {
+    let mut events = Vec::new();
+    let outcome = run_move(
+        step.id,
+        step.moving.as_ref().unwrap(),
+        ctx,
+        &MountPoints::read(ctx, &mut root_on_disk),
+        &StopHandle::default(),
+        &mut |event| events.push(event),
+    );
+    (outcome, events)
+}
+
+#[test]
+fn a_move_whose_destination_became_a_symlink_to_the_source_after_preflight_keeps_the_source() {
+    let root = fixture();
+    let (source, bytes, step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    assert_eq!(preflight_moving(&step, &ctx), PreflightResult::Ok);
+    // Planted once preflight passed: `cp --no-clobber` skips it, and `cmp`
+    // would follow it and compare the source with itself.
+    std::os::unix::fs::symlink(&source, &destination).unwrap();
+
+    let (outcome, events) = run_move_now(&step, &ctx);
+
+    match &outcome {
+        StepOutcome::MoveFailed {
+            stage,
+            destination: reported,
+            ..
+        } => {
+            assert_eq!(*stage, MoveStage::Copy);
+            assert_eq!(*reported, destination);
+        }
+        other => panic!("{other:?} {events:?}"),
+    }
+    assert_eq!(fs::read(&source).unwrap(), bytes, "rm never ran");
+    assert_eq!(
+        fs::read_link(&destination).unwrap(),
+        source,
+        "left as it is"
+    );
+}
+
+#[test]
+fn a_move_whose_destination_was_planted_after_preflight_keeps_the_source_whatever_cp_n_exits() {
+    let root = fixture();
+    let (source, bytes, step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    assert_eq!(preflight_moving(&step, &ctx), PreflightResult::Ok);
+    fs::write(&destination, b"someone else's file").unwrap();
+
+    let (outcome, events) = run_move_now(&step, &ctx);
+
+    // `cp --no-clobber` skipping it exits 0 on coreutils 8.32 and 9.5 on,
+    // 1 on 9.2 to 9.4: either way the source stays.
+    match &outcome {
+        StepOutcome::MoveFailed {
+            stage,
+            destination: reported,
+            ..
+        } => {
+            assert!(
+                matches!(stage, MoveStage::Copy | MoveStage::Verify),
+                "{stage:?}"
+            );
+            assert_eq!(*reported, destination);
+        }
+        other => panic!("{other:?} {events:?}"),
+    }
+    assert_eq!(fs::read(&source).unwrap(), bytes, "rm never ran");
+    assert_eq!(fs::read(&destination).unwrap(), b"someone else's file");
+}
+
+#[test]
+fn a_move_whose_copy_is_swapped_for_a_symlink_to_the_source_after_copy_keeps_the_source() {
+    let root = fixture();
+    let (source, bytes, mut step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    // The seam: the sync stage swaps the checked copy for a symlink to the
+    // source, so the real `cmp` that follows compares the source with
+    // itself and exits 0.
+    let [src, dst] = [&source, &destination].map(|p| p.display().to_string());
+    step.moving.as_mut().unwrap().argvs[1] = [
+        "ln",
+        "--symbolic",
+        "--force",
+        "--no-target-directory",
+        "--",
+        &src,
+        &dst,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+
+    let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
+
+    match &results[0].outcome {
+        StepOutcome::MoveFailed {
+            stage,
+            exit_code,
+            stderr_tail,
+            destination: reported,
+            ..
+        } => {
+            assert_eq!(*stage, MoveStage::Verify);
+            assert_eq!(*exit_code, None, "cmp exited 0; Leteo's check failed it");
+            assert_eq!(stderr_tail.len(), 1);
+            assert!(stderr_tail[0].contains(&dst), "{stderr_tail:?}");
+            assert_eq!(*reported, destination);
+        }
+        other => panic!("{other:?} {events:?}"),
+    }
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert_eq!(fs::read(&source).unwrap(), bytes, "rm never ran");
+    assert_eq!(
+        fs::read_link(&destination).unwrap(),
+        source,
+        "left as it is"
+    );
+}
+
+#[test]
+fn a_stop_during_a_move_keeps_the_source_and_runs_nothing_after_the_stage() {
+    let root = fixture();
+    let (source, bytes, mut step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    // The seam: the verify stage runs long, under an argument no other
+    // process has, so the stop is sent once copy and sync are done.
+    let tag = format!("0.{}", std::process::id());
+    step.moving.as_mut().unwrap().argvs[2] = ["sleep", "30", &tag].map(str::to_owned).to_vec();
+    let handle = Arc::new(StopHandle::with_grace(Duration::from_millis(300)));
+    let stopper = Arc::clone(&handle);
+
+    let (results, elapsed) = stop_once_first_started(
+        vec![step],
+        ctx,
+        move || {
+            assert!(eventually(|| !pids_with_arg(&tag).is_empty()));
+            stopper.request();
+        },
+        handle,
+        Duration::ZERO,
+    );
+
+    assert_eq!(
+        outcomes(&results),
+        [StepOutcome::MoveStopped {
+            stage: MoveStage::Verify,
+            destination: destination.clone(),
+        }]
+    );
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert_eq!(fs::read(&source).unwrap(), bytes, "rm never ran");
+    assert_eq!(
+        fs::read(&destination).unwrap(),
+        bytes,
+        "left, never deleted"
+    );
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// A Move whose remove stage is a long `sleep` under `tag`, an argument no
+/// other process has, stopped while it runs once `before_stop` has run on
+/// the source: its results, the Step, its source, its bytes and its
+/// destination, which is never deleted.
+fn stop_a_move_during_remove(
+    tag: &str,
+    before_stop: impl FnOnce(&Path) + Send + 'static,
+) -> (Vec<StepResult>, RunStep, PathBuf, Vec<u8>, PathBuf) {
+    let root = fixture();
+    let (source, bytes, mut step, ctx) = a_move_to_run(&root);
+    let destination = destination_of(&step);
+    // The seam: the stop is sent once copy, sync and verify are done.
+    step.moving.as_mut().unwrap().argvs[3] = ["sleep", "30", tag].map(str::to_owned).to_vec();
+    let handle = Arc::new(StopHandle::with_grace(Duration::from_millis(300)));
+    let stopper = Arc::clone(&handle);
+    let (tag, unlinked) = (tag.to_owned(), source.clone());
+
+    let (results, elapsed) = stop_once_first_started(
+        vec![step.clone()],
+        ctx,
+        move || {
+            assert!(eventually(|| !pids_with_arg(&tag).is_empty()));
+            before_stop(&unlinked);
+            stopper.request();
+        },
+        handle,
+        Duration::ZERO,
+    );
+
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert_eq!(
+        fs::read(&destination).unwrap(),
+        bytes,
+        "left, never deleted"
+    );
+    (results, step, source, bytes, destination)
+}
+
+#[test]
+fn a_stop_after_rm_removed_the_source_ends_the_move_done() {
+    // As if `rm` had unlinked the source just before SIGTERM landed.
+    let tag = format!("0.{}1", std::process::id());
+    let (results, step, source, _, _) =
+        stop_a_move_during_remove(&tag, |source| fs::remove_file(source).unwrap());
+
+    assert_eq!(outcomes(&results), [StepOutcome::Done]);
+    assert_eq!(results[0].deleted_bytes, step.expected_bytes);
+    assert!(fs::symlink_metadata(&source).is_err());
+}
+
+#[test]
+fn a_stop_during_rm_with_the_source_still_there_keeps_the_move_stopped() {
+    let tag = format!("0.{}2", std::process::id());
+    let (results, _, source, bytes, destination) = stop_a_move_during_remove(&tag, |_| {});
+
+    assert_eq!(
+        outcomes(&results),
+        [StepOutcome::MoveStopped {
+            stage: MoveStage::Remove,
+            destination,
+        }]
+    );
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert_eq!(fs::read(&source).unwrap(), bytes, "the source is kept");
 }
 
 /// The pids of the processes with `arg` among their arguments.
@@ -3984,6 +5108,7 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
         runs.begin(&session).unwrap(),
         &session,
         &selection,
+        &[],
         fingerprint,
         &[],
         &mut |targets| {
@@ -4079,6 +5204,7 @@ fn start_recording(
         RunSession::default().begin(session).unwrap(),
         session,
         selection,
+        &[],
         fingerprint,
         &[],
         &mut |_| vec![Some(1000)],
@@ -4098,7 +5224,7 @@ fn a_finished_run_appends_one_history_line() {
     let root = fixture();
     let data_dir = fixture();
     let (session, paths) = session_of(&root, &["a/target", "b/target"]);
-    let (_, plan) = plan_for_selection(&session, &paths).unwrap();
+    let (_, plan) = plan_for_selection(&session, &paths, &[]).unwrap();
     let runs = RunSession::default();
     let mut clock = [100, 200].into_iter();
     let mut avail = [1000, 4072].into_iter();
@@ -4107,6 +5233,7 @@ fn a_finished_run_appends_one_history_line() {
         runs.begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         plan.fingerprint(),
         &[],
         &mut |_| vec![avail.next()],
@@ -4202,6 +5329,7 @@ fn a_refused_run_appends_no_history_line() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         fingerprint,
         std::slice::from_ref(&protected),
         &mut |_| unreachable!("a refused Run reads no available bytes"),
@@ -4232,6 +5360,7 @@ fn a_history_write_failure_never_fails_the_run() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         fingerprint,
         &[],
         &mut |_| Vec::new(),
@@ -4263,6 +5392,7 @@ fn with_no_history_dir_a_finished_run_still_returns_its_report() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         fingerprint,
         &[],
         &mut |_| Vec::new(),
@@ -4290,6 +5420,7 @@ fn with_no_history_dir_a_record_is_dropped_without_error() {
         RunSession::default().begin(&session).unwrap(),
         &session,
         &paths,
+        &[],
         fingerprint,
         &[],
         &mut |_| Vec::new(),
@@ -4704,6 +5835,7 @@ fn start_authenticating(
             run,
             &session,
             &selection,
+            &[],
             fingerprint,
             &[],
             &mut |targets| {
@@ -4766,7 +5898,7 @@ fn gated_steps(root: &Path, names: &[&str]) -> (Vec<RunStep>, PreflightContext, 
         .collect();
     let session = ScanSession::default();
     session.store(last_scan(root, vec![category("test", items)]));
-    let (scan, plan) = plan_for_selection(&session, &paths).unwrap();
+    let (scan, plan) = plan_for_selection(&session, &paths, &[]).unwrap();
     let steps = paths
         .iter()
         .map(|path| {
@@ -5259,7 +6391,7 @@ fn preflight_gives_a_gate_needs_package_in_an_appimage_or_without_the_policy_fil
         )],
     ));
     let selection = [tree.clone(), dumps.clone()];
-    let (_, plan) = plan_for_selection(&session, &selection).unwrap();
+    let (_, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
     let expected: Vec<StepPreflight> = plan
         .steps()
         .iter()
@@ -5281,6 +6413,7 @@ fn preflight_gives_a_gate_needs_package_in_an_appimage_or_without_the_policy_fil
         let results = preflight_selection_reading(
             &session,
             &selection,
+            &[],
             plan.fingerprint(),
             &[],
             &mut read_mountinfo,
@@ -5543,7 +6676,7 @@ fn a_snapper_listing_is_listed_and_upserts_the_snapshots_category_into_the_store
         .unwrap();
     assert_eq!(stored, category);
     let selection = [PathBuf::from("snapper:root/412")];
-    assert!(plan_for_selection(&scans, &selection).is_ok());
+    assert!(plan_for_selection(&scans, &selection, &[]).is_ok());
     assert!(runs.begin(&scans).is_ok(), "the listing freed its slots");
 }
 
@@ -5781,7 +6914,7 @@ fn a_relist_that_is_skipped_fails_or_is_btrfs_leaves_no_snapshots_category() {
         assert_eq!(category_ids(&scans), ["test"]);
         let selection = [PathBuf::from("snapper:root/412")];
         assert!(matches!(
-            plan_for_selection(&scans, &selection),
+            plan_for_selection(&scans, &selection, &[]),
             Err(RunError::Selection(SelectionError::UnknownPath(_))),
         ));
     }
@@ -5900,7 +7033,7 @@ fn an_ext4_scanned_volume_upserts_every_snapshot_unavailable() {
     }
     let selection = [PathBuf::from("snapper:root/412")];
     assert!(matches!(
-        plan_for_selection(&scans, &selection),
+        plan_for_selection(&scans, &selection, &[]),
         Err(RunError::Plan(PlanError::Unavailable { .. }))
     ));
 }
@@ -5940,7 +7073,7 @@ fn a_config_whose_subvolume_mount_is_on_the_scanned_volume_plans_one_snapper_del
         PathBuf::from("snapper:root/412"),
         PathBuf::from("snapper:root/413"),
     ];
-    let (_, plan) = plan_for_selection(&scans, &selection).unwrap();
+    let (_, plan) = plan_for_selection(&scans, &selection, &[]).unwrap();
     let [step] = plan.steps() else {
         panic!("expected one Step, got {:?}", plan.steps());
     };

@@ -283,10 +283,10 @@ is harmless; copy saying space may still be on its way would not be.
 - The UI shows the settling note only when `deletedBytes` is above 0.
 - `may_still_be_settling` also takes the deleted bytes and is false at 0.
 
-**Answered by [D264](DECISIONS.md)**, along the second option: a Run that
+**Answered by [D275](DECISIONS.md)**, along the second option: a Run that
 deleted nothing does not wait for btrfs to settle, and its `mayStillBeSettling`
 is false. The flag is now true only when a Stop cut the settle wait short, or
-skipped it, on a btrfs Run that deleted something. Records written before D264
+skipped it, on a btrfs Run that deleted something. Records written before D275
 keep their stored true.
 
 **Question 3: a negative gained inflates not-yet-returned** (spec OQ1). When
@@ -541,3 +541,81 @@ that is settled goes into DECISIONS.md and leaves this list.
   environment, and whether `auth_admin_keep` spares the second prompt.
   `npm run checks` cannot evidence any of them; settling them is a manual check
   on a real machine.
+
+## 18. What a Move leaves open
+
+A Move Step copies a VM image or an unclaimed large file to another Volume, then runs
+`sync` and `cmp` and removes the source with `rm --`, each command only after the one
+before it exits 0 ([D261](DECISIONS.md)–[D267](DECISIONS.md)). These questions
+remain:
+
+- **A partial destination after a failure or a Stop.** **What is settled:** a copy,
+  sync or verify that fails, or a Stop during the move, leaves the source in place
+  and the destination where it is. Leteo never deletes the destination. `move-failed`
+  and `move-stopped` carry its path, and the Run screen shows it as "source kept;
+  copy left at `<destination>`" ([D267](DECISIONS.md)), or, at `remove`, as "the
+  source may already be removed; copy left at `<destination>`"
+  ([D269](DECISIONS.md)). **What is open:** that file
+  may be a partial copy as large as the source, on a Volume the user picked for its
+  free space, and a retry of the same move is then skipped as `destination-exists`.
+  The user must find and remove it by hand. Removing it from inside Leteo would be a
+  new deletion path, an AGENTS.md §6 Gate, on a file that, after a race, may not be
+  the copy Leteo wrote. Should the Run offer it as a Step of its own, shown with its
+  exact `rm`, or only say more clearly where it is?
+- **`cmp` may read the page cache.** **What is settled:** `sync --data -- <dst>`
+  flushes the copy before `cmp --silent` compares it with the source
+  ([D264](DECISIONS.md)). **What is open:** after the sync, the kernel can still serve
+  the destination's pages from the page cache. So `cmp` proves the copy the kernel
+  holds, not what a later read from the device returns. A bad block or a USB bridge
+  that lies about flushes would go unseen until the source is gone. Dropping caches
+  needs root (`/proc/sys/vm/drop_caches`), and `O_DIRECT` reads need a tool other
+  than `cmp`. Accepted for now: the verify catches a short or altered copy, not a
+  lying device.
+- **A VM started between preflight and `rm`.** **What is settled:** the Step's
+  preflight refuses the move as `open-by` when another process has the source open
+  in `/proc/<pid>/fd`. A running VM holds its disk image that way. **What is open:**
+  that check runs once, just before the Step. A VM started during a long `cp`
+  writes to a source that is then compared and, if `cmp` still passes, removed while
+  the VM has it open. In practice a write after the copy makes `cmp` fail, so the
+  `rm` does not run, but a VM that only reads goes unseen. Re-checking `/proc`
+  between the commands needs a hook inside the Move Step in `exec.rs`. Would that be
+  enough, or should the Step take a lock the VM manager respects?
+- **A swap between the last check and `rm`.** **What is settled:** `cp --no-clobber`
+  skips a destination planted after preflight. A symlink there pointing at the source
+  would let `cmp` compare the source with itself. So Leteo `lstat`s the destination
+  after `cp` and again after `cmp`, without following it. It must be the same regular
+  file each time, a different file from the source and on another filesystem, and the
+  source must still be the file it was before `cp`. Otherwise the Step fails and `rm`
+  never runs ([D268](DECISIONS.md)). **What is open:** a process with write access to
+  the target folder could still swap the destination between that last `lstat` and
+  `rm`. The verified copy is then still on disk, renamed or replaced, not lost with
+  the source. The source path itself could be swapped in the same window, and `rm --`
+  would remove whatever is then at it. Closing it needs a verify that cannot pass
+  through a path at all, such as reading the copy through a no-follow file descriptor,
+  which changes D264's pinned argvs.
+- **Known VM-manager folders stay movable.** **What is settled:** the libvirt images
+  directories, the session's and the system's, are not listed at all
+  ([D258](DECISIONS.md)), and a root-owned image cannot be moved
+  ([D263](DECISIONS.md)). **What is open:** images under
+  `~/.local/share/gnome-boxes/images` and `~/VirtualBox VMs` are listed and can be
+  moved. Moving one breaks the VM definition that names its path. Only the Item's
+  note warns of this: it names virt-manager, GNOME Boxes and VirtualBox and says the
+  VM must be shut down first. Should these folders be left out of Move, or out of the
+  listing, like libvirt's?
+- **Rescan after a move.** **What is settled:** a Run never changes the stored Scan.
+  After a `done` move the Item is still listed until the next Scan, as after any Run.
+  When the Run ends, the move of each Move Step that ended `done` leaves the queue, so
+  the row offers "Move…" again and a second Review does not re-add it; a move whose
+  Step failed, stopped or was skipped stays queued. If the user queues the moved Item
+  again, its preflight fails with `missing`, so it never runs twice. **What is open:** whether the app should offer a
+  rescan once a Run with a `done` move ends, or drop the moved Item from the shown
+  report. Either is left to the user today.
+- **Real-tool behaviour is unverified.** The flags were chosen to work with both
+  coreutils 9.7, on the machine that built this, and 8.32, on CI's `ubuntu-22.04`
+  runner ([D264](DECISIONS.md)). `npm run checks` runs the real commands, but on one
+  device of the build machine only. Untested: a move to a real second Volume,
+  `--preserve=timestamps` on an exFAT or vfat target, and a running VM holding its
+  image. `--no-clobber`'s exit status on a skipped file no longer decides whether the
+  source is kept ([D268](DECISIONS.md)). A test pins that it is kept on the build
+  machine's coreutils. Settling them is a manual check on a real
+  machine.

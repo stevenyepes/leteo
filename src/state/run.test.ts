@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Plan, RunEvent, RunReport, Step } from '../lib/run';
+import { getMoves, queueMove, resetMoves } from './moves';
 import {
   answerGateDecision,
   beginRun,
@@ -45,6 +46,7 @@ const report: RunReport = {
   steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 1024 }],
   reconciliation: {
     deletedBytes: 1024,
+    movedBytes: 0,
     availBeforeBytes: 1000,
     availAfterBytes: 2024,
     gainedBytes: 1024,
@@ -110,10 +112,11 @@ describe('beginRun', () => {
     const { result } = renderHook(useRun);
     expect(result.current).toEqual({ phase: 'idle' });
 
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
 
     expect(invoke).toHaveBeenCalledWith('start_run', {
       selection,
+      moves: [],
       reviewedFingerprint: fingerprint,
       onEvent: expect.any(Channel),
     });
@@ -129,10 +132,28 @@ describe('beginRun', () => {
     expect(getRun()).toBe(result.current);
   });
 
+  it('sends the queued moves to start_run beside the selection and the fingerprint', () => {
+    mockRun();
+    const moves = [
+      { path: '/home/user/vm/disk.qcow2', targetDir: '/mnt/archive' },
+      { path: '/home/user/models/big.gguf', targetDir: '/mnt/archive/models' },
+    ];
+
+    act(() => beginRun(selection, moves, plan));
+
+    expect(invoke).toHaveBeenCalledWith('start_run', {
+      selection,
+      moves,
+      reviewedFingerprint: fingerprint,
+      onEvent: expect.any(Channel),
+    });
+    expect(runCalls()).toBe(1);
+  });
+
   it('appends channel events in arrival order, publishing a new snapshot each time', () => {
     mockRun();
     const { result } = renderHook(useRun);
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
     const first: RunEvent = { kind: 'step-started', step: 1 };
     const second: RunEvent = { kind: 'line', step: 1, stream: 'stdout', line: 'done' };
     const before = getRun();
@@ -150,7 +171,7 @@ describe('beginRun', () => {
   it('publishes done with the report and events when start_run resolves', async () => {
     const pending = mockRun();
     const { result } = renderHook(useRun);
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
     const event: RunEvent = { kind: 'step-started', step: 1 };
     act(() => sentChannel().onmessage(event));
 
@@ -169,7 +190,7 @@ describe('beginRun', () => {
 
   it('retains only recent events across many Steps without losing the final report', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     const total = RUN_OUTPUT_LIMIT * 3;
     let atLimit: readonly RunEvent[] | undefined;
@@ -208,7 +229,7 @@ describe('beginRun', () => {
 
   it('counts evicted events, resetting on a new Run and keeping the count when it ends', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     const send = (count: number) => {
       for (let index = 0; index < count; index += 1) {
@@ -226,7 +247,7 @@ describe('beginRun', () => {
     expect(getRun()).toMatchObject({ phase: 'done', dropped: 50 });
 
     vi.mocked(invoke).mockClear();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     expect(running().dropped).toBe(0);
     const second = sentChannel();
     for (let index = 0; index < RUN_OUTPUT_LIMIT + 7; index += 1) {
@@ -238,7 +259,7 @@ describe('beginRun', () => {
 
   it('keeps an error message after earlier output is evicted', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     for (let index = 0; index <= RUN_OUTPUT_LIMIT; index += 1) {
       channel.onmessage({ kind: 'line', step: 1, stream: 'stderr', line: `line ${index}` });
@@ -254,7 +275,7 @@ describe('beginRun', () => {
 
   it('publishes error with the rejection message and prior events', async () => {
     const pending = mockRun();
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
     const event: RunEvent = { kind: 'step-started', step: 1 };
     act(() => sentChannel().onmessage(event));
 
@@ -273,14 +294,14 @@ describe('beginRun', () => {
 
   it('stringifies a non-string rejection', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     await act(async () => pending[0]?.reject(new Error('busy')));
     expect(getRun()).toMatchObject({ phase: 'error', events: [], message: 'Error: busy' });
   });
 
   it('drops events and settlement from an attempt superseded by resetRun', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const stale = sentChannel();
     resetRun();
     const idle = getRun();
@@ -294,12 +315,12 @@ describe('beginRun', () => {
 
   it('keeps a new Run when a reset attempt later rejects or emits events', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const stale = sentChannel();
     resetRun();
 
     const newPlan: Plan = { fingerprint: 'fedcba9876543210', steps: [step(1, '/new/item')] };
-    beginRun(['/new/item'], newPlan);
+    beginRun(['/new/item'], [], newPlan);
     const active = getRun();
     act(() => stale.onmessage({ kind: 'step-started', step: 1 }));
     await act(async () => pending[0]?.reject('old Run failed'));
@@ -322,10 +343,10 @@ describe('beginRun', () => {
 
   it('does not start a second Run while running', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const running = getRun();
 
-    beginRun(['/different'], { fingerprint: 'different-fingerprint', steps: [] });
+    beginRun(['/different'], [], { fingerprint: 'different-fingerprint', steps: [] });
 
     expect(runCalls()).toBe(1);
     expect(getRun()).toBe(running);
@@ -350,7 +371,7 @@ describe('Run settling', () => {
   it('sets running.settling without touching events or dropped', () => {
     mockRun();
     const { result } = renderHook(useRun);
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
     const started: RunEvent = { kind: 'step-started', step: 1 };
     act(() => sentChannel().onmessage(started));
     const before = running();
@@ -369,7 +390,7 @@ describe('Run settling', () => {
 
   it('keeps the dropped count and output window when settling arrives after eviction', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     for (let index = 0; index < RUN_OUTPUT_LIMIT + 5; index += 1) {
       channel.onmessage({ kind: 'line', step: 1, stream: 'stdout', line: `line ${index}` });
@@ -385,7 +406,7 @@ describe('Run settling', () => {
 
   it('replaces the interim figures with each later settling event', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const later: Settling = {
       ...interim,
       reconciliation: { ...interim.reconciliation, availAfterBytes: 2024, gainedBytes: 1024 },
@@ -399,11 +420,11 @@ describe('Run settling', () => {
 
   it('ignores a settling event from a superseded attempt', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const stale = sentChannel();
     resetRun();
     vi.mocked(invoke).mockClear();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const active = running();
 
     act(() => stale.onmessage(settlingEvent));
@@ -414,7 +435,7 @@ describe('Run settling', () => {
 
   it('publishes done with the resolved report and no settling data', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     act(() => sentChannel().onmessage(settlingEvent));
 
     await act(async () => pending[0]?.resolve(report));
@@ -434,7 +455,7 @@ describe('Run settling', () => {
 
   it('publishes error with no settling data when start_run rejects', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     act(() => sentChannel().onmessage(settlingEvent));
 
     await act(async () => pending[0]?.reject('Run failed'));
@@ -445,10 +466,106 @@ describe('Run settling', () => {
   });
 });
 
+describe('Queued moves after a Run', () => {
+  const disk = '/home/ana/vm/disk.qcow2';
+  const model = '/home/ana/models/big.gguf';
+  const moves = [
+    { path: disk, targetDir: '/mnt/archive' },
+    { path: model, targetDir: '/mnt/archive/models' },
+  ];
+
+  function moveStep(id: number, source: string, targetDir: string): Step {
+    const destination = `${targetDir}/${source.slice(source.lastIndexOf('/') + 1)}`;
+    return {
+      id,
+      title: source,
+      category: 'large-files',
+      itemIds: [id],
+      itemPaths: [source],
+      display: `cp --no-clobber -- ${source} ${destination}`,
+      kind: { kind: 'move', source, destination, argvs: [] },
+      needsRoot: false,
+      expectedBytes: 4096,
+      dependsOn: [],
+    };
+  }
+
+  const movePlan: Plan = {
+    fingerprint,
+    steps: [moveStep(1, disk, '/mnt/archive'), moveStep(2, model, '/mnt/archive/models')],
+  };
+
+  beforeEach(() => {
+    resetMoves();
+    for (const move of moves) queueMove(move.path, move.targetDir);
+  });
+
+  afterEach(() => resetMoves());
+
+  it('drops the moves whose Step ended done and keeps the rest queued', async () => {
+    const pending = mockRun();
+    act(() => beginRun([], moves, movePlan));
+    expect(getMoves()).toEqual(moves);
+
+    await act(async () =>
+      pending[0]?.resolve({
+        ...report,
+        steps: [
+          { step: 1, outcome: { outcome: 'done' }, deletedBytes: 4096 },
+          {
+            step: 2,
+            outcome: {
+              outcome: 'move-failed',
+              stage: 'verify',
+              exitCode: 1,
+              signal: null,
+              stderrTail: [],
+              destination: '/mnt/archive/models/big.gguf',
+            },
+            deletedBytes: 0,
+          },
+        ],
+      }),
+    );
+
+    expect(getRun()).toMatchObject({ phase: 'done' });
+    expect(getMoves()).toEqual([{ path: model, targetDir: '/mnt/archive/models' }]);
+  });
+
+  it('keeps every move queued when the Run errors', async () => {
+    const pending = mockRun();
+    act(() => beginRun([], moves, movePlan));
+
+    await act(async () => pending[0]?.reject('the Plan changed since it was reviewed'));
+
+    expect(getRun()).toMatchObject({ phase: 'error' });
+    expect(getMoves()).toEqual(moves);
+  });
+
+  it('keeps every move queued when a superseded Run later ends done', async () => {
+    const pending = mockRun();
+    beginRun([], moves, movePlan);
+    resetRun();
+
+    await act(async () =>
+      pending[0]?.resolve({
+        ...report,
+        steps: [
+          { step: 1, outcome: { outcome: 'done' }, deletedBytes: 4096 },
+          { step: 2, outcome: { outcome: 'done' }, deletedBytes: 4096 },
+        ],
+      }),
+    );
+
+    expect(getRun()).toEqual({ phase: 'idle' });
+    expect(getMoves()).toEqual(moves);
+  });
+});
+
 describe('Run Step states', () => {
   it('moves a Step from queued to running to finished', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     expect(running().steps).toEqual(queued);
 
@@ -471,7 +588,7 @@ describe('Run Step states', () => {
 
   it('finishes a Step that was never spawned straight from queued', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const outcome = { outcome: 'not-run', reason: { kind: 'depends-on', step: 1 } } as const;
 
     act(() =>
@@ -486,7 +603,7 @@ describe('Run Step states', () => {
 
   it('keeps Step states while more than the window of line events evicts old events', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     channel.onmessage({ kind: 'step-started', step: 1 });
     channel.onmessage({
@@ -512,7 +629,7 @@ describe('Run Step states', () => {
 
   it('keeps line events in arrival order', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     const lines = ['first', 'second', 'third', 'fourth'];
     lines.forEach((line, index) => {
@@ -531,7 +648,7 @@ describe('Run Step states', () => {
 
   it('puts events for an unknown Step in the window without touching Step states', () => {
     mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const before = running().steps;
     const event: RunEvent = { kind: 'step-started', step: 9 };
 
@@ -543,7 +660,7 @@ describe('Run Step states', () => {
 
   it('rebuilds Step states from report.steps when the Run ends', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const channel = sentChannel();
     channel.onmessage({ kind: 'step-started', step: 1 });
     channel.onmessage({
@@ -574,7 +691,7 @@ describe('Run Step states', () => {
 
   it('keeps the Plan, start time and Step states when start_run rejects', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     sentChannel().onmessage({ kind: 'step-started', step: 1 });
     const steps = running().steps;
 
@@ -591,10 +708,10 @@ describe('Run Step states', () => {
 
   it('ignores Step events and settlement from a superseded attempt', async () => {
     const pending = mockRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const stale = sentChannel();
     resetRun();
-    beginRun(selection, plan);
+    beginRun(selection, [], plan);
     const active = running();
 
     act(() => {
@@ -632,7 +749,7 @@ describe('Gate waiting', () => {
 
   it('puts the Gate Step in waiting with its launch and commands', () => {
     mockRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
 
     act(() => sentChannel().onmessage(waiting));
 
@@ -649,7 +766,7 @@ describe('Gate waiting', () => {
 
   it('moves a waiting Gate to running on step-started, then to finished', () => {
     mockRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
     const channel = sentChannel();
     act(() => channel.onmessage(waiting));
 
@@ -673,7 +790,7 @@ describe('Gate waiting', () => {
 
   it('finishes a skipped Gate straight from waiting', () => {
     mockRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
     const channel = sentChannel();
     const outcome = { outcome: 'gate-skipped', reason: 'by-you' } as const;
     act(() => channel.onmessage(waiting));
@@ -685,7 +802,7 @@ describe('Gate waiting', () => {
 
   it('does not return a running or finished Step to waiting', () => {
     mockRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
     const channel = sentChannel();
     act(() => channel.onmessage({ kind: 'step-started', step: 2 }));
     const before = running().steps;
@@ -698,10 +815,10 @@ describe('Gate waiting', () => {
 
   it('ignores a gate-waiting event from a superseded attempt', () => {
     mockRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
     const stale = sentChannel();
     resetRun();
-    beginRun(selection, gatePlan);
+    beginRun(selection, [], gatePlan);
     const active = running();
 
     act(() => stale.onmessage(waiting));
@@ -733,7 +850,7 @@ describe('Gate waiting', () => {
     }
 
     function waitingRun(): void {
-      beginRun(selection, gatePlan);
+      beginRun(selection, [], gatePlan);
       act(() => sentChannel().onmessage(waiting));
     }
 
@@ -816,7 +933,7 @@ describe('Gate waiting', () => {
 
     it('resets when the next Gate starts waiting', async () => {
       const { answers } = mockAnswers();
-      beginRun(selection, { ...gatePlan, steps: [...gatePlan.steps, { ...gated, id: 3 }] });
+      beginRun(selection, [], { ...gatePlan, steps: [...gatePlan.steps, { ...gated, id: 3 }] });
       const channel = sentChannel();
       act(() => channel.onmessage(waiting));
       act(() => answerGateDecision(2, 'skip'));
@@ -833,7 +950,7 @@ describe('Gate waiting', () => {
       act(() => answerGateDecision(2, 'skip'));
       await act(async () => runs[0]?.resolve(report));
 
-      act(() => beginRun(selection, gatePlan));
+      act(() => beginRun(selection, [], gatePlan));
       expect(getGateAnswer()).toEqual({ status: 'idle' });
 
       await act(async () => answers[0]?.reject('no Run is waiting'));

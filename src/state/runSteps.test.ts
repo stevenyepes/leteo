@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { formatBytes } from '../lib/format';
 import type {
   GateSkipReason,
+  MoveStage,
   PreflightResult,
   Reconciliation,
   Step,
@@ -33,6 +34,29 @@ function step(id: number, needsRoot = false): Step {
     needsRoot,
     expectedBytes: 1024,
     dependsOn: [],
+  };
+}
+
+function moveStep(id: number): Step {
+  const source = '/home/ana/vms/win.qcow2';
+  const destination = '/mnt/big/vms/win.qcow2';
+  return {
+    ...step(id),
+    title: 'win.qcow2',
+    category: 'large-files',
+    itemPaths: [source],
+    display: `cp --reflink=never --sparse=always -- ${source} ${destination}`,
+    kind: {
+      kind: 'move',
+      source,
+      destination,
+      argvs: [
+        ['cp', '--reflink=never', '--sparse=always', '--', source, destination],
+        ['sync', '--', destination],
+        ['cmp', '--', source, destination],
+        ['rm', '--', source],
+      ],
+    },
   };
 }
 
@@ -254,6 +278,130 @@ describe('describeStep', () => {
     expect(view.detail).toBe('could not start');
   });
 
+  it.each<[MoveStage, string]>([
+    ['copy', 'Copy'],
+    ['sync', 'Sync'],
+    ['verify', 'Verify'],
+  ])('says a %s failure kept the source and names the destination', (stage, name) => {
+    const view = describeStep(
+      moveStep(1),
+      finished({
+        outcome: 'move-failed',
+        stage,
+        exitCode: 1,
+        signal: null,
+        stderrTail: ['differ: byte 1'],
+        destination: '/mnt/big/vms/win.qcow2',
+      }),
+    );
+
+    expect(view).toStrictEqual({
+      key: 'failed',
+      label: 'Failed',
+      tone: 'error',
+      glyph: 'cross',
+      detail: `${name} failed (exit 1) — source kept; copy left at /mnt/big/vms/win.qcow2`,
+    });
+    expect(`${view.label} ${view.detail}`).not.toMatch(/polkit|admin/i);
+  });
+
+  it('says how a move stage ended when it has no exit code', () => {
+    const view = describeStep(
+      moveStep(1),
+      finished({
+        outcome: 'move-failed',
+        stage: 'copy',
+        exitCode: null,
+        signal: null,
+        stderrTail: [],
+        destination: '/mnt/big/vms/win.qcow2',
+      }),
+    );
+
+    expect(view.detail).toBe(
+      'Copy failed (could not start) — source kept; copy left at /mnt/big/vms/win.qcow2',
+    );
+  });
+
+  it.each<MoveStage>(['copy', 'sync', 'verify'])(
+    'says a Stop during %s kept the source and names the destination',
+    (stage) => {
+      const view = describeStep(
+        moveStep(1),
+        finished({ outcome: 'move-stopped', stage, destination: '/mnt/big/vms/win.qcow2' }),
+      );
+
+      expect(view).toStrictEqual({
+        key: 'stopped',
+        label: 'Stopped',
+        tone: 'error',
+        glyph: 'stop',
+        detail: `Stopped by you during ${stage} — source kept; copy left at /mnt/big/vms/win.qcow2`,
+      });
+      expect(`${view.label} ${view.detail}`).not.toMatch(/polkit|admin/i);
+    },
+  );
+
+  it.each<StepOutcome>([
+    {
+      outcome: 'move-failed',
+      stage: 'remove',
+      exitCode: 1,
+      signal: null,
+      stderrTail: ['rm: cannot remove'],
+      destination: '/mnt/big/vms/win.qcow2',
+    },
+    { outcome: 'move-stopped', stage: 'remove', destination: '/mnt/big/vms/win.qcow2' },
+  ])('never promises the source is kept after a $outcome at remove (D269)', (result) => {
+    const view = describeStep(moveStep(1), finished(result));
+
+    expect(view.detail).not.toContain('source kept');
+    expect(view.detail).toMatch(
+      /the source may already be removed; copy left at \/mnt\/big\/vms\/win\.qcow2$/,
+    );
+  });
+
+  it.each<MoveStage>(['copy', 'verify'])('still says the source is kept at %s', (stage) => {
+    const destination = '/mnt/big/vms/win.qcow2';
+    const failed = describeStep(
+      moveStep(1),
+      finished({
+        outcome: 'move-failed',
+        stage,
+        exitCode: 1,
+        signal: null,
+        stderrTail: [],
+        destination,
+      }),
+    );
+    const stopped = describeStep(
+      moveStep(1),
+      finished({ outcome: 'move-stopped', stage, destination }),
+    );
+
+    expect(failed.detail).toContain('source kept');
+    expect(stopped.detail).toContain('source kept');
+  });
+
+  it('names the file and the target folder of a queued or running move Step', () => {
+    const detail = 'Move win.qcow2 to /mnt/big/vms';
+
+    expect(describeStep(moveStep(1), { state: 'queued' })).toStrictEqual({
+      key: 'queued',
+      label: 'Queued',
+      tone: 'inert',
+      glyph: 'ring-dashed',
+      detail,
+    });
+    expect(describeStep(moveStep(1), { state: 'running' })).toStrictEqual({
+      key: 'running',
+      label: 'Running',
+      tone: 'live',
+      glyph: 'ring-spin',
+      detail,
+    });
+  });
+
   const preflights: PreflightResult[] = [
     { kind: 'ok' },
     { kind: 'missing', path: '/gone' },
@@ -272,6 +420,15 @@ describe('describeStep', () => {
     { kind: 'gate-not-available-yet' },
     { kind: 'gate-asks-polkit' },
     { kind: 'gate-needs-package' },
+    { kind: 'not-a-file', path: '/home/ana/vms' },
+    { kind: 'open-by', path: '/home/ana/vms/win.qcow2', pid: 4242, comm: 'qemu-system-x86' },
+    { kind: 'destination-exists', path: '/mnt/big/vms/win.qcow2' },
+    { kind: 'destination-parent-missing', path: '/mnt/big/vms' },
+    { kind: 'destination-not-directory', path: '/mnt/big/vms' },
+    { kind: 'destination-same-device', path: '/home/ana/elsewhere' },
+    { kind: 'destination-pseudo-fs', path: '/tmp', fsType: 'tmpfs' },
+    { kind: 'destination-too-large', path: '/mnt/stick', needed: 8_000_000_000, fsType: 'vfat' },
+    { kind: 'no-space', path: '/mnt/big', needed: 40_000_000_000, avail: 12_400_000_000 },
   ];
 
   it.each(preflights)('keeps a skipped Step inert with the skip glyph for $kind', (preflight) => {
@@ -280,6 +437,25 @@ describe('describeStep', () => {
 
     expect(view).toMatchObject({ key: 'skipped', label: 'Skipped', tone: 'inert', glyph: 'skip' });
     expect(view.detail).toBe(result.detail ? `${result.label} · ${result.detail}` : result.label);
+  });
+
+  it('says what a skipped move Step found', () => {
+    const view = describeStep(
+      moveStep(1),
+      finished({
+        outcome: 'skipped',
+        preflight: {
+          kind: 'no-space',
+          path: '/mnt/big',
+          needed: 40_000_000_000,
+          avail: 12_400_000_000,
+        },
+      }),
+    );
+
+    expect(view.detail).toBe(
+      'not enough space · /mnt/big · needs 40 GB plus room to spare, 12 GB free',
+    );
   });
 
   it.each(gateSkips)('never draws a gate-skipped %s Step as an error', (reason) => {
@@ -303,6 +479,7 @@ describe('describeStep', () => {
 function reconciliation(overrides: Partial<Reconciliation>): Reconciliation {
   return {
     deletedBytes: 4_000_000_000,
+    movedBytes: 0,
     availBeforeBytes: 10_000_000_000,
     availAfterBytes: 13_000_000_000,
     gainedBytes: 3_000_000_000,
@@ -464,6 +641,21 @@ describe('runOutcome', () => {
   it.each<{ expected: string; outcome: StepOutcome }>([
     { expected: 'Failed', outcome: failed },
     { expected: 'Stopped', outcome: { outcome: 'stopped' } },
+    {
+      expected: 'Failed',
+      outcome: {
+        outcome: 'move-failed',
+        stage: 'verify',
+        exitCode: 1,
+        signal: null,
+        stderrTail: [],
+        destination: '/mnt/big/vms/win.qcow2',
+      },
+    },
+    {
+      expected: 'Stopped',
+      outcome: { outcome: 'move-stopped', stage: 'copy', destination: '/mnt/big/vms/win.qcow2' },
+    },
     {
       expected: 'Incomplete',
       outcome: { outcome: 'skipped', preflight: { kind: 'missing', path: '/home/ana/x' } },

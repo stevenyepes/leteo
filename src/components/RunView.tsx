@@ -279,6 +279,20 @@ function RunGateCard({
   );
 }
 
+/**
+ * A Step's detail, with the copy a failed or stopped Move left at `destination` in mono:
+ * the detail ends with it (D267).
+ */
+function StepDetail({ detail, destination }: { detail: string; destination: string | null }) {
+  if (destination === null || !detail.endsWith(destination)) return <>{detail}</>;
+  return (
+    <>
+      {detail.slice(0, detail.length - destination.length)}
+      <span className="mono">{destination}</span>
+    </>
+  );
+}
+
 /** One Step of the Plan; memoised so an output line re-renders no row. */
 const StepRow = memo(function StepRow({
   step,
@@ -303,11 +317,19 @@ const StepRow = memo(function StepRow({
   const rowRef = useRef<HTMLLIElement>(null);
   const Icon = GLYPH_ICONS[view.glyph];
   const finished = state.state === 'finished' ? state : null;
+  const outcome = finished?.outcome;
   const stderrTail =
-    finished?.outcome.outcome === 'failed' && finished.outcome.stderrTail.length > 0
-      ? finished.outcome.stderrTail
+    (outcome?.outcome === 'failed' || outcome?.outcome === 'move-failed') &&
+    outcome.stderrTail.length > 0
+      ? outcome.stderrTail
+      : null;
+  // A failed or stopped Move keeps its source and leaves the copy at its destination.
+  const leftAt =
+    outcome?.outcome === 'move-failed' || outcome?.outcome === 'move-stopped'
+      ? outcome.destination
       : null;
   // A launched Gate: its polkit dialog may still be open, and a Stop does not reach it (D174).
+  // A Move runs as the user, never through polkit (D262), so it never shows this note.
   const gateRunning = view.key === 'running' && step.kind.kind === 'privileged';
   // The row's name stays short; its command and details are read as its description.
   const describedBy = [
@@ -347,7 +369,7 @@ const StepRow = memo(function StepRow({
         </code>
         {view.detail ? (
           <span id={detailId} className="run-step__detail">
-            {view.detail}
+            <StepDetail detail={view.detail} destination={leftAt} />
           </span>
         ) : null}
         {gateRunning ? (
@@ -469,7 +491,7 @@ function SettleCountdown({ settleBy }: { settleBy: number }) {
 }
 
 /**
- * The Reconciliation while btrfs settles after the last Step (D264): Deleted is final, the gain
+ * The Reconciliation while btrfs settles after the last Step (D275): Deleted is final, the gain
  * is only an interim reading, and a cyan bar counts down to the final df reading.
  */
 function SettlingFigures({ settling }: { settling: Settling }) {

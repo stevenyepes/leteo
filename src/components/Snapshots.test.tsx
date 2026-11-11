@@ -752,6 +752,7 @@ describe('Snapshots selection', () => {
     render(
       <ReviewSheet
         paths={[...getSelection()]}
+        moves={[]}
         mountPoint={volume.mountPoint}
         onClose={vi.fn()}
         onStartRun={vi.fn()}
@@ -762,7 +763,7 @@ describe('Snapshots selection', () => {
     ).getAllByRole('listitem');
     const builds = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan');
     expect(builds).toEqual([
-      ['build_plan', { selection: ['snapper:root/412', 'snapper:root/413'] }],
+      ['build_plan', { selection: ['snapper:root/412', 'snapper:root/413'], moves: [] }],
     ]);
     expect(steps).toHaveLength(1);
     expect(steps[0]).toHaveTextContent('snapper --config root delete 412 413');

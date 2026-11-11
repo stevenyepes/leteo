@@ -5,13 +5,13 @@
 //! A game is Steam's, never Leteo's to remove (D17): [`games`] lists each one
 //! with [`CleanMethod::InSteam`], links that hand the user to Steam, and as
 //! [`unavailable`](Item::unavailable), so it has no toggle and a Plan refuses
-//! it (D261). It is a pass over the app manifests the engine reads, not a
+//! it (D272). It is a pass over the app manifests the engine reads, not a
 //! [`Detector`]: the walk never claims a game's directory.
 //!
 //! A Proton prefix and a shader cache are plain directories, claimed by
 //! [`PREFIX`] and [`SHADER_CACHE`] through
 //! [`Signature::SteamLibraryChild`] in every library [`library_roots`]
-//! gives (D262). A prefix holds the game's Windows user profile, where many
+//! gives (D273). A prefix holds the game's Windows user profile, where many
 //! games keep their saves, so it is the user's call; it is orphaned — "game
 //! not installed" — only when the installed app ids were read. A shader
 //! cache is rebuilt by Steam the next time the game runs.
@@ -392,7 +392,7 @@ mod tests {
         let items = games(&fixture_libraries());
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
         assert_eq!(
-            Plan::from_selection(&scan, &[ItemId(1)]),
+            Plan::from_selection(&scan, &[ItemId(1)], &[]),
             Err(PlanError::Unavailable { item: ItemId(1) })
         );
     }

@@ -597,7 +597,7 @@ client. Below sit Proton prefixes (amber), shader caches (emerald), VM images, A
 models from Hugging Face, Ollama and LM Studio, and the largest unclaimed files, all
 amber. VM images and unclaimed files offer "Move…", which opens a target-Volume
 picker with a free-space check (emerald when it fits, ruby when it doesn't); the
-copy-verify-remove Step is a Gate.
+artboard badges the copy-verify-remove Step as a Gate.
 
 The screen is built as an instance of the Category table (`LargeFiles`), grouped by
 **Section**: VM images, AI models (Hugging Face, Ollama and LM Studio) and Largest
@@ -606,8 +606,26 @@ unclaimed files, with anything else under Other. The largest unclaimed files are
 (D253); the walk feeds them and the VM images (D254). Every row is amber and **never
 pre-selected**: the user opts in, Item by Item, and Select all leaves them out. Each
 file's age is its mtime ("modified"). It draws no Steam, Proton or shader-cache
-rows and no "Move…", and a file's command is `rm -rf --one-file-system -- <path>`
-(Departures 61–63).
+rows, and a file's command is `rm -rf --one-file-system -- <path>`
+(Departures 61, 63).
+
+VM image and unclaimed-file rows end with a **Move…** button; AI models never get
+one. It is disabled when the Item is unavailable or protected, since a move ends by
+removing the file. It opens the **Move panel** beside the table, headed "Move to
+another Volume", with an amber **Move** badge, the file's path and size. The
+**Target Volume** radiogroup lists every other Volume that is mounted writable
+somewhere and is not a pseudo-filesystem. Each row reads `<mount> · <type> · <free>`
+in mono over its fit line: emerald "Fits · N left after", or ruby "Doesn't fit · N
+short" or "Doesn't fit · vfat holds no file over 4 GiB" (D266). A Volume the file
+doesn't fit on is `aria-disabled` and can't be checked. No target starts checked.
+Checking one fills the **Folder** field with its first mount target, and the hint
+says the folder must already exist (Departure 65). Below it are the four exact
+command lines (Departure 64). **Add move to plan** queues the move and closes the
+panel. The row then reads "Queued to `<folder>`" in amber, with a **Cancel**
+button, and the Will run panel shows the four lines with no gated mark. Queuing a
+move unticks that Item's removal, and ticking the Item cancels its move. The Review
+sheet shows the move as one Step with the **Move** badge and its four lines, and
+never counts it as gated (Departure 62, D262).
 
 ### Review sheet
 
@@ -682,12 +700,12 @@ never a rebuilt one (D161):
   fill), Incomplete (amber) or Finished (emerald). Waiting on you replaces Running
   while a Gate waits for the user's answer. A Step outcome always wins: Failed, then Stopped, then
   Incomplete. Settling is shown only while the Run waits for btrfs to settle
-  after its last Step (D264), as `Settling · N s`: N is the whole seconds left
+  after its last Step (D275), as `Settling · N s`: N is the whole seconds left
   until the final `df` reading, re-read every second, rounded up and never below
   0. The seconds are hidden from assistive technology, so the status region
   announces Settling once, not every tick. Waiting on you still wins over it. A
   Run that has ended never reads Settling: once every Step ended Done it reads
-  Finished, whatever `mayStillBeSettling` says (D165, D264). The pill takes focus when the
+  Finished, whatever `mayStillBeSettling` says (D165, D275). The pill takes focus when the
   screen opens and does not pulse. While the Run is running, a ruby **Stop run**
   (`button--danger`) sits beside it, disabled while the stop request is pending.
   A stop request's message (accepted, refused or failed) is shown under the Steps
@@ -742,7 +760,7 @@ never a rebuilt one (D161):
   is described in D174; the stop request's message says the same once Stop is
   pressed. No copy says Leteo asks for or handles the password.
 - **Reconciliation.** While the Steps run, a line says the figures arrive
-  when the Run ends. While btrfs settles after the last Step (D264), the panel
+  when the Run ends. While btrfs settles after the last Step (D275), the panel
   shows the interim figures: Deleted, final; Free space gained as a cyan `…`
   with the sub-line `interim reading +X`; Not yet returned as `—` with "after
   the final reading". Under them, a cyan `role="progressbar"` named "Waiting for
@@ -750,7 +768,7 @@ never a rebuilt one (D161):
   fill width set through `--progress`, never `style=`, and its growth off under
   reduced motion. Then "btrfs returns freed space at its next commit, every `C s` on
   this Volume. Final `df` reading in `N s`.", which reads "Taking the final
-  `df` reading…" once N is 0 (Departure 64). When the Run ends, the final
+  `df` reading…" once N is 0 (Departure 66). When the Run ends, the final
   figures replace all of it: Deleted, Free space gained (emerald, signed,
   never clamped) and Not yet returned (amber). A reading that was not taken reads
   "not measured", without the tone, never `0`. Under them, the split bar: an emerald gained
@@ -822,8 +840,8 @@ Reconciliation after a Run:
 - **Settling.** btrfs returns freed space at its next commit, every 30 s by
   default, so the Reconciliation waits that out before its final `df` reading.
   Deleted is final; Free space gained shows the first reading and a cyan countdown;
-  Not yet returned waits for the final reading. Built (D264), with the copy and
-  details Departure 64 lists.
+  Not yet returned waits for the final reading. Built (D275), with the copy and
+  details Departure 66 lists.
 - **Settled.** Deleted, Free space gained (emerald) and Not yet returned (amber),
   with the canvas's split bar.
 - **Pinned by snapshots.** When space is not yet returned, a panel lists the
@@ -879,8 +897,8 @@ for the Runs:
   D177), `in use · <process>`, `not run` (or `not run · gate`, from a Run before
   Gates could run) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
   hint under its Steps that the space may still have been settling on btrfs
-  when it was measured. Since D264 that flag marks a Run stopped before btrfs
-  settled; a Run recorded before D264 carries it for every btrfs Run, as none
+  when it was measured. Since D275 that flag marks a Run stopped before btrfs
+  settled; a Run recorded before D275 carries it for every btrfs Run, as none
   waited then, and the hint is true of both. History stores only the final
   figures, never the interim ones. A Run
   flagged `mayBeCompressed` adds another (D219): "Deleted is the uncompressed size
@@ -1200,7 +1218,7 @@ Where the app knowingly differs from the canvas:
     skipped, held or not run.
 29. **Retired.** A Run on btrfs now waits for the Volume to settle, re-reading
     `df` until the final reading, and the Run screen shows the countdown and
-    the interim figures while it does (D264, Departure 64). The pill reads
+    the interim figures while it does (D275, Departure 66). The pill reads
     Settling only during that wait; a Run that has ended reads Finished,
     Failed, Stopped or Incomplete. Its original text, kept for the record:
     **No countdown and no second `df` reading while settling.** The Reconciliation
@@ -1231,7 +1249,7 @@ Where the app knowingly differs from the canvas:
 34. **Nothing pulses while a Gate waits.** The run-states board draws a pulsing
     amber dot (`pulseglow`) in the Waiting on you pill. The pill is a static amber
     pill with no dot, because the Run screen's motion is limited to the running
-    ring, the Reconciliation bar and the settle wait's progress fill (D264), and
+    ring, the Reconciliation bar and the settle wait's progress fill (D275), and
     `src/styles/styles.test.ts` holds that allowlist. The waiting Step's badge and lock glyph say that it waits, so
     nothing relies on motion. Authenticate takes the board's own colours as tokens
     (`--tone-decision-strong`, `--tone-on-decision`) rather than reusing
@@ -1435,17 +1453,45 @@ Where the app knowingly differs from the canvas:
     §6 Gates, so the screen lists none of them yet. Steam's library files are
     left out of the largest unclaimed files too: Leteo never edits Steam's files
     (D17, D258).
-62. **No "Move…".** The artboard offers "Move…" on VM images and unclaimed files,
-    with a target-Volume picker and a copy-verify-remove Step. That Step is a new
-    deletion code path (AGENTS.md §6), so it waits for approval; a row can only
-    be removed.
+62. **"Move…" is the user's own Step, not a Gate.** The artboard offers "Move…"
+    on VM images and unclaimed files and badges the copy-verify-remove Step
+    "Gate". The app builds "Move…" on those rows only, never on an AI model. The
+    Step runs as the user, so it is not a Gate: it needs no admin rights, and in
+    this app "Gate" means polkit (D172). The panel, the Review sheet and the Will
+    run panel show it in the amber decision tone with a **Move** badge. It is never
+    counted as gated, and its copy never mentions polkit (D262). The user approves
+    it at the Review sheet, where its exact commands are shown, and the Plan
+    fingerprint binds that approval to them. The Run adds no pause before the `rm`.
+    Its final `rm -- <source>` is the one deletion path covered by the approval
+    this feature was commissioned under (D261). An image the user cannot remove,
+    such as one under `/var/lib/libvirt/images`, cannot be moved (D263). The
+    panel's heading reads "Move to another Volume", not the artboard's "Move".
 63. **A file is removed with `rm -rf --one-file-system --`.** The artboard shows a
     file's command as `rm <path>`. VM image and largest-unclaimed-file Items use
     `RemoveTree`, the method every walked Item uses, so the Will run line is the
     exact `rm -rf --one-file-system -- <path>` that runs. A file-only method is a
     new deletion code path that waits for approval (D256).
-64. **The settling Reconciliation says "interim reading" and names the Volume's
-    own commit interval.** The Reconciliation board's Settling state (D264)
+64. **The Move commands carry their flags, a sync and `--`.** The artboard shows
+    three bare lines: `cp <src> /mnt/data/VMs/`, `cmp <src> <dst>` and
+    `rm <src>`. The app shows the four argvs that run, in order, each quoted as
+    the Plan displays it (D264):
+    `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- <src> <dst>`,
+    `sync --data -- <dst>`, `cmp --silent -- <src> <dst>` and `rm -- <src>`.
+    `cp` names the full destination rather than the folder. `sync` flushes the
+    copy before `cmp` reads it back. Each command runs only once the one before
+    it has exited 0. On the Run screen, a failed or stopped move names its stage
+    and says the source was kept and where the copy was left. That copy is never
+    deleted (D267).
+65. **The folder is typed, and no target starts checked.** The artboard draws
+    `/mnt/data` already checked, with the folder `/mnt/data/VMs/` only inside
+    the `cp` line and no way to choose it. The app checks no target until the
+    user picks one that fits. It then shows a **Folder** text field, pre-filled
+    with that Volume's first mount target and editable. The folder must already
+    exist: Leteo never runs `mkdir`, and the hint says so. There is no folder
+    chooser, since a native dialog needs `tauri-plugin-dialog` and a
+    `src-tauri/capabilities/` change, both AGENTS.md §6 Gates (D265).
+66. **The settling Reconciliation says "interim reading" and names the Volume's
+    own commit interval.** The Reconciliation board's Settling state (D275)
     differs in these ways:
     - Free space gained's sub-line reads `interim reading +X`, not
       `first reading +X`. The figure is the latest good reading, re-read every

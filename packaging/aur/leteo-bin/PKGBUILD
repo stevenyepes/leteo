@@ -9,7 +9,7 @@ pkgdesc='Disk-space cleaner that shows exactly what it would remove before freei
 arch=('x86_64')
 url=https://github.com/stevenyepes/leteo
 license=('MIT')
-depends=('webkit2gtk-4.1' 'gtk3' 'polkit')
+depends=('webkit2gtk-4.1' 'gtk3' 'polkit' 'diffutils')
 optdepends=('pacman-contrib: paccache, to clean the package cache'
             'snapper: to list btrfs snapshots that pin deleted data')
 provides=('leteo')

@@ -9,6 +9,7 @@ mod fingerprint;
 mod gate;
 mod history;
 mod item;
+mod move_target;
 mod owner;
 mod pins;
 mod plan;
@@ -30,7 +31,7 @@ mod volume;
 pub use app_info::AppInfo;
 pub use audit::{AuditEntry, AuditResult};
 pub use category::Category;
-pub(crate) use clean_method::{cargo_build_dir_config, is_unsafe_display_char};
+pub(crate) use clean_method::{cargo_build_dir_config, display_argv, is_unsafe_display_char};
 pub use clean_method::{CleanMethod, SteamAction, STEAM_MOVE_URL};
 pub use evidence::{
     DirEvidence, Entry, EntryKind, HostContext, ProjectContext, HF_HUB, MAX_READ_BYTES, PIP_CACHE,
@@ -43,22 +44,27 @@ pub use gate::{
 };
 pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
 pub use item::{Item, RecurrenceTip, SnapshotMeta, SteamGame};
+pub use move_target::{
+    fits, move_targets, too_large_for_fs, MoveFit, MoveTarget, MOVE_HEADROOM_BYTES,
+    VFAT_MAX_FILE_BYTES,
+};
 pub use owner::{stale_worktree, Owner, OwnerKind, WorktreeActivity};
 pub use pins::{canonical_tool, Pin, PinIndex, PinStatus};
 pub use plan::{
-    unsafe_remove_path, Plan, PlanError, ScanContextError, Step, StepId, StepKind, UnsafePath,
+    unsafe_remove_path, MovePath, MoveRequest, Plan, PlanError, ScanContextError, Step, StepId,
+    StepKind, UnsafePath,
 };
 pub use preselect::preselected;
 pub use privileged_op::{is_valid_config_name, OpError, PrivilegedOp, MIN_JOURNAL_SIZE_BYTES};
 pub use project_group::ProjectGroup;
 pub use reconciliation::{
-    commit_interval_secs, compresses, may_be_compressed, reconcile, settle_deadline_secs,
-    settle_window, settled, touched_mounts, Reconciliation, SettleReading, SettleWindow,
-    DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
+    commit_interval_secs, compresses, may_be_compressed, moved_bytes, reconcile,
+    settle_deadline_secs, settle_window, settled, touched_mounts, Reconciliation, SettleReading,
+    SettleWindow, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
 };
 pub use run::{
-    blocking_dependency, protected_reason, NotRunReason, OutputStream, PreflightResult, Protected,
-    RunEvent, RunReport, StepOutcome, StepPreflight, StepResult, FLOOR_DIRS,
+    blocking_dependency, protected_reason, MoveStage, NotRunReason, OutputStream, PreflightResult,
+    Protected, RunEvent, RunReport, StepOutcome, StepPreflight, StepResult, FLOOR_DIRS,
 };
 pub use safety::Safety;
 pub use scan::{

@@ -1346,7 +1346,8 @@ svg {
   border-radius: var(--radius-field);
 }
 
-.review-sheet__step--gated {
+.review-sheet__step--gated,
+.review-sheet__step--move {
   margin: var(--space-1) 0;
   background: var(--tone-note-fill);
   border-color: var(--tone-note-edge);
@@ -1370,7 +1371,7 @@ svg {
 }
 
 /* Keep this weaker than the result-tone rules below after a dry run. */
-:where(.review-sheet__step--gated) .review-sheet__step-icon {
+:where(.review-sheet__step--gated, .review-sheet__step--move) .review-sheet__step-icon {
   border: 0;
   background: var(--tone-decision-fill);
   color: var(--tone-decision-text);
@@ -1488,7 +1489,9 @@ svg {
 }
 
 .review-sheet__step--gated .review-sheet__step-heading,
-.review-sheet__step--gated .review-sheet__size {
+.review-sheet__step--gated .review-sheet__size,
+.review-sheet__step--move .review-sheet__step-heading,
+.review-sheet__step--move .review-sheet__size {
   color: var(--tone-decision-text);
 }
 
@@ -1770,7 +1773,7 @@ svg {
 }
 
 /*
- * The settle wait (D264): a cyan bar filling towards the final df reading. Its width comes from
+ * The settle wait (D275): a cyan bar filling towards the final df reading. Its width comes from
  * `--progress`, set by the component, as `--share` is for the segments.
  */
 .run-reconciliation__progress {
@@ -1889,6 +1892,8 @@ svg {
   font-size: var(--text-sm);
   color: var(--tone-muted);
   overflow-wrap: anywhere;
+  /* A Move Step's display is its four commands, one per line. */
+  white-space: pre-line;
 }
 
 .run-step__detail {
@@ -3141,6 +3146,12 @@ svg {
   border-bottom: 1px solid var(--border-hairline);
 }
 
+/* An instance's row action takes a last column, sized to the widest. */
+.category-table--action .category-table__head,
+.category-table--action .category-table__row {
+  grid-template-columns: var(--category-table-columns) auto;
+}
+
 /* Amber: the user's decision, marked on the row's leading edge. */
 .category-table__row--decision {
   box-shadow: inset 2px 0 0 var(--tone-decision);
@@ -3219,6 +3230,11 @@ svg {
   color: var(--tone-control);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.category-table__action {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .category-table__note {
@@ -3528,8 +3544,210 @@ svg {
   color: var(--tone-muted);
 }
 
+/*
+ * The Move panel (Large files & games): the target Volumes as a radio group, each
+ * with its fit line, the Folder field and the four commands the move will run.
+ */
+.move-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--tone-surface);
+}
+
+.move-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.move-panel__title {
+  flex-grow: 1;
+}
+
+/* The user's decision, so amber; a Move is never a Gate (D262). */
+.move-panel__badge {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+}
+
+.move-panel__source {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2-5);
+  font-size: var(--text-sm);
+  color: var(--tone-text);
+}
+
+.move-panel__path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.move-panel__note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.move-panel__error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__targets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.move-panel__target {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  cursor: pointer;
+}
+
+.move-panel__target[aria-checked="true"] {
+  border-color: var(--tone-primary-halo);
+  background-color: var(--tone-card-selected);
+}
+
+/* Doesn't fit: a ruby edge, and it cannot be checked. */
+.move-panel__target[aria-disabled="true"] {
+  border-color: var(--tone-error-edge);
+  cursor: not-allowed;
+}
+
+.move-panel__dot {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--tone-toggle-edge);
+  border-radius: 50%;
+}
+
+.move-panel__target[aria-checked="true"] .move-panel__dot {
+  border: 5px solid var(--tone-primary);
+}
+
+.move-panel__target-text {
+  display: flex;
+  flex-grow: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.move-panel__target-name {
+  font-size: var(--text-sm);
+  color: var(--tone-text);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__target[aria-disabled="true"] .move-panel__target-name {
+  color: var(--tone-subtle);
+}
+
+.move-panel__fit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.move-panel__fit--fits {
+  color: var(--tone-safe-bright);
+}
+
+.move-panel__fit--short {
+  color: var(--tone-error-text);
+}
+
+.move-panel__folder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.move-panel__folder-label {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.move-panel__hint {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
+/* The four commands verbatim, one per line. */
+.move-panel__commands {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__actions {
+  display: flex;
+  gap: var(--space-2-5);
+}
+
+/* Adds to the Plan; nothing runs yet, so a quiet violet, not the primary fill. */
+.move-panel__add {
+  flex-grow: 1;
+  justify-content: center;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--tone-brand-edge);
+  background-color: var(--tone-brand-fill);
+  color: var(--tone-selected-text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .category-table__share-fill {
     transition: none;
   }
+}
+
+/* Large files & games: a row's Move… or its queued move, drawn like the canvas's 30px button. */
+.large-files__move {
+  height: 30px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-item);
+  font-size: var(--text-sm);
+}
+
+.large-files__queued {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Amber: the move is the user's own decision, queued but not run. */
+.large-files__queued-to {
+  max-width: 180px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--tone-decision-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

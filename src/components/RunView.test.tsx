@@ -33,6 +33,7 @@ function report(mayStillBeSettling = false, mayBeCompressed = false): RunReport 
     steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 }],
     reconciliation: {
       deletedBytes: 40_000_000,
+      movedBytes: 0,
       availBeforeBytes: 100_000_000,
       availAfterBytes: 140_000_000,
       gainedBytes: 40_000_000,
@@ -76,7 +77,7 @@ function startRun(
   plan: Plan = planFixture,
 ): Deferred<RunReport> {
   const pending = mockRun(stop);
-  act(() => beginRun(selection, plan));
+  act(() => beginRun(selection, [], plan));
   render(<RunView />);
   const run = pending[0];
   if (!run) throw new Error('start_run was not called');
@@ -868,7 +869,7 @@ describe('RunView failed and in-use details', () => {
 
   it('describes an in-use Step row by the holding process, not the Retry hint', () => {
     const pending = mockRun(async () => true);
-    act(() => beginRun(selection, statesPlan));
+    act(() => beginRun(selection, [], statesPlan));
     render(<RunView onRetry={() => {}} />);
     expect(pending).toHaveLength(1);
 
@@ -893,7 +894,7 @@ describe('RunView failed and in-use details', () => {
   it('disables Retry with a reason while the Run is running', () => {
     const onRetry = vi.fn<(paths: readonly string[]) => void>();
     const pending = mockRun(async () => true);
-    act(() => beginRun(selection, statesPlan));
+    act(() => beginRun(selection, [], statesPlan));
     render(<RunView onRetry={onRetry} />);
     expect(pending).toHaveLength(1);
 
@@ -920,7 +921,7 @@ describe('RunView failed and in-use details', () => {
       ],
     };
     const pending = mockRun(async () => true);
-    act(() => beginRun(selection, plan));
+    act(() => beginRun(selection, [], plan));
     render(<RunView onRetry={onRetry} />);
     const run = pending[0];
     if (!run) throw new Error('start_run was not called');
@@ -954,6 +955,112 @@ describe('RunView failed and in-use details', () => {
     const commands = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
     expect(commands).not.toContain('build_plan');
     expect(commands).not.toContain('start_run');
+  });
+});
+
+const MOVE_SOURCE = '/home/ana/vms/win.qcow2';
+const MOVE_DESTINATION = '/mnt/big/vms/win.qcow2';
+const MOVE_LINES = [
+  `cp --no-dereference --no-target-directory --no-clobber --sparse=auto --preserve=timestamps -- ${MOVE_SOURCE} ${MOVE_DESTINATION}`,
+  `sync --data -- ${MOVE_DESTINATION}`,
+  `cmp --silent -- ${MOVE_SOURCE} ${MOVE_DESTINATION}`,
+  `rm -- ${MOVE_SOURCE}`,
+];
+
+const movePlan: Plan = {
+  fingerprint: 'a1b2c3d4e5f60718',
+  steps: [
+    {
+      id: 1,
+      title: 'win.qcow2',
+      category: 'large-files',
+      itemIds: [1],
+      itemPaths: [MOVE_SOURCE],
+      display: MOVE_LINES.join('\n'),
+      kind: {
+        kind: 'move',
+        source: MOVE_SOURCE,
+        destination: MOVE_DESTINATION,
+        argvs: MOVE_LINES.map((line) => line.split(' ')),
+      },
+      needsRoot: false,
+      expectedBytes: 30_000_000_000,
+      dependsOn: [],
+    },
+  ],
+};
+
+/** The element showing the left-behind copy's path inside Step 1's detail. */
+function moveDestination(): HTMLElement {
+  const detail = stepRow(1).querySelector('.run-step__detail');
+  if (!(detail instanceof HTMLElement)) throw new Error('Step 1 has no detail');
+  return within(detail).getByText(MOVE_DESTINATION);
+}
+
+describe('RunView Move Step', () => {
+  it('shows a queued Move as the file and target folder with its four command lines', () => {
+    startRun(undefined, movePlan);
+
+    const row = stepRow(1);
+    expect(row).toHaveTextContent('Move win.qcow2 to /mnt/big/vms');
+    expect(row.querySelector('.run-step__command')?.textContent?.split('\n')).toEqual(MOVE_LINES);
+    expect(row.querySelector('.run-step__disc--lock')).toBeNull();
+    expect(document.body).not.toHaveTextContent(/polkit|admin/i);
+  });
+
+  it.each([
+    ['copy', 'Copy failed (exit 1)'],
+    ['verify', 'Verify failed (exit 1)'],
+  ] as const)(
+    'shows a Move that failed at %s, the kept source and the copy left behind',
+    (stage, text) => {
+      startRun(undefined, movePlan);
+
+      finish(1, {
+        outcome: 'move-failed',
+        stage,
+        exitCode: 1,
+        signal: null,
+        stderrTail: ['cmp: EOF on /mnt/big/vms/win.qcow2'],
+        destination: MOVE_DESTINATION,
+      });
+
+      const row = stepRow(1);
+      expect(badge(1)).toBe('Failed');
+      expect(row).toHaveClass('run-step--failed', 'run-step--tone-error');
+      expect(row).toHaveTextContent(`${text} — source kept; copy left at ${MOVE_DESTINATION}`);
+      expect(moveDestination()).toHaveClass('mono');
+      expect(row).toHaveAccessibleDescription(expect.stringContaining(text));
+      expect(row.querySelector('pre')).toHaveTextContent('cmp: EOF on /mnt/big/vms/win.qcow2');
+      expect(document.body).not.toHaveTextContent(/polkit|admin/i);
+    },
+  );
+
+  it('shows a stopped Move with its stage, the kept source and the copy left behind', () => {
+    startRun(undefined, movePlan);
+
+    finish(1, { outcome: 'move-stopped', stage: 'sync', destination: MOVE_DESTINATION });
+
+    const row = stepRow(1);
+    expect(badge(1)).toBe('Stopped');
+    expect(row).toHaveClass('run-step--stopped', 'run-step--tone-error');
+    expect(row).toHaveTextContent(
+      `Stopped by you during sync — source kept; copy left at ${MOVE_DESTINATION}`,
+    );
+    expect(moveDestination()).toHaveClass('mono');
+    expect(document.body).not.toHaveTextContent(/polkit|admin/i);
+  });
+
+  it('never mentions polkit or admin rights while a Move runs or is stopped', async () => {
+    startRun(undefined, movePlan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+
+    expect(badge(1)).toBe('Running');
+    expect(stepRow(1).querySelector('.run-step__note')).toBeNull();
+    await pressStop();
+
+    expect(screen.getByText(STOP_REQUESTED)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/polkit|admin/i);
   });
 });
 

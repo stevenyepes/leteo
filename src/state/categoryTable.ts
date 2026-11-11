@@ -43,9 +43,11 @@ export interface TableInput {
   unavailableReasonFor?: (item: ScanItem) => string | null;
   /** Paths more than one Item of the report has (see `ambiguousPaths`); none by default. */
   ambiguousPaths?: ReadonlySet<string>;
+  /** The queued moves, `itemPath → targetDir` (see ./moves `useMoves`); none by default. */
+  moves?: ReadonlyMap<string, string>;
 }
 
-/** One Will run line: the Scan's own command, and whether it is a gated Step. */
+/** One Will run line: the Scan's own command or a Move's, and whether it is a gated Step. */
 export interface WillRunLine {
   command: string;
   /** Whether the Item is removed by a privileged operation, through polkit. */
@@ -59,7 +61,10 @@ export interface TableData {
   listed: TableRow[];
   /** How many listed Items are not emerald. */
   ambersListed: number;
-  /** The command of every selected Item, the search notwithstanding, in sort order. */
+  /**
+   * The command of every selected Item, the search notwithstanding, in sort order; an Item
+   * with a queued move shows that Move's four command lines instead.
+   */
   willRun: WillRunLine[];
 }
 
@@ -216,13 +221,90 @@ function groupRows(
   return groups;
 }
 
+// The leading arguments of a Move Step's four argvs, as plan.rs pins them (D264).
+const MOVE_COPY = [
+  'cp',
+  '--no-dereference',
+  '--no-target-directory',
+  '--no-clobber',
+  '--sparse=auto',
+  '--preserve=timestamps',
+  '--',
+];
+const MOVE_SYNC = ['sync', '--data', '--'];
+const MOVE_VERIFY = ['cmp', '--silent', '--'];
+const MOVE_REMOVE = ['rm', '--'];
+
+const BARE_ARG = /^[A-Za-z0-9@%_+=:,./-]+$/;
+
+// Mirrors leteo-core's `is_unsafe_display_char`: a control character (Cc), or an invisible
+// or bidi formatting character.
+function isUnsafeDisplayChar(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff
+  );
+}
+
+const C_ESCAPES: Readonly<Record<string, string>> = {
+  '\\': '\\\\',
+  "'": "\\'",
+  '\n': '\\n',
+  '\r': '\\r',
+  '\t': '\\t',
+};
+
+// Mirrors leteo-core's `ansi_c_quote`.
+function ansiCQuote(arg: string): string {
+  let out = "$'";
+  for (const c of arg) {
+    const code = c.codePointAt(0) ?? 0;
+    const named = C_ESCAPES[c];
+    if (named !== undefined) out += named;
+    else if (code <= 0x1f || code === 0x7f) out += `\\x${code.toString(16).padStart(2, '0')}`;
+    else if (isUnsafeDisplayChar(code)) out += `\\u${code.toString(16).padStart(4, '0')}`;
+    else out += c;
+  }
+  return `${out}'`;
+}
+
+// Mirrors leteo-core's `quote`, so a Move's lines read exactly as its Step's display will.
+function quoteArg(arg: string): string {
+  if ([...arg].some((c) => isUnsafeDisplayChar(c.codePointAt(0) ?? 0))) return ansiCQuote(arg);
+  return BARE_ARG.test(arg) ? arg : `'${arg.split("'").join("'\\''")}'`;
+}
+
+/**
+ * The four command lines of the Move of `source` into `targetDir`, exactly as leteo-core's
+ * Move Step displays them (D264): `cp`, `sync`, `cmp`, then `rm`. The destination is
+ * `targetDir` joined with the source's file name, as `Path::join` makes it.
+ */
+export function moveCommandLines(source: string, targetDir: string): string[] {
+  const name = source.replace(/\/+$/, '').split('/').pop() ?? '';
+  const destination = targetDir.endsWith('/') ? `${targetDir}${name}` : `${targetDir}/${name}`;
+  return [
+    [...MOVE_COPY, source, destination],
+    [...MOVE_SYNC, destination],
+    [...MOVE_VERIFY, source, destination],
+    [...MOVE_REMOVE, source],
+  ].map((argv) => argv.map(quoteArg).join(' '));
+}
+
 /**
  * Derives a Category table's rows, groups and Will run lines from its Items. Commands are
  * the Scan's own, shown verbatim; nothing here rebuilds one from an Item's clean method.
+ * A queued move's lines are the one exception: no Scan command exists for them, so they
+ * are built as the Plan builds its Move Step.
  */
 export function deriveTable(input: TableInput): TableData {
   const { items, selection, protectedPaths, nowSecs, sort, group, query, groupKeyOf } = input;
   const ambiguous = input.ambiguousPaths ?? new Set<string>();
+  const moves = input.moves ?? new Map<string, string>();
   const allBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
 
   const rows: TableRow[] = items.map((item) => {
@@ -248,12 +330,18 @@ export function deriveTable(input: TableInput): TableData {
     groups: groupRows(listed, group, groupKeyOf, input.ungroupedLabel ?? NO_PROJECT_LABEL),
     listed,
     ambersListed: listed.filter((row) => row.item.safety !== 'regenerates').length,
-    willRun: rows
-      .filter((row) => row.selected)
-      .map((row) => ({
-        command: row.item.command,
-        gated: row.item.clean.kind === 'privileged',
-      })),
+    willRun: rows.flatMap((row): WillRunLine[] => {
+      const targetDir = moves.get(row.item.path);
+      // A move runs as the user, never gated (D262), and replaces the Item's own command.
+      if (targetDir !== undefined) {
+        return moveCommandLines(row.item.path, targetDir).map((command) => ({
+          command,
+          gated: false,
+        }));
+      }
+      if (!row.selected) return [];
+      return [{ command: row.item.command, gated: row.item.clean.kind === 'privileged' }];
+    }),
   };
 }
 

@@ -51,12 +51,31 @@ vi.mock('@tauri-apps/api/core', () => ({
             containsHome: true,
           },
         ];
+      // One target that fits and one short, whatever `path` is sent.
+      case 'move_targets':
+        return [
+          {
+            uuid: '5d1e7c2a-3b4f-4a6e-8d9c-0e1f2a3b4c5d',
+            mountPoint: '/mnt/archive',
+            fsType: 'ext4',
+            availBytes: 400_000_000_000,
+            fit: { kind: 'fits', leftAfterBytes: 339_932_891_136 },
+          },
+          {
+            uuid: '1A2B-3C4D',
+            mountPoint: '/boot',
+            fsType: 'vfat',
+            availBytes: 916_455_424,
+            fit: { kind: 'short', shortBytes: 59_150_653_440 },
+          },
+        ];
       case 'start_scan':
         return { outcome: 'cancelled' };
       case 'cancel_scan':
         return false;
       case 'rescan_category':
         return { outcome: 'cancelled' };
+      // The Run commands answer the same whatever `selection` and `moves` they are sent.
       case 'build_plan':
         return { steps: [], fingerprint: '0000000000000000' };
       case 'preflight':

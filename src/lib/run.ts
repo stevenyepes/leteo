@@ -13,7 +13,15 @@ export type Fingerprint = string;
 export type StepKind =
   | { kind: 'user-command'; argv: string[] }
   /** A validated op, run as root through polkit: a Gate. */
-  | { kind: 'privileged'; op: PrivilegedOp };
+  | { kind: 'privileged'; op: PrivilegedOp }
+  /**
+   * Copies `source` to `destination`, syncs it, verifies it byte for byte, then removes
+   * `source`: the four pinned `argvs`, in order, run as the user (D264). Not a Gate.
+   */
+  | { kind: 'move'; source: string; destination: string; argvs: string[][] };
+
+/** One stage of a Move Step, in the order they run (D264). */
+export type MoveStage = 'copy' | 'sync' | 'verify' | 'remove';
 
 /** One action in a Plan, covering one or more Items that run the same command. */
 export interface Step {
@@ -53,7 +61,8 @@ export type UnsafePath =
   | 'parent-component'
   | 'non-utf8'
   | 'missing-operand'
-  | 'not-canonical';
+  | 'not-canonical'
+  | 'shell-syntax';
 
 /**
  * Why a path may not be removed: one of the Plan's refusals, a floor directory, or a
@@ -89,7 +98,34 @@ export type PreflightResult =
   /** A Gate whose helper is installed: the Run asks polkit when it reaches the Step. */
   | { kind: 'gate-asks-polkit' }
   /** A Gate whose helper is not installed, so the Run can only skip it. */
-  | { kind: 'gate-needs-package' };
+  | { kind: 'gate-needs-package' }
+  /** A Move Step's source is not a regular file; only a file is moved. */
+  | { kind: 'not-a-file'; path: string }
+  /** A process holds a Move Step's source, `path`, open, so it is not moved. */
+  | { kind: 'open-by'; path: string; pid: number; comm: string }
+  /** A Move Step's destination already exists; it is never overwritten. */
+  | { kind: 'destination-exists'; path: string }
+  /** A Move Step's target folder is gone; the Run never creates it (D265). */
+  | { kind: 'destination-parent-missing'; path: string }
+  /** A Move Step's target folder is not a directory. */
+  | { kind: 'destination-not-directory'; path: string }
+  /** A Move Step's target folder is on the source's filesystem, so moving there frees nothing. */
+  | { kind: 'destination-same-device'; path: string }
+  /**
+   * The target folder is on an `fsType` pseudo filesystem, such as `tmpfs` or a `fuse.*`
+   * mount, that the move target picker leaves out (D270).
+   */
+  | { kind: 'destination-pseudo-fs'; path: string; fsType: string }
+  /**
+   * The source, `needed` bytes, is larger than the target folder's `fsType` filesystem can
+   * hold in one file (D266).
+   */
+  | { kind: 'destination-too-large'; path: string; needed: number; fsType: string }
+  /**
+   * The source, `needed` bytes, does not fit in the `avail` bytes free at the target folder
+   * with the headroom left over; `needed` excludes the headroom (D266).
+   */
+  | { kind: 'no-space'; path: string; needed: number; avail: number };
 
 /**
  * Why a Step never started. `depends-on` names a Step it depends on, directly or transitively,
@@ -118,7 +154,24 @@ export type StepOutcome =
   /** The user stopped the Run while the Step was running. */
   | { outcome: 'stopped' }
   /** A Gate that did not run; not a failure. */
-  | { outcome: 'gate-skipped'; reason: GateSkipReason };
+  | { outcome: 'gate-skipped'; reason: GateSkipReason }
+  /**
+   * A Move Step's command at `stage` did not exit 0, or could not start. The source is kept;
+   * `destination`, which may hold a partial copy, is left for the user, never deleted (D267).
+   */
+  | {
+      outcome: 'move-failed';
+      stage: MoveStage;
+      exitCode: number | null;
+      signal: number | null;
+      stderrTail: string[];
+      destination: string;
+    }
+  /**
+   * The user stopped the Run during a Move Step's `stage`. The source is kept; `destination`
+   * is left for the user, never deleted (D267).
+   */
+  | { outcome: 'move-stopped'; stage: MoveStage; destination: string };
 
 /** One Step's preflight result. */
 export interface StepPreflight {
@@ -138,6 +191,12 @@ export interface StepResult {
 export interface Reconciliation {
   /** The sum of the done Steps' `deletedBytes`. */
   deletedBytes: number;
+  /**
+   * The expected bytes of the `move` Steps that ended `done`, already counted in
+   * `deletedBytes`. The Reconciliation measures only the source Volume, never a destination.
+   * 0 in records written before moves.
+   */
+  movedBytes: number;
   /** The Volume's available space before the first Step; null if it could not be read. */
   availBeforeBytes: number | null;
   /** The Volume's available space after the last Step; null if it could not be read. */
@@ -215,34 +274,50 @@ export type RunEvent =
 /** What the user chose for the Gate a Run waits on. */
 export type GateDecision = 'skip' | 'authenticate';
 
-/** Builds the Plan that removes the Items at the `selection` paths of the last Scan. */
-export async function buildPlan(selection: string[]): Promise<Plan> {
-  return invoke<Plan>('build_plan', { selection });
+/** A move the user asked for: the Item at `path` in the last Scan, copied into `targetDir`. */
+export interface MoveRequest {
+  path: string;
+  targetDir: string;
 }
 
 /**
- * Preflights every Step of the Plan for `selection`, refused unless its fingerprint is
- * `reviewedFingerprint`. A dry run: nothing runs and nothing is deleted.
+ * Builds the Plan that removes the Items at the `selection` paths of the last Scan and
+ * moves those of `moves`.
+ */
+export async function buildPlan(selection: string[], moves: MoveRequest[] = []): Promise<Plan> {
+  return invoke<Plan>('build_plan', { selection, moves });
+}
+
+/**
+ * Preflights every Step of the Plan for `selection` and `moves`, refused unless its
+ * fingerprint is `reviewedFingerprint`. A dry run: nothing runs and nothing is deleted.
  */
 export async function preflight(
   selection: string[],
+  moves: MoveRequest[],
   reviewedFingerprint: Fingerprint,
 ): Promise<StepPreflight[]> {
-  return invoke<StepPreflight[]>('preflight', { selection, reviewedFingerprint });
+  return invoke<StepPreflight[]>('preflight', { selection, moves, reviewedFingerprint });
 }
 
 /**
- * Runs the Plan for `selection`, refused unless its fingerprint is `reviewedFingerprint`,
- * sending each Step's start, output lines and end to `onEvent`.
+ * Runs the Plan for `selection` and `moves`, refused unless its fingerprint is
+ * `reviewedFingerprint`, sending each Step's start, output lines and end to `onEvent`.
  */
 export async function startRun(
   selection: string[],
+  moves: MoveRequest[],
   reviewedFingerprint: Fingerprint,
   onEvent: (e: RunEvent) => void,
 ): Promise<RunReport> {
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
-  return invoke<RunReport>('start_run', { selection, reviewedFingerprint, onEvent: channel });
+  return invoke<RunReport>('start_run', {
+    selection,
+    moves,
+    reviewedFingerprint,
+    onEvent: channel,
+  });
 }
 
 /** Stops the running Run; resolves `false` when nothing runs. */
