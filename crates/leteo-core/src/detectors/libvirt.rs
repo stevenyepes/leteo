@@ -171,6 +171,7 @@ fn item(
         unavailable,
         toolchain: None,
         snapshot: None,
+        game: None,
     }
 }
 

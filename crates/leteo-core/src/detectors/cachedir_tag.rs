@@ -92,6 +92,8 @@ mod tests {
         commands: std::collections::BTreeSet::new(),
         tool_paths: std::collections::BTreeMap::new(),
         cargo_target_dirs: std::collections::BTreeSet::new(),
+        steam_libraries: std::collections::BTreeSet::new(),
+        steam_apps: None,
     };
 
     fn candidate<'a>(

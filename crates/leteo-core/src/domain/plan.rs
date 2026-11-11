@@ -903,7 +903,7 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
             .map(|path| Some(vec![path]))
             .ok_or(UnsafePath::NonUtf8),
         CleanMethod::ToolCommand { argv } => command_trees(argv),
-        CleanMethod::Privileged { .. } => Ok(None),
+        CleanMethod::Privileged { .. } | CleanMethod::InSteam { .. } => Ok(None),
     }
 }
 
@@ -1195,7 +1195,7 @@ fn group<'a>(items: &[(ItemId, &'a Item)]) -> Vec<Group<'a>> {
 /// one tree, which merging would hide.
 fn never_merges(clean: &CleanMethod) -> bool {
     match clean {
-        CleanMethod::RemoveTree { .. } => true,
+        CleanMethod::RemoveTree { .. } | CleanMethod::InSteam { .. } => true,
         CleanMethod::ToolCommand { argv } => argv
             .first()
             .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo")),
@@ -1430,6 +1430,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         }
     }
 
@@ -1775,6 +1776,39 @@ mod tests {
         let refused = Plan::from_selection(&missing, &ids(&[0, 1]));
         assert_eq!(refused, Err(PlanError::Unavailable { item: ItemId(1) }));
         assert!(Plan::from_selection(&missing, &ids(&[0])).is_ok());
+    }
+
+    #[test]
+    fn a_steam_game_is_refused_and_never_becomes_a_step() {
+        let game = |unavailable| Item {
+            unavailable,
+            ..item(
+                "/home/ana/.local/share/Steam/steamapps/common/Portal 2",
+                Category::LargeFilesGames,
+                4096,
+                CleanMethod::in_steam(620),
+            )
+        };
+        let target = item(
+            "/home/ana/p/target",
+            Category::BuildArtifacts,
+            100,
+            tree("/home/ana/p/target"),
+        );
+        let listed = scan(vec![
+            target.clone(),
+            game(Some("Uninstall or move it in Steam.")),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&listed, &ids(&[0, 1])),
+            Err(PlanError::Unavailable { item: ItemId(1) })
+        );
+        // Even marked available, it has no command to run.
+        let forced = scan(vec![target, game(None)]);
+        assert_eq!(
+            Plan::from_selection(&forced, &ids(&[0, 1])),
+            Err(PlanError::EmptyArgv { item: ItemId(1) })
+        );
     }
 
     #[test]

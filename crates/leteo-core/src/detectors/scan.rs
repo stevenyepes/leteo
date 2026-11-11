@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{
     cache_remainder, detector_in, expand_home, large_file, python_pycache, resolved_tool_path,
-    toolchains, vm_image, Detector, ProbeReading, Signature,
+    steam, toolchains, vm_image, Detector, ProbeReading, Signature,
 };
 use crate::domain::{
     preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
@@ -40,7 +40,9 @@ pub struct KnownRoots {
 /// to [`exact`](KnownRoots::exact); a pattern with a `*` component goes to
 /// [`patterns`](KnownRoots::patterns), in the order the detector lists them,
 /// as does a [`ToolPathChild`](Signature::ToolPathChild)'s resolved path
-/// followed by `*`.
+/// followed by `*`, and a
+/// [`SteamLibraryChild`](Signature::SteamLibraryChild)'s
+/// `<library>/steamapps/<dir>/*` for each Steam library root.
 /// [`MarkerBeside`](Signature::MarkerBeside),
 /// [`DirNamed`](Signature::DirNamed),
 /// [`HoldsFile`](Signature::HoldsFile) and
@@ -74,6 +76,11 @@ pub fn known_roots(d: &Detector, home: &Path, host: &HostContext) -> KnownRoots 
             }
         }
         Signature::Probe { claims, .. } => roots.exact.extend(claims.map(|p| expand_home(p, home))),
+        Signature::SteamLibraryChild { dir } => roots.patterns.extend(
+            steam::library_roots(home, host)
+                .into_iter()
+                .map(|root| root.join("steamapps").join(dir).join("*")),
+        ),
         Signature::MarkerBeside { .. }
         | Signature::DirNamed { .. }
         | Signature::HoldsFile { .. }
@@ -108,7 +115,8 @@ pub fn probe_runs(d: &Detector, walked: &[(Item, bool)]) -> bool {
         | Signature::HoldsFile { .. }
         | Signature::CacheDirTag
         | Signature::NamedTag { .. }
-        | Signature::ConfiguredTargetDir => false,
+        | Signature::ConfiguredTargetDir
+        | Signature::SteamLibraryChild { .. } => false,
     }
 }
 
@@ -462,6 +470,7 @@ mod tests {
             unavailable: None,
             toolchain: None,
             snapshot: None,
+            game: None,
         }
     }
 

@@ -24,11 +24,21 @@ export type PrivilegedOp =
   /** Read-only: the helper reads every btrfs filesystem's qgroups (D240). */
   | { op: 'qgroup-show' };
 
+/** One link that hands the user to Steam, shown as a button. */
+export interface SteamAction {
+  /** The button's text. */
+  label: string;
+  /** The `steam://` URL it opens. */
+  url: string;
+}
+
 /** How an Item is removed. */
 export type CleanMethod =
   | { kind: 'tool-command'; argv: string[] }
   | { kind: 'remove-tree'; path: string }
-  | { kind: 'privileged'; op: PrivilegedOp };
+  | { kind: 'privileged'; op: PrivilegedOp }
+  /** Nothing Leteo runs: the user acts in Steam (D261). */
+  | { kind: 'in-steam'; actions: SteamAction[] };
 
 /** When an Item was last put to use. Times are Unix seconds. */
 export type Staleness =
@@ -105,6 +115,16 @@ export interface SnapshotMeta {
   preNumber: number | null;
 }
 
+/** The Steam game an Item is, shown in the games table. */
+export interface SteamGame {
+  /** Its Steam app id. */
+  appid: number;
+  /** Its name, as its app manifest gives it. */
+  name: string;
+  /** The Steam library folder it is installed in. */
+  library: string;
+}
+
 /** One concrete path inside a Category, with its size and how it is removed. */
 export interface Item {
   path: string;
@@ -142,6 +162,11 @@ export interface Item {
    * builds lack it.
    */
   snapshot?: SnapshotMeta | null;
+  /**
+   * Set only for an Item of the Steam games pass. Optional: Scans cached by older
+   * builds lack it.
+   */
+  game?: SteamGame | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */

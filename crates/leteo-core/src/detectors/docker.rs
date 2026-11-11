@@ -266,6 +266,7 @@ fn gated(walked: &[(Item, bool)]) -> (Item, bool) {
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     };
     (item, complete)
 }
@@ -290,6 +291,7 @@ fn item(p: &Prune, size_bytes: u64) -> Item {
         unavailable: None,
         toolchain: None,
         snapshot: None,
+        game: None,
     }
 }
 

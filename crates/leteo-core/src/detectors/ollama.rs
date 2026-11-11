@@ -133,6 +133,7 @@ fn items_of(models: &Path, listed: &[Model]) -> Vec<(Item, bool)> {
                 unavailable: None,
                 toolchain: None,
                 snapshot: None,
+                game: None,
             };
             (item, true)
         })
