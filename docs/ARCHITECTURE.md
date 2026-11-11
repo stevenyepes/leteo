@@ -251,15 +251,15 @@ crate.
 │                   ├── defaults/      hand-written rustup settings files for toolchain_defaults
 │                   └── pins/          hand-written pin files, named unlike the real ones so no tool reads them
 ├── src-tauri/                 Tauri shell (package `leteo`, lib `leteo_lib`)
-│   ├── Cargo.toml         depends on leteo-core, tauri and serde_json (D127)
+│   ├── Cargo.toml         depends on leteo-core, tauri, tauri-plugin-opener and serde_json (D127)
 │   ├── build.rs
 │   ├── tauri.conf.json        window `main`, CSP, bundle targets
 │   ├── capabilities/
-│   │   └── default.json       core:default only
+│   │   └── default.json       core:default, plus opener:allow-open-url scoped to steam://*
 │   ├── icons/
 │   └── src/
 │       ├── main.rs
-│       ├── lib.rs             Builder: registers commands, manages the ScanSession, RunSession and SettingsLock, runs the app
+│       ├── lib.rs             Builder: registers the opener plugin and the commands, manages the ScanSession, RunSession and SettingsLock, runs the app
 │       ├── gpu_env.rs         configure(): WebKitGTK/NVIDIA env before the webview (D70)
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
@@ -267,6 +267,7 @@ crate.
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
+│       │   ├── steam.rs       installed(): read-only probe for an executable steam on an absolute PATH entry or the com.valvesoftware.Steam Flatpak app directory; runs no process
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
@@ -293,6 +294,7 @@ crate.
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
 │           ├── snapshots.rs   list_snapshots
+│           ├── steam.rs       steam_installed
 │           └── volumes.rs     list_volumes, move_targets
 ├── src/                       React frontend
 │   ├── main.tsx
@@ -342,6 +344,8 @@ crate.
 │   │   ├── audit.test.ts
 │   │   ├── snapshots.ts       SnapshotsOutcome, SnapshotsView types and the typed wrapper for list_snapshots
 │   │   ├── snapshots.test.ts
+│   │   ├── steam.ts           openSteamStorage(), uninstallInSteam(): steam:// URLs through the opener plugin, appid validated; the typed wrapper for steam_installed
+│   │   ├── steam.test.ts
 │   │   ├── format.ts          formatBytes(): SI sizes as the canvas shows them; formatDate(), messageOf()
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
@@ -1810,7 +1814,9 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 `src/lib/run.ts`, exporting `buildPlan()`, `preflight()`, `startRun()` and
 `stopRun()`, `src/lib/snapshots.ts`, exporting `listSnapshots()`, `src/lib/settings.ts`, exporting `getSettings()`, `listDetectors()`
 and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/history.ts`,
-exporting `listRuns()`, and `src/lib/audit.ts`, exporting `listPrivilegedActions()`), and the UI imports that. A command that streams, as the Scan's progress
+exporting `listRuns()`, `src/lib/audit.ts`, exporting `listPrivilegedActions()`, and
+`src/lib/steam.ts`, exporting `openSteamStorage()`, `uninstallInSteam()` and
+`isSteamInstalled()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 
@@ -1847,10 +1853,14 @@ This is a gate, not a habit. `biome.jsonc` applies `noRestrictedImports` to all 
 `@tauri-apps/api` package root as well as `@tauri-apps/api/core`, because the root
 re-exports `core` and `import { core } from '@tauri-apps/api'` reaches `invoke()`
 just the same. Other subpaths, such as `@tauri-apps/api/event`, are banned too: they
-get wrappers in `src/lib/` when a feature needs them. `npm run lint` fails on any of
+get wrappers in `src/lib/` when a feature needs them. A Tauri plugin's JS package is
+transport too: `@tauri-apps/plugin-opener` and its subpaths are banned outside
+`src/lib` the same way, so the UI opens a `steam://` URL only through
+`src/lib/steam.ts`, never `openUrl()` directly. `npm run lint` fails on any of
 these. Tests are exempt (`src/test/**`, `*.test.ts`, `*.test.tsx`). `src/test/setup.ts`
 mocks `@tauri-apps/api/core`, both `invoke` and a minimal `Channel`, and an
-unmocked command throws.
+unmocked command throws. It also mocks `@tauri-apps/plugin-opener`'s `openUrl`, so
+no test opens a URL.
 `scripts/check-ipc-rule.test.mjs` plants each of these imports in a scratch copy of
 the project and checks that Biome rejects it, and that `src/lib/` and tests pass.
 
@@ -1863,16 +1873,26 @@ To add a command:
 
 ## Capabilities and security
 
-- `src-tauri/capabilities/default.json` grants **`core:default` only**, on window
-  `main`.
-- No Tauri plugins are registered: no filesystem, shell, opener, dialog or
-  notification access.
+- `src-tauri/capabilities/default.json`, on window `main`, grants **`core:default`**
+  plus **`opener:allow-open-url` scoped to `steam://*`**. That one URL scope lets
+  `src/lib/steam.ts` hand a game to Steam (`steam://uninstall/<appid>`,
+  `steam://open/storage`), and nothing else (D276).
+- Not granted: any other URL scheme (`http`, `https`, `mailto`, `tel` and the
+  rest), file paths, the opener's `open-path` and `reveal-item-in-dir` commands, and
+  `openWith`, opening a URL in a named app. The scope entry names no `app`, so a
+  call that passes one is refused.
+- `tauri-plugin-opener` is the only registered plugin: no filesystem, shell, dialog
+  or notification access. Its scope matching was checked in the
+  `tauri-plugin-opener` 2.7.3 source: `steam://*` matches any path after the scheme,
+  such as `steam://uninstall/570`. A version bump needs that check again.
 - **Channels need no capability.** The Scan streams its progress, and a Run its
   events, over a `tauri::ipc::Channel`, not an event, and that adds no grant.
   `build.rs` calls plain `tauri_build::build()` with no app manifest, so the app's
   own commands (`start_scan`, `start_run` and the rest) skip the ACL check, and the
   channel's `plugin:__TAURI_CHANNEL__|fetch` command is exempt by name. Both were checked in
-  the Tauri 2.12.1 source. `core:default` stays the only grant. An app manifest
+  the Tauri 2.12.1 source. Plugin commands are not exempt: `plugin:opener|open_url`
+  goes through the ACL, which is why it needs the scoped grant above, while the
+  app's own commands, `steam_installed` included, still skip it. An app manifest
   added to `build.rs` later would put the app's own commands under the ACL, and
   needs that check again.
 - `tauri.conf.json` sets a strict CSP (`default-src 'self'`). Fonts are bundled
@@ -1895,8 +1915,8 @@ before it is made, like adding a dependency.
 Privileged work never runs in the app. It goes to `leteo-helper`, which runs as root
 and is reached only through polkit, as
 `pkexec --disable-internal-agent /usr/lib/leteo/leteo-helper` (D184): polkit
-decides whether it runs. The helper adds no Tauri capability or plugin, so the app
-still grants `core:default` only. Its full contract is in the `//!` docs of
+decides whether it runs. The helper adds no Tauri capability or plugin: the app's
+grants stay `core:default` and the `steam://` opener scope. Its full contract is in the `//!` docs of
 `crates/leteo-helper/src/lib.rs`. In short:
 
 - **Intent only.** The helper takes no command-line arguments, and any argument is

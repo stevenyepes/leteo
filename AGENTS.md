@@ -129,7 +129,8 @@ These are permitted, but not yours to decide alone. **Ask before:**
 
 - Adding an npm or cargo dependency (including dev-dependencies).
 - Changing anything in `src-tauri/capabilities/` — capabilities are the app's security
-  boundary, and today it grants `core:default` only.
+  boundary, and today it grants `core:default` plus the opener plugin's `open-url`
+  scoped to `steam://` URLs.
 - Writing any code path that deletes files or runs as root.
 - Running the **Promote Release** workflow — it bumps versions, tags and pushes `main`.
 

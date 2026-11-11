@@ -6863,3 +6863,61 @@ Rejected:
 - **`btrfs filesystem usage` as a second figure**, for the reason above. If it
   is wanted later, it is a pure parser in core, `/usr/bin/btrfs` by absolute
   path, `None` on any failure, and an optional field.
+
+## 2026-11-11 — D276: Steam moves and uninstalls its own games through `steam://` URLs
+
+This carries out D17's Steam half. A `steam-game` row on Large files & games
+(D272) hands the game to Steam: "Uninstall in Steam" opens
+`steam://uninstall/<appid>` and "Move in Steam" opens `steam://open/storage`.
+Leteo never moves a game's folder, deletes it, or edits Steam's library files;
+Steam does the work, in its own window.
+
+- **The grant.** `tauri-plugin-opener` (2.7.3) is registered, with its npm
+  package `@tauri-apps/plugin-opener`. `src-tauri/capabilities/default.json`
+  grants `core:default` plus `opener:allow-open-url` scoped to `steam://*`, and
+  nothing else: no other scheme, no file path, no `open-path` or
+  `reveal-item-in-dir`, and no `app`, so `openWith` is refused. Both §6 Gates,
+  the dependencies and the capability change, were approved for this feature. A
+  Vitest test pins the exact `permissions` array, so any widening fails the gate.
+- **Move opens the storage manager.** Steam has no documented URL that moves one
+  game. `steam://open/storage` is core's `STEAM_MOVE_URL`, where the user moves
+  a game to another library; the artboard's `steam://nav/games/details/<appid>`
+  only opens the game's page (DESIGN.md Departure 61). Neither URL has been
+  checked against a real Steam client.
+- **Is Steam installed.** A new read-only command, `steam_installed() ->
+  Result<bool, String>`, answers from a `src-tauri` adapter: true when an
+  executable `steam` is in an absolute `PATH` entry, or when
+  `com.valvesoftware.Steam` is a directory under `/var/lib/flatpak/app/` or
+  `$HOME/.local/share/flatpak/app/`. It runs no process. The screen asks it once
+  on mount, so a cached Scan never decides it, and a rejection counts as
+  installed. When it is false, both buttons are disabled with a cyan hint. It is
+  not a `ScanReport` field, so core, the scan cache format and the fixtures are
+  unchanged.
+- **URLs are built in one place.** Only `src/lib/steam.ts` builds a `steam://`
+  URL: the storage URL is a fixed string, and the uninstall URL is built from an
+  app id that must be an integer from 1 to 4294967295 written in plain digits,
+  or the call rejects before opening anything. The row takes its labels and
+  their order from `item.clean.actions` and its app id from `item.game`, but
+  never opens an action's `url`. Biome's IPC rule bans
+  `@tauri-apps/plugin-opener` outside `src/lib/` and tests, as it bans
+  `@tauri-apps/api`.
+
+No engine feeds `steam-game` Items yet (D272), so the running app shows no game
+rows until it does.
+
+Rejected:
+
+- **Leteo moving a game's folder and rewriting `libraryfolders.vdf`.** That
+  edits another app's files behind its back (D17), and Steam already moves a
+  game between libraries itself.
+- **A broader opener grant** (`opener:default`, or `http(s)` URLs). The app needs
+  `steam://` only; anything wider lets a compromised webview open arbitrary
+  links or paths.
+- **Passing `clean.actions[].url` to the opener.** That URL arrives as data, from
+  a Scan or the scan cache, so the opener would open whatever a tampered report
+  held, limited only by the scope. The wrapper builds the URL from a validated
+  app id instead.
+- **A failed `openUrl` as the not-installed signal.** The opener hands the URL
+  to `xdg-open`, which runs detached, so a missing `steam://` handler need not
+  surface as a failure; the buttons would stay enabled with nothing to answer
+  them.

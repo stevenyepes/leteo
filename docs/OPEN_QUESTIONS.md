@@ -32,8 +32,8 @@ be reclaimed?
 
 **What would decide it.** Either option sits next to the "no background daemon"
 exclusion, so it needs an explicit decision to relax it. It would also be the
-first new plugin and the first capability change past `core:default`, both
-AGENTS.md §6 Gates.
+new plugin and a capability change past `core:default` and the `steam://`
+opener scope, both AGENTS.md §6 Gates.
 
 ## 6. ZFS and multi-device bcachefs Volumes
 

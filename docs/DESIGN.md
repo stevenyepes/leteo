@@ -591,9 +591,9 @@ path, with no toggle and no Will run, under a hint that Leteo cannot delete them
 artboard draws Steam games with library, size and last played, with no checkbox: "Move in
 Steam" opens `steam://nav/games/details/<appid>` and "Uninstall in Steam" opens
 `steam://uninstall/<appid>`, and Leteo never edits Steam's files (D17). Steam has
-no documented move URL, so the Move target is the game's Library page, with a cyan
-hint to use Properties → Installed Files; it has not been checked against a Steam
-client. Below sit Proton prefixes (amber), shader caches (emerald), VM images, AI
+no documented move URL, so the artboard's Move target is the game's Library page,
+with a cyan hint to use Properties → Installed Files. The app opens Steam's
+storage manager instead (Departure 61). Below sit Proton prefixes (amber), shader caches (emerald), VM images, AI
 models from Hugging Face, Ollama and LM Studio, and the largest unclaimed files, all
 amber. VM images and unclaimed files offer "Move…", which opens a target-Volume
 picker with a free-space check (emerald when it fits, ruby when it doesn't); the
@@ -605,9 +605,21 @@ unclaimed files, with anything else under Other. The largest unclaimed files are
 50 largest files over 512 MiB on disk that no other Item holds, single-link only
 (D253); the walk feeds them and the VM images (D254). Every row is amber and **never
 pre-selected**: the user opts in, Item by Item, and Select all leaves them out. Each
-file's age is its mtime ("modified"). It draws no Steam, Proton or shader-cache
-rows, and a file's command is `rm -rf --one-file-system -- <path>`
-(Departures 61, 63).
+file's age is its mtime ("modified"). A file's command is
+`rm -rf --one-file-system -- <path>` (Departure 63).
+
+A `steam-game` Item sits under **Steam games**, with no toggle: it is unavailable,
+and only Steam removes it (D272). Its row ends with **Uninstall in Steam** and
+**Move in Steam**, in core's order; their accessible names carry the game's name
+("Uninstall Dota 2 in Steam"). Uninstall opens `steam://uninstall/<appid>`; Move opens
+`steam://open/storage`, core's `STEAM_MOVE_URL`. Both URLs are built in
+`src/lib/steam.ts` from the game's validated app id; the URLs listed in the
+Item's `clean.actions` are never opened (D276). Whether Steam is installed is
+asked once when the screen mounts. When it isn't, both buttons are disabled, with
+the cyan hint "Steam isn't installed. Install it to uninstall or move this game."
+A URL that fails to open shows a ruby "Couldn't open Steam." on that row. No
+engine feeds `steam-game` Items yet, so the running app shows no game rows
+(Departure 61).
 
 VM image and unclaimed-file rows end with a **Move…** button; AI models never get
 one. It is disabled when the Item is unavailable or protected, since a move ends by
@@ -1446,13 +1458,18 @@ Where the app knowingly differs from the canvas:
 60. **No Snapshots keyboard hints.** The Snapshots artboard's key legend offers
     `Shift ↑ ↓` to extend a range and `C` to copy the command. Neither is built,
     and the screen draws no key legend.
-61. **No Steam, Proton or shader-cache rows.** The Large files & games artboard
-    lists Steam games with "Move in Steam" and "Uninstall in Steam", Proton
-    prefixes and shader caches. Opening `steam://` URLs needs a new dependency,
-    `tauri-plugin-opener`, and a `src-tauri/capabilities/` change, both AGENTS.md
-    §6 Gates, so the screen lists none of them yet. Steam's library files are
-    left out of the largest unclaimed files too: Leteo never edits Steam's files
-    (D17, D258).
+61. **Steam game rows are built but not fed, and Move opens the storage
+    manager.** The Large files & games artboard lists Steam games with "Move in
+    Steam" and "Uninstall in Steam". The app builds both on every `steam-game`
+    Item, through `tauri-plugin-opener` and a capability that allows `steam://*`
+    and nothing else (D276). When Steam isn't installed, both are disabled with a
+    cyan hint. No engine feeds `steam-game` Items yet (D272), so game rows don't
+    appear in the running app. "Move in Steam" opens `steam://open/storage`,
+    core's `STEAM_MOVE_URL`, not the artboard's
+    `steam://nav/games/details/<appid>`. Neither URL has been checked against a
+    real Steam client. Proton prefixes and shader caches have no Section of their
+    own and fall under Other (D273). Steam's library files are left out of the
+    largest unclaimed files: Leteo never edits Steam's files (D17, D258).
 62. **"Move…" is the user's own Step, not a Gate.** The artboard offers "Move…"
     on VM images and unclaimed files and badges the copy-verify-remove Step
     "Gate". The app builds "Move…" on those rows only, never on an AI model. The
