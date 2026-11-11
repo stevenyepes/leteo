@@ -10,6 +10,7 @@ import {
   getRun,
   RUN_OUTPUT_LIMIT,
   resetRun,
+  type Settling,
   type StepState,
   useGateAnswer,
   useRun,
@@ -123,6 +124,7 @@ describe('beginRun', () => {
       steps: queued,
       events: [],
       dropped: 0,
+      settling: null,
     });
     expect(getRun()).toBe(result.current);
   });
@@ -310,6 +312,7 @@ describe('beginRun', () => {
       steps: [{ state: 'queued' }],
       events: [],
       dropped: 0,
+      settling: null,
     });
     expect(runCalls()).toBe(2);
 
@@ -326,6 +329,119 @@ describe('beginRun', () => {
 
     expect(runCalls()).toBe(1);
     expect(getRun()).toBe(running);
+  });
+});
+
+describe('Run settling', () => {
+  const interim: Settling = {
+    reconciliation: {
+      ...report.reconciliation,
+      availAfterBytes: 1500,
+      gainedBytes: 500,
+      notYetReturnedBytes: 524,
+      mayStillBeSettling: true,
+    },
+    settleBy: 1_790_000_040,
+    commitSecs: 30,
+    deadlineSecs: 40,
+  };
+  const settlingEvent: RunEvent = { kind: 'settling', ...interim };
+
+  it('sets running.settling without touching events or dropped', () => {
+    mockRun();
+    const { result } = renderHook(useRun);
+    act(() => beginRun(selection, plan));
+    const started: RunEvent = { kind: 'step-started', step: 1 };
+    act(() => sentChannel().onmessage(started));
+    const before = running();
+
+    act(() => sentChannel().onmessage(settlingEvent));
+
+    const after = running();
+    expect(after).not.toBe(before);
+    expect(after.settling).toEqual(interim);
+    expect(after.events).toBe(before.events);
+    expect(after.events).toEqual([started]);
+    expect(after.dropped).toBe(0);
+    expect(after.steps).toBe(before.steps);
+    expect(result.current).toBe(after);
+  });
+
+  it('keeps the dropped count and output window when settling arrives after eviction', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const channel = sentChannel();
+    for (let index = 0; index < RUN_OUTPUT_LIMIT + 5; index += 1) {
+      channel.onmessage({ kind: 'line', step: 1, stream: 'stdout', line: `line ${index}` });
+    }
+    const before = running();
+
+    channel.onmessage(settlingEvent);
+
+    expect(running().dropped).toBe(5);
+    expect(running().events).toBe(before.events);
+    expect(running().events.some((event) => event.kind === 'settling')).toBe(false);
+  });
+
+  it('replaces the interim figures with each later settling event', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const later: Settling = {
+      ...interim,
+      reconciliation: { ...interim.reconciliation, availAfterBytes: 2024, gainedBytes: 1024 },
+    };
+
+    sentChannel().onmessage(settlingEvent);
+    sentChannel().onmessage({ kind: 'settling', ...later });
+
+    expect(running().settling).toEqual(later);
+  });
+
+  it('ignores a settling event from a superseded attempt', () => {
+    mockRun();
+    beginRun(selection, plan);
+    const stale = sentChannel();
+    resetRun();
+    vi.mocked(invoke).mockClear();
+    beginRun(selection, plan);
+    const active = running();
+
+    act(() => stale.onmessage(settlingEvent));
+
+    expect(getRun()).toBe(active);
+    expect(active.settling).toBeNull();
+  });
+
+  it('publishes done with the resolved report and no settling data', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    act(() => sentChannel().onmessage(settlingEvent));
+
+    await act(async () => pending[0]?.resolve(report));
+
+    const done = getRun();
+    expect(done).toEqual({
+      phase: 'done',
+      plan,
+      startedAt,
+      steps: [{ state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 }, queued[1]],
+      events: [],
+      dropped: 0,
+      report,
+    });
+    expect('settling' in done).toBe(false);
+  });
+
+  it('publishes error with no settling data when start_run rejects', async () => {
+    const pending = mockRun();
+    beginRun(selection, plan);
+    act(() => sentChannel().onmessage(settlingEvent));
+
+    await act(async () => pending[0]?.reject('Run failed'));
+
+    const failed = getRun();
+    expect(failed).toMatchObject({ phase: 'error', events: [], dropped: 0, message: 'Run failed' });
+    expect('settling' in failed).toBe(false);
   });
 });
 

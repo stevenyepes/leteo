@@ -197,6 +197,21 @@ describe('startRun', () => {
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(omitted);
   });
 
+  it('forwards a settling event with its interim Reconciliation unchanged', async () => {
+    const settling: RunEvent = {
+      kind: 'settling',
+      reconciliation: { ...report.reconciliation, mayStillBeSettling: true },
+      settleBy: 1_790_000_040,
+      commitSecs: 30,
+      deadlineSecs: 40,
+    };
+    const onEvent = vi.fn();
+    vi.mocked(invoke).mockResolvedValueOnce(report);
+    await startRun(selection, fingerprint, onEvent);
+    sentChannel().onmessage(settling);
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(settling);
+  });
+
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('a Run is already running');
     await expect(startRun(selection, fingerprint, () => {})).rejects.toBe(

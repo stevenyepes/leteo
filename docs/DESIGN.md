@@ -681,8 +681,13 @@ never a rebuilt one (D161):
   Settling (cyan), Waiting on you (amber), Stopped (ruby outline), Failed (ruby
   fill), Incomplete (amber) or Finished (emerald). Waiting on you replaces Running
   while a Gate waits for the user's answer. A Step outcome always wins: Failed, then Stopped, then
-  Incomplete. Settling is shown only when every Step ended Done and the Run may
-  still be settling, in place of Finished (D165). The pill takes focus when the
+  Incomplete. Settling is shown only while the Run waits for btrfs to settle
+  after its last Step (D264), as `Settling · N s`: N is the whole seconds left
+  until the final `df` reading, re-read every second, rounded up and never below
+  0. The seconds are hidden from assistive technology, so the status region
+  announces Settling once, not every tick. Waiting on you still wins over it. A
+  Run that has ended never reads Settling: once every Step ended Done it reads
+  Finished, whatever `mayStillBeSettling` says (D165, D264). The pill takes focus when the
   screen opens and does not pulse. While the Run is running, a ruby **Stop run**
   (`button--danger`) sits beside it, disabled while the stop request is pending.
   A stop request's message (accepted, refused or failed) is shown under the Steps
@@ -736,12 +741,23 @@ never a rebuilt one (D161):
   dialog if it is open. A Stop does not cancel this Step." Stop run during a Gate
   is described in D174; the stop request's message says the same once Stop is
   pressed. No copy says Leteo asks for or handles the password.
-- **Reconciliation.** While the Run is running, a line says the figures arrive
-  when it ends. Then three figures: Deleted, Free space gained (emerald, signed,
+- **Reconciliation.** While the Steps run, a line says the figures arrive
+  when the Run ends. While btrfs settles after the last Step (D264), the panel
+  shows the interim figures: Deleted, final; Free space gained as a cyan `…`
+  with the sub-line `interim reading +X`; Not yet returned as `—` with "after
+  the final reading". Under them, a cyan `role="progressbar"` named "Waiting for
+  btrfs to commit", from 0 to the deadline (the commit interval plus 10 s), its
+  fill width set through `--progress`, never `style=`, and its growth off under
+  reduced motion. Then "btrfs returns freed space at its next commit, every `C s` on
+  this Volume. Final `df` reading in `N s`.", which reads "Taking the final
+  `df` reading…" once N is 0 (Departure 64). When the Run ends, the final
+  figures replace all of it: Deleted, Free space gained (emerald, signed,
   never clamped) and Not yet returned (amber). A reading that was not taken reads
   "not measured", without the tone, never `0`. Under them, the split bar: an emerald gained
   segment and an amber hatched pending one, as a `role="img"` whose label gives
-  all three figures. A Run whose space may still be settling adds a line saying so.
+  all three figures. A Run flagged `mayStillBeSettling`, one stopped before
+  btrfs settled, adds the line "The Run was stopped before btrfs settled; free
+  space may still change."
   A Run on a btrfs Volume mounted with `compress` or `compress-force`
   (`mayBeCompressed`, D219) adds a cyan line (`.run-reconciliation__note--hint`):
   "This btrfs Volume compresses what it writes. Deleted is the uncompressed size
@@ -806,7 +822,8 @@ Reconciliation after a Run:
 - **Settling.** btrfs returns freed space at its next commit, every 30 s by
   default, so the Reconciliation waits that out before its final `df` reading.
   Deleted is final; Free space gained shows the first reading and a cyan countdown;
-  Not yet returned waits for the final reading.
+  Not yet returned waits for the final reading. Built (D264), with the copy and
+  details Departure 64 lists.
 - **Settled.** Deleted, Free space gained (emerald) and Not yet returned (amber),
   with the canvas's split bar.
 - **Pinned by snapshots.** When space is not yet returned, a panel lists the
@@ -861,7 +878,11 @@ for the Runs:
   or `failed · signal <n>`, `skipped` (or `skipped · gate` for a skipped Gate,
   D177), `in use · <process>`, `not run` (or `not run · gate`, from a Run before
   Gates could run) and `stopped`. A Run flagged `mayStillBeSettling` adds a cyan
-  hint under its Steps that the numbers may change while btrfs settles. A Run
+  hint under its Steps that the space may still have been settling on btrfs
+  when it was measured. Since D264 that flag marks a Run stopped before btrfs
+  settled; a Run recorded before D264 carries it for every btrfs Run, as none
+  waited then, and the hint is true of both. History stores only the final
+  figures, never the interim ones. A Run
   flagged `mayBeCompressed` adds another (D219): "Deleted is the uncompressed size
   on this compressed btrfs Volume, so part of Not yet returned may be compression,
   not space still to come." Its row's figures are unchanged.
@@ -1177,7 +1198,12 @@ Where the app knowingly differs from the canvas:
     while it does (D172); the pill has no pulsing dot (Departure 34). Failed and
     Incomplete are still not on the board: they say that some Step failed, or was
     skipped, held or not run.
-29. **No countdown and no second `df` reading while settling.** The Reconciliation
+29. **Retired.** A Run on btrfs now waits for the Volume to settle, re-reading
+    `df` until the final reading, and the Run screen shows the countdown and
+    the interim figures while it does (D264, Departure 64). The pill reads
+    Settling only during that wait; a Run that has ended reads Finished,
+    Failed, Stopped or Incomplete. Its original text, kept for the record:
+    **No countdown and no second `df` reading while settling.** The Reconciliation
     is one reading pair taken when the Run ends (D146), so there is no final
     reading to count down to. A Run flagged `mayStillBeSettling` shows its figures
     with a line saying free space may still be settling. The pill reads Settling
@@ -1205,8 +1231,8 @@ Where the app knowingly differs from the canvas:
 34. **Nothing pulses while a Gate waits.** The run-states board draws a pulsing
     amber dot (`pulseglow`) in the Waiting on you pill. The pill is a static amber
     pill with no dot, because the Run screen's motion is limited to the running
-    ring and the Reconciliation bar, and `src/styles/styles.test.ts` holds that allowlist
-    unchanged. The waiting Step's badge and lock glyph say that it waits, so
+    ring, the Reconciliation bar and the settle wait's progress fill (D264), and
+    `src/styles/styles.test.ts` holds that allowlist. The waiting Step's badge and lock glyph say that it waits, so
     nothing relies on motion. Authenticate takes the board's own colours as tokens
     (`--tone-decision-strong`, `--tone-on-decision`) rather than reusing
     `--tone-decision*`, and the card's border and fill are
@@ -1418,6 +1444,22 @@ Where the app knowingly differs from the canvas:
     `RemoveTree`, the method every walked Item uses, so the Will run line is the
     exact `rm -rf --one-file-system -- <path>` that runs. A file-only method is a
     new deletion code path that waits for approval (D256).
+64. **The settling Reconciliation says "interim reading" and names the Volume's
+    own commit interval.** The Reconciliation board's Settling state (D264)
+    differs in these ways:
+    - Free space gained's sub-line reads `interim reading +X`, not
+      `first reading +X`. The figure is the latest good reading, re-read every
+      5 s, so after the first poll it is no longer the first.
+    - The copy reads "every `C s` on this Volume", not "every 30 s by default".
+      C is the largest `commit=` across the touched mounts, so a Volume mounted
+      with `commit=120` says 120 s. At N = 0 the copy reads "Taking the final
+      `df` reading…" rather than "in 0 s".
+    - The bar runs from 0 to the deadline, the commit interval plus 10 s, not to
+      the commit interval: that is when the final reading is taken.
+    - The panel has no "Settling" dot label over the figures; the header pill
+      carries Settling. Deleted has no "N of M steps ran" sub-line.
+    - The bar's track is `--tone-hint-fill`, not the board's near-transparent
+      white, with no border.
 
 ## Fonts
 

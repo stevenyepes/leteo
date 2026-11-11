@@ -2,12 +2,14 @@
 //! dir and are never deleted; `home` is always a fixture subdirectory,
 //! never the real `$HOME`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -19,9 +21,9 @@ use leteo_core::domain::{
     gate_launch, Category, CategoryResult, CleanMethod, ConfigListing, FilesystemListing,
     GateDecision, GateSkipReason, Item, Listing, NotRunReason, OutputStream, PinIndex, PlanError,
     PreflightResult, PrivilegedOp, Protected, ProtectedSnapshots, QgroupReading, QuotaState,
-    Safety, ScanItem, ScanReport, ScanResult, SelectionError, SnapshotListing, SnapshotsOutcome,
-    SnapshotsView, Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
-    MIN_JOURNAL_SIZE_BYTES,
+    Reconciliation, Safety, ScanItem, ScanReport, ScanResult, SelectionError, SnapshotListing,
+    SnapshotsOutcome, SnapshotsView, Staleness, StepId, StepOutcome, StepResult, UnsafePath,
+    Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
 };
 
 use super::exec::{execute, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
@@ -684,6 +686,7 @@ fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() 
             &mut || true,
             &mut no_launch,
             &mut |_| Ok(()),
+            no_settle(),
             &mut |event| events.push(event),
         );
 
@@ -806,6 +809,7 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
         &mut || true,
         &mut no_launch,
         &mut |_| Ok(()),
+        no_settle(),
         &mut |event| {
             // Opened before it is sent, so the wait takes the answer.
             if let RunEvent::GateWaiting { step, .. } = event {
@@ -1203,6 +1207,7 @@ fn a_run_whose_item_holds_a_mount_made_after_the_scan_is_refused_whole() {
         &mut || true,
         &mut no_launch,
         &mut |_| unreachable!("a refused Run writes no history"),
+        no_settle(),
         &mut |event| events.push(event),
     );
 
@@ -1370,6 +1375,7 @@ fn the_mount_table_is_read_once_per_preflight_pass_not_per_step_or_path() {
         &mut || true,
         &mut no_launch,
         &mut |_| Ok(()),
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -2529,32 +2535,165 @@ fn a_run_with_a_user_protected_item_is_refused_whole_before_any_step_starts() {
 /// The fixed time [`start_selection`]'s clock reads, in Unix seconds.
 const NOW: i64 = 1_791_470_430;
 
+/// Settle seams for a Run that must not wait to settle: the clock stands
+/// still and a sleep panics.
+fn no_settle() -> Settle<'static> {
+    Settle {
+        // Both closures capture nothing, so leaking them allocates nothing.
+        elapsed: Box::leak(Box::new(|| Duration::ZERO)),
+        sleep: Box::leak(Box::new(|_| {
+            panic!("a Run that does not settle never sleeps")
+        })),
+    }
+}
+
 /// Runs the reviewed Plan for `selection` in `session`, reading the
 /// available bytes on the touched mount targets through `read_avail` and the
-/// time as [`NOW`].
+/// time as [`NOW`]. A btrfs Run settles on [`start_faked`]'s fake clock.
 fn start_selection(
     session: &ScanSession,
     selection: &[PathBuf],
     read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
 ) -> (RunReport, Vec<RunEvent>) {
+    let run = start_faked(session, selection, read_avail, None);
+    (run.report, run.events)
+}
+
+/// What a Run started by [`start_faked`] or [`start_settling`] did.
+struct Settled {
+    /// The Run's report.
+    report: RunReport,
+    /// How many times the available bytes were read.
+    reads: u32,
+    /// How many times the Run slept.
+    sleeps: u32,
+    /// Every event the Run sent, in order.
+    events: Vec<RunEvent>,
+    /// Every RunRecord the Run recorded, in order.
+    records: Vec<RunRecord>,
+}
+
+/// Runs the reviewed Plan for `selection` in `session` as
+/// [`start_selection`] does, on a fake monotonic clock that only the fake
+/// sleep advances, by exactly what it is asked to sleep, so no test really
+/// waits. The Unix clock reads [`NOW`] plus that clock's whole seconds, so
+/// a reading taken at elapsed `t` is measured at `NOW + t`. With `stop_at`, the Run is asked to stop once that clock reaches
+/// it, through [`RunSession::stop`]; `Duration::ZERO` asks before the first
+/// Step.
+fn start_faked(
+    session: &ScanSession,
+    selection: &[PathBuf],
+    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
+    stop_at: Option<Duration>,
+) -> Settled {
     let fingerprint = reviewed(session, selection);
+    let runs = RunSession::default();
+    let run = runs.begin(session).unwrap();
+    if stop_at == Some(Duration::ZERO) {
+        assert!(runs.stop());
+    }
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    let mut reads = 0;
+    let mut sleeps = 0;
     let mut events = Vec::new();
+    let mut records = Vec::new();
     let report = start_reading(
-        RunSession::default().begin(session).unwrap(),
+        run,
         session,
         selection,
         fingerprint,
         &[],
-        read_avail,
-        &mut || NOW,
+        &mut |targets| {
+            reads += 1;
+            read_avail(targets)
+        },
+        &mut || NOW + i64::try_from(clock.get().as_secs()).unwrap(),
         &mut read_mountinfo,
         &mut || true,
         &mut no_launch,
-        &mut |_| Ok(()),
+        &mut |record| {
+            records.push(record.clone());
+            Ok(())
+        },
+        Settle {
+            elapsed: &mut || clock.get(),
+            sleep: &mut |duration| {
+                sleeps += 1;
+                clock.set(clock.get() + duration);
+                if stop_at.is_some_and(|at| clock.get() >= at) {
+                    runs.stop();
+                }
+            },
+        },
         &mut |event| events.push(event),
     )
     .unwrap();
-    (report, events)
+    Settled {
+        report,
+        reads,
+        sleeps,
+        events,
+        records,
+    }
+}
+
+/// [`start_faked`], with each reading of the available bytes the next of
+/// `df`, then `None` once `df` is used up.
+fn start_settling(
+    session: &ScanSession,
+    selection: &[PathBuf],
+    df: Vec<Option<u64>>,
+    stop_at: Option<Duration>,
+) -> Settled {
+    let mut df = df.into_iter();
+    start_faked(
+        session,
+        selection,
+        &mut |_| vec![df.next().flatten()],
+        stop_at,
+    )
+}
+
+/// A Scan session holding one 30-byte Item on a Volume of `fs_type` whose
+/// every mount has `options` added, and that Item's path, which exists.
+fn session_on(fs_type: &str, options: &[&str]) -> (ScanSession, PathBuf) {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let session = ScanSession::default();
+    let mut last = last_scan(&root, vec![category("test", vec![item(&a, 30)])]);
+    for volume in [&mut last.volume, &mut last.report.volume] {
+        volume.fs_type = fs_type.into();
+        for mount in &mut volume.mounts {
+            mount
+                .options
+                .extend(options.iter().map(|o| (*o).to_owned()));
+        }
+    }
+    session.store(last);
+    (session, a)
+}
+
+/// The [`RunEvent::Settling`] events in `events`, as their reconciliation,
+/// `settle_by`, `commit_secs` and `deadline_secs`.
+fn settling(events: &[RunEvent]) -> Vec<(Reconciliation, i64, u64, u64)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Settling {
+                reconciliation,
+                settle_by,
+                commit_secs,
+                deadline_secs,
+            } => Some((
+                reconciliation.clone(),
+                *settle_by,
+                *commit_secs,
+                *deadline_secs,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -2693,6 +2832,7 @@ fn deleted_bytes_is_the_saturating_sum_of_the_done_steps_expected_bytes() {
         &mut || true,
         &mut no_launch,
         &mut |_| Ok(()),
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -2882,22 +3022,10 @@ fn run_on(fs_type: &str) -> (RunReport, u32) {
 }
 
 /// As [`run_on`], with `options` added to every mount after `commit=120`.
+/// avail reads 1000 before and 1030 after, then fails.
 fn run_with_options(fs_type: &str, options: &[&str]) -> (RunReport, u32) {
-    let root = fixture();
-    let a = root.join("home/a/target");
-    tree(&a);
-    let session = ScanSession::default();
-    let mut last = last_scan(&root, vec![category("test", vec![item(&a, 30)])]);
-    for volume in [&mut last.volume, &mut last.report.volume] {
-        volume.fs_type = fs_type.into();
-        for mount in &mut volume.mounts {
-            mount.options.push("commit=120".into());
-            mount
-                .options
-                .extend(options.iter().map(|o| (*o).to_owned()));
-        }
-    }
-    session.store(last);
+    let options: Vec<&str> = ["commit=120"].iter().chain(options).copied().collect();
+    let (session, a) = session_on(fs_type, &options);
     let mut avail = [1000, 1030].into_iter();
     let mut calls = 0;
 
@@ -2912,26 +3040,408 @@ fn run_with_options(fs_type: &str, options: &[&str]) -> (RunReport, u32) {
 }
 
 #[test]
-fn a_run_on_btrfs_is_flagged_as_may_still_be_settling_without_waiting() {
+fn a_run_on_btrfs_waits_to_settle_and_is_then_not_flagged_as_may_still_be_settling() {
     let started = Instant::now();
 
     let (report, calls) = run_on("btrfs");
 
-    assert!(report.reconciliation.may_still_be_settling);
-    assert_eq!(calls, 2, "read once before and once after, never re-read");
+    assert!(
+        !report.reconciliation.may_still_be_settling,
+        "a completed wait is final"
+    );
+    assert_eq!(calls, 2 + 26, "re-read every 5 s up to commit + 10 = 130 s");
+    assert_eq!(
+        report.reconciliation.avail_after_bytes,
+        Some(1030),
+        "the failed re-reads keep the last good reading"
+    );
     assert_eq!(report.reconciliation.gained_bytes, Some(30));
     assert!(
-        started.elapsed() < Duration::from_secs(120),
-        "the Run flags the commit interval rather than waiting it out"
+        started.elapsed() < Duration::from_secs(5),
+        "the wait runs on the fake clock"
     );
 }
 
 #[test]
-fn a_run_on_ext4_is_not_flagged_as_may_still_be_settling() {
-    let (report, calls) = run_on("ext4");
+fn a_run_on_ext4_publishes_at_once_and_is_not_flagged_as_may_still_be_settling() {
+    let (session, a) = session_on("ext4", &["commit=120"]);
 
-    assert!(!report.reconciliation.may_still_be_settling);
-    assert_eq!(calls, 2);
+    let run = start_settling(
+        &session,
+        std::slice::from_ref(&a),
+        vec![Some(1000), Some(1030), Some(1060)],
+        None,
+    );
+
+    assert_eq!(outcomes(&run.report.steps), [StepOutcome::Done]);
+    assert_eq!(
+        run.reads, 2,
+        "read once before and once after, never re-read"
+    );
+    assert_eq!(run.sleeps, 0);
+    assert!(settling(&run.events).is_empty(), "{:?}", run.events);
+    assert!(!run.report.reconciliation.may_still_be_settling);
+    assert_eq!(run.report.reconciliation.avail_after_bytes, Some(1030));
+}
+
+#[test]
+fn a_run_on_btrfs_that_deleted_nothing_publishes_at_once() {
+    let (session, a) = session_on("btrfs", &["commit=120"]);
+    // Gone before the Run, so its Step deletes nothing.
+    fs::remove_dir_all(&a).unwrap();
+
+    let run = start_settling(
+        &session,
+        std::slice::from_ref(&a),
+        vec![Some(1000), Some(1000), Some(1000)],
+        None,
+    );
+
+    assert_eq!(run.report.reconciliation.deleted_bytes, 0);
+    assert_eq!(run.reads, 2, "nothing to settle, so never re-read");
+    assert_eq!(run.sleeps, 0);
+    assert!(settling(&run.events).is_empty(), "{:?}", run.events);
+    assert!(!run.report.reconciliation.may_still_be_settling);
+}
+
+#[test]
+fn a_run_on_btrfs_without_a_before_reading_publishes_at_once() {
+    let (session, a) = session_on("btrfs", &["commit=120"]);
+
+    let run = start_settling(
+        &session,
+        std::slice::from_ref(&a),
+        vec![None, Some(1030), Some(1060)],
+        None,
+    );
+
+    assert_eq!(run.report.reconciliation.deleted_bytes, 30);
+    assert_eq!(run.reads, 2, "nothing to compare with, so never re-read");
+    assert_eq!(run.sleeps, 0);
+    assert!(settling(&run.events).is_empty(), "{:?}", run.events);
+    assert!(!run.report.reconciliation.may_still_be_settling);
+    assert_eq!(run.report.reconciliation.avail_after_bytes, Some(1030));
+}
+
+#[test]
+fn a_run_on_btrfs_with_changing_readings_settles_at_the_deadline() {
+    let (session, a) = session_on("btrfs", &["commit=120"]);
+    // Before, after at 0 s, then one re-read every 5 s up to 130 s, each
+    // different, and more than the Run may read.
+    let df: Vec<Option<u64>> = (0..40).map(|n| Some(1000 + 10 * n)).collect();
+    let started = Instant::now();
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the wait runs on the fake clock"
+    );
+    assert_eq!(run.reads, 2 + 26, "re-read at 5, 10, …, 130 s and no later");
+    assert_eq!(run.sleeps, 130, "slept in slices of at most 1 s");
+    let interim = settling(&run.events);
+    // One for the first after reading, then one per re-read before 130 s.
+    assert_eq!(interim.len(), 1 + 25);
+    for (n, (reconciliation, settle_by, commit_secs, deadline_secs)) in (0u64..).zip(&interim) {
+        assert!(reconciliation.may_still_be_settling, "event {n}");
+        assert_eq!(
+            reconciliation.avail_after_bytes,
+            Some(1010 + 10 * n),
+            "event {n} holds the reading at {} s",
+            5 * n
+        );
+        assert_eq!(reconciliation.avail_before_bytes, Some(1000));
+        assert_eq!(reconciliation.deleted_bytes, 30);
+        assert_eq!(
+            reconciliation.measured_at,
+            NOW + 5 * i64::try_from(n).unwrap(),
+            "event {n} is measured when its reading was taken"
+        );
+        assert_eq!(*settle_by, NOW + 130, "event {n}");
+        assert_eq!((*commit_secs, *deadline_secs), (120, 130), "event {n}");
+    }
+    let final_reading = Some(1000 + 10 * 27);
+    assert_eq!(
+        run.report.reconciliation.avail_after_bytes, final_reading,
+        "the reading taken at 130 s"
+    );
+    assert!(!run.report.reconciliation.may_still_be_settling);
+    assert_eq!(
+        run.report.reconciliation.measured_at,
+        NOW + 130,
+        "measured when the reading at 130 s was taken"
+    );
+    assert_eq!(run.records.len(), 1, "recorded once, after the wait");
+    assert_eq!(
+        run.records[0].reconciliation, run.report.reconciliation,
+        "the record holds the final figures"
+    );
+}
+
+/// The `avail_after_bytes` of each [`RunEvent::Settling`] in `events`.
+fn settling_avail(events: &[RunEvent]) -> Vec<Option<u64>> {
+    settling(events)
+        .into_iter()
+        .map(|(reconciliation, ..)| reconciliation.avail_after_bytes)
+        .collect()
+}
+
+#[test]
+fn a_run_on_btrfs_whose_readings_agree_at_and_after_the_commit_interval_publishes_after_the_second()
+{
+    let (session, a) = session_on("btrfs", &["commit=30"]);
+    // Before, then the after readings at 0, 5, …, 40 s: the ones at 30 and
+    // 35 s agree.
+    let df = vec![
+        Some(1000),
+        Some(1010),
+        Some(1015),
+        Some(1020),
+        Some(1025),
+        Some(1030),
+        Some(1035),
+        Some(1040),
+        Some(1040),
+        Some(1050),
+    ];
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert_eq!(
+        run.reads,
+        2 + 7,
+        "re-read at 5, 10, …, 35 s; the 35 s reading agrees with the 30 s one, so there is no 40 s read"
+    );
+    assert_eq!(run.sleeps, 35, "the fake clock stopped at 35 s");
+    let reconciliation = &run.report.reconciliation;
+    assert_eq!(
+        reconciliation.avail_after_bytes,
+        Some(1040),
+        "the report holds the stable value"
+    );
+    assert_eq!(
+        reconciliation.measured_at,
+        NOW + 35,
+        "measured when the agreeing reading was taken"
+    );
+    assert!(
+        !reconciliation.may_still_be_settling,
+        "a wait that ended on stable readings is final"
+    );
+    assert_eq!(
+        settling_avail(&run.events),
+        [1010, 1015, 1020, 1025, 1030, 1035, 1040].map(Some),
+        "one interim event for the first after reading and one per re-read up to 30 s"
+    );
+}
+
+#[test]
+fn readings_that_agree_before_the_commit_interval_do_not_end_the_settle_wait() {
+    let (session, a) = session_on("btrfs", &["commit=30"]);
+    // The readings at 5 and 10 s agree, and so do the ones at 25 and 30 s,
+    // but only one of the latter was taken a full interval in.
+    let df = vec![
+        Some(1000),
+        Some(1010),
+        Some(1020),
+        Some(1020),
+        Some(1030),
+        Some(1040),
+        Some(1050),
+        Some(1050),
+        Some(1060),
+        Some(1070),
+        Some(1080),
+    ];
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert_eq!(
+        run.reads,
+        2 + 8,
+        "no early agreement ends the wait, so it re-reads up to the 40 s deadline"
+    );
+    assert_eq!(run.sleeps, 40, "the fake clock ran to the deadline");
+    let reconciliation = &run.report.reconciliation;
+    assert_eq!(
+        reconciliation.avail_after_bytes,
+        Some(1070),
+        "the reading taken at the 40 s deadline"
+    );
+    assert_eq!(reconciliation.measured_at, NOW + 40);
+    assert!(
+        !reconciliation.may_still_be_settling,
+        "a wait that reached its deadline is final"
+    );
+}
+
+#[test]
+fn a_failed_re_read_keeps_the_last_good_reading_and_never_agrees() {
+    let (session, a) = session_on("btrfs", &["commit=30"]);
+    // The re-reads at 10 s and at 30, 35 and 40 s fail; the deadline is 40 s.
+    let df = vec![
+        Some(1000),
+        Some(1010),
+        Some(1020),
+        None,
+        Some(1030),
+        Some(1040),
+        Some(1050),
+        None,
+        None,
+        None,
+        Some(1060),
+    ];
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert_eq!(
+        run.reads,
+        2 + 8,
+        "the failed readings at 30 and 35 s do not agree, so the wait runs to 40 s"
+    );
+    let reconciliation = &run.report.reconciliation;
+    assert_eq!(
+        reconciliation.avail_after_bytes,
+        Some(1050),
+        "the failed reading at the deadline keeps the one taken at 25 s"
+    );
+    assert_eq!(
+        reconciliation.measured_at,
+        NOW + 25,
+        "measured when the last good reading was taken"
+    );
+    assert!(
+        !reconciliation.may_still_be_settling,
+        "a wait that reached its deadline is final"
+    );
+    let interim = settling(&run.events);
+    assert_eq!(
+        interim
+            .iter()
+            .map(|(r, ..)| (r.avail_after_bytes, r.measured_at - NOW))
+            .collect::<Vec<_>>(),
+        [
+            (Some(1010), 0),
+            (Some(1020), 5),
+            (Some(1020), 5),
+            (Some(1030), 15),
+            (Some(1040), 20),
+            (Some(1050), 25),
+            (Some(1050), 25),
+            (Some(1050), 25),
+        ],
+        "each interim event after a failed re-read repeats the last good reading"
+    );
+}
+
+#[test]
+fn the_recorded_run_holds_the_same_final_reconciliation_as_the_report() {
+    let (session, a) = session_on("btrfs", &["commit=30"]);
+    let df = vec![
+        Some(1000),
+        Some(1010),
+        Some(1015),
+        Some(1020),
+        Some(1025),
+        Some(1030),
+        Some(1035),
+        Some(1040),
+        Some(1040),
+    ];
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert_eq!(run.records.len(), 1, "recorded once, after the wait");
+    let record = &run.records[0];
+    assert_eq!(
+        record.reconciliation, run.report.reconciliation,
+        "the record holds the report's final figures"
+    );
+    assert_eq!(record.steps, run.report.steps);
+    assert_eq!(record.started_at, NOW, "the Run started before any wait");
+    assert_eq!(
+        record.ended_at, run.report.reconciliation.measured_at,
+        "the Run ends when its final reading is measured"
+    );
+    assert_eq!(
+        record.ended_at,
+        NOW + 35,
+        "the final reading is the agreeing one at 35 s"
+    );
+}
+
+#[test]
+fn a_stop_during_the_settle_wait_ends_it_early_with_the_last_good_reading_flagged() {
+    let (session, a) = session_on("btrfs", &["commit=120"]);
+    let df = vec![Some(1000), Some(1010), Some(1020), None, Some(1040)];
+
+    let run = start_settling(
+        &session,
+        std::slice::from_ref(&a),
+        df,
+        Some(Duration::from_secs(12)),
+    );
+
+    assert_eq!(run.reads, 2 + 2, "re-read at 5 and 10 s, then stopped");
+    assert!(
+        run.reads < 5,
+        "fewer reads than the scripted sequence holds"
+    );
+    assert_eq!(
+        run.sleeps, 12,
+        "the Stop ends the wait within a slice, long before the 130 s deadline"
+    );
+    let reconciliation = &run.report.reconciliation;
+    assert_eq!(
+        reconciliation.avail_after_bytes,
+        Some(1020),
+        "the failed 10 s re-read keeps the one taken at 5 s"
+    );
+    assert_eq!(reconciliation.measured_at, NOW + 5);
+    assert!(
+        reconciliation.may_still_be_settling,
+        "a wait cut short by a Stop may not have settled"
+    );
+    assert_eq!(
+        settling(&run.events).len(),
+        1 + 2,
+        "one interim event for the first after reading and one per re-read"
+    );
+    assert_eq!(
+        run.records[0].reconciliation, *reconciliation,
+        "the record holds the flagged figures too"
+    );
+    assert_eq!(run.records[0].ended_at, NOW + 5);
+}
+
+#[test]
+fn a_run_on_btrfs_without_a_commit_option_waits_at_most_forty_seconds() {
+    let (session, a) = session_on("btrfs", &[]);
+    let df: Vec<Option<u64>> = (0..20).map(|n| Some(1000 + 10 * n)).collect();
+
+    let run = start_settling(&session, std::slice::from_ref(&a), df, None);
+
+    assert_eq!(
+        run.reads,
+        2 + 8,
+        "the default 30 s commit interval plus 10 s: re-read at 5, 10, …, 40 s"
+    );
+    assert_eq!(run.sleeps, 40, "the fake clock ran to the 40 s deadline");
+    assert_eq!(
+        run.report.reconciliation.avail_after_bytes,
+        Some(1000 + 10 * 9),
+        "the reading taken at 40 s"
+    );
+    assert!(!run.report.reconciliation.may_still_be_settling);
+    assert!(
+        settling(&run.events)
+            .iter()
+            .all(|(_, settle_by, commit_secs, deadline_secs)| {
+                (*settle_by, *commit_secs, *deadline_secs) == (NOW + 40, 30, 40)
+            }),
+        "every interim event names the default window"
+    );
 }
 
 #[test]
@@ -3488,6 +3998,7 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
             recorded.push(record.clone());
             Ok(())
         },
+        no_settle(),
         &mut |event| {
             if matches!(event, RunEvent::StepFinished { .. }) {
                 runs.stop();
@@ -3576,6 +4087,7 @@ fn start_recording(
         &mut || true,
         &mut no_launch,
         &mut |record| record_in(Some(data_dir), record),
+        no_settle(),
         &mut |_| {},
     )
     .unwrap()
@@ -3609,6 +4121,7 @@ fn a_finished_run_appends_one_history_line() {
             );
             run_history::append(&data_dir, record)
         },
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -3697,6 +4210,7 @@ fn a_refused_run_appends_no_history_line() {
         &mut || true,
         &mut no_launch,
         &mut |_| unreachable!("a refused Run writes no history"),
+        no_settle(),
         &mut |_| unreachable!("a refused Run sends no event"),
     );
 
@@ -3729,6 +4243,7 @@ fn a_history_write_failure_never_fails_the_run() {
             recorded.push(record.steps.clone());
             Err(std::io::Error::other("disk full"))
         },
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -3756,6 +4271,7 @@ fn with_no_history_dir_a_finished_run_still_returns_its_report() {
         &mut || true,
         &mut no_launch,
         &mut |record| record_in(None, record),
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -3785,6 +4301,7 @@ fn with_no_history_dir_a_record_is_dropped_without_error() {
             recorded.push(record.clone());
             Ok(())
         },
+        no_settle(),
         &mut |_| {},
     )
     .unwrap();
@@ -4198,6 +4715,7 @@ fn start_authenticating(
             &mut || true,
             &mut || fake_launch("exit=0", &stdin_file),
             &mut |_| Ok(()),
+            no_settle(),
             &mut |event| {
                 let _ = sender.send(event);
             },
@@ -4421,6 +4939,7 @@ fn an_authenticated_gate_launches_once_and_is_done_with_its_expected_bytes() {
             | RunEvent::Line { step, .. }
             | RunEvent::LinesOmitted { step, .. }
             | RunEvent::StepFinished { step, .. } => *step == gate,
+            RunEvent::Settling { .. } => false,
         })
         .collect();
     let [waiting, started, lines @ .., finished] = of_gate.as_slice() else {

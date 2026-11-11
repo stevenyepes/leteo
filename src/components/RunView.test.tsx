@@ -172,12 +172,13 @@ describe('RunView header', () => {
     expect(screen.getByText('Finished', { selector: '.run-view__status' })).toBeInTheDocument();
   });
 
-  it('reads Settling when the finished Run may still be settling', async () => {
+  it('reads Finished, not Settling, when the finished Run may still be settling', async () => {
     const run = startRun();
 
     await act(async () => run.resolve(report(true)));
 
-    expect(screen.getByText('Settling', { selector: '.run-view__status' })).toBeInTheDocument();
+    expect(screen.getByText('Finished', { selector: '.run-view__status' })).toBeInTheDocument();
+    expect(screen.queryByText('Settling', { selector: '.run-view__status' })).toBeNull();
   });
 
   it('reads Failed, not Settling, when a Step failed on a Run that may still be settling', async () => {
@@ -199,7 +200,9 @@ describe('RunView header', () => {
     expect(screen.getByText('Failed', { selector: '.run-view__status' })).toBeInTheDocument();
     expect(screen.queryByText('Settling', { selector: '.run-view__status' })).toBeNull();
     const region = screen.getByRole('region', { name: 'Reconciliation' });
-    expect(within(region).getByText(/may still be settling/)).toBeInTheDocument();
+    expect(
+      within(region).getByText(/stopped before btrfs settled; free space may still change/),
+    ).toBeInTheDocument();
   });
 
   it('keeps Stop run reachable by keyboard', () => {
@@ -1041,17 +1044,19 @@ describe('RunView Reconciliation', () => {
     ).toContain(`−${formatBytes(5_000_000)}`);
   });
 
-  it('says the space may still be settling only when flagged', async () => {
+  it('says the Run was stopped before btrfs settled only when flagged', async () => {
     const run = startRun();
     await act(async () => run.resolve(report(true)));
     const region = screen.getByRole('region', { name: 'Reconciliation' });
-    expect(within(region).getByText(/may still be settling/)).toBeInTheDocument();
+    expect(
+      within(region).getByText(/stopped before btrfs settled; free space may still change/),
+    ).toBeInTheDocument();
 
     act(() => resetRun());
     const next = startRun();
     await act(async () => next.resolve(report(false)));
     for (const panel of screen.getAllByRole('region', { name: 'Reconciliation' })) {
-      expect(within(panel).queryByText(/may still be settling/)).toBeNull();
+      expect(within(panel).queryByText(/stopped before btrfs settled/)).toBeNull();
     }
   });
 
@@ -1064,7 +1069,9 @@ describe('RunView Reconciliation', () => {
     );
     expect(note).toHaveClass('run-reconciliation__note', 'run-reconciliation__note--hint');
     /* The settling line stays: both can hold on btrfs. */
-    expect(within(region).getByText(/may still be settling/)).toBeInTheDocument();
+    expect(
+      within(region).getByText(/stopped before btrfs settled; free space may still change/),
+    ).toBeInTheDocument();
     expect(within(region).getByRole('img').getAttribute('aria-label')).toMatch(
       /; Deleted is the uncompressed size, so part of not yet returned may be compression$/,
     );
@@ -1077,6 +1084,158 @@ describe('RunView Reconciliation', () => {
       const bar = within(panel).queryByRole('img');
       if (bar !== null) expect(bar.getAttribute('aria-label')).not.toContain('uncompressed');
     }
+  });
+});
+
+describe('RunView settling countdown', () => {
+  const START_MS = 1_800_000_000_000;
+  const START_SECS = START_MS / 1000;
+
+  function settlingEvent(settleBy = START_SECS + 24): RunEvent {
+    return {
+      kind: 'settling',
+      reconciliation: {
+        ...report().reconciliation,
+        availAfterBytes: 115_000_000,
+        gainedBytes: 15_000_000,
+        notYetReturnedBytes: 25_000_000,
+        mayStillBeSettling: true,
+      },
+      settleBy,
+      commitSecs: 30,
+      deadlineSecs: 40,
+    };
+  }
+
+  function pill(): HTMLElement {
+    return screen.getByRole('status');
+  }
+
+  function reconciliationRegion(): HTMLElement {
+    return screen.getByRole('region', { name: 'Reconciliation' });
+  }
+
+  function progressbar(): HTMLElement {
+    return within(reconciliationRegion()).getByRole('progressbar', {
+      name: 'Waiting for btrfs to commit',
+    });
+  }
+
+  function subLine(label: string): string | null | undefined {
+    return within(reconciliationRegion())
+      .getByText(label, { selector: 'dt' })
+      .parentElement?.querySelector('.run-reconciliation__sub')?.textContent;
+  }
+
+  /** Starts a Run on the fake clock and sends one `settling` event. */
+  function startSettling(): Deferred<RunReport> {
+    const run = startRun();
+    act(() => sendEvent(settlingEvent()));
+    return run;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(START_MS);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('counts down to the final reading in the pill, the bar and the copy', () => {
+    startSettling();
+
+    expect(pill()).toHaveTextContent('Settling · 24 s');
+    expect(pill()).toHaveClass('run-view__status--settling');
+    const bar = progressbar();
+    expect(bar).toHaveAttribute('aria-valuemin', '0');
+    expect(bar).toHaveAttribute('aria-valuemax', '40');
+    expect(bar).toHaveAttribute('aria-valuenow', '16');
+    expect(reconciliationRegion()).toHaveTextContent(
+      'btrfs returns freed space at its next commit, every 30 s on this Volume. Final df reading in 24 s.',
+    );
+    expect(within(reconciliationRegion()).getByText('df')).toHaveClass('mono');
+    expect(reconciliationRegion()).not.toHaveTextContent(/when the Run ends/);
+  });
+
+  it('ticks down with the clock and stops at the final reading, never below 0', () => {
+    startSettling();
+
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(pill()).toHaveTextContent('Settling · 14 s');
+    expect(reconciliationRegion()).toHaveTextContent('Final df reading in 14 s.');
+    expect(progressbar()).toHaveAttribute('aria-valuenow', '26');
+
+    act(() => vi.advanceTimersByTime(20_000));
+    expect(pill()).toHaveTextContent('Settling · 0 s');
+    expect(reconciliationRegion()).toHaveTextContent('Taking the final df reading…');
+    expect(reconciliationRegion()).not.toHaveTextContent(/reading in/);
+    expect(progressbar()).toHaveAttribute('aria-valuenow', '40');
+    expect(document.body).not.toHaveTextContent(/-\d+ s/);
+  });
+
+  it('labels the gain as interim and leaves Not yet returned for the final reading', () => {
+    startSettling();
+
+    expect(figure('Deleted')).toBe(formatBytes(40_000_000));
+    expect(figure('Free space gained')).toBe('…');
+    expect(subLine('Free space gained')).toMatch(/interim/i);
+    expect(subLine('Free space gained')).toBe(`interim reading +${formatBytes(15_000_000)}`);
+    expect(figure('Not yet returned')).toBe('—');
+    expect(subLine('Not yet returned')).toBe('after the final reading');
+    expect(within(reconciliationRegion()).queryByRole('img')).toBeNull();
+  });
+
+  it('does not announce the countdown every second', () => {
+    startSettling();
+
+    const countdown = pill().querySelector('[aria-hidden="true"]');
+    expect(countdown).toHaveTextContent('· 24 s');
+    const live = Array.from(document.querySelectorAll('[aria-live]'));
+    for (const region of live) expect(region).not.toHaveTextContent(/\d+ s/);
+  });
+
+  it('replaces the interim figures with the final ones once the Run resolves', async () => {
+    const run = startSettling();
+
+    await act(async () =>
+      run.resolve(reconciled({ gainedBytes: 38_000_000, notYetReturnedBytes: 2_000_000 })),
+    );
+
+    const region = reconciliationRegion();
+    expect(within(region).queryByRole('progressbar')).toBeNull();
+    expect(region).not.toHaveTextContent(/interim/i);
+    expect(region).not.toHaveTextContent(/reading in|final df reading/);
+    expect(figure('Free space gained')).toBe(`+${formatBytes(38_000_000)}`);
+    expect(figure('Not yet returned')).toBe(formatBytes(2_000_000));
+    expect(pill()).toHaveTextContent('Finished');
+    expect(pill()).not.toHaveTextContent(/Settling/);
+  });
+
+  it('never shows Settling or a progressbar for an ext4 Run that did not wait', async () => {
+    const run = startRun();
+
+    expect(pill()).not.toHaveTextContent(/Settling/);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    await act(async () => run.resolve(report()));
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(pill()).toHaveTextContent('Finished');
+    expect(pill()).not.toHaveTextContent(/Settling/);
+    expect(figure('Free space gained')).toBe(`+${formatBytes(40_000_000)}`);
+  });
+
+  it('sizes the progress fill from a custom property, never an inline style on the bar', () => {
+    startSettling();
+
+    const bar = progressbar();
+    expect(bar.hasAttribute('style')).toBe(false);
+    const fill = bar.querySelector<HTMLElement>('.run-reconciliation__progress-fill');
+    expect(fill?.style.getPropertyValue('--progress')).toBe('0.4');
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(fill?.style.getPropertyValue('--progress')).toBe('0.65');
+    expect(bar.hasAttribute('style')).toBe(false);
   });
 });
 

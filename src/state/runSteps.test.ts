@@ -16,6 +16,7 @@ import {
   reconciliationShares,
   runOutcome,
   type StepView,
+  settleRemainingSecs,
 } from './runSteps';
 
 function step(id: number, needsRoot = false): Step {
@@ -442,6 +443,12 @@ describe('runOutcome', () => {
   const live = { plan, startedAt: 0, steps: [], events: [], dropped: 0 };
   const failed: StepOutcome = { outcome: 'failed', exitCode: 1, signal: null, stderrTail: [] };
   const done: StepOutcome = { outcome: 'done' };
+  const settling = {
+    reconciliation: reconciliation({ mayStillBeSettling: true }),
+    settleBy: 1_700_000_065,
+    commitSecs: 30,
+    deadlineSecs: 65,
+  };
 
   function doneRun(outcomes: StepOutcome[], mayStillBeSettling: boolean): RunState {
     return {
@@ -483,22 +490,48 @@ describe('runOutcome', () => {
     expect(runOutcome(doneRun([notRun, stopped], true))).toBe('Stopped');
   });
 
-  it('reads Settling only when every Step is done and the Run may still be settling', () => {
-    expect(runOutcome(doneRun([done, done], true))).toBe('Settling');
+  it('reads Finished for an all-Done Run, may still be settling or not', () => {
+    expect(runOutcome(doneRun([done, done], true))).toBe('Finished');
     expect(runOutcome(doneRun([done, done], false))).toBe('Finished');
+  });
+
+  it('reads Settling while the running Run waits for btrfs to settle', () => {
+    const steps: StepState[] = [{ state: 'finished', outcome: done, deletedBytes: 0 }];
+    expect(runOutcome({ phase: 'running', ...live, steps, settling })).toBe('Settling');
+  });
+
+  it('reads Waiting on you over Settling while a Step waits at its Gate', () => {
+    expect(runOutcome({ phase: 'running', ...live, steps: [waiting], settling })).toBe(
+      'Waiting on you',
+    );
   });
 
   it('reads Waiting on you while the running Run waits on a Step', () => {
     const steps: StepState[] = [{ state: 'finished', outcome: done, deletedBytes: 0 }, waiting];
-    expect(runOutcome({ phase: 'running', ...live, steps })).toBe('Waiting on you');
-    expect(runOutcome({ phase: 'running', ...live, steps: [{ state: 'running' }] })).toBe(
-      'Running',
-    );
+    expect(runOutcome({ phase: 'running', ...live, steps, settling: null })).toBe('Waiting on you');
+    expect(
+      runOutcome({ phase: 'running', ...live, steps: [{ state: 'running' }], settling: null }),
+    ).toBe('Running');
   });
 
   it('names the phase while the Run is not done', () => {
-    expect(runOutcome({ phase: 'running', ...live })).toBe('Running');
+    expect(runOutcome({ phase: 'running', ...live, settling: null })).toBe('Running');
     expect(runOutcome({ phase: 'error', ...live, message: 'refused' })).toBe('Failed');
     expect(runOutcome({ phase: 'idle' })).toBe('No Run yet');
+  });
+});
+
+describe('settleRemainingSecs', () => {
+  it('counts the whole seconds left until the final reading', () => {
+    expect(settleRemainingSecs(1_700_000_065, 1_700_000_000_000)).toBe(65);
+  });
+
+  it('is 0 once the final reading is due', () => {
+    expect(settleRemainingSecs(1_700_000_065, 1_700_000_070_000)).toBe(0);
+  });
+
+  it('rounds a part second up', () => {
+    expect(settleRemainingSecs(1_700_000_065, 1_700_000_000_400)).toBe(65);
+    expect(settleRemainingSecs(1_700_000_065, 1_700_000_064_999)).toBe(1);
   });
 });

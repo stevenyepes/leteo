@@ -283,6 +283,12 @@ is harmless; copy saying space may still be on its way would not be.
 - The UI shows the settling note only when `deletedBytes` is above 0.
 - `may_still_be_settling` also takes the deleted bytes and is false at 0.
 
+**Answered by [D264](DECISIONS.md)**, along the second option: a Run that
+deleted nothing does not wait for btrfs to settle, and its `mayStillBeSettling`
+is false. The flag is now true only when a Stop cut the settle wait short, or
+skipped it, on a btrfs Run that deleted something. Records written before D264
+keep their stored true.
+
 **Question 3: a negative gained inflates not-yet-returned** (spec OQ1). When
 something else writes during the Run, gained is negative, and not-yet-returned,
 deleted minus the unclamped gained, exceeds deleted: deleted 100 and gained −10

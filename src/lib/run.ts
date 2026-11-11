@@ -154,7 +154,13 @@ export interface Reconciliation {
   notYetReturnedBytes: number | null;
   /** When the after reading was taken, in Unix seconds. */
   measuredAt: number;
-  /** True on btrfs, which returns freed space only at its next commit; the numbers may change. */
+  /**
+   * True when the numbers were published before btrfs settled: on btrfs with something
+   * deleted, a Stop cut the settle wait short or skipped it, so free space may still change at
+   * the next commit. Records written before the settle wait are true for every btrfs Run.
+   * False when the Volume does not settle, nothing was deleted, or the wait completed. Interim
+   * `settling` events always carry true.
+   */
   mayStillBeSettling: boolean;
   /**
    * True on btrfs when a mount the Run read compresses what it writes (`compress=`,
@@ -192,6 +198,18 @@ export type RunEvent =
       step: StepId;
       launch: string[];
       commands: string[][];
+    }
+  /**
+   * Every Step is over and btrfs is settling: interim figures from the latest good df reading,
+   * sent again after each re-read until the final reading. `settleBy` is the Unix second of the
+   * final reading (the deadline); `deadlineSecs` is `commitSecs` plus the margin.
+   */
+  | {
+      kind: 'settling';
+      reconciliation: Reconciliation;
+      settleBy: number;
+      commitSecs: number;
+      deadlineSecs: number;
     };
 
 /** What the user chose for the Gate a Run waits on. */
