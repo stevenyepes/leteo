@@ -11,7 +11,9 @@ import {
   type StepOutcome,
   startRun,
 } from '../lib/run';
+import type { Volume } from '../lib/volumes';
 import { dropMoves } from './moveQueue';
+import { getScan } from './scan';
 
 /**
  * A Step's state on the Run screen; queued, waiting and running are derived from events, not
@@ -43,6 +45,10 @@ export type RunState =
       phase: 'running';
       plan: Plan;
       startedAt: number;
+      /** The held Scan report's Volume when the Run began; null when none was held. */
+      volume: Volume | null;
+      /** The held Scan report's `snapperConfigured` when the Run began; false when none was held. */
+      snapperConfigured: boolean;
       steps: readonly StepState[];
       events: readonly RunEvent[];
       dropped: number;
@@ -53,6 +59,10 @@ export type RunState =
       phase: 'done';
       plan: Plan;
       startedAt: number;
+      /** The held Scan report's Volume when the Run began; null when none was held. */
+      volume: Volume | null;
+      /** The held Scan report's `snapperConfigured` when the Run began; false when none was held. */
+      snapperConfigured: boolean;
       steps: readonly StepState[];
       events: readonly RunEvent[];
       dropped: number;
@@ -62,6 +72,10 @@ export type RunState =
       phase: 'error';
       plan: Plan;
       startedAt: number;
+      /** The held Scan report's Volume when the Run began; null when none was held. */
+      volume: Volume | null;
+      /** The held Scan report's `snapperConfigured` when the Run began; false when none was held. */
+      snapperConfigured: boolean;
       steps: readonly StepState[];
       events: readonly RunEvent[];
       dropped: number;
@@ -237,10 +251,14 @@ export function beginRun(
   dropped = 0;
   stepIndex = new Map(plan.steps.map((step, index) => [step.id, index]));
   clearGateAnswer();
+  // Captured once: switching Volume or replacing the Scan later leaves the Run's own unchanged.
+  const held = getScan().report;
   publish({
     phase: 'running',
     plan,
     startedAt: Date.now(),
+    volume: held?.volume ?? null,
+    snapperConfigured: held?.snapperConfigured ?? false,
     steps: plan.steps.map((): StepState => ({ state: 'queued' })),
     events: [],
     dropped: 0,

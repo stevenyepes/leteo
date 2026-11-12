@@ -29,6 +29,10 @@
 - Capture a query Gate's stdout whole, up to 4 MiB. Put snapshot Items into the last Scan and never into the Scan cache.
 - Drop the Will run note that said gated Steps cannot run yet (amends D189).
 
+### Run
+
+- Check for snapper snapshots that may pin the space a btrfs Run deleted but did not get back (D277). When Not yet returned is above 0, the Run screen ends its Steps with a "Check snapper snapshots pinning freed space" row; nothing is listed until you answer its Gate, and Skip launches nothing. The Pinned by snapshots panel lists the snapshots taken before the Run of the subvolumes it deleted from, with each one's exclusive size only when btrfs quotas are already on, and otherwise "may pin this" with the Not yet returned total. Every snapshot is amber and never pre-selected, and Prune selected opens the review sheet for a new Plan.
+
 ### Packaging
 
 - Add the `leteo-bin` AUR recipe under `packaging/aur/leteo-bin/`, which installs the release `.deb`, and `scripts/aur-bump.mjs` for the maintainer's bump after each release (D229). The `.deb` hash is a placeholder until v0.1.0 is published, and the AUR push stays the maintainer's.

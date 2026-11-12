@@ -15,6 +15,14 @@ export interface FailedTarget {
   stderr: string;
 }
 
+/** One snapper config of the listing, listed or failed, and the subvolume it snapshots. */
+export interface SnapperConfig {
+  /** The snapper config's name. */
+  config: string;
+  /** Its `SUBVOLUME`; `null` when it could not be read. */
+  subvolume: string | null;
+}
+
 /** What the qgroup reading said about btrfs quotas, across every filesystem. */
 export type QuotaState =
   /** Quotas are on for at least one filesystem; `inconsistent` means sizes may be stale. */
@@ -53,9 +61,16 @@ export interface RawFilesystem {
 export type SnapshotsView =
   /**
    * Snapper is configured: one Item per snapshot of every config that listed, in the
-   * `snapper` Category; the configs that failed are listed, never hidden.
+   * `snapper` Category; the configs that failed are listed, never hidden. `configs` holds
+   * every config of the listing, in its order, failed ones included.
    */
-  | { source: 'snapper'; category: CategoryResult; failed: FailedTarget[]; quotas: QuotaState }
+  | {
+      source: 'snapper';
+      category: CategoryResult;
+      failed: FailedTarget[];
+      quotas: QuotaState;
+      configs: SnapperConfig[];
+    }
   /** No snapper: each btrfs filesystem's snapshot subvolumes, read-only. */
   | { source: 'btrfs'; filesystems: RawFilesystem[] };
 

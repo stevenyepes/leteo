@@ -60,6 +60,7 @@ function App() {
 
   // Retry never starts a Run: it goes back to the Overview and re-opens review (D136). A fresh
   // array each time, since the Overview handles a request once per identity. Stable for StepRow.
+  // Prune selected reuses it: the listed snapshots are Items of the held Scan (D246).
   const retry = useCallback((paths: readonly string[]) => {
     setShowRun(false);
     setActive('overview');
@@ -181,7 +182,7 @@ function App() {
           </div>
         ) : null}
         {showRun ? (
-          <RunView onRetry={retry} />
+          <RunView onRetry={retry} onPrune={retry} />
         ) : active === 'overview' ? (
           <Overview
             volume={volumes.find((v) => v.id === selectedVolumeId)}

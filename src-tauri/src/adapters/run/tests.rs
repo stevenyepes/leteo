@@ -22,9 +22,9 @@ use leteo_core::domain::{
     GateDecision, GateSkipReason, Item, Listing, MovePath, MoveRequest, MoveStage, NotRunReason,
     OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
     ProtectedSnapshots, QgroupReading, QuotaState, Reconciliation, Safety, ScanItem, ScanReport,
-    ScanResult, SelectionError, SnapshotListing, SnapshotsOutcome, SnapshotsView, Staleness,
-    StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount, MIN_JOURNAL_SIZE_BYTES,
-    MOVE_HEADROOM_BYTES, VFAT_MAX_FILE_BYTES,
+    ScanResult, SelectionError, SnapperConfig, SnapshotListing, SnapshotsOutcome, SnapshotsView,
+    Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
+    MIN_JOURNAL_SIZE_BYTES, MOVE_HEADROOM_BYTES, VFAT_MAX_FILE_BYTES,
 };
 
 use super::exec::{execute, run_move, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
@@ -6601,7 +6601,19 @@ fn list_placed(
         ],
         table,
     );
-    assert!(outcome.is_ok(), "{outcome:?}");
+    let Ok(SnapshotsOutcome::Listed {
+        view: SnapshotsView::Snapper { configs, .. },
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        configs,
+        [SnapperConfig {
+            config: "root".into(),
+            subvolume: subvolume.map(str::to_owned),
+        }]
+    );
     scans
         .read_last(|last| {
             let snapper = last.report.categories.iter().find(|c| c.id == "snapper");
@@ -6664,12 +6676,21 @@ fn a_snapper_listing_is_listed_and_upserts_the_snapshots_category_into_the_store
         [PrivilegedOp::SnapshotList, PrivilegedOp::QgroupShow]
     );
     let Ok(SnapshotsOutcome::Listed {
-        view: SnapshotsView::Snapper { category, .. },
+        view: SnapshotsView::Snapper {
+            category, configs, ..
+        },
     }) = outcome
     else {
         panic!("{outcome:?}");
     };
     assert_eq!(category.items.len(), 3);
+    assert_eq!(
+        configs,
+        [SnapperConfig {
+            config: "root".into(),
+            subvolume: Some("/".into()),
+        }]
+    );
     assert_eq!(category_ids(&scans), ["test", "snapper"]);
     let stored = scans
         .read_last(|last| last.report.categories[1].clone())

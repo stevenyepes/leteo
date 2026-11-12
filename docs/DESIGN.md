@@ -807,8 +807,8 @@ never a rebuilt one (D161):
 
 Motion is limited to the running ring and the bar's segment widths, and both stop
 under `prefers-reduced-motion: reduce`; the Waiting on you pill does not pulse
-(Departure 34). Departures 25, 27, 29 to 31 and 34 to 39 list what the artboards draw
-that this screen leaves out or draws differently.
+(Departure 34). Departures 25, 27, 29, 31, 34 to 39, 67 and 68 list what the
+artboards draw that this screen leaves out or draws differently.
 
 [run-states.dc.html](design/run-states.dc.html) builds on the canvas's
 [run-results.dc.html](design/run-results.dc.html) and draws every Step state, one
@@ -856,14 +856,44 @@ Reconciliation after a Run:
   details Departure 66 lists.
 - **Settled.** Deleted, Free space gained (emerald) and Not yet returned (amber),
   with the canvas's split bar.
-- **Pinned by snapshots.** When space is not yet returned, a panel lists the
-  snapper snapshots older than the Run, from `snapshot-list {}`. Without btrfs
-  quotas each is marked "may pin this"; only when quotas are already on does it
-  show the snapshot's exclusive size, from `qgroup-show {}`. Leteo never turns
-  quotas on (D18). Snapshots `snapper-delete` refuses (0, the running snapshot and
-  the default) cannot be selected. **Prune selected** queues a gated
-  `snapper-delete {config, ids}` Step at the end of the Run; it deletes nothing
-  until that Step is authenticated.
+- **Pinned by snapshots.** Built (D277), as the post-Run check row and the
+  panel below (`src/components/PinnedSnapshots.tsx`). When a finished Run on a
+  btrfs Volume with snapper configured has space not yet returned, and a done
+  Step deleted a path that is not a snapshot, the Steps list ends with one more
+  row, "Check snapper snapshots pinning freed space". It is the listing's query
+  Gate, not a Plan Step (Departure 68): it reads Waiting on you and opens the Gate
+  card with the `snapshot-list {}` and `qgroup-show {}` ops and no command line.
+  **Skip** lists nothing and the row reads Skipped "by you", never Failed.
+  **Authenticate** lists the snapshots as the Snapshots screen does; the row reads
+  Running, then Done, Skipped with the polkit reason, or Failed with the message.
+  It is offered even when the Run may still be settling. Once this Run's check is
+  authenticated and listed, a panel headed "Pinned by snapshots" follows the
+  Reconciliation. It lists the snapper snapshots taken before the Run, by a config
+  whose subvolume is the mount a deleted path was on, ordered by config, then
+  number. Its intro reads "Snapper snapshots taken before this Run, of the
+  subvolumes it deleted from, may pin the space not yet returned. Prune opens a
+  new Plan to review." Each row shows the mono `snapper:<config>/<n>` path, the
+  description, the date and what it may hold:
+  - **Quotas on.** The snapshot's exclusive size, from `qgroup-show {}`, when the
+    reading is whole; otherwise the amber "may pin this" badge. An inconsistent
+    reading adds the Snapshots screen's note.
+  - **Quotas off, unread or failed.** No sizes: every row reads "may pin this",
+    and the panel shows the Run's Not yet returned as the total, with an amber
+    note. Off reads "btrfs quotas are off, so Leteo can't tell which snapshot
+    holds this space. Sizes need btrfs quotas, which Leteo does not enable.";
+    unread and failed reuse the Snapshots screen's text. Leteo never turns quotas
+    on (D18).
+
+  Each row's toggle is amber and starts unpressed: no snapshot is ever
+  pre-selected (Departure 67). Snapshots `snapper-delete` refuses (0, the running
+  snapshot and the default) have a disabled toggle with the reason read out.
+  **Prune selected** (violet) stays disabled until a row is chosen. It deletes
+  nothing: it returns to the Overview and opens the review sheet for a new Plan
+  holding exactly the chosen snapshots, one gated `snapper-delete` Step per
+  config, and the user still presses Start run (D246). When the listing came
+  from btrfs without snapper, the panel says snapper did not list the snapshots
+  and offers no Prune; when no snapshot qualifies, it says none was taken before
+  this Run.
 
 ### History
 
@@ -1239,7 +1269,10 @@ Where the app knowingly differs from the canvas:
     with a line saying free space may still be settling. The pill reads Settling
     only when every Step ended Done; a Step outcome always wins, so a failed,
     stopped or incomplete Run keeps that pill on btrfs too (D165).
-30. **No snapshot-pinning panel.** The Reconciliation board lists snapper snapshots
+30. **Retired.** The Run screen now has the Pinned by snapshots panel, its
+    `snapshot-list` and `qgroup-show` readings and **Prune selected** (D277; see
+    [Run](#run) and Departures 67, 68). Its original text, kept for the record:
+    **No snapshot-pinning panel.** The Reconciliation board lists snapper snapshots
     that may pin the space not yet returned, with **Prune selected**. Listing and
     deleting snapshots are gated helper ops; Gates now run (D172), but the panel,
     its `snapshot-list` and `qgroup-show` readings and **Prune selected** are not
@@ -1523,6 +1556,27 @@ Where the app knowingly differs from the canvas:
       carries Settling. Deleted has no "N of M steps ran" sub-line.
     - The bar's track is `--tone-hint-fill`, not the board's near-transparent
       white, with no border.
+67. **Pinned snapshots have amber toggles, none pre-selected.** The Reconciliation
+    board's Pinned by snapshots panel draws grey checkboxes that turn violet when
+    ticked, with two snapshots already ticked. A snapshot is the user's decision,
+    so each row's toggle is amber (`--tone-decision`), as on the Snapshots screen,
+    and every one starts unpressed (D18, D277). The panel's selection is its own
+    and does not touch the Overview's. The panel also differs in layout: it is
+    headed "Pinned by snapshots", not "46 GB not yet returned: snapshots may be
+    holding it"; each row shows the `snapper:<config>/<n>` path (Departure 58),
+    description and date, with no Type column; and Not yet returned is a separate
+    total.
+68. **The snapshot check is a post-Run query Gate, not a Plan Step.** The board
+    draws the panel already "listed by snapshot-list {}", and its **Prune
+    selected** "Adds a gated Step to this Run", drawn as a queued gated
+    `snapper-delete` Step under the panel. The Plan is fingerprinted, its Steps
+    are what `RunReport` and History record, and a Plan never holds a query op, so
+    neither the listing nor the prune is added to the Run (D277). The listing is a
+    row the Run screen appends to its Steps list once the Run has ended, "Check
+    snapper snapshots pinning freed space", using the Snapshots screen's listing
+    Gate and `list_snapshots`. It never lists without the user's Authenticate and
+    is not recorded in History. **Prune selected** opens the review sheet for a
+    new Plan, and the prune is a Run of its own.
 
 ## Fonts
 

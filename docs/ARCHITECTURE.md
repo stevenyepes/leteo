@@ -1614,6 +1614,15 @@ webview chooses none of them. There is no `GateWaiting` and no `answer_gate`
 round trip. The command runs `adapters/snapshots.rs::list_snapshots` on a blocking
 thread.
 
+The Run screen sends `list_snapshots` too, from its post-Run check for snapshots
+that may pin freed space (D277). That check is a row the webview appends after
+the Run has ended, not a Plan Step, so `run::start` never calls it and no Plan
+holds its ops. Its card is the same Gate card, from `snapshot_listing_gate()`;
+it is answered in the webview, through the same `authenticateListing()` in
+`src/state/snapshots.ts`, and never sent automatically: only the row's
+**Authenticate** sends it. Which listed snapshots may pin, and pruning them as a
+new Plan, are decided in the webview (`src/state/pinned.ts`).
+
 - **Busy slots.** `RunSession::begin_listing` holds the Run's and the Scan's busy
   slots for the whole listing, so a Run, a Scan and a listing never overlap. While
   it holds them, `stop_run` and `cancel_scan` return `false` and no Gate answer is
@@ -1652,8 +1661,9 @@ thread.
   are on and the qgroup join is unambiguous, and its `snapshot` field holds the
   row. Snapshot 0, the running snapshot and the default are unavailable. Every row
   is unavailable when the helper could not tell which are running or default
-  (D245). The view also carries the configs that failed to list, and the quota
-  state. `ScanSession::upsert_category` replaces that Category in `LastScan`, or
+  (D245). The view also carries the configs that failed to list, the quota
+  state, and every config of the listing with its `SUBVOLUME`, or `null` when it
+  is not known (`configs`, D277). `ScanSession::upsert_category` replaces that Category in `LastScan`, or
   appends it; a `snapper:` path has no device. The webview merges the same result
   into its Scan store, so `build_plan`, `preflight` and `start_run` reach snapshot
   Items as they reach any Item. Snapshot Items are **never cached**: the Scan cache
@@ -1939,7 +1949,8 @@ grants stay `core:default` and the `steam://` opener scope. Its full contract is
   and `docker-prune`. `snapshot-list` and `qgroup-show` are **read-only queries**:
   they take no field, so no path, config or mount, and `PrivilegedOp::is_query()`
   is true for them alone. Only `list_snapshots` sends them, through the query
-  Gate, `snapshot-list` then `qgroup-show`; a Plan never holds one (D18, D243; see
+  Gate, `snapshot-list` then `qgroup-show`, from the Snapshots screen or the Run
+  screen's post-Run check (D277); a Plan never holds one (D18, D243; see
   [Listing snapshots](#listing-snapshots-the-query-gate)).
 - **Queries discover as root.** A query op runs in `query.rs`, never through the
   Runner, and `commands()` gives it no argv. The helper finds what to read itself,

@@ -84,8 +84,8 @@ pub use snapshot_query::{
 };
 pub use snapshots::{
     config_placements, is_snapshot_identifier, snapshots_view, ConfigPlacement, FailedTarget,
-    ListingGate, QuotaState, RawFilesystem, RawListing, RawSubvolume, SnapshotsOutcome,
-    SnapshotsView, SNAPSHOTS_CATEGORY_ID,
+    ListingGate, QuotaState, RawFilesystem, RawListing, RawSubvolume, SnapperConfig,
+    SnapshotsOutcome, SnapshotsView, SNAPSHOTS_CATEGORY_ID,
 };
 pub use staleness::Staleness;
 pub use toolchain::{Toolchain, ToolchainDefaults, ToolchainManager, UNPINNED_TOOLTIP};
