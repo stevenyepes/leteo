@@ -7001,3 +7001,46 @@ Rejected:
 - **A separate snapshot Plan path.** Pruning goes through `build_plan`, the
   review sheet and `start_run`, as the Snapshots screen's selection does, so no
   second deletion path exists.
+
+## 2026-11-12 — D278: poetry's cache is removed by child; conda envs are pinned by `--prefix`
+
+The Python detectors gain poetry and conda, as three pure detectors.
+
+- **poetry.** `poetry` claims `cache/` and `artifacts/` of the cache dir,
+  `~/.cache/pypoetry` by default or the path the host supplies under
+  `POETRY_CACHE` (as `poetry config cache-dir` reports it; no host fills it
+  yet), as one emerald Package caches Item each, removed with `rm`. Poetry has
+  no flag that pins the cache dir it clears, so `poetry cache clear` would clear
+  whatever its config or `POETRY_CACHE_DIR` resolves, which the Plan cannot
+  check (D67). It also clears only `cache/repositories/<repo>`, never
+  `artifacts/`, so the space shown and the space freed would differ.
+  `virtualenvs/` is never claimed: its venvs hold `pyvenv.cfg` and no manifest,
+  so `python-venv-unmanaged` lists each as the user's call. The `~/.cache`
+  remainder skips `pypoetry/`, since it holds claimed Items.
+- **conda package cache.** `conda-pkgs` claims `pkgs/` under each conda root in
+  home (`~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge`,
+  `~/.conda`) as an emerald Item, cleaned by `conda clean --all -y` with conda on
+  the host, else by `rm`. That command names no tree, like `bun pm cache rm`
+  (D221): the Plan's allowlist takes it with nothing after it, and two such
+  Items merge into one Step.
+- **conda environments.** `conda-env` claims each `envs/*` under the same roots
+  as its own amber Item, never pre-selected. With conda on the host it is
+  removed by `conda env remove -y --prefix <env>`; the allowlist row requires
+  `--prefix` and admits nothing else, and the prefix goes through the
+  remove-path rule. `-n <name>` is refused: a name resolves against the
+  `envs_dirs` of whichever conda is on `PATH`, so with two roots each holding
+  an env of that name it could remove the one not shown.
+- **Roots under `/opt`** are root-owned and not claimed; removing them would
+  need polkit, a §6 Gate.
+
+Not verified: the poetry and conda command syntax was not checked against
+their docs or a real install (no network, neither tool installed). A Step runs
+with `PATH=/usr/bin`, so a `conda` only in `~/miniconda3/bin` is not found
+there, as with uv today; and `CONDA_PKGS_DIRS`/`CONDARC` are not yet removed
+from a Step's environment.
+
+Rejected:
+
+- **One poetry Item at the cache dir.** It would bundle every poetry venv into
+  a pre-selectable emerald row.
+- **`conda env remove -n <name>`.** See above.

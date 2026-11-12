@@ -25,6 +25,10 @@ pub const UV_CACHE: &str = "uv-cache";
 /// cache dir` reports it.
 pub const PIP_CACHE: &str = "pip-cache";
 
+/// The [`HostContext::tool_paths`] key for the poetry cache directory, as
+/// `poetry config cache-dir` reports it.
+pub const POETRY_CACHE: &str = "poetry-cache";
+
 /// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
 /// `hub` directory under `$HF_HOME` when the user set it.
 pub const HF_HUB: &str = "huggingface-hub";
@@ -333,6 +337,7 @@ mod tests {
         assert_eq!(YARN_CACHE, "yarn-cache");
         assert_eq!(UV_CACHE, "uv-cache");
         assert_eq!(PIP_CACHE, "pip-cache");
+        assert_eq!(POETRY_CACHE, "poetry-cache");
         assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

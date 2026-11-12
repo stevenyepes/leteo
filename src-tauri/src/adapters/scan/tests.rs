@@ -12,10 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, large_file,
-    lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, pyenv, python_pycache,
-    python_venv, python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash, uv, vm_image,
-    vscode, yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, conda_env, conda_pkgs, detector_ids, docker, firefox, hugging_face,
+    jetbrains, large_file, lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm,
+    poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged, rustup, sdkman, steam,
+    thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun,
+    Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -49,6 +50,9 @@ static WALK_REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     uv::DETECTOR,
     pip::DETECTOR,
+    poetry::DETECTOR,
+    conda_pkgs::DETECTOR,
+    conda_env::DETECTOR,
     hugging_face::DETECTOR,
     lm_studio::DETECTOR,
     cargo_registry::DETECTOR,

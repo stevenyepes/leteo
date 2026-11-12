@@ -61,6 +61,8 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod conda_env;
+pub mod conda_pkgs;
 pub mod coredump;
 pub mod docker;
 pub mod firefox;
@@ -86,6 +88,7 @@ pub mod paru;
 pub mod pip;
 pub mod pnpm;
 pub mod podman;
+pub mod poetry;
 pub mod pyenv;
 pub mod python_pycache;
 pub mod python_venv;
@@ -603,6 +606,9 @@ pub static REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     uv::DETECTOR,
     pip::DETECTOR,
+    poetry::DETECTOR,
+    conda_pkgs::DETECTOR,
+    conda_env::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
     podman::DETECTOR,
