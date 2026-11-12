@@ -6921,3 +6921,83 @@ Rejected:
   to `xdg-open`, which runs detached, so a missing `steam://` handler need not
   surface as a failure; the buttons would stay enabled with nothing to answer
   them.
+
+## 2026-11-12 — D277: a finished Run checks for snapper snapshots that may pin its freed space
+
+After a Run on btrfs, part of what was deleted may not come back because a
+snapper snapshot still holds it. The Run screen now offers a check that lists
+the snapper snapshots that may pin the space not yet returned, and lets the
+user prune them through a new reviewed Plan. This builds the Reconciliation
+board's "Pinned by snapshots" panel (DESIGN.md Departure 30, now retired).
+
+- **A post-Run query-Gate row, not a Plan Step.** The check, "Check snapper
+  snapshots pinning freed space", is the last row of the Run screen's Steps
+  list, shown once `start_run` has resolved, so after D275's settle wait. It
+  cannot be a Plan Step: a `Plan` is fingerprinted and built only from Scan
+  Items, `RunReport.steps` is one per Plan Step, `RunRecord.planned_steps`
+  mirrors the Plan, and a Plan never holds a query op (D18, D243). The row
+  reuses the Snapshots screen's query Gate instead: its card is the Gate card
+  with the `snapshot_listing_gate` launch and ops, and **Authenticate** calls
+  `authenticateListing()`, which invokes `list_snapshots` and so launches
+  `snapshot-list` then `qgroup-show`. No command, op or capability is added,
+  and nothing is listed until the user presses Authenticate (D240, D242).
+  **Skip** invokes nothing and the row reads Skipped, not Failed.
+- **When it is offered.** `needsPinCheck` in `src/state/pinned.ts`: the Run is
+  done, its Volume is btrfs, its Scan reported snapper configured, Not yet
+  returned is measured and above 0, and at least one done Step deleted a path
+  that is not a `snapper:` identifier. It is offered even when the Run is
+  flagged `mayStillBeSettling`; the "may still change" line stays beside it.
+- **The Run remembers its Volume.** `beginRun` copies the held Scan report's
+  `volume` and `snapperConfigured` into `RunState`, so the check judges the
+  Run's own filesystem even if the user switches Volume afterwards.
+- **"Taken before the Run" is local time.** Snapper writes dates as local
+  wall-clock `YYYY-MM-DD HH:MM:SS`. The webview parses them strictly with the
+  local `Date` constructor (`snapperDateMs`; anything else, such as snapshot 0's
+  empty date, is left out) and compares them with the Run's `startedAt`,
+  truncated to its second. A snapshot dated in that same second counts as
+  before, since it may pin. The webview and snapper are assumed to share one
+  time zone: a date in the hour a DST change repeats, or a time zone changed
+  between the snapshot and the Run, can be judged on the wrong side.
+- **Coverage is by owning mount.** A snapper config covers a deleted path when
+  its `SUBVOLUME` equals the deepest mount target of the Run's Volume that
+  holds that path, compared component by component, the rule
+  `deepest_mount` and `touched_mounts` use. So a file under
+  `/var/cache/pacman/pkg` on its own mount is not covered by `root`
+  (`SUBVOLUME=/`), and `/homes/x` is not under `/home`. A config whose
+  subvolume is unknown covers nothing. For this, `SnapshotsView::Snapper`
+  gains `configs`, every config of the listing with its subvolume, in listing
+  order, failed ones included.
+- **Prune is a new reviewed Plan** (D246). The "Pinned by snapshots" panel keeps
+  its own selection, empty at first and never pre-selected; it does not touch
+  the global selection. Every toggle is amber, and a snapshot `snapper-delete`
+  refuses keeps its disabled toggle and reason. **Prune selected** hands the
+  chosen `snapper:<config>/<n>` paths to App's review route, the one Retry uses,
+  so the Overview opens the review sheet and `build_plan` merges them into one
+  gated `snapper-delete` Step per config. Nothing runs until the user presses
+  Start run, and the prune Run is an ordinary Run with its own Reconciliation
+  and History record.
+- **Sizes only with quotas already on.** With quotas on, a row shows its
+  exclusive size when the reading is whole. Otherwise every row reads "may pin
+  this", and the panel shows the Run's Not yet returned as the total, with the
+  note that sizes need btrfs quotas, which Leteo does not enable (D18).
+- **One listing store, a per-Run decision.** The row and the Snapshots screen
+  share the listing store on purpose: a listing is a Scan-wide fact and both
+  put the same Category into the Scan. The row keeps its own decision, pending,
+  skipped or authenticated, keyed by the Run's `startedAt`, and the panel
+  appears only after this Run's Authenticate, so a listing made before this Run
+  is never shown as its result.
+- **Not in History.** The check is not a Plan Step, so a Run's History record
+  does not mention it. Only a prune Run is recorded.
+
+Rejected:
+
+- **A Step appended inside the backend Run.** It would change the fingerprinted
+  Plan, `RunReport` and `RunRecord`, and put a query op in a Plan.
+- **Enabling btrfs quotas** to size every snapshot. Leteo never turns quotas on
+  (D18); with them off, every row says "may pin this".
+- **A time-zone crate** to read snapper's dates in Rust. It is a new dependency
+  (an AGENTS.md §6 Gate), and core may hold no date code; the webview already
+  knows the local time zone.
+- **A separate snapshot Plan path.** Pruning goes through `build_plan`, the
+  review sheet and `start_run`, as the Snapshots screen's selection does, so no
+  second deletion path exists.

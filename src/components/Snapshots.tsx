@@ -13,6 +13,9 @@ import { GATE_SKIPPED } from '../state/runSteps';
 import { useScan } from '../state/scan';
 import {
   authenticateListing,
+  QUOTAS_INCONSISTENT,
+  QUOTAS_OFF,
+  QUOTAS_UNREAD,
   resetSnapshots,
   type SnapshotsState,
   skipListing,
@@ -31,9 +34,6 @@ interface SnapshotsProps {
 
 const NO_COMMANDS: readonly (readonly string[])[] = [];
 
-const QUOTAS_OFF = 'Sizes need btrfs quotas, which Leteo does not enable.';
-const QUOTAS_UNREAD = 'Leteo could not read the btrfs quotas, so sizes are not shown.';
-const QUOTAS_INCONSISTENT = 'btrfs marks its quota numbers inconsistent, so sizes may be stale.';
 const RAW_HINT = 'Without snapper, Leteo lists these subvolumes but cannot delete them.';
 const SCAN_FIRST =
   'Leteo lists snapshots into a Scan it ran since it started. Scan this Volume from the Overview, then list them here.';

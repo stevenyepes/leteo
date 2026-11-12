@@ -5,9 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { formatBytes } from './lib/format';
 import type { Plan, RunEvent, RunReport } from './lib/run';
-import type { ScanReport } from './lib/scan';
+import type { ScanItem, ScanReport } from './lib/scan';
 import type { Settings } from './lib/settings';
+import type { SnapshotsOutcome } from './lib/snapshots';
 import type { Volume } from './lib/volumes';
+import { resetPinCheck } from './state/pinCheck';
+import { PIN_CHECK_TITLE } from './state/pinned';
 import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from './state/run';
 import { getScan, resetScan } from './state/scan';
 import { resetSelection } from './state/selection';
@@ -246,6 +249,7 @@ describe('App', () => {
       resetRun();
       resetSettings();
       resetSnapshots();
+      resetPinCheck();
     });
     if (defaultInvoke) {
       vi.mocked(invoke).mockImplementation(defaultInvoke);
@@ -929,6 +933,142 @@ describe('App', () => {
       'page',
     );
     expect(startCalls()).toHaveLength(1);
+  });
+
+  it('opens review for the snapshots pruned from the Run screen, as one gated snapper Step', async () => {
+    // A btrfs root Volume whose `/` mount is snapper config `root`'s subvolume.
+    const rootVolume: Volume = {
+      ...scannedVolume,
+      uuid: 'root-volume',
+      mounts: [{ target: '/', fsroot: '/@', subvolume: '/@', options: ['rw'] }],
+    };
+    const rootReport: ScanReport = { ...scanReport, volume: rootVolume, snapperConfigured: true };
+    // Taken before the Run starts, whatever the clock says.
+    const snapshotItem = (number: number, date: string): ScanItem => ({
+      ...buildItem,
+      path: `snapper:root/${number}`,
+      category: 'snapshots',
+      safety: 'your-call',
+      clean: { kind: 'privileged', op: { op: 'snapper-delete', config: 'root', ids: [number] } },
+      sizeBytes: 2_000_000_000,
+      detector: 'snapper',
+      label: 'Snapper snapshot',
+      command: `/usr/bin/snapper --config root delete ${number}`,
+      snapshot: {
+        config: 'root',
+        number,
+        kind: 'single',
+        date,
+        description: 'nightly',
+        cleanup: 'timeline',
+        preNumber: null,
+      },
+    });
+    const snapshots = [
+      snapshotItem(412, '2020-09-12 08:41:07'),
+      snapshotItem(416, '2020-09-28 00:00:01'),
+      snapshotItem(420, '2020-10-01 12:30:00'),
+    ];
+    const listed: SnapshotsOutcome = {
+      state: 'listed',
+      view: {
+        source: 'snapper',
+        category: {
+          id: 'snapper',
+          category: 'snapshots',
+          label: 'Snapper snapshots',
+          items: snapshots,
+          readings: [],
+          totalBytes: 6_000_000_000,
+          error: null,
+          denied: null,
+        },
+        failed: [],
+        quotas: { state: 'on', inconsistent: false },
+        configs: [{ config: 'root', subvolume: '/' }],
+      },
+    };
+    const prunePlan: Plan = {
+      fingerprint: 'f0e1d2c3b4a59687',
+      steps: [
+        {
+          id: 1,
+          title: 'Snapper snapshot',
+          category: 'snapshots',
+          itemIds: [3, 4],
+          itemPaths: ['snapper:root/412', 'snapper:root/420'],
+          display: '/usr/bin/snapper --config root delete 412 420',
+          kind: {
+            kind: 'privileged',
+            op: { op: 'snapper-delete', config: 'root', ids: [412, 420] },
+          },
+          needsRoot: true,
+          expectedBytes: 4_000_000_000,
+          dependsOn: [],
+        },
+      ],
+    };
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [rootVolume];
+      if (cmd === 'load_cached_scan')
+        return { report: rootReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      if (cmd === 'build_plan') {
+        const { selection } = args as { selection: string[] };
+        return selection.some((path) => path.startsWith('snapper:')) ? prunePlan : buildPlan;
+      }
+      if (cmd === 'start_run')
+        return {
+          steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 40_000_000 }],
+          reconciliation: {
+            deletedBytes: 40_000_000,
+            movedBytes: 0,
+            availBeforeBytes: 100_000_000,
+            availAfterBytes: 110_000_000,
+            gainedBytes: 10_000_000,
+            notYetReturnedBytes: 30_000_000,
+            measuredAt: 0,
+            mayStillBeSettling: false,
+            mayBeCompressed: false,
+          },
+        } satisfies RunReport;
+      if (cmd === 'list_snapshots') return listed;
+      return defaultInvoke?.(cmd, args);
+    });
+    const calls = (name: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === name);
+
+    render(<App />);
+    await screen.findByRole('button', { name: 'Open Build output' });
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start run' }));
+    await screen.findByRole('region', { name: 'Reconciliation' });
+
+    const card = await screen.findByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` });
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+    expect(calls('list_snapshots')).toHaveLength(1);
+    expect(getScan().report?.categories.map((category) => category.id)).toContain('snapper');
+
+    const panel = await screen.findByRole('region', { name: 'Pinned by snapshots' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Include snapper:root/412' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Include snapper:root/420' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Prune selected' }));
+
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog', { name: /Steps on \// });
+    expect(
+      await within(dialog).findByText('/usr/bin/snapper --config root delete 412 420'),
+    ).toBeInTheDocument();
+    expect(calls('build_plan')).toHaveLength(2);
+    expect(calls('build_plan')[1]?.[1]).toEqual({
+      selection: ['snapper:root/412', 'snapper:root/420'],
+      moves: [],
+    });
+    const steps = within(dialog).getByRole('list', { name: 'Steps, in Run order' });
+    expect(within(steps).getAllByRole('listitem')).toHaveLength(1);
+    expect(calls('start_run')).toHaveLength(1);
   });
 
   it('shows a failed Step and reads unmeasured free space as not measured', async () => {

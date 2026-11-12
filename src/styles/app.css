@@ -1805,6 +1805,135 @@ svg {
 }
 
 /*
+ * Pinned by snapshots (D277): the snapper snapshots that may pin the space not yet returned.
+ * Every snapshot is the user's call, so its toggle and badge are amber; Prune is violet.
+ */
+.pinned-snapshots__intro,
+.pinned-snapshots__empty {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__total {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.pinned-snapshots__total dt {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tone-subtle);
+}
+.pinned-snapshots__total dd {
+  font-size: var(--text-xl);
+  color: var(--tone-decision);
+}
+
+.pinned-snapshots__note {
+  display: grid;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-3-5);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-item);
+  background-color: var(--tone-note-fill);
+  color: var(--tone-note-title);
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__stderr {
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+  white-space: pre-wrap;
+}
+
+.pinned-snapshots__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pinned-snapshots__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3-5);
+  padding: var(--space-2) var(--space-3);
+  box-shadow: inset 2px 0 0 var(--tone-decision);
+}
+
+.pinned-snapshots__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-decision);
+  border-radius: var(--radius-item);
+  color: var(--tone-decision-text);
+}
+.pinned-snapshots__toggle[aria-pressed="true"] {
+  border-color: var(--tone-decision-edge);
+  background-color: var(--tone-decision-fill);
+}
+.pinned-snapshots__toggle:disabled {
+  border-style: dashed;
+  border-color: var(--tone-inert);
+  background-color: transparent;
+  color: var(--tone-inert);
+  cursor: not-allowed;
+}
+
+.pinned-snapshots__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.pinned-snapshots__path {
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+.pinned-snapshots__description {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__date {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__holds {
+  justify-self: end;
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__badge {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-decision-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.pinned-snapshots__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3-5);
+}
+.pinned-snapshots__count {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__prune {
+  padding: 0 var(--space-4);
+  border: 1px solid var(--tone-primary);
+  background-color: var(--tone-selected);
+  color: var(--tone-selected-text);
+}
+
+/*
  * The Plan's Steps, one row each: a 24px glyph disc, the title over the exact command, then
  * the state badge and the size. Every state has its own glyph and label, never colour alone.
  */

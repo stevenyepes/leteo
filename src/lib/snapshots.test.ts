@@ -8,7 +8,7 @@ import {
   snapshotListingGate,
 } from './snapshots';
 
-// One snapper snapshot and one config that failed, as the core serde test shapes them.
+// One snapper snapshot, one config that failed and both configs' subvolumes, as the core serde test shapes them.
 const listed: SnapshotsOutcome = {
   state: 'listed',
   view: {
@@ -54,6 +54,10 @@ const listed: SnapshotsOutcome = {
     },
     failed: [{ target: 'home', status: 1, stderr: 'Unknown config.' }],
     quotas: { state: 'on', inconsistent: false },
+    configs: [
+      { config: 'root', subvolume: '/' },
+      { config: 'home', subvolume: null },
+    ],
   },
 };
 
