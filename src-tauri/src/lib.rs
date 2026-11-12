@@ -17,6 +17,7 @@ pub fn run() {
         .manage(adapters::run::RunSession::default())
         .manage(adapters::scan::ScanSession::default())
         .manage(adapters::settings_store::SettingsLock::default())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::app_info::get_app_info,
             commands::history::list_runs,
@@ -44,6 +45,7 @@ pub fn run() {
             commands::settings::list_detectors,
             commands::snapshots::list_snapshots,
             commands::snapshots::snapshot_listing_gate,
+            commands::steam::steam_installed,
             commands::volumes::list_volumes,
             commands::volumes::move_targets,
         ])

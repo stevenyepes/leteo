@@ -661,7 +661,7 @@ fn host_context(path: Option<&OsStr>, hf_home: Option<&Path>) -> HostContext {
 }
 
 /// Whether `path` is, or links to, a regular file someone may execute.
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 

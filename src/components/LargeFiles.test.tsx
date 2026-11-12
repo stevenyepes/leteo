@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { getMoves, queueMove, resetMoves } from '../state/moves';
@@ -69,6 +70,27 @@ const FILES: readonly ScanItem[] = [scanItem(ISO), scanItem('/home/u/Videos/film
 
 const ALL: readonly ScanItem[] = [...VM_IMAGES, ...MODELS, ...FILES];
 
+const DOTA = '/home/u/.local/share/Steam/steamapps/common/dota 2 beta';
+
+// A Steam game as core serialises it: Leteo runs nothing, the user acts in Steam.
+const GAME: ScanItem = scanItem(DOTA, {
+  detector: 'steam-game',
+  label: 'Steam game',
+  safety: 'your-call',
+  clean: {
+    kind: 'in-steam',
+    actions: [
+      { label: 'Uninstall in Steam', url: 'steam://uninstall/570' },
+      { label: 'Move in Steam', url: 'steam://open/storage' },
+    ],
+  },
+  command: '',
+  unavailable: 'Uninstall or move it in Steam.',
+  game: { appid: 570, name: 'Dota 2', library: '/home/u/.local/share/Steam' },
+});
+
+const ACTIONS = GAME.clean.kind === 'in-steam' ? GAME.clean.actions : [];
+
 function category(id: string, items: ScanItem[]): CategoryResult {
   return {
     id,
@@ -125,11 +147,13 @@ function report(categories: CategoryResult[]): ScanReport {
   };
 }
 
-// Serves `scan` as the Volume's cached Scan and loads it, which seeds the selection.
-async function loadReport(scan: ScanReport) {
+// Serves `scan` as the Volume's cached Scan and loads it, which seeds the selection;
+// `steamInstalled`, when given, answers `steam_installed` in place of the default.
+async function loadReport(scan: ScanReport, steamInstalled?: () => Promise<boolean>) {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
     if (cmd === 'load_cached_scan')
       return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
+    if (cmd === 'steam_installed' && steamInstalled) return steamInstalled();
     return defaultInvoke?.(cmd, args);
   });
   await act(async () => loadCached(volume.id));
@@ -151,6 +175,16 @@ function rowsUnder(section: string): HTMLElement[] {
   return within(screen.getByRole('list', { name: section })).getAllByRole('listitem');
 }
 
+function steamButtons(): HTMLElement[] {
+  return within(row(DOTA)).getAllByRole('button', { name: / Dota 2 in Steam$/ });
+}
+
+// Waits until the screen has asked whether Steam is installed and taken the answer.
+async function steamAsked() {
+  await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('steam_installed'));
+  await act(async () => {});
+}
+
 describe('LargeFiles', () => {
   afterEach(() => {
     act(() => {
@@ -161,6 +195,7 @@ describe('LargeFiles', () => {
     });
     if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
     vi.mocked(invoke).mockClear();
+    vi.mocked(openUrl).mockClear();
     navigate.mockClear();
   });
 
@@ -296,6 +331,92 @@ describe('LargeFiles', () => {
     render(<LargeFiles volume={volume} onNavigate={navigate} />);
     expect(screen.getByRole('button', { name: `Move ${gone.path}` })).toBeDisabled();
     expect(screen.getByRole('button', { name: `Move ${kept.path}` })).toBeDisabled();
+  });
+
+  it("lists a Steam game under Steam games, in core's order, with its toggle disabled", async () => {
+    await loadReport(report(largeFiles([...ALL, GAME])));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Section' }));
+    expect(screen.getByRole('heading', { name: 'Steam games' })).toBeInTheDocument();
+    expect(rowsUnder('Steam games')).toEqual([row(DOTA)]);
+    expect(steamButtons().map((button) => button.textContent)).toEqual(
+      ACTIONS.map((action) => action.label),
+    );
+    expect(steamButtons().map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Uninstall Dota 2 in Steam',
+      'Move Dota 2 in Steam',
+    ]);
+    for (const button of steamButtons()) expect(button).toHaveClass('button--secondary');
+    expect(toggleOf(DOTA)).toBeDisabled();
+  });
+
+  it('opens exactly the URL core lists for each Steam button', async () => {
+    await loadReport(report(largeFiles([GAME])));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    await steamAsked();
+    const buttons = steamButtons();
+    expect(buttons).toHaveLength(ACTIONS.length);
+    for (const [i, action] of ACTIONS.entries()) {
+      vi.mocked(openUrl).mockClear();
+      await act(async () => fireEvent.click(buttons[i]));
+      expect(vi.mocked(openUrl)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(openUrl)).toHaveBeenCalledWith(action.url);
+    }
+    expect(within(row(DOTA)).queryByRole('alert')).toBeNull();
+  });
+
+  it('disables the Steam buttons with a cyan hint when Steam is not installed', async () => {
+    await loadReport(report(largeFiles([GAME])), async () => false);
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    await waitFor(() => {
+      for (const button of steamButtons()) expect(button).toBeDisabled();
+    });
+    const hint = within(row(DOTA)).getByText(/^Steam isn't installed\./);
+    expect(hint).toHaveClass('large-files__steam-hint');
+    for (const button of steamButtons()) {
+      expect(button.getAttribute('aria-describedby')?.split(' ')).toContain(hint.id);
+      expect(button).toHaveAccessibleDescription(hint.textContent ?? '');
+      fireEvent.click(button);
+    }
+    await act(async () => {});
+    expect(vi.mocked(openUrl)).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['is installed', async () => true],
+    ['cannot be asked', async (): Promise<boolean> => Promise.reject(new Error('no answer'))],
+  ])('keeps the Steam buttons enabled when Steam %s', async (_, answer) => {
+    await loadReport(report(largeFiles([GAME])), answer);
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    await steamAsked();
+    for (const button of steamButtons()) {
+      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-describedby');
+    }
+    expect(within(row(DOTA)).queryByText(/Steam isn't installed/)).toBeNull();
+  });
+
+  it('shows an alert on the row when Steam cannot be opened', async () => {
+    vi.mocked(openUrl).mockRejectedValueOnce(new Error('xdg-open failed'));
+    await loadReport(report(largeFiles([GAME])));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    await steamAsked();
+    await act(async () =>
+      fireEvent.click(within(row(DOTA)).getByRole('button', { name: 'Move Dota 2 in Steam' })),
+    );
+    const alert = within(row(DOTA)).getByRole('alert');
+    expect(alert).toHaveTextContent(/^Couldn't open Steam/);
+    expect(alert).toHaveClass('large-files__steam-error');
+  });
+
+  it.each([
+    ['null', { game: null }],
+    ['missing', { game: undefined }],
+  ])('offers no Steam buttons on a Steam game whose game is %s', async (_, changes) => {
+    await loadReport(report(largeFiles([{ ...GAME, ...changes }])));
+    render(<LargeFiles volume={volume} onNavigate={navigate} />);
+    await steamAsked();
+    expect(within(row(DOTA)).queryAllByRole('button', { name: /in Steam$/ })).toEqual([]);
   });
 
   it('shows its own empty state for a Scan without large files', async () => {

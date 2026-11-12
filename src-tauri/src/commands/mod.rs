@@ -9,4 +9,5 @@ pub mod run;
 pub mod scan;
 pub mod settings;
 pub mod snapshots;
+pub mod steam;
 pub mod volumes;

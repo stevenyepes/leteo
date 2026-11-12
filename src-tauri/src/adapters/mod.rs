@@ -22,6 +22,8 @@
 //! - [`snapper`]: lists snapper's configs directory to tell whether it is set up.
 //! - [`snapshots`]: lists the snapshots through the query Gate and puts
 //!   snapper's into the last Scan.
+//! - [`steam`]: looks on `PATH` and in the Flatpak app directories to tell
+//!   whether Steam is installed.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod atomic_file;
@@ -35,4 +37,5 @@ pub mod scan_cache;
 pub mod settings_store;
 pub mod snapper;
 pub mod snapshots;
+pub mod steam;
 pub mod volumes;

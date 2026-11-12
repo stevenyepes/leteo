@@ -152,11 +152,16 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'load_cached_scan':
         // No cached Scan by default.
         return null;
+      case 'steam_installed':
+        return true;
       default:
         throw new Error(`unmocked Tauri command: ${cmd}`);
     }
   }),
 }));
+
+// Opens nothing; a test that needs a failure mocks it.
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }));
 
 afterEach(() => {
   cleanup();
