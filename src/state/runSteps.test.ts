@@ -617,7 +617,15 @@ describe('isNearBottom', () => {
 
 describe('runOutcome', () => {
   const plan = { fingerprint: 'a1b2c3d4e5f60718', steps: [step(1), step(2)] };
-  const live = { plan, startedAt: 0, steps: [], events: [], dropped: 0 };
+  const live = {
+    plan,
+    startedAt: 0,
+    volume: null,
+    snapperConfigured: false,
+    steps: [],
+    events: [],
+    dropped: 0,
+  };
   const failed: StepOutcome = { outcome: 'failed', exitCode: 1, signal: null, stderrTail: [] };
   const done: StepOutcome = { outcome: 'done' };
   const settling = {

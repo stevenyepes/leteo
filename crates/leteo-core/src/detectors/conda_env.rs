@@ -8,7 +8,7 @@
 //! The clean command pins the environment by `--prefix`, never by `-n`: a
 //! name resolves against the `envs_dirs` of whichever conda is on `PATH`, so
 //! with two roots each holding an `ml`, `-n ml` could remove the one not
-//! shown (D277).
+//! shown (D278).
 
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};

@@ -3,8 +3,16 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatBytes } from '../lib/format';
 import type { GateSkipReason, Plan, RunEvent, RunReport, Step, StepOutcome } from '../lib/run';
+import type { ScanReport } from '../lib/scan';
+import type { SnapshotsOutcome } from '../lib/snapshots';
+import type { Volume } from '../lib/volumes';
+import { resetPinCheck } from '../state/pinCheck';
+import { PIN_CHECK_TITLE } from '../state/pinned';
 import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from '../state/run';
 import { RUN_ANNOUNCE_INTERVAL_MS } from '../state/runSteps';
+import { beginScan, getScan, resetScan } from '../state/scan';
+import { resetSelection } from '../state/selection';
+import { authenticateListing, resetSnapshots } from '../state/snapshots';
 import { RunView } from './RunView';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
@@ -52,10 +60,18 @@ interface Deferred<T> {
 
 let sendEvent: (event: RunEvent) => void = () => {};
 
-/** Holds `start_run` open and answers `stop_run` with `stop`. */
-function mockRun(stop: () => Promise<boolean>): Deferred<RunReport>[] {
+/**
+ * Holds `start_run` open and answers `stop_run` with `stop`; any command in `serve` is answered
+ * by its handler.
+ */
+function mockRun(
+  stop: () => Promise<boolean>,
+  serve: Partial<Record<string, () => Promise<unknown>>> = {},
+): Deferred<RunReport>[] {
   const pending: Deferred<RunReport>[] = [];
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const handler = serve[cmd];
+    if (handler) return handler();
     if (cmd === 'start_run') {
       sendEvent = (args as { onEvent: { onmessage: (event: RunEvent) => void } }).onEvent.onmessage;
       return new Promise((resolve, reject) => {
@@ -89,7 +105,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => resetRun());
+  act(() => {
+    resetRun();
+    resetPinCheck();
+    resetSnapshots();
+  });
   if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
 });
 
@@ -1191,6 +1211,238 @@ describe('RunView Reconciliation', () => {
       const bar = within(panel).queryByRole('img');
       if (bar !== null) expect(bar.getAttribute('aria-label')).not.toContain('uncompressed');
     }
+  });
+});
+
+describe('RunView snapshot check', () => {
+  const btrfs: Volume = {
+    uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
+    fsType: 'btrfs',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/@', subvolume: '/@', options: ['rw'] }],
+    containsHome: true,
+  };
+  const listingGate = {
+    launch: ['/usr/bin/pkexec', '/usr/lib/leteo/leteo-helper'],
+    ops: [{ op: 'snapshot-list' }, { op: 'qgroup-show' }],
+  };
+  const listed: SnapshotsOutcome = {
+    state: 'listed',
+    view: {
+      source: 'snapper',
+      category: {
+        id: 'snapper',
+        category: 'snapshots',
+        label: 'Snapper snapshots',
+        items: [],
+        readings: [],
+        totalBytes: 0,
+        error: null,
+        denied: null,
+      },
+      failed: [],
+      quotas: { state: 'off' },
+      configs: [{ config: 'root', subvolume: '/' }],
+    },
+  };
+  const pinned = reconciled({ gainedBytes: 10_000_000, notYetReturnedBytes: 30_000_000 });
+  const onPrune = vi.fn();
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+  });
+
+  function heldScan(fsType: string): ScanReport {
+    return {
+      volume: { ...btrfs, fsType },
+      categories: [],
+      denied: [],
+      unclaimedBytes: 0,
+      durationMs: 1,
+      scannedAt: 1_700_000_000,
+      snapperConfigured: true,
+      pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+    };
+  }
+
+  function listCalls(): number {
+    return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'list_snapshots').length;
+  }
+
+  /**
+   * Holds a Scan of a `fsType` Volume with snapper configured, then starts a Run from it; a
+   * held listing is taken before the Run when `listBefore` is set.
+   */
+  async function scannedRun(
+    fsType: string,
+    listSnapshots: () => Promise<unknown> = async () => listed,
+    listBefore = false,
+  ): Promise<Deferred<RunReport>> {
+    const scan = heldScan(fsType);
+    const pending = mockRun(async () => true, {
+      start_scan: async () => ({ outcome: 'completed', report: scan }),
+      snapshot_listing_gate: async () => listingGate,
+      list_snapshots: listSnapshots,
+    });
+    act(() => beginScan(scan.volume.uuid));
+    await vi.waitFor(() => expect(getScan().report).toBe(scan));
+    if (listBefore) await act(async () => authenticateListing());
+    act(() => beginRun(selection, [], planFixture));
+    render(<RunView onPrune={onPrune} />);
+    const run = pending[0];
+    if (!run) throw new Error('start_run was not called');
+    return run;
+  }
+
+  async function finishedRun(
+    fsType = 'btrfs',
+    listSnapshots?: () => Promise<unknown>,
+    listBefore = false,
+  ): Promise<void> {
+    const run = await scannedRun(fsType, listSnapshots, listBefore);
+    await act(async () => run.resolve(pinned));
+  }
+
+  function checkRow(): HTMLElement {
+    const rows = stepRows();
+    const row = rows[rows.length - 1];
+    if (!row) throw new Error('no Step rows');
+    return row;
+  }
+
+  function checkCard(): Promise<HTMLElement> {
+    return screen.findByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` });
+  }
+
+  function panel(): HTMLElement | null {
+    return screen.queryByRole('region', { name: 'Pinned by snapshots' });
+  }
+
+  it('appends a gated check row with the listing Gate to a finished btrfs Run', async () => {
+    await finishedRun();
+
+    const rows = stepRows();
+    expect(rows).toHaveLength(planFixture.steps.length + 1);
+    const row = checkRow();
+    expect(row.querySelector('.run-step__title')?.textContent).toBe(PIN_CHECK_TITLE);
+    expect(row).toHaveClass('run-step--waiting', 'run-step--tone-decision');
+    expect(row.querySelector('.run-step__disc')).toHaveClass('run-step__disc--lock');
+    expect(row.querySelector('.run-step__badge')?.textContent).toBe('Waiting on you');
+    const card = await checkCard();
+    expect(row).toContainElement(card);
+    const lines = [...card.querySelectorAll('.run-gate__line')].map((line) => line.textContent);
+    expect(lines).toEqual([
+      '$ /usr/bin/pkexec /usr/lib/leteo/leteo-helper',
+      'op {"op":"snapshot-list"}',
+      'op {"op":"qgroup-show"}',
+    ]);
+    expect(listCalls()).toBe(0);
+    expect(panel()).toBeNull();
+  });
+
+  it('adds no check row while the Run is running', async () => {
+    await scannedRun('btrfs');
+
+    expect(stepRows()).toHaveLength(planFixture.steps.length);
+    expect(screen.queryByText(PIN_CHECK_TITLE)).toBeNull();
+  });
+
+  it('adds no check row to a finished ext4 Run with the same figures', async () => {
+    await finishedRun('ext4');
+
+    expect(stepRows()).toHaveLength(planFixture.steps.length);
+    expect(screen.queryByText(PIN_CHECK_TITLE)).toBeNull();
+    expect(listCalls()).toBe(0);
+  });
+
+  it('lists the snapshots exactly once on Authenticate, then shows the panel', async () => {
+    await finishedRun();
+    const card = await checkCard();
+
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+
+    expect(listCalls()).toBe(1);
+    const row = checkRow();
+    expect(row.querySelector('.run-step__badge')?.textContent).toBe('Done');
+    expect(row).toHaveClass('run-step--tone-safe');
+    expect(row).toHaveFocus();
+    expect(screen.queryByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` })).toBeNull();
+    expect(panel()).toBeInTheDocument();
+  });
+
+  it('shows the row running while the listing is in flight', async () => {
+    let answer: (outcome: SnapshotsOutcome) => void = () => {};
+    await finishedRun('btrfs', () => new Promise((resolve) => (answer = resolve)));
+    const card = await checkCard();
+
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+
+    const row = checkRow();
+    expect(row).toHaveClass('run-step--running', 'run-step--tone-live');
+    expect(row.querySelector('.run-step__badge')?.textContent).toBe('Running');
+    expect(panel()).toBeNull();
+
+    await act(async () => answer(listed));
+    expect(checkRow().querySelector('.run-step__badge')?.textContent).toBe('Done');
+    expect(panel()).toBeInTheDocument();
+  });
+
+  it('invokes nothing on Skip and shows the row skipped, not failed', async () => {
+    await finishedRun();
+    const card = await checkCard();
+    const calls = vi.mocked(invoke).mock.calls.length;
+
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Skip' })));
+
+    expect(vi.mocked(invoke).mock.calls.length).toBe(calls);
+    const row = checkRow();
+    expect(row).toHaveClass('run-step--skipped', 'run-step--tone-inert');
+    expect(row).not.toHaveClass('run-step--failed');
+    expect(row.querySelector('.run-step__badge')?.textContent).toBe('Skipped');
+    expect(row).toHaveTextContent('by you');
+    expect(screen.queryByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` })).toBeNull();
+    expect(panel()).toBeNull();
+  });
+
+  it('shows a failed listing on the row and no panel', async () => {
+    await finishedRun('btrfs', async () => {
+      throw 'snapper: config root is broken';
+    });
+    const card = await checkCard();
+
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+
+    const row = checkRow();
+    expect(row).toHaveClass('run-step--failed', 'run-step--tone-error');
+    expect(row).toHaveTextContent('snapper: config root is broken');
+    expect(panel()).toBeNull();
+  });
+
+  it('shows no panel from a listing taken before this Run until Authenticate', async () => {
+    await finishedRun('btrfs', async () => listed, true);
+
+    expect(listCalls()).toBe(1);
+    expect(panel()).toBeNull();
+    const card = await checkCard();
+
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+
+    expect(listCalls()).toBe(2);
+    expect(panel()).toBeInTheDocument();
   });
 });
 

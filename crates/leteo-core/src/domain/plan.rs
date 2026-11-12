@@ -766,7 +766,7 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
 /// uninstall --user --unused -y` (D221) or `conda clean --all -y`. `conda env
 /// remove -y` must pin the environment by `--prefix`, never by a `-n` name
-/// another conda root could resolve (D277). `cargo` must pin its build dir with
+/// another conda root could resolve (D278). `cargo` must pin its build dir with
 /// `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
@@ -1002,7 +1002,7 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// config files and the environment, which the Plan does not pin (D67). The
 /// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
 /// `docker --host … prune` (D106, D107), `flatpak uninstall --user
-/// --unused -y` (D221) and `conda clean --all -y` (D277), take no operand and pass.
+/// --unused -y` (D221) and `conda clean --all -y` (D278), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.

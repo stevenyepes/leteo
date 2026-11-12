@@ -35,6 +35,7 @@ import {
   SkipIcon,
   StopIcon,
 } from './icons';
+import { PinCheckPanel, PinCheckRow } from './PinnedSnapshots';
 
 // The two rings are drawn by the disc's own border in app.css, so they have no icon.
 const GLYPH_ICONS = {
@@ -556,9 +557,11 @@ function SettlingFigures({ settling }: { settling: Settling }) {
 export interface RunViewProps {
   /** Asks to review an in-use Step's paths again; offered only once the Run has ended. */
   onRetry?: (paths: readonly string[]) => void;
+  /** Asks to review the chosen snapper snapshots for a new Plan; never starts a Run itself. */
+  onPrune?: (paths: readonly string[]) => void;
 }
 
-export function RunView({ onRetry }: RunViewProps = {}) {
+export function RunView({ onRetry, onPrune }: RunViewProps = {}) {
   const run = useRun();
   const statusRef = useRef<HTMLSpanElement>(null);
   const [stopping, setStopping] = useState(false);
@@ -651,6 +654,7 @@ export function RunView({ onRetry }: RunViewProps = {}) {
                   />
                 ) : null;
               })}
+              <PinCheckRow run={run} />
             </ol>
           ) : null}
           {shownStopMessage || run.phase === 'error' ? (
@@ -681,6 +685,7 @@ export function RunView({ onRetry }: RunViewProps = {}) {
               )}
             </section>
           ) : null}
+          {onPrune ? <PinCheckPanel run={run} onPrune={onPrune} /> : null}
         </div>
         {run.phase !== 'idle' ? (
           <OutputWell

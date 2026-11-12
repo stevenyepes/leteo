@@ -81,6 +81,18 @@ pub enum ConfigPlacement {
     Unknown,
 }
 
+/// A snapper config the listing asked about, and the mount point it
+/// snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapperConfig {
+    /// The config's name.
+    pub config: String,
+    /// Its `SUBVOLUME`; `None` when it could not be read (see
+    /// [`ConfigListing::subvolume`](super::ConfigListing::subvolume)).
+    pub subvolume: Option<String>,
+}
+
 /// What the Snapshots screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(
@@ -100,6 +112,9 @@ pub enum SnapshotsView {
         /// What the qgroup reading said, which tells why sizes are or are
         /// not known.
         quotas: QuotaState,
+        /// Every config of the listing, in its order, listed or failed
+        /// (D277).
+        configs: Vec<SnapperConfig>,
     },
     /// No snapper: each btrfs filesystem's snapshot subvolumes, read-only.
     Btrfs {
@@ -324,6 +339,13 @@ pub fn snapshots_view(
                 },
                 failed,
                 quotas,
+                configs: configs
+                    .iter()
+                    .map(|c| SnapperConfig {
+                        config: c.config.clone(),
+                        subvolume: c.subvolume.clone(),
+                    })
+                    .collect(),
             }
         }
         SnapshotListing::Btrfs { filesystems } => SnapshotsView::Btrfs {
@@ -640,6 +662,8 @@ Qgroupid    Referenced    Exclusive   Max exclusive   Path
 
     const SUBVOLUME_LIST: &str = include_str!("../adapters/fixtures/btrfs-subvolume-list-s.txt");
     const QUOTAS_OFF: &str = include_str!("../adapters/fixtures/btrfs-qgroup-quotas-off.txt");
+    const ROOT_FIXTURE: &str = include_str!("../adapters/fixtures/snapper-csv-root.txt");
+    const HOME_FIXTURE: &str = include_str!("../adapters/fixtures/snapper-csv-home.txt");
 
     fn listed(config: &str, output: &str) -> ConfigListing {
         ConfigListing {
@@ -701,6 +725,7 @@ Qgroupid    Referenced    Exclusive   Max exclusive   Path
             category,
             failed,
             quotas,
+            ..
         } = view
         else {
             panic!("expected the snapper view, got {view:?}");
@@ -1034,6 +1059,51 @@ Qgroupid    Referenced    Exclusive   Max exclusive   Path
         );
         // A config that did not list may hold any number, so none is sized.
         assert!(category.items.iter().all(|i| !i.size_complete));
+    }
+
+    #[test]
+    fn every_config_is_kept_with_its_subvolume_in_listing_order() {
+        let configs = vec![
+            listed("root", ROOT_FIXTURE),
+            ConfigListing {
+                config: "backup".into(),
+                listing: Listing::Failed {
+                    status: Some(1),
+                    stderr: "Unknown config.".into(),
+                },
+                subvolume: None,
+            },
+            listed("home", HOME_FIXTURE),
+        ];
+        let view = view_on_volume(&snapper(configs, known(&[], None)), None);
+        let SnapshotsView::Snapper { configs, .. } = &view else {
+            panic!("expected the snapper view, got {view:?}");
+        };
+        assert_eq!(
+            configs,
+            &[
+                SnapperConfig {
+                    config: "root".into(),
+                    subvolume: Some("/".into()),
+                },
+                SnapperConfig {
+                    config: "backup".into(),
+                    subvolume: None,
+                },
+                SnapperConfig {
+                    config: "home".into(),
+                    subvolume: Some("/home".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["configs"],
+            json!([
+                { "config": "root", "subvolume": "/" },
+                { "config": "backup", "subvolume": null },
+                { "config": "home", "subvolume": "/home" },
+            ])
+        );
     }
 
     #[test]

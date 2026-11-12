@@ -7,7 +7,7 @@
 //! only download time. A root under `/opt` is root-owned and is not claimed.
 //!
 //! `conda clean --all -y` names no tree: it cleans every package cache the
-//! conda on the host resolves, as `bun pm cache rm` does for bun (D221, D277).
+//! conda on the host resolves, as `bun pm cache rm` does for bun (D221, D278).
 
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};

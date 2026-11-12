@@ -108,7 +108,16 @@ function listedOutcome(items: ScanItem[], quotas: QuotaState): SnapshotsOutcome 
     error: null,
     denied: null,
   };
-  return { state: 'listed', view: { source: 'snapper', category, failed: [], quotas } };
+  return {
+    state: 'listed',
+    view: {
+      source: 'snapper',
+      category,
+      failed: [],
+      quotas,
+      configs: [{ config: 'root', subvolume: '/' }],
+    },
+  };
 }
 
 const scan: ScanReport = {

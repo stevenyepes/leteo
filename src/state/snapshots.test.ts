@@ -8,6 +8,9 @@ import { getSelection, resetSelection, setItemSelected } from './selection';
 import {
   authenticateListing,
   getSnapshots,
+  QUOTAS_INCONSISTENT,
+  QUOTAS_OFF,
+  QUOTAS_UNREAD,
   resetSnapshots,
   skipListing,
   useSnapshots,
@@ -73,6 +76,7 @@ const snapper: SnapshotsView = {
   category,
   failed: [],
   quotas: { state: 'off' },
+  configs: [{ config: 'root', subvolume: '/' }],
 };
 
 const btrfs: SnapshotsView = {
@@ -145,6 +149,16 @@ afterEach(() => {
   if (defaultInvoke) {
     vi.mocked(invoke).mockImplementation(defaultInvoke);
   }
+});
+
+describe('QUOTAS_*', () => {
+  it('keeps the quota notes the Snapshots screen shows', () => {
+    expect(QUOTAS_OFF).toBe('Sizes need btrfs quotas, which Leteo does not enable.');
+    expect(QUOTAS_UNREAD).toBe('Leteo could not read the btrfs quotas, so sizes are not shown.');
+    expect(QUOTAS_INCONSISTENT).toBe(
+      'btrfs marks its quota numbers inconsistent, so sizes may be stale.',
+    );
+  });
 });
 
 describe('skipListing', () => {

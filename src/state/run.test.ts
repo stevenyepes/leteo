@@ -2,6 +2,8 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Plan, RunEvent, RunReport, Step } from '../lib/run';
+import type { ScanReport } from '../lib/scan';
+import type { Volume } from '../lib/volumes';
 import { getMoves, queueMove, resetMoves } from './moves';
 import {
   answerGateDecision,
@@ -16,6 +18,8 @@ import {
   useGateAnswer,
   useRun,
 } from './run';
+import { beginScan, getScan, resetScan } from './scan';
+import { resetSelection } from './selection';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const selection = ['/home/ana/.cache/uv', '/home/ana/project/target'];
@@ -124,6 +128,8 @@ describe('beginRun', () => {
       phase: 'running',
       plan,
       startedAt,
+      volume: null,
+      snapperConfigured: false,
       steps: queued,
       events: [],
       dropped: 0,
@@ -181,6 +187,8 @@ describe('beginRun', () => {
       phase: 'done',
       plan,
       startedAt,
+      volume: null,
+      snapperConfigured: false,
       steps: [{ state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 }, queued[1]],
       events: [event],
       dropped: 0,
@@ -285,6 +293,8 @@ describe('beginRun', () => {
       phase: 'error',
       plan,
       startedAt,
+      volume: null,
+      snapperConfigured: false,
       steps: [{ state: 'running' }, queued[1]],
       events: [event],
       dropped: 0,
@@ -330,6 +340,8 @@ describe('beginRun', () => {
       phase: 'running',
       plan: newPlan,
       startedAt,
+      volume: null,
+      snapperConfigured: false,
       steps: [{ state: 'queued' }],
       events: [],
       dropped: 0,
@@ -445,6 +457,8 @@ describe('Run settling', () => {
       phase: 'done',
       plan,
       startedAt,
+      volume: null,
+      snapperConfigured: false,
       steps: [{ state: 'finished', outcome: { outcome: 'done' }, deletedBytes: 1024 }, queued[1]],
       events: [],
       dropped: 0,
@@ -956,5 +970,80 @@ describe('Gate waiting', () => {
       await act(async () => answers[0]?.reject('no Run is waiting'));
       expect(getGateAnswer()).toEqual({ status: 'idle' });
     });
+  });
+});
+
+describe("The Run's Volume", () => {
+  const volume: Volume = {
+    uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
+    fsType: 'btrfs',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/@', subvolume: '@', options: ['rw'] }],
+    containsHome: true,
+  };
+  const held: ScanReport = {
+    volume,
+    categories: [],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: true,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+
+  /** Completes a Scan with `report` on top of the current `invoke` mock, so it is held. */
+  async function holdReport(report: ScanReport): Promise<void> {
+    const prior = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd === 'start_scan' ? { outcome: 'completed', report } : prior?.(cmd, args),
+    );
+    act(() => beginScan(report.volume.uuid));
+    await vi.waitFor(() => expect(getScan().report).toBe(report));
+  }
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+  });
+
+  it("captures the held report's Volume and snapperConfigured, through to done", async () => {
+    const pending = mockRun();
+    await holdReport(held);
+
+    act(() => beginRun(selection, [], plan));
+    expect(running()).toMatchObject({ volume, snapperConfigured: true });
+
+    act(() => sentChannel().onmessage({ kind: 'step-started', step: 1 }));
+    expect(running()).toMatchObject({ volume, snapperConfigured: true });
+
+    await holdReport({ ...held, volume: { ...volume, uuid: 'other', fsType: 'ext4' } });
+    act(() => resetScan());
+    await act(async () => pending[0]?.resolve(report));
+
+    expect(getRun()).toMatchObject({ phase: 'done', volume, snapperConfigured: true });
+  });
+
+  it('keeps them through an error', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+
+    act(() => beginRun(selection, [], plan));
+    await act(async () => pending[0]?.reject('Run failed'));
+
+    expect(getRun()).toMatchObject({ phase: 'error', volume, snapperConfigured: true });
+  });
+
+  it('gives null and false when no report is held', () => {
+    mockRun();
+
+    act(() => beginRun(selection, [], plan));
+
+    expect(running()).toMatchObject({ volume: null, snapperConfigured: false });
   });
 });

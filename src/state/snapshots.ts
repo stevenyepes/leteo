@@ -15,6 +15,14 @@ export type SnapshotsState =
   | { phase: 'skipped'; reason: GateSkipReason }
   | { phase: 'failed'; message: string };
 
+/** Why no snapshot has a size: quotas are off on every filesystem. */
+export const QUOTAS_OFF = 'Sizes need btrfs quotas, which Leteo does not enable.';
+/** Why no snapshot has a size: there is no qgroup reading, or it failed. */
+export const QUOTAS_UNREAD = 'Leteo could not read the btrfs quotas, so sizes are not shown.';
+/** Why the snapshot sizes may be stale: btrfs marks its qgroup numbers inconsistent. */
+export const QUOTAS_INCONSISTENT =
+  'btrfs marks its quota numbers inconsistent, so sizes may be stale.';
+
 // The id core gives the Snapshots Category's result (`SNAPSHOTS_CATEGORY_ID`).
 const SNAPSHOTS_CATEGORY_ID = 'snapper';
 

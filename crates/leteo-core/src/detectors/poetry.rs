@@ -10,7 +10,7 @@
 //! flag that pins the cache dir it clears, so it would clear whatever its
 //! config or `POETRY_CACHE_DIR` resolves, and it clears only
 //! `cache/repositories/<repo>`, never `artifacts/`, so the space shown and the
-//! space freed would differ (D277).
+//! space freed would differ (D278).
 
 use super::{never_orphaned, remove_tree, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, Safety, POETRY_CACHE};
