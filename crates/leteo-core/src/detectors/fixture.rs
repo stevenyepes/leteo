@@ -540,9 +540,10 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        firefox, go_build, go_mod, jetbrains, node_modules, npm, nvm, pip, pnpm, pyenv,
-        python_pycache, python_venv, python_venv_unmanaged, rustup, thumbnails, trash, uv, vscode,
-        yarn, zen, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        conda_env, conda_pkgs, firefox, go_build, go_mod, gradle, jetbrains, maven, node_modules,
+        npm, nvm, pip, pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged,
+        rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature, StalenessSignal,
+        CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
@@ -2799,6 +2800,157 @@ mod tests {
         );
     }
 
+    /// Whether `from_selection` plans every Item of `items`, as the Scan of
+    /// [`HOME`] on a single `/` Volume.
+    fn plans_all(items: Vec<Item>) -> Result<Plan, crate::domain::PlanError> {
+        let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+        let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
+        Plan::from_selection(&scan, &ids, &[])
+    }
+
+    #[test]
+    fn the_poetry_cache_is_removed_by_child_and_its_venvs_are_left_to_the_user() {
+        const VENV: &str = ".cache/pypoetry/virtualenvs/proj-x-py3.12";
+        let tree = Tree::new(HOME)
+            .file(".cache/pypoetry/cache/repositories/PyPI/x", 10)
+            .file(".cache/pypoetry/artifacts/ab/x.whl", 20)
+            .file(&format!("{VENV}/pyvenv.cfg"), 1)
+            .file(&format!("{VENV}/bin/python"), 30)
+            .file(&format!("{VENV}/lib/python3.12/site-packages/x.py"), 40)
+            .file(".cache/foo/blob", 50);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &host_with("poetry"),
+        );
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.cache/pypoetry/artifacts".into(), "poetry"),
+                ("/home/ana/.cache/pypoetry/cache".into(), "poetry"),
+                (format!("{HOME}/{VENV}"), "python-venv-unmanaged"),
+            ]
+        );
+        let ours: Vec<Item> = items
+            .iter()
+            .filter(|i| i.detector == poetry::DETECTOR.id)
+            .cloned()
+            .collect();
+        for item in &ours {
+            assert_eq!(item.category, Category::PackageCaches);
+            assert_eq!(item.safety, Safety::Regenerates);
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                }
+            );
+        }
+        let venv = items
+            .iter()
+            .find(|i| i.detector == python_venv_unmanaged::DETECTOR.id)
+            .expect("the venv is listed");
+        assert_eq!(venv.safety, Safety::YourCall);
+        let rest = remainder(Path::new(HOME), &tree.cache_entries(".cache"), &items);
+        assert_eq!(
+            rest.iter().map(|i| i.clean.display()).collect::<Vec<_>>(),
+            ["rm -rf --one-file-system -- /home/ana/.cache/foo"]
+        );
+        let plan = plans_all(ours);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn the_conda_package_cache_is_cleaned_by_conda_and_plannable() {
+        let tree = Tree::new(HOME)
+            .file("miniconda3/pkgs/numpy-1.26.4-py311/x", 10)
+            .file(".conda/pkgs/urls.txt", 1);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &host_with("conda"),
+        );
+        let ours: Vec<Item> = items
+            .iter()
+            .filter(|i| i.detector == conda_pkgs::DETECTOR.id)
+            .cloned()
+            .collect();
+        assert_eq!(
+            by_path(&ours),
+            [
+                ("/home/ana/.conda/pkgs".into(), "conda-pkgs"),
+                ("/home/ana/miniconda3/pkgs".into(), "conda-pkgs"),
+            ]
+        );
+        for item in &ours {
+            assert_eq!(item.category, Category::PackageCaches);
+            assert_eq!(item.safety, Safety::Regenerates);
+            assert_eq!(
+                item.clean,
+                CleanMethod::ToolCommand {
+                    argv: ["conda", "clean", "--all", "-y"].map(String::from).to_vec(),
+                }
+            );
+        }
+        // Both run the same command, which names no tree: one Step.
+        let plan = plans_all(ours).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(plan.steps().len(), 1);
+        assert_eq!(plan.steps()[0].item_ids().len(), 2);
+        let item = cache_item(&tree, &conda_pkgs::DETECTOR, &HostContext::default());
+        assert_eq!(
+            item.clean,
+            CleanMethod::RemoveTree {
+                path: item.path.clone()
+            }
+        );
+    }
+
+    #[test]
+    fn each_conda_env_is_its_own_unselected_item_removed_by_its_prefix() {
+        let tree = Tree::new(HOME)
+            .file("miniconda3/envs/ml/bin/python", 10)
+            .file("miniconda3/envs/web/bin/python", 20)
+            .file(".conda/envs/tool/x", 30)
+            .file("miniconda3/bin/conda", 1);
+        let items = tree.scan(
+            REGISTRY,
+            &ProjectContext::default(),
+            Path::new(HOME),
+            &host_with("conda"),
+        );
+        let ours: Vec<Item> = items
+            .iter()
+            .filter(|i| i.detector == conda_env::DETECTOR.id)
+            .cloned()
+            .collect();
+        assert_eq!(
+            by_path(&ours),
+            [
+                ("/home/ana/.conda/envs/tool".into(), "conda-env"),
+                ("/home/ana/miniconda3/envs/ml".into(), "conda-env"),
+                ("/home/ana/miniconda3/envs/web".into(), "conda-env"),
+            ],
+            "{items:?}"
+        );
+        for item in &ours {
+            assert_eq!(item.safety, Safety::YourCall);
+            assert!(!preselected(item, 1_800_000_000, &Settings::default()));
+            let prefix = item.path.to_str().expect("a UTF-8 path");
+            assert_eq!(
+                item.clean,
+                CleanMethod::ToolCommand {
+                    argv: ["conda", "env", "remove", "-y", "--prefix", prefix]
+                        .map(String::from)
+                        .to_vec(),
+                }
+            );
+        }
+        let plan = plans_all(ours).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(plan.steps().len(), 3);
+    }
+
     #[test]
     fn the_bun_cache_is_cleaned_by_bun() {
         let tree = Tree::new(HOME).file(".bun/install/cache/x", 10);
@@ -3222,5 +3374,127 @@ mod tests {
                 (PathBuf::from("/home/ana/vms/b.vdi"), 20, None),
             ]
         );
+    }
+
+    /// A home holding Gradle's and Maven's caches, a Gradle project `proj-g`
+    /// and a Maven project `proj-m`.
+    fn jvm_home() -> Tree {
+        Tree::new(HOME)
+            .file(".gradle/caches/modules-2/files-2.1/x.jar", 10)
+            .file(".gradle/wrapper/dists/gradle-8.10-bin/x.zip", 20)
+            .file(".gradle/daemon/8.10/daemon.log", 1)
+            .file(".gradle/gradle.properties", 1)
+            .file(".m2/repository/org/x/x.jar", 30)
+            .file(".m2/settings.xml", 1)
+            .file("proj-g/build.gradle.kts", 1)
+            .file("proj-g/src/main/kotlin/App.kt", 1)
+            .file("proj-g/build/classes/kotlin/main/App.class", 40)
+            .file("proj-g/.gradle/8.10/fileHashes/x.bin", 50)
+            .file("proj-m/pom.xml", 1)
+            .file("proj-m/src/main/java/App.java", 1)
+            .file("proj-m/target/classes/App.class", 60)
+    }
+
+    #[test]
+    fn gradle_and_maven_caches_and_build_output_are_each_one_plannable_item() {
+        let items = scan(&jvm_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.gradle/caches".into(), "gradle-cache"),
+                ("/home/ana/.gradle/wrapper/dists".into(), "gradle-cache"),
+                ("/home/ana/.m2/repository".into(), "maven-repository"),
+                ("/home/ana/proj-g/.gradle".into(), "gradle-project-cache"),
+                ("/home/ana/proj-g/build".into(), "gradle-build"),
+                ("/home/ana/proj-m/target".into(), "maven-target"),
+            ]
+        );
+        for item in &items {
+            let cache = [gradle::CACHE.id, maven::REPOSITORY.id].contains(&item.detector);
+            let category = if cache {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{}", item.path.display());
+            assert_eq!(item.safety, Safety::Regenerates, "{}", item.path.display());
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                }
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn a_target_beside_a_pom_is_maven_s_and_a_cargo_target_stays_cargo_s() {
+        let tag = cargo_tag();
+        let tree = Tree::new(HOME)
+            .file("java/pom.xml", 1)
+            .file("java/target/classes/App.class", 10)
+            .file("rust/Cargo.toml", 1)
+            .file_with("rust/target/CACHEDIR.TAG", &tag)
+            .file("rust/target/debug/app", 20)
+            .file("both/pom.xml", 1)
+            .file("both/Cargo.toml", 1)
+            .file_with("both/target/CACHEDIR.TAG", &tag)
+            .file("both/target/debug/app", 30)
+            .file("tagged/pom.xml", 1)
+            .file_with("tagged/target/CACHEDIR.TAG", &tag)
+            .file("tagged/target/debug/app", 40);
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [
+                ("/home/ana/both/target".into(), cargo_target::DETECTOR.id),
+                ("/home/ana/java/target".into(), maven::TARGET.id),
+                ("/home/ana/rust/target".into(), cargo_target::DETECTOR.id),
+                ("/home/ana/tagged/target".into(), cargo_target::DETECTOR.id),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_gradle_user_home_is_never_claimed_whole_beside_a_home_build_script() {
+        let tree = Tree::new(HOME)
+            .file("build.gradle", 1)
+            .file(".gradle/caches/modules-2/x.jar", 10)
+            .file(".gradle/wrapper/dists/gradle-8.10-bin/x.zip", 20)
+            .file(".gradle/gradle.properties", 1)
+            .file(".gradle/init.d/mirror.gradle", 1);
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [
+                ("/home/ana/.gradle/caches".into(), "gradle-cache"),
+                ("/home/ana/.gradle/wrapper/dists".into(), "gradle-cache"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gradle_and_maven_build_output_is_grouped_by_its_repository() {
+        let repo = |rel: &str| ProjectContext {
+            repo_root: Some(Path::new(HOME).join(rel)),
+            ..ProjectContext::default()
+        };
+        let tree = jvm_home()
+            .project("proj-g", repo("proj-g"))
+            .project("proj-m", repo("proj-m"));
+        let items = scan(&tree, REGISTRY);
+        for (path, rel) in [
+            ("/home/ana/proj-g/build", "proj-g"),
+            ("/home/ana/proj-g/.gradle", "proj-g"),
+            ("/home/ana/proj-m/target", "proj-m"),
+        ] {
+            let item = item_of(&items, path);
+            assert_eq!(item.project, ProjectGroup::of(&repo(rel)), "{path}");
+            assert!(item.project.is_some(), "{path}");
+            assert!(item.owner.is_some(), "{path}");
+        }
+        let cache = item_of(&items, "/home/ana/.gradle/caches");
+        assert_eq!(cache.project, None);
+        assert_eq!(cache.owner, None);
     }
 }

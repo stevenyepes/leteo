@@ -6,7 +6,7 @@
 //! `go clean -cache` takes no path: go removes the cache it resolves from
 //! `GOCACHE` and its env file. So it is used only when a probe of `go env
 //! GOCACHE` reported the cache claimed, and the Step shows that path beside
-//! the command (D278).
+//! the command (D280).
 
 use super::{never_orphaned, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety, GO_BUILD_CACHE};

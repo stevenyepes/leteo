@@ -453,7 +453,7 @@ one that is settled goes into DECISIONS.md and leaves this list.
   cache moved by config or environment is not found. This is the same gap as the
   `pnpm store path` and `yarn cache dir` probes in §7, and needs the same bounded
   runner and the same decision on a failed or slow probe.
-- **Nothing fills `GO_BUILD_CACHE` or `GO_MOD_CACHE`** ([D278](DECISIONS.md)).
+- **Nothing fills `GO_BUILD_CACHE` or `GO_MOD_CACHE`** ([D280](DECISIONS.md)).
   `adapters::go_env::path` parses `go env GOCACHE` and `go env GOMODCACHE`, but
   nothing runs them. Until the shell does, the Go detectors claim only
   `~/.cache/go-build` and `~/go/pkg/mod`, and `go clean -cache` or

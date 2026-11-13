@@ -7,7 +7,7 @@
 //! the fallback makes the tree writable by its owner first. `go clean
 //! -modcache` takes no path, so it is used only when a probe of `go env
 //! GOMODCACHE` reported the cache claimed, and the Step shows that path
-//! beside the command (D278).
+//! beside the command (D280).
 
 use super::{never_orphaned, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety, GO_MOD_CACHE};

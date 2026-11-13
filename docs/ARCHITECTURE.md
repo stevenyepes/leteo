@@ -186,8 +186,11 @@ crate.
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
 │           │   ├── uv.rs              ~/.cache/uv, cleaned by uv cache clean with --cache-dir pinned (D234)
 │           │   ├── pip.rs             ~/.cache/pip, cleaned by pip cache purge with --cache-dir pinned (D234)
-│           │   ├── go_build.rs        ~/.cache/go-build, go clean -cache only at a probe-reported path, else rm (D278)
-│           │   ├── go_mod.rs          ~/go/pkg/mod, go clean -modcache only at a probe-reported path, else chmod -R u+w then rm (D278)
+│           │   ├── poetry.rs          ~/.cache/pypoetry/{cache,artifacts}, rm of each; POETRY_CACHE moves it (D278)
+│           │   ├── conda_pkgs.rs      <conda root>/pkgs, cleaned by conda clean --all -y; CONDA_ROOTS (D278)
+│           │   ├── conda_env.rs       <conda root>/envs/*, one amber Item per env, conda env remove -y --prefix (D278)
+│           │   ├── go_build.rs        ~/.cache/go-build, go clean -cache only at a probe-reported path, else rm (D280)
+│           │   ├── go_mod.rs          ~/go/pkg/mod, go clean -modcache only at a probe-reported path, else chmod -R u+w then rm (D280)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
@@ -212,6 +215,8 @@ crate.
 │           │   ├── toolchains.rs      identity(), flag_unpinned(): a version dir's tool and version, and the post-walk unpinned flag (D230)
 │           │   ├── cargo_shared_target.rs  the configured shared target dir (D84)
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
+│           │   ├── gradle.rs          CACHE: ~/.gradle/{caches,wrapper/dists}; BUILD and PROJECT_CACHE: build/ and .gradle/ beside build.gradle(.kts), never ~/.gradle; rm of each (D279)
+│           │   ├── maven.rs           REPOSITORY: ~/.m2/repository; TARGET: target/ beside pom.xml unless cargo's; rm of each (D279)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
 │           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38); occupied() reads a grouped Item's rm operands (D233)
@@ -231,7 +236,7 @@ crate.
 │               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name; config_subvolume(): a config file's SUBVOLUME (D251)
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
-│               ├── go_env.rs          path(): one go env GOCACHE / GOMODCACHE line into the cache path (D278)
+│               ├── go_env.rs          path(): one go env GOCACHE / GOMODCACHE line into the cache path (D280)
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
 │               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
@@ -518,7 +523,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
   nothing feeds `libvirt` yet. `detectors/steam.rs` holds two detectors and
   `games()`, a post-pass over the Steam app manifests the engine reads, which
-  nothing feeds yet (D272).
+  nothing feeds yet (D272). `detectors/gradle.rs` holds three detectors and
+  `detectors/maven.rs` two (D279).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.
@@ -577,7 +583,7 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    itself (D39, D89, D111). No probe fills `tool_paths` yet; the engine sets only
    `HF_HUB`, from `$HF_HOME` (D227), so every other `ToolPath` detector matches
    its default. `GO_BUILD_CACHE` and `GO_MOD_CACHE` have a pure parser for the
-   probe's output, `adapters::go_env::path`, but nothing runs `go env` yet (D278).
+   probe's output, `adapters::go_env::path`, but nothing runs `go env` yet (D280).
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
    and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed`, `NamedTag` and `HoldsFile` (2) >
@@ -1272,7 +1278,7 @@ Run never trusts those figures: preflight reads them again (D266).
   `skipped`, carrying the preflight result.
 
 Otherwise the Step's argv is spawned exactly as the user was shown it, program
-first; a `user-commands` Step's argvs, such as `chmod -R u+w` then `rm` (D278),
+first; a `user-commands` Step's argvs, such as `chmod -R u+w` then `rm` (D280),
 are spawned so one after another, each only once the one before ended `done`, and
 the Step ends as the first that did not. Each runs with no shell and no
 rewriting: `Command::new(argv[0]).args(&argv[1..])`, in its own process group (`process_group(0)`), with `/` as its working directory, stdin

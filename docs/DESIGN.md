@@ -474,7 +474,7 @@ remainder, so paru's other subdirectories are no longer listed.
 
 The canvas also draws rows the Scan has no detector for, and the screen draws none
 of them (Departure 40): Gradle, Maven and NuGet caches. Go's build and module
-caches are emerald rows (D278): `go clean -cache` or `go clean -modcache`, shown
+caches are emerald rows (D280): `go clean -cache` or `go clean -modcache`, shown
 with the cache's path as a trailing `# <path>` comment, once a probe reports
 that path; until then `rm -rf` of the build cache and `chmod -R u+w -- <path> &&
 rm -rf --one-file-system -- <path>` of the module cache. The screen flags
@@ -1347,7 +1347,7 @@ Where the app knowingly differs from the canvas:
 40. **No rows for detectors that do not exist.** The Package caches, Containers
     and System & apps artboards draw rows the Scan cannot produce: Gradle,
     Maven and NuGet, Podman and libvirt.
-    The Go build and module caches now exist (D278), and differ from the
+    The Go build and module caches now exist (D280), and differ from the
     artboard: `go clean -modcache` is shown with the cache's path as a trailing
     `# <path>` comment, and only once a probe reports that path, which nothing
     does yet; until then the module cache's command is `chmod -R u+w -- <path>

@@ -7002,7 +7002,100 @@ Rejected:
   review sheet and `start_run`, as the Snapshots screen's selection does, so no
   second deletion path exists.
 
-## 2026-11-13 — D278: Go's build and module caches, cleaned by `go clean` only at a probe-reported path
+## 2026-11-12 — D278: poetry's cache is removed by child; conda envs are pinned by `--prefix`
+
+The Python detectors gain poetry and conda, as three pure detectors.
+
+- **poetry.** `poetry` claims `cache/` and `artifacts/` of the cache dir,
+  `~/.cache/pypoetry` by default or the path the host supplies under
+  `POETRY_CACHE` (as `poetry config cache-dir` reports it; no host fills it
+  yet), as one emerald Package caches Item each, removed with `rm`. Poetry has
+  no flag that pins the cache dir it clears, so `poetry cache clear` would clear
+  whatever its config or `POETRY_CACHE_DIR` resolves, which the Plan cannot
+  check (D67). It also clears only `cache/repositories/<repo>`, never
+  `artifacts/`, so the space shown and the space freed would differ.
+  `virtualenvs/` is never claimed: its venvs hold `pyvenv.cfg` and no manifest,
+  so `python-venv-unmanaged` lists each as the user's call. The `~/.cache`
+  remainder skips `pypoetry/`, since it holds claimed Items.
+- **conda package cache.** `conda-pkgs` claims `pkgs/` under each conda root in
+  home (`~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge`,
+  `~/.conda`) as an emerald Item, cleaned by `conda clean --all -y` with conda on
+  the host, else by `rm`. That command names no tree, like `bun pm cache rm`
+  (D221): the Plan's allowlist takes it with nothing after it, and two such
+  Items merge into one Step.
+- **conda environments.** `conda-env` claims each `envs/*` under the same roots
+  as its own amber Item, never pre-selected. With conda on the host it is
+  removed by `conda env remove -y --prefix <env>`; the allowlist row requires
+  `--prefix` and admits nothing else, and the prefix goes through the
+  remove-path rule. `-n <name>` is refused: a name resolves against the
+  `envs_dirs` of whichever conda is on `PATH`, so with two roots each holding
+  an env of that name it could remove the one not shown.
+- **Roots under `/opt`** are root-owned and not claimed; removing them would
+  need polkit, a §6 Gate.
+
+Not verified: the poetry and conda command syntax was not checked against
+their docs or a real install (no network, neither tool installed). A Step runs
+with `PATH=/usr/bin`, so a `conda` only in `~/miniconda3/bin` is not found
+there, as with uv today; and `CONDA_PKGS_DIRS`/`CONDARC` are not yet removed
+from a Step's environment.
+
+Rejected:
+
+- **One poetry Item at the cache dir.** It would bundle every poetry venv into
+  a pre-selectable emerald row.
+- **`conda env remove -n <name>`.** See above.
+
+## 2026-11-12 — D279: Gradle and Maven output is removed with rm; maven-target yields to cargo
+
+The Java/Kotlin detectors add Gradle and Maven as five pure detectors in
+`detectors/gradle.rs` and `detectors/maven.rs`, listed in `REGISTRY` right after
+`cargo-target`. Every Item is emerald (Regenerates) and removed with
+`rm -rf --one-file-system -- <path>`, which the Plan's `rm` row already takes.
+
+- **Caches.** `gradle-cache` claims `~/.gradle/caches` and
+  `~/.gradle/wrapper/dists` as one Package caches Item each, with a note to stop
+  any running daemon (`gradle --stop`) first. `maven-repository` claims
+  `~/.m2/repository`. `~/.gradle` and `~/.m2` themselves are never claimed: they
+  hold `gradle.properties`, `init.d` and `settings.xml`, which nothing
+  regenerates.
+- **Project output.** `gradle-build` claims `build/` and `gradle-project-cache`
+  claims `.gradle/` beside a `build.gradle` or `build.gradle.kts` regular file
+  (a symlink or directory by that name does not count). `maven-target` claims
+  `target/` beside a `pom.xml` regular file. All three are Build artifacts, so
+  they get the Owner and ProjectGroup of their repository like any other.
+- **`~/.gradle` refusal.** `gradle-project-cache` never claims `~/.gradle`, even
+  beside a `~/build.gradle`: a stray build script in home would otherwise turn
+  the Gradle user home, credentials included, into one pre-selected Item. The
+  walk descends instead and finds the two caches.
+- **The `target/` marker rule.** cargo also writes `target/`. `maven-target`
+  refuses one whose parent holds a `Cargo.toml`, or that holds a `CACHEDIR.TAG`
+  written by cargo, even beside a `pom.xml`; `cargo-target` lists it. It reads
+  `CACHEDIR.TAG` through its own `files_to_read`, so it does not rely on
+  `cargo-target` being registered. A tie at specificity 2 would also go to
+  `cargo-target` by registry order.
+- **Not followed yet.** `GRADLE_USER_HOME` and Maven's `maven.repo.local` /
+  `settings.xml` `localRepository` can move the caches. No host probe fills a
+  `tool_paths` key for them, so the fixed `~/` paths are used; a later probe
+  can switch to `Signature::ToolPath`/`ToolPathChild` as poetry does (D278).
+  A Gradle subproject with no build script of its own has a `build/` this rule
+  does not claim: claiming one without a marker risks taking non-Gradle output.
+
+Not verified: no Gradle or Maven install was available and there was no
+network, so the paths are from the tools' documented defaults, not a real
+home.
+
+Rejected:
+
+- **`./gradlew clean`.** Executability is not in `DirEvidence`, so the core
+  cannot tell a `gradlew` is runnable. The Plan admits only bare program names
+  or `/usr/bin/<name>`, and a Step runs from `/`, so `./gradlew` would resolve
+  to `/gradlew`. It runs the repository's own build scripts and may download a
+  distribution. And `clean` removes what the build configures, every
+  subproject's `build/` but never `.gradle/`, so the tree removed would differ
+  from the tree shown (D64, D278).
+- **`mvn clean`.** The same: it runs the project's plugins and removes what the
+  build configures rather than the claimed path.
+## 2026-11-13 — D280: Go's build and module caches, cleaned by `go clean` only at a probe-reported path
 
 `go-build` claims `~/.cache/go-build` and `go-mod` claims `~/go/pkg/mod`, each as one
 `Regenerates` Item in Package caches with Unknown staleness, never orphaned, beside

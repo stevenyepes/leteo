@@ -61,6 +61,8 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod conda_env;
+pub mod conda_pkgs;
 pub mod coredump;
 pub mod docker;
 pub mod firefox;
@@ -70,12 +72,14 @@ pub mod flatpak_system;
 pub mod flatpak_user;
 pub mod go_build;
 pub mod go_mod;
+pub mod gradle;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod journal;
 pub mod large_file;
 pub mod libvirt;
 pub mod lm_studio;
+pub mod maven;
 pub mod mise;
 pub mod node_modules;
 pub mod npm;
@@ -88,6 +92,7 @@ pub mod paru;
 pub mod pip;
 pub mod pnpm;
 pub mod podman;
+pub mod poetry;
 pub mod pyenv;
 pub mod python_pycache;
 pub mod python_venv;
@@ -605,6 +610,9 @@ pub static REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     uv::DETECTOR,
     pip::DETECTOR,
+    poetry::DETECTOR,
+    conda_pkgs::DETECTOR,
+    conda_env::DETECTOR,
     go_build::DETECTOR,
     go_mod::DETECTOR,
     pacman_cache::DETECTOR,
@@ -629,6 +637,11 @@ pub static REGISTRY: &[Detector] = &[
     mise::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
+    gradle::CACHE,
+    gradle::BUILD,
+    gradle::PROJECT_CACHE,
+    maven::REPOSITORY,
+    maven::TARGET,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,

@@ -796,7 +796,9 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// `uv`, `pip`, `npm`, `pnpm` and `yarn` must pin the tree they remove;
 /// `go clean` names no tree and passes only as a `ToolCommandAt`;
 /// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
-/// uninstall --user --unused -y` (D221). `cargo` must pin its build dir with
+/// uninstall --user --unused -y` (D221) or `conda clean --all -y`. `conda env
+/// remove -y` must pin the environment by `--prefix`, never by a `-n` name
+/// another conda root could resolve (D278). `cargo` must pin its build dir with
 /// `--config`, to its `--target-dir` (D93, D194).
 /// Privileged argvs are closed by [`PrivilegedOp`] instead. A detector that
 /// adds a new tool command adds its row here.
@@ -853,12 +855,21 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         },
     ),
     ("bun", &["pm", "cache", "rm"], Tail::Empty),
+    ("conda", &["clean", "--all", "-y"], Tail::Empty),
+    (
+        "conda",
+        &["env", "remove", "-y"],
+        Tail::Flags {
+            allowed: &["--prefix"],
+            required: &["--prefix"],
+        },
+    ),
     // `go clean` takes no path: the go detectors emit it only as a
-    // `ToolCommandAt`, whose probe-reported path is checked instead (D278).
+    // `ToolCommandAt`, whose probe-reported path is checked instead (D280).
     ("go", &["clean", "-cache"], Tail::Empty),
     ("go", &["clean", "-modcache"], Tail::Empty),
     // The first half of `RemoveReadOnlyTree`: Go writes its module cache
-    // read-only, so `rm` alone fails partway (D278).
+    // read-only, so `rm` alone fails partway (D280).
     ("chmod", CHMOD_PREFIX, Tail::Operands),
     // The docker prunes, each exactly as the docker detector emits it, so no
     // flag can widen one (D106), and each pinned to the rootful daemon's
@@ -1025,11 +1036,12 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// ancestor of home or a mount point. A `cargo` `--manifest-path` is not
 /// removed, so it must only be absolute and hold no `..`. A `uv` or `pip`
 /// must name its `--cache-dir`, a `npm` its `--cache`, a `pnpm` its
-/// `--store-dir` and a `yarn` its `--cache-folder`: without one, the tool takes the tree from
+/// `--store-dir`, a `yarn` its `--cache-folder` and a `conda env remove` its
+/// `--prefix`: without one, the tool takes the tree from
 /// config files and the environment, which the Plan does not pin (D67). The
 /// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
-/// `docker --host … prune` (D106, D107) and `flatpak uninstall --user
-/// --unused -y` (D221), take no operand and pass.
+/// `docker --host … prune` (D106, D107), `flatpak uninstall --user
+/// --unused -y` (D221) and `conda clean --all -y` (D278), take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -1080,14 +1092,16 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 /// `RemoveReadOnlyTree` or a `ToolCommandAt` (with its argv's own trees,
 /// unless it runs `go`), the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
 /// `cargo clean`, the `--cache-dir` of `uv` and `pip`, the `--cache` of
-/// `npm`, the `--store-dir` of `pnpm` and the `--cache-folder` of `yarn`. `Ok(None)`
+/// `npm`, the `--store-dir` of `pnpm`, the `--cache-folder` of `yarn` and the
+/// `--prefix` of `conda env remove`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
-/// other program, of which only `gio trash --empty`, `bun pm cache rm`, the
-/// `docker … prune`s and `flatpak uninstall --user --unused -y` are listed. `Err` for a `RemoveTree`,
+/// other program or `conda` subcommand, of which only `gio trash --empty`,
+/// `bun pm cache rm`, the `docker … prune`s, `flatpak uninstall --user
+/// --unused -y` and `conda clean --all -y` are listed. `Err` for a `RemoveTree`,
 /// `RemoveReadOnlyTree` or `ToolCommandAt` path that is not UTF-8
 /// (`NonUtf8`), for a `rm`, `chmod`, `find`, `cargo`, `uv`, `pip`, `npm`,
-/// `pnpm` or `yarn` that names no tree or leaves a flag without its value
-/// (`MissingOperand`), for a `rm` or `chmod` that does not start with
+/// `pnpm`, `yarn` or `conda env` that names no tree or leaves a flag without
+/// its value (`MissingOperand`), for a `rm` or `chmod` that does not start with
 /// [`RM_PREFIX`] or [`CHMOD_PREFIX`] (`MissingOperand`), and for a bare `go`
 /// argv, which names no tree: only a `ToolCommandAt` pins it
 /// (`MissingOperand`).
@@ -1132,6 +1146,9 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
         "npm" => flag_values(args, "--cache").ok_or(UnsafePath::MissingOperand)?,
         "pnpm" => flag_values(args, "--store-dir").ok_or(UnsafePath::MissingOperand)?,
         "yarn" => flag_values(args, "--cache-folder").ok_or(UnsafePath::MissingOperand)?,
+        "conda" if args.first().map(String::as_str) == Some("env") => {
+            flag_values(args, "--prefix").ok_or(UnsafePath::MissingOperand)?
+        }
         _ => return Ok(None),
     };
     if trees.is_empty() {
@@ -4365,6 +4382,164 @@ mod tests {
             Err(PlanError::DuplicateCommand {
                 first: ItemId(0),
                 second: ItemId(1),
+            })
+        );
+    }
+
+    /// The conda row's package-cache command, which takes no arguments.
+    const CONDA_CLEAN: &[&str] = &["conda", "clean", "--all", "-y"];
+
+    /// The conda row's environment removal, pinned to `prefix`.
+    fn conda_env_remove(prefix: &str) -> CleanMethod {
+        tool(&["conda", "env", "remove", "-y", "--prefix", prefix])
+    }
+
+    #[test]
+    fn conda_clean_and_a_pinned_env_remove_plan_as_user_level_steps() {
+        let scan = scan(vec![
+            item(
+                "/home/ana/miniconda3/pkgs",
+                Category::PackageCaches,
+                300,
+                tool(CONDA_CLEAN),
+            ),
+            item(
+                "/home/ana/.conda/pkgs",
+                Category::PackageCaches,
+                200,
+                tool(CONDA_CLEAN),
+            ),
+            item(
+                "/home/ana/miniconda3/envs/ml",
+                Category::PackageCaches,
+                100,
+                conda_env_remove("/home/ana/miniconda3/envs/ml"),
+            ),
+        ]);
+        let plan = plan_all(&scan);
+        for step in plan.steps() {
+            assert!(!step.needs_root(), "{step:?}");
+        }
+        let mut displays: Vec<(&str, usize)> = plan
+            .steps()
+            .iter()
+            .map(|s| (s.display(), s.item_ids().len()))
+            .collect();
+        displays.sort_unstable();
+        // `conda clean` names no tree, so its two Items share one Step.
+        assert_eq!(
+            displays,
+            [
+                ("conda clean --all -y", 2),
+                (
+                    "conda env remove -y --prefix /home/ana/miniconda3/envs/ml",
+                    1
+                ),
+            ]
+        );
+        let joined = [
+            "conda",
+            "env",
+            "remove",
+            "-y",
+            "--prefix=/home/ana/.conda/envs/x",
+        ];
+        assert!(plan_with(tool(&joined)).is_ok());
+    }
+
+    #[test]
+    fn a_conda_argv_other_than_its_two_rows_is_unlisted() {
+        let refused: &[&[&str]] = &[
+            &["conda", "env", "remove", "-n", "ml", "-y"],
+            &["conda", "env", "remove", "-y", "-n", "ml"],
+            &["conda", "env", "remove", "-y"],
+            &[
+                "conda",
+                "env",
+                "remove",
+                "--prefix",
+                "/home/ana/miniconda3/envs/ml",
+            ],
+            &[
+                "conda",
+                "env",
+                "remove",
+                "-y",
+                "--prefix",
+                "/home/ana/miniconda3/envs/ml",
+                "--prefix",
+                "/home/ana/miniconda3/envs/web",
+            ],
+            &[
+                "conda",
+                "env",
+                "remove",
+                "-y",
+                "--prefix",
+                "/home/ana/miniconda3/envs/ml",
+                "--all",
+            ],
+            &["conda", "clean", "--all", "-y", "--force-pkgs-dirs"],
+            &["conda", "clean", "--all"],
+            &["conda", "clean", "-y", "--all"],
+            &["conda", "remove", "--all", "-y"],
+            &["/home/ana/miniconda3/bin/conda", "clean", "--all", "-y"],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+        assert!(plan_with(tool(&["/usr/bin/conda", "clean", "--all", "-y"])).is_ok());
+    }
+
+    #[test]
+    fn a_conda_env_prefix_is_path_checked() {
+        assert_eq!(
+            plan_with(conda_env_remove("/")),
+            unsafe_path("/", UnsafePath::Root)
+        );
+        assert_eq!(
+            plan_with(conda_env_remove(HOME)),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            plan_with(conda_env_remove("envs/ml")),
+            unsafe_path("envs/ml", UnsafePath::Relative)
+        );
+        assert_eq!(
+            plan_with(conda_env_remove("/mnt/data")),
+            unsafe_path("/mnt/data", UnsafePath::MountRoot)
+        );
+        assert_eq!(
+            plan_with(tool(&["conda", "env", "remove", "-y", "--prefix"])),
+            unsafe_path("", UnsafePath::MissingOperand)
+        );
+        // The env Step removes its prefix, so an Item inside it overlaps.
+        let scan = scan(vec![
+            item(
+                "/home/ana/miniconda3/envs/ml",
+                Category::PackageCaches,
+                100,
+                conda_env_remove("/home/ana/miniconda3/envs/ml"),
+            ),
+            item(
+                "/home/ana/miniconda3/envs/ml/lib",
+                Category::PackageCaches,
+                50,
+                tree("/home/ana/miniconda3/envs/ml/lib"),
+            ),
+        ]);
+        assert_eq!(
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
+            Err(PlanError::OverlappingRemoval {
+                outer: ItemId(0),
+                inner: ItemId(1),
             })
         );
     }
