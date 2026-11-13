@@ -34,8 +34,8 @@ pub use category::Category;
 pub(crate) use clean_method::{cargo_build_dir_config, display_argv, is_unsafe_display_char};
 pub use clean_method::{CleanMethod, SteamAction, STEAM_MOVE_URL};
 pub use evidence::{
-    DirEvidence, Entry, EntryKind, HostContext, ProjectContext, HF_HUB, MAX_READ_BYTES, PIP_CACHE,
-    PNPM_STORE, UV_CACHE, YARN_CACHE,
+    DirEvidence, Entry, EntryKind, HostContext, ProjectContext, GO_BUILD_CACHE, GO_MOD_CACHE,
+    HF_HUB, MAX_READ_BYTES, PIP_CACHE, PNPM_STORE, UV_CACHE, YARN_CACHE,
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
 pub use gate::{

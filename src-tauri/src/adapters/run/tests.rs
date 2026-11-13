@@ -2266,6 +2266,79 @@ fn a_failed_step_is_recorded_and_the_steps_after_it_still_run() {
 }
 
 #[test]
+fn a_user_step_runs_each_next_argv_only_once_the_one_before_ended_done() {
+    let root = fixture();
+    let [a, b] = ["a", "b"].map(|name| root.join("home").join(name));
+    tree(&a);
+    tree(&b);
+    let (mut steps, ctx) = run_steps(&root, &[a.clone(), b.clone()]);
+    steps[0].argv = vec!["/usr/bin/false".to_owned()];
+    steps[0].then = vec![rm(&a)];
+    steps[1].argv = vec!["/usr/bin/true".to_owned()];
+    steps[1].then = vec![rm(&b)];
+
+    let (results, _) = execute_all(&steps, &ctx);
+
+    let outcomes = outcomes(&results);
+    assert!(
+        matches!(
+            outcomes[0],
+            StepOutcome::Failed {
+                exit_code: Some(1),
+                ..
+            }
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(outcomes[1], StepOutcome::Done);
+    assert_eq!(fs::read(a.join("keep")).unwrap(), b"keep");
+    assert!(!b.exists());
+}
+
+#[test]
+fn a_read_only_tree_step_makes_the_tree_writable_then_removes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fixture();
+    let path = root.join("home/go/pkg/mod");
+    let module = path.join("golang.org/x/text@v0.1.0");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("go.mod"), b"module x").unwrap();
+    for dir in [&module, &path.join("golang.org/x")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let session = ScanSession::default();
+    let read_only = Item {
+        clean: CleanMethod::RemoveReadOnlyTree { path: path.clone() },
+        ..item(&path, 1024)
+    };
+    session.store(last_scan(&root, vec![category("test", vec![read_only])]));
+    let (scan, plan) = plan_for_selection(&session, std::slice::from_ref(&path), &[]).unwrap();
+    let [step] = plan.steps() else {
+        panic!("one Step: {:?}", plan.steps());
+    };
+    let step = RunStep::of(step, &scan);
+    let shown = path.display().to_string();
+    assert_eq!(
+        (step.argv.clone(), step.then.clone()),
+        (
+            ["chmod", "-R", "u+w", "--", &shown]
+                .map(str::to_owned)
+                .to_vec(),
+            vec![["rm", "-rf", "--one-file-system", "--", &shown]
+                .map(str::to_owned)
+                .to_vec()],
+        )
+    );
+    assert_eq!(step.removed_operands, std::slice::from_ref(&path));
+    let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
+
+    let (results, _) = execute_all(std::slice::from_ref(&step), &ctx);
+
+    assert_eq!(outcomes(&results), [StepOutcome::Done]);
+    assert!(!path.exists());
+}
+
+#[test]
 fn a_step_that_depends_on_a_failed_step_is_not_run() {
     let root = fixture();
     let [a, b] = ["a", "b"].map(|name| root.join("home").join(name));

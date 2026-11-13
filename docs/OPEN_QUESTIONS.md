@@ -453,6 +453,14 @@ one that is settled goes into DECISIONS.md and leaves this list.
   cache moved by config or environment is not found. This is the same gap as the
   `pnpm store path` and `yarn cache dir` probes in §7, and needs the same bounded
   runner and the same decision on a failed or slow probe.
+- **Nothing fills `GO_BUILD_CACHE` or `GO_MOD_CACHE`** ([D278](DECISIONS.md)).
+  `adapters::go_env::path` parses `go env GOCACHE` and `go env GOMODCACHE`, but
+  nothing runs them. Until the shell does, the Go detectors claim only
+  `~/.cache/go-build` and `~/go/pkg/mod`, and `go clean -cache` or
+  `go clean -modcache` is never chosen: the build cache falls back to `rm -rf`
+  and the module cache to `chmod -R u+w` then `rm -rf`. Once a probe fills them,
+  `go clean` re-resolves its cache at Run time, the pinning gap of §7, so the
+  runner should probe again before the Step and refuse it when the path moved.
 - **Nothing reads `PIPX_HOME` or `UV_TOOL_DIR`.** Neither venv detector claims a
   direct child of `~/.local/share/pipx/venvs`, the legacy `~/.local/pipx/venvs`
   or `~/.local/share/uv/tools`, because removing an installed tool's venv breaks

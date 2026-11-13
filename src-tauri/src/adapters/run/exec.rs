@@ -230,7 +230,7 @@ fn outcome_of(
             let mounts = MountPoints::read(ctx, read_mountinfo);
             run_move(step.id, moving, ctx, &mounts, stop, on_event)
         }
-        None => run_argv(step.id, &step.argv, stop, on_event),
+        None => run_argv(step.id, &step.argv, &step.then, stop, on_event),
     }
 }
 
@@ -581,6 +581,13 @@ fn run_gated(
 /// exits 0, else [`StepOutcome::Failed`] with its exit code or signal and
 /// its last [`STDERR_TAIL_LINES`] stderr lines.
 ///
+/// Each of `then` runs after it, in order, the same way, only once the one
+/// before it ended done, and the Step ends as the first that did not, or
+/// done when all did: so the `rm` of a `chmod` then `rm` Step never runs
+/// when the `chmod` failed. A stop requested between two argvs starts no
+/// more and ends the Step [`StepOutcome::Stopped`]. They share one output:
+/// the line limit counts every argv's lines together.
+///
 /// Each line it writes is cut to [`LINE_BYTES`]. Its first
 /// [`STEP_LINE_LIMIT`] lines are sent to `on_event` as [`RunEvent::Line`]s;
 /// the rest are only counted (stderr ones still kept for the tail), and
@@ -610,11 +617,22 @@ fn run_gated(
 fn run_argv(
     step: StepId,
     argv: &[String],
+    then: &[Vec<String>],
     stop: &StopHandle,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> StepOutcome {
     let mut output = Output::new(step, on_event);
-    let outcome = run_command(argv, stop, &mut output);
+    let mut outcome = run_command(argv, stop, &mut output);
+    for next in then {
+        if outcome != StepOutcome::Done {
+            break;
+        }
+        outcome = if stop.is_requested() {
+            StepOutcome::Stopped
+        } else {
+            run_command(next, stop, &mut output)
+        };
+    }
     output.finish();
     outcome
 }

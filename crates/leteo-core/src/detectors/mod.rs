@@ -68,6 +68,8 @@ pub mod firefox;
 mod fixture;
 pub mod flatpak_system;
 pub mod flatpak_user;
+pub mod go_build;
+pub mod go_mod;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod journal;
@@ -603,6 +605,8 @@ pub static REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     uv::DETECTOR,
     pip::DETECTOR,
+    go_build::DETECTOR,
+    go_mod::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
     podman::DETECTOR,

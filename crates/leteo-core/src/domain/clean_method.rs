@@ -26,9 +26,29 @@ pub enum CleanMethod {
         /// The full argv, program first.
         argv: Vec<String>,
     },
+    /// A tool's clean command that takes no path argument, such as `go clean
+    /// -modcache`: the tool removes the tree it resolves itself.
+    ///
+    /// Used only when a probe of the tool reported `path`, so the Step shows
+    /// the tree the tool will remove next to the command, and the Plan checks
+    /// that tree as it checks a removed one.
+    ToolCommandAt {
+        /// The full argv, program first.
+        argv: Vec<String>,
+        /// The tree the tool reported it cleans.
+        path: PathBuf,
+    },
     /// Remove the directory tree, without crossing filesystems: the fallback
     /// when no tool command fits.
     RemoveTree {
+        /// The tree to remove.
+        path: PathBuf,
+    },
+    /// Make a read-only tree writable by its owner, then remove it without
+    /// crossing filesystems: the fallback for a tree a tool writes
+    /// read-only, such as Go's module cache, where a plain `rm -rf` fails
+    /// partway.
+    RemoveReadOnlyTree {
         /// The tree to remove.
         path: PathBuf,
     },
@@ -65,14 +85,18 @@ impl CleanMethod {
     /// [`CleanMethod::display`] and the Run use.
     pub fn commands(&self) -> Vec<Vec<String>> {
         match self {
-            Self::ToolCommand { argv } => vec![argv.clone()],
-            Self::RemoveTree { path } => vec![vec![
-                "rm".to_string(),
-                "-rf".to_string(),
-                "--one-file-system".to_string(),
-                "--".to_string(),
-                path.to_string_lossy().into_owned(),
-            ]],
+            Self::ToolCommand { argv } | Self::ToolCommandAt { argv, .. } => vec![argv.clone()],
+            Self::RemoveTree { path } => vec![remove_argv(path)],
+            Self::RemoveReadOnlyTree { path } => vec![
+                vec![
+                    "chmod".to_string(),
+                    "-R".to_string(),
+                    "u+w".to_string(),
+                    "--".to_string(),
+                    path.to_string_lossy().into_owned(),
+                ],
+                remove_argv(path),
+            ],
             Self::Privileged { op } => op.commands(),
             Self::InSteam { .. } => Vec::new(),
         }
@@ -86,12 +110,23 @@ impl CleanMethod {
     /// (`is_unsafe_display_char`): an argument with one is written in bash
     /// ANSI-C quoting, so a crafted name cannot make the shown path render
     /// differently from the real one.
+    ///
+    /// A [`CleanMethod::ToolCommandAt`] line ends in `  # <path>`, a shell
+    /// comment, so the line runs the same in a shell and still shows the
+    /// tree the tool removes.
     pub fn display(&self) -> String {
-        self.commands()
+        let line = self
+            .commands()
             .iter()
             .map(|argv| display_argv(argv))
             .collect::<Vec<_>>()
-            .join(" && ")
+            .join(" && ");
+        match self {
+            Self::ToolCommandAt { path, .. } => {
+                format!("{line}  # {}", quote(&path.to_string_lossy()))
+            }
+            _ => line,
+        }
     }
 
     /// Whether this method runs as root. This is what makes the Step a Gate.
@@ -116,6 +151,17 @@ impl CleanMethod {
             ],
         }
     }
+}
+
+/// `rm -rf --one-file-system -- <path>`.
+fn remove_argv(path: &std::path::Path) -> Vec<String> {
+    vec![
+        "rm".to_string(),
+        "-rf".to_string(),
+        "--one-file-system".to_string(),
+        "--".to_string(),
+        path.to_string_lossy().into_owned(),
+    ]
 }
 
 /// One argv as a shell-quoted line, its arguments joined by a space: the
@@ -232,6 +278,52 @@ mod tests {
     }
 
     #[test]
+    fn remove_read_only_tree_makes_it_writable_then_removes_it() {
+        let method = CleanMethod::RemoveReadOnlyTree {
+            path: PathBuf::from("/home/u/go/pkg/mod"),
+        };
+        assert_eq!(
+            method.commands(),
+            vec![
+                ["chmod", "-R", "u+w", "--", "/home/u/go/pkg/mod"]
+                    .map(String::from)
+                    .to_vec(),
+                ["rm", "-rf", "--one-file-system", "--", "/home/u/go/pkg/mod"]
+                    .map(String::from)
+                    .to_vec(),
+            ]
+        );
+        assert_eq!(
+            method.display(),
+            "chmod -R u+w -- /home/u/go/pkg/mod && rm -rf --one-file-system -- /home/u/go/pkg/mod"
+        );
+    }
+
+    #[test]
+    fn tool_command_at_runs_its_argv_and_shows_its_path_as_a_comment() {
+        let method = CleanMethod::ToolCommandAt {
+            argv: ["go", "clean", "-modcache"].map(String::from).to_vec(),
+            path: PathBuf::from("/home/u/go/pkg/mod"),
+        };
+        assert_eq!(
+            method.commands(),
+            vec![["go", "clean", "-modcache"].map(String::from).to_vec()]
+        );
+        assert_eq!(method.display(), "go clean -modcache  # /home/u/go/pkg/mod");
+        let at = |path: &str| CleanMethod::ToolCommandAt {
+            argv: ["go", "clean", "-cache"].map(String::from).to_vec(),
+            path: PathBuf::from(path),
+        };
+        assert_eq!(
+            at("/data/go build").display(),
+            "go clean -cache  # '/data/go build'"
+        );
+        let shown = at("/data/a\nb").display();
+        assert_eq!(shown, r"go clean -cache  # $'/data/a\nb'");
+        assert_no_unsafe_char(&shown);
+    }
+
+    #[test]
     fn display_quotes_an_argument_with_a_space() {
         let method = CleanMethod::RemoveTree {
             path: PathBuf::from("/home/u/My Project/target"),
@@ -325,6 +417,19 @@ mod tests {
             ),
             (tree("/x"), r#"{"kind":"remove-tree","path":"/x"}"#),
             (
+                CleanMethod::ToolCommandAt {
+                    argv: vec!["go".to_string()],
+                    path: PathBuf::from("/x"),
+                },
+                r#"{"kind":"tool-command-at","argv":["go"],"path":"/x"}"#,
+            ),
+            (
+                CleanMethod::RemoveReadOnlyTree {
+                    path: PathBuf::from("/x"),
+                },
+                r#"{"kind":"remove-read-only-tree","path":"/x"}"#,
+            ),
+            (
                 CleanMethod::Privileged {
                     op: PrivilegedOp::CoredumpClean,
                 },
@@ -340,6 +445,15 @@ mod tests {
     fn only_privileged_needs_root() {
         assert!(!tool(&["cargo", "clean"]).needs_root());
         assert!(!CleanMethod::RemoveTree {
+            path: PathBuf::from("/tmp/x"),
+        }
+        .needs_root());
+        assert!(!CleanMethod::RemoveReadOnlyTree {
+            path: PathBuf::from("/tmp/x"),
+        }
+        .needs_root());
+        assert!(!CleanMethod::ToolCommandAt {
+            argv: vec!["go".to_string()],
             path: PathBuf::from("/tmp/x"),
         }
         .needs_root());

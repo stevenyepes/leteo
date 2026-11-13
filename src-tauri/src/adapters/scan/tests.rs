@@ -12,10 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, detector_ids, docker, firefox, hugging_face, jetbrains, large_file,
-    lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, pyenv, python_pycache,
-    python_venv, python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash, uv, vm_image,
-    vscode, yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, detector_ids, docker, firefox, go_build, go_mod, hugging_face,
+    jetbrains, large_file, lm_studio, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, pyenv,
+    python_pycache, python_venv, python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash,
+    uv, vm_image, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun, Signature,
+    StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -49,6 +50,8 @@ static WALK_REGISTRY: &[Detector] = &[
     bun::DETECTOR,
     uv::DETECTOR,
     pip::DETECTOR,
+    go_build::DETECTOR,
+    go_mod::DETECTOR,
     hugging_face::DETECTOR,
     lm_studio::DETECTOR,
     cargo_registry::DETECTOR,
@@ -439,7 +442,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
         &cache.join("mesa_shader_cache/blob"),
         &vec![b'p'; 24 * 1024],
     );
-    write(&cache.join("go-build/x/obj"), &vec![b'g'; 8 * 1024]);
+    write(&cache.join("fontconfig/x/obj"), &vec![b'g'; 8 * 1024]);
     write(&cache.join("loose-file"), b"not an entry");
     write(
         &run.home.join(".local/share/Trash/files/old"),
@@ -471,7 +474,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     assert_eq!(group.item.path, cache);
     assert_eq!(
         group.item.size_bytes,
-        du(&cache.join("mesa_shader_cache")) + du(&cache.join("go-build"))
+        du(&cache.join("mesa_shader_cache")) + du(&cache.join("fontconfig"))
     );
     assert!(group.size_complete);
     assert!(!group.preselected);
@@ -1492,7 +1495,7 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
     let report = run.report(WALK_REGISTRY);
     assert!(!result(&report, "thumbnails").items.is_empty());
 
-    write(&cache.join("go-build/obj"), &[b'g'; 8192]);
+    write(&cache.join("fontconfig/obj"), &[b'g'; 8192]);
     let category = rescanned(rescan(
         &input,
         &report,
@@ -1506,7 +1509,7 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
     assert_eq!(category.items[0].item.path, cache);
     assert_eq!(
         category.items[0].item.size_bytes,
-        du(&cache.join("mesa_shader_cache")) + du(&cache.join("go-build"))
+        du(&cache.join("mesa_shader_cache")) + du(&cache.join("fontconfig"))
     );
 }
 

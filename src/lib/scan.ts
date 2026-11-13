@@ -35,7 +35,11 @@ export interface SteamAction {
 /** How an Item is removed. */
 export type CleanMethod =
   | { kind: 'tool-command'; argv: string[] }
+  /** A tool command that names no tree, run only on the `path` a probe of the tool reported. */
+  | { kind: 'tool-command-at'; argv: string[]; path: string }
   | { kind: 'remove-tree'; path: string }
+  /** `chmod -R u+w` then `rm -rf` of `path`: a tree its tool writes read-only. */
+  | { kind: 'remove-read-only-tree'; path: string }
   | { kind: 'privileged'; op: PrivilegedOp }
   /** Nothing Leteo runs: the user acts in Steam (D272). */
   | { kind: 'in-steam'; actions: SteamAction[] };

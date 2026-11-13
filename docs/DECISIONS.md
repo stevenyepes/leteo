@@ -7001,3 +7001,73 @@ Rejected:
 - **A separate snapshot Plan path.** Pruning goes through `build_plan`, the
   review sheet and `start_run`, as the Snapshots screen's selection does, so no
   second deletion path exists.
+
+## 2026-11-13 — D278: Go's build and module caches, cleaned by `go clean` only at a probe-reported path
+
+`go-build` claims `~/.cache/go-build` and `go-mod` claims `~/go/pkg/mod`, each as one
+`Regenerates` Item in Package caches with Unknown staleness, never orphaned, beside
+uv and pip.
+
+- **Tool-path keys and a pure probe parser.** Each is a `ToolPath` with its own key,
+  `GO_BUILD_CACHE` (`go-build-cache`) and `GO_MOD_CACHE` (`go-mod-cache`), and the
+  default above. `adapters::go_env::path` reads one `go env GOCACHE` or
+  `go env GOMODCACHE` line into the path to put under the key: one non-empty,
+  absolute line with no `..` and no unsafe display character, else `None`
+  (`off`, empty output, a relative path, several lines). Core runs nothing, and no
+  shell probe fills either key yet (OPEN_QUESTIONS §16), so until one does every
+  Item takes the fallback below.
+- **`go clean` needs the probe's path.** `go clean -cache` and `go clean -modcache`
+  take no path: go removes whatever cache its environment and
+  `$XDG_CONFIG_HOME/go/env` resolve. So the detectors use them only when `go` is on
+  `PATH` **and** the host reported the claimed path under the key. With `go` but no
+  probe path, go would remove a tree nobody was shown, so the Item falls back.
+- **`CleanMethod::ToolCommandAt { argv, path }`.** A tool command that names no
+  tree, carrying the tree the probe reported. Its `commands()` is `[argv]`; its
+  `display()` is the quoted argv then `  # <quoted path>`, a shell comment, so the
+  line runs the same in a shell and still shows the path. The Plan reads `path` as
+  the removed tree, so it passes the remove-path refusals (home, `/`, a mount
+  point, relative, `..`) and the overlap check, and the argv's own trees are
+  checked too unless the program is `go`. A bare `ToolCommand` running `go` names
+  no tree and is refused as `MissingOperand`.
+- **`CleanMethod::RemoveReadOnlyTree { path }`**, the module cache's fallback.
+  go writes the module cache read-only, so `rm -rf` alone fails partway. It runs
+  `chmod -R u+w -- <path>` then `rm -rf --one-file-system -- <path>`, shown joined
+  by ` && `. The build cache is writable and falls back to plain `RemoveTree`.
+- **`StepKind::UserCommands { argvs }`.** `build_step` used only the first argv of a
+  user CleanMethod, so a two-argv method would have shown `chmod … && rm …` but run
+  only `chmod`. A user CleanMethod with more than one argv now builds a
+  `UserCommands` Step holding all of them, in order; one argv still builds
+  `UserCommand`. The Run maps it to `RunStep { argv, then }` and runs each argv in
+  turn through `run_command`, sharing one output, starting the next only once the
+  one before ended done: the `rm` never runs when the `chmod` failed. Its removed
+  operands are the union of its argvs' trees. It is fingerprinted under a new tag,
+  `3`, which leaves every earlier encoding as it was, so `FINGERPRINT_VERSION`
+  stays `v2`.
+- **Three allowlist rows (Gate, approved).** `USER_PROGRAMS` gains
+  `go clean -cache` and `go clean -modcache`, each `Tail::Empty`, and
+  `chmod -R u+w --` with `Tail::Operands`; `command_trees` reads `chmod`'s operands,
+  so they are path-checked. Each new runnable command is an AGENTS §6 Gate; the
+  feature brief named `go clean -cache`, `go clean -modcache` and the
+  `chmod -R u+w` + `rm -rf` fallback, which is the user's approval of these rows, as
+  in D234. If the approval is withdrawn, the rows go and the detectors fall back to
+  `RemoveTree`, which then fails partway on the module cache.
+
+Known gaps:
+
+- **Pinning.** `go clean` re-resolves its cache at Run time. If the user changes
+  `GOCACHE` or `GOMODCACHE` between Scan and Run, a different tree goes; the same
+  class of gap as `bun pm cache rm` (OPEN_QUESTIONS §7). A Run-time re-probe
+  belongs to the future probe runner.
+- **`chmod -R` crosses mounts.** chmod has no `--one-file-system`, so a filesystem
+  mounted inside the module cache would get `u+w`: permissions only, since the
+  `rm` that follows stays on one filesystem, and the Plan already refuses a path
+  that holds a known mount point.
+
+Rejected:
+
+- **`env GOMODCACHE=<path> go clean -modcache`** to pin the tree: `env` is a
+  wrapper the shell rule refuses.
+- **`find <path> -xdev -exec chmod …`** to keep chmod on one filesystem: the `find`
+  row refuses every `-exec`.
+- **Two Steps for `chmod` and `rm`.** The Plan would need a dependency between
+  them, and the user approves one removal, not two.

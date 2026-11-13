@@ -25,6 +25,14 @@ pub const UV_CACHE: &str = "uv-cache";
 /// cache dir` reports it.
 pub const PIP_CACHE: &str = "pip-cache";
 
+/// The [`HostContext::tool_paths`] key for the Go build cache, as `go env
+/// GOCACHE` reports it.
+pub const GO_BUILD_CACHE: &str = "go-build-cache";
+
+/// The [`HostContext::tool_paths`] key for the Go module cache, as `go env
+/// GOMODCACHE` reports it.
+pub const GO_MOD_CACHE: &str = "go-mod-cache";
+
 /// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
 /// `hub` directory under `$HF_HOME` when the user set it.
 pub const HF_HUB: &str = "huggingface-hub";
@@ -333,6 +341,8 @@ mod tests {
         assert_eq!(YARN_CACHE, "yarn-cache");
         assert_eq!(UV_CACHE, "uv-cache");
         assert_eq!(PIP_CACHE, "pip-cache");
+        assert_eq!(GO_BUILD_CACHE, "go-build-cache");
+        assert_eq!(GO_MOD_CACHE, "go-mod-cache");
         assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

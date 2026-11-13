@@ -150,7 +150,7 @@ crate.
 │           │   ├── item.rs            Item (with unavailable, D220, and snapshot, SnapshotMeta), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, HF_HUB)
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, GO_BUILD_CACHE, GO_MOD_CACHE, HF_HUB)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle, upsert_category
@@ -186,6 +186,8 @@ crate.
 │           │   ├── bun.rs             ~/.bun/install/cache, cleaned by bun pm cache rm (D112)
 │           │   ├── uv.rs              ~/.cache/uv, cleaned by uv cache clean with --cache-dir pinned (D234)
 │           │   ├── pip.rs             ~/.cache/pip, cleaned by pip cache purge with --cache-dir pinned (D234)
+│           │   ├── go_build.rs        ~/.cache/go-build, go clean -cache only at a probe-reported path, else rm (D278)
+│           │   ├── go_mod.rs          ~/go/pkg/mod, go clean -modcache only at a probe-reported path, else chmod -R u+w then rm (D278)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
@@ -229,6 +231,7 @@ crate.
 │               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name; config_subvolume(): a config file's SUBVOLUME (D251)
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
 │               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
+│               ├── go_env.rs          path(): one go env GOCACHE / GOMODCACHE line into the cache path (D278)
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
 │               ├── virsh.rs           is_volume(): whether virsh vol-list lists a path (D238)
@@ -573,7 +576,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    The core never reads `PATH`, a cargo config or the environment, or runs a tool
    itself (D39, D89, D111). No probe fills `tool_paths` yet; the engine sets only
    `HF_HUB`, from `$HF_HOME` (D227), so every other `ToolPath` detector matches
-   its default.
+   its default. `GO_BUILD_CACHE` and `GO_MOD_CACHE` have a pure parser for the
+   probe's output, `adapters::go_env::path`, but nothing runs `go env` yet (D278).
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
    and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed`, `NamedTag` and `HoldsFile` (2) >
@@ -1268,8 +1272,10 @@ Run never trusts those figures: preflight reads them again (D266).
   `skipped`, carrying the preflight result.
 
 Otherwise the Step's argv is spawned exactly as the user was shown it, program
-first, with no shell and no rewriting: `Command::new(argv[0]).args(&argv[1..])`, in
-its own process group (`process_group(0)`), with `/` as its working directory, stdin
+first; a `user-commands` Step's argvs, such as `chmod -R u+w` then `rm` (D278),
+are spawned so one after another, each only once the one before ended `done`, and
+the Step ends as the first that did not. Each runs with no shell and no
+rewriting: `Command::new(argv[0]).args(&argv[1..])`, in its own process group (`process_group(0)`), with `/` as its working directory, stdin
 closed, `PATH=/usr/bin`, so a bare `rm` or `cargo` finds the system's program and
 nothing earlier on the user's `PATH`, and `BUN_INSTALL_CACHE_DIR`,
 `CARGO_BUILD_BUILD_DIR`, `UV_CACHE_DIR` and `UV_CONFIG_FILE` removed from its
