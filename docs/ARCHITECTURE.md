@@ -213,6 +213,8 @@ crate.
 │           │   ├── toolchains.rs      identity(), flag_unpinned(): a version dir's tool and version, and the post-walk unpinned flag (D230)
 │           │   ├── cargo_shared_target.rs  the configured shared target dir (D84)
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
+│           │   ├── gradle.rs          CACHE: ~/.gradle/{caches,wrapper/dists}; BUILD and PROJECT_CACHE: build/ and .gradle/ beside build.gradle(.kts), never ~/.gradle; rm of each (D279)
+│           │   ├── maven.rs           REPOSITORY: ~/.m2/repository; TARGET: target/ beside pom.xml unless cargo's; rm of each (D279)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
 │           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38); occupied() reads a grouped Item's rm operands (D233)
@@ -518,7 +520,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
   nothing feeds `libvirt` yet. `detectors/steam.rs` holds two detectors and
   `games()`, a post-pass over the Steam app manifests the engine reads, which
-  nothing feeds yet (D272).
+  nothing feeds yet (D272). `detectors/gradle.rs` holds three detectors and
+  `detectors/maven.rs` two (D279).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).
   It lives in `detectors/` because it reads the registry.

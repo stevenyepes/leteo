@@ -540,9 +540,10 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        conda_env, conda_pkgs, firefox, jetbrains, node_modules, npm, nvm, pip, pnpm, poetry,
-        pyenv, python_pycache, python_venv, python_venv_unmanaged, rustup, thumbnails, trash, uv,
-        vscode, yarn, zen, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        conda_env, conda_pkgs, firefox, gradle, jetbrains, maven, node_modules, npm, nvm, pip,
+        pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged, rustup,
+        thumbnails, trash, uv, vscode, yarn, zen, Signature, StalenessSignal,
+        CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
@@ -3235,5 +3236,127 @@ mod tests {
                 (PathBuf::from("/home/ana/vms/b.vdi"), 20, None),
             ]
         );
+    }
+
+    /// A home holding Gradle's and Maven's caches, a Gradle project `proj-g`
+    /// and a Maven project `proj-m`.
+    fn jvm_home() -> Tree {
+        Tree::new(HOME)
+            .file(".gradle/caches/modules-2/files-2.1/x.jar", 10)
+            .file(".gradle/wrapper/dists/gradle-8.10-bin/x.zip", 20)
+            .file(".gradle/daemon/8.10/daemon.log", 1)
+            .file(".gradle/gradle.properties", 1)
+            .file(".m2/repository/org/x/x.jar", 30)
+            .file(".m2/settings.xml", 1)
+            .file("proj-g/build.gradle.kts", 1)
+            .file("proj-g/src/main/kotlin/App.kt", 1)
+            .file("proj-g/build/classes/kotlin/main/App.class", 40)
+            .file("proj-g/.gradle/8.10/fileHashes/x.bin", 50)
+            .file("proj-m/pom.xml", 1)
+            .file("proj-m/src/main/java/App.java", 1)
+            .file("proj-m/target/classes/App.class", 60)
+    }
+
+    #[test]
+    fn gradle_and_maven_caches_and_build_output_are_each_one_plannable_item() {
+        let items = scan(&jvm_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.gradle/caches".into(), "gradle-cache"),
+                ("/home/ana/.gradle/wrapper/dists".into(), "gradle-cache"),
+                ("/home/ana/.m2/repository".into(), "maven-repository"),
+                ("/home/ana/proj-g/.gradle".into(), "gradle-project-cache"),
+                ("/home/ana/proj-g/build".into(), "gradle-build"),
+                ("/home/ana/proj-m/target".into(), "maven-target"),
+            ]
+        );
+        for item in &items {
+            let cache = [gradle::CACHE.id, maven::REPOSITORY.id].contains(&item.detector);
+            let category = if cache {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{}", item.path.display());
+            assert_eq!(item.safety, Safety::Regenerates, "{}", item.path.display());
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                }
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn a_target_beside_a_pom_is_maven_s_and_a_cargo_target_stays_cargo_s() {
+        let tag = cargo_tag();
+        let tree = Tree::new(HOME)
+            .file("java/pom.xml", 1)
+            .file("java/target/classes/App.class", 10)
+            .file("rust/Cargo.toml", 1)
+            .file_with("rust/target/CACHEDIR.TAG", &tag)
+            .file("rust/target/debug/app", 20)
+            .file("both/pom.xml", 1)
+            .file("both/Cargo.toml", 1)
+            .file_with("both/target/CACHEDIR.TAG", &tag)
+            .file("both/target/debug/app", 30)
+            .file("tagged/pom.xml", 1)
+            .file_with("tagged/target/CACHEDIR.TAG", &tag)
+            .file("tagged/target/debug/app", 40);
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [
+                ("/home/ana/both/target".into(), cargo_target::DETECTOR.id),
+                ("/home/ana/java/target".into(), maven::TARGET.id),
+                ("/home/ana/rust/target".into(), cargo_target::DETECTOR.id),
+                ("/home/ana/tagged/target".into(), cargo_target::DETECTOR.id),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_gradle_user_home_is_never_claimed_whole_beside_a_home_build_script() {
+        let tree = Tree::new(HOME)
+            .file("build.gradle", 1)
+            .file(".gradle/caches/modules-2/x.jar", 10)
+            .file(".gradle/wrapper/dists/gradle-8.10-bin/x.zip", 20)
+            .file(".gradle/gradle.properties", 1)
+            .file(".gradle/init.d/mirror.gradle", 1);
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [
+                ("/home/ana/.gradle/caches".into(), "gradle-cache"),
+                ("/home/ana/.gradle/wrapper/dists".into(), "gradle-cache"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gradle_and_maven_build_output_is_grouped_by_its_repository() {
+        let repo = |rel: &str| ProjectContext {
+            repo_root: Some(Path::new(HOME).join(rel)),
+            ..ProjectContext::default()
+        };
+        let tree = jvm_home()
+            .project("proj-g", repo("proj-g"))
+            .project("proj-m", repo("proj-m"));
+        let items = scan(&tree, REGISTRY);
+        for (path, rel) in [
+            ("/home/ana/proj-g/build", "proj-g"),
+            ("/home/ana/proj-g/.gradle", "proj-g"),
+            ("/home/ana/proj-m/target", "proj-m"),
+        ] {
+            let item = item_of(&items, path);
+            assert_eq!(item.project, ProjectGroup::of(&repo(rel)), "{path}");
+            assert!(item.project.is_some(), "{path}");
+            assert!(item.owner.is_some(), "{path}");
+        }
+        let cache = item_of(&items, "/home/ana/.gradle/caches");
+        assert_eq!(cache.project, None);
+        assert_eq!(cache.owner, None);
     }
 }
