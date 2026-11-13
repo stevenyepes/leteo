@@ -101,7 +101,9 @@ impl RunRecord {
                         StepKind::Move { destination, .. } => {
                             Some(destination.to_string_lossy().into_owned())
                         }
-                        StepKind::UserCommand { .. } | StepKind::Privileged { .. } => None,
+                        StepKind::UserCommand { .. }
+                        | StepKind::UserCommands { .. }
+                        | StepKind::Privileged { .. } => None,
                     },
                 })
                 .collect(),

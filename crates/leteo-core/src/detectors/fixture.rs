@@ -540,15 +540,15 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        conda_env, conda_pkgs, firefox, gradle, jetbrains, maven, node_modules, npm, nvm, pip,
-        pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged, rustup,
-        thumbnails, trash, uv, vscode, yarn, zen, Signature, StalenessSignal,
+        conda_env, conda_pkgs, firefox, go_build, go_mod, gradle, jetbrains, maven, node_modules,
+        npm, nvm, pip, pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged,
+        rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature, StalenessSignal,
         CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
         Safety, ScanReport, ScanResult, Settings, Staleness, ToolchainDefaults, Volume,
-        VolumeMount, PNPM_STORE, YARN_CACHE,
+        VolumeMount, GO_BUILD_CACHE, GO_MOD_CACHE, PNPM_STORE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -2959,6 +2959,144 @@ mod tests {
         assert_eq!(item.category, Category::PackageCaches);
         assert_eq!(item.safety, Safety::Regenerates);
         assert_eq!(item.clean.display(), "bun pm cache rm");
+    }
+
+    // Captured `go env GOCACHE` / `go env GOMODCACHE` stdout.
+    const GO_ENV_GOCACHE: &str = include_str!("../adapters/fixtures/go-env-gocache.txt");
+    const GO_ENV_GOMODCACHE: &str = include_str!("../adapters/fixtures/go-env-gomodcache.txt");
+    const GO_ENV_GOCACHE_OFF: &str = include_str!("../adapters/fixtures/go-env-gocache-off.txt");
+
+    /// The host the go probe gives from `gocache` and `gomodcache` stdout,
+    /// with `go` on `PATH` when `go` is set.
+    fn go_host(go: bool, gocache: &str, gomodcache: &str) -> HostContext {
+        let mut tool_paths = BTreeMap::new();
+        for (key, stdout) in [(GO_BUILD_CACHE, gocache), (GO_MOD_CACHE, gomodcache)] {
+            if let Some(path) = crate::adapters::go_env::path(stdout) {
+                tool_paths.insert(key.to_string(), path);
+            }
+        }
+        HostContext {
+            commands: if go {
+                BTreeSet::from(["go".to_string()])
+            } else {
+                BTreeSet::new()
+            },
+            tool_paths,
+            ..HostContext::default()
+        }
+    }
+
+    fn go_tree() -> Tree {
+        Tree::new(HOME)
+            .file(".cache/go-build/00/x-d", 10)
+            .file(".cache/go-build/README", 1)
+            .file("go/pkg/mod/cache/download/x.zip", 20)
+            .file("go/pkg/mod/golang.org/x/text@v0.1.0/go.mod", 30)
+            .file("go/pkg/sumdb/sum.golang.org/latest", 5)
+            .file("go/bin/gopls", 40)
+            .file("src/app/go.mod", 1)
+    }
+
+    #[test]
+    fn the_go_caches_the_probe_reported_are_cleaned_by_go_and_plannable() {
+        let host = go_host(true, GO_ENV_GOCACHE, GO_ENV_GOMODCACHE);
+        let items = go_tree().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.cache/go-build".into(), go_build::DETECTOR.id),
+                ("/home/ana/go/pkg/mod".into(), go_mod::DETECTOR.id),
+            ]
+        );
+        let shown: Vec<_> = items
+            .iter()
+            .map(|i| (i.clean.commands(), i.clean.display()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    vec![["go", "clean", "-cache"].map(String::from).to_vec()],
+                    "go clean -cache  # /home/ana/.cache/go-build".to_string()
+                ),
+                (
+                    vec![["go", "clean", "-modcache"].map(String::from).to_vec()],
+                    "go clean -modcache  # /home/ana/go/pkg/mod".to_string()
+                ),
+            ]
+        );
+        let rest = remainder(Path::new(HOME), &go_tree().cache_entries(".cache"), &items);
+        assert!(rest.is_empty(), "{rest:?}");
+        let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+        let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
+        let plan = Plan::from_selection(&scan, &ids, &[]);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn a_probe_resolved_go_cache_is_claimed_instead_of_the_default() {
+        let tree = Tree::new("/")
+            .file("data/go-build/00/x-d", 10)
+            .file("data/gomod/cache/download/x.zip", 20)
+            .file("home/ana/.cache/go-build/00/x-d", 10)
+            .file("home/ana/go/pkg/mod/cache/download/x.zip", 20);
+        let host = go_host(true, "/data/go-build\n", "/data/gomod\n");
+        let items = tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        let go: Vec<_> = items
+            .iter()
+            .filter(|i| i.detector.starts_with("go-"))
+            .map(|i| (i.path.display().to_string(), i.clean.commands()))
+            .collect();
+        assert_eq!(
+            go,
+            [
+                (
+                    "/data/go-build".to_string(),
+                    vec![["go", "clean", "-cache"].map(String::from).to_vec()]
+                ),
+                (
+                    "/data/gomod".to_string(),
+                    vec![["go", "clean", "-modcache"].map(String::from).to_vec()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_the_go_probe_the_module_cache_is_made_writable_then_removed() {
+        let path = "/home/ana/go/pkg/mod";
+        let want = vec![
+            ["chmod", "-R", "u+w", "--", path]
+                .map(String::from)
+                .to_vec(),
+            ["rm", "-rf", "--one-file-system", "--", path]
+                .map(String::from)
+                .to_vec(),
+        ];
+        for go in [true, false] {
+            // GOCACHE=off and a failed GOMODCACHE probe report nothing.
+            let host = go_host(go, GO_ENV_GOCACHE_OFF, "");
+            assert!(host.tool_paths.is_empty());
+            let items =
+                go_tree().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+            assert_eq!(
+                by_path(&items),
+                [
+                    ("/home/ana/.cache/go-build".into(), go_build::DETECTOR.id),
+                    (path.into(), go_mod::DETECTOR.id),
+                ],
+                "go on PATH: {go}"
+            );
+            assert_eq!(
+                items[0].clean.display(),
+                "rm -rf --one-file-system -- /home/ana/.cache/go-build"
+            );
+            assert_eq!(items[1].clean.commands(), want, "go on PATH: {go}");
+            let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+            let ids: Vec<_> = scan.items().map(|(id, _)| id).collect();
+            let plan = Plan::from_selection(&scan, &ids, &[]);
+            assert!(plan.is_ok(), "{:?}", plan.err());
+        }
     }
 
     #[test]

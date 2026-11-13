@@ -37,6 +37,14 @@ pub enum StepKind {
         /// The full argv, program first.
         argv: Vec<String>,
     },
+    /// Several argvs, run as the user in order, each only after the one
+    /// before it exits zero: a user-level [`CleanMethod`] with more than one
+    /// command, such as [`CleanMethod::RemoveReadOnlyTree`]'s `chmod` then
+    /// `rm`.
+    UserCommands {
+        /// The argvs, program first, in the order they run.
+        argvs: Vec<Vec<String>>,
+    },
     /// A validated op, run as root through polkit: a Gate.
     Privileged {
         /// The op to run.
@@ -162,16 +170,32 @@ impl Step {
     /// remove-path refusals read them: the `rm` operands, the `find`
     /// starting points, the `cargo clean --target-dir`, the
     /// `uv cache clean --cache-dir` and the `pip cache purge --cache-dir`.
-    /// A `RemoveTree` Item's path shows up as its `rm` operand, and a Move
+    /// A `RemoveTree` Item's path shows up as its `rm` operand, a
+    /// `RemoveReadOnlyTree` Item's as its `chmod` and `rm` operand, once, and
+    /// a Move
     /// Step's source as the operand of its final `rm --`; its destination
     /// is written, never removed. Empty for a gated Step and for a command
-    /// that names no tree, such as `gio trash --empty` or a `docker … prune`.
+    /// that names no tree, such as `gio trash --empty`, a `docker … prune` or
+    /// a `go clean`, whose tree is the Step's Item path.
     pub fn removed_operands(&self) -> Vec<PathBuf> {
         match &self.kind {
             StepKind::UserCommand { argv } => match command_trees(argv) {
                 Ok(Some(trees)) => trees.into_iter().map(PathBuf::from).collect(),
                 _ => Vec::new(),
             },
+            StepKind::UserCommands { argvs } => {
+                let mut trees: Vec<PathBuf> = Vec::new();
+                for argv in argvs {
+                    if let Ok(Some(found)) = command_trees(argv) {
+                        for tree in found.into_iter().map(PathBuf::from) {
+                            if !trees.contains(&tree) {
+                                trees.push(tree);
+                            }
+                        }
+                    }
+                }
+                trees
+            }
             StepKind::Privileged { .. } => Vec::new(),
             StepKind::Move { source, .. } => vec![source.clone()],
         }
@@ -634,7 +658,9 @@ impl Plan {
         self.steps
             .iter()
             .map(|step| match &step.kind {
-                StepKind::UserCommand { .. } => format!("{}. {}", step.id.0, step.display),
+                StepKind::UserCommand { .. } | StepKind::UserCommands { .. } => {
+                    format!("{}. {}", step.id.0, step.display)
+                }
                 StepKind::Privileged { .. } => format!("{}. [gate] {}", step.id.0, step.display),
                 StepKind::Move { .. } => {
                     format!("{}. {}", step.id.0, step.display.replace('\n', " && "))
@@ -749,6 +775,11 @@ enum Tail {
     },
 }
 
+/// The leading arguments every `chmod` must start with: recursive, owner
+/// write only, then the end of options, so every argument after them is an
+/// operand.
+const CHMOD_PREFIX: &[&str] = &["-R", "u+w", "--"];
+
 /// The leading arguments every `rm` must start with: recursive, forced,
 /// bounded to one filesystem, then the end of options. Everything after them
 /// is an operand, so none can hide before the `--` (D65).
@@ -763,6 +794,7 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `pip`, `npm`, `pnpm` and `yarn` must pin the tree they remove;
+/// `go clean` names no tree and passes only as a `ToolCommandAt`;
 /// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
 /// uninstall --user --unused -y` (D221) or `conda clean --all -y`. `conda env
 /// remove -y` must pin the environment by `--prefix`, never by a `-n` name
@@ -832,6 +864,13 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
             required: &["--prefix"],
         },
     ),
+    // `go clean` takes no path: the go detectors emit it only as a
+    // `ToolCommandAt`, whose probe-reported path is checked instead (D280).
+    ("go", &["clean", "-cache"], Tail::Empty),
+    ("go", &["clean", "-modcache"], Tail::Empty),
+    // The first half of `RemoveReadOnlyTree`: Go writes its module cache
+    // read-only, so `rm` alone fails partway (D280).
+    ("chmod", CHMOD_PREFIX, Tail::Operands),
     // The docker prunes, each exactly as the docker detector emits it, so no
     // flag can widen one (D106), and each pinned to the rootful daemon's
     // socket, so none follows DOCKER_HOST or a context elsewhere (D107).
@@ -1030,7 +1069,9 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
         Ok(None) => return Ok(()),
         Err(reason) => {
             let path = match clean {
-                CleanMethod::RemoveTree { path } => path.to_string_lossy().into_owned(),
+                CleanMethod::RemoveTree { path }
+                | CleanMethod::RemoveReadOnlyTree { path }
+                | CleanMethod::ToolCommandAt { path, .. } => path.to_string_lossy().into_owned(),
                 _ => String::new(),
             };
             return Err(refuse(&path, reason));
@@ -1047,25 +1088,41 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
     Ok(())
 }
 
-/// The trees a user-level command removes: the path of a `RemoveTree`, the
-/// operands of `rm`, the starting points of `find`, the `--target-dir` of
+/// The trees a user-level command removes: the path of a `RemoveTree`, a
+/// `RemoveReadOnlyTree` or a `ToolCommandAt` (with its argv's own trees,
+/// unless it runs `go`), the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
 /// `cargo clean`, the `--cache-dir` of `uv` and `pip`, the `--cache` of
 /// `npm`, the `--store-dir` of `pnpm`, the `--cache-folder` of `yarn` and the
 /// `--prefix` of `conda env remove`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
 /// other program or `conda` subcommand, of which only `gio trash --empty`,
 /// `bun pm cache rm`, the `docker … prune`s, `flatpak uninstall --user
-/// --unused -y` and `conda clean --all -y` are listed. `Err` for a `RemoveTree` path that is
-/// not UTF-8 (`NonUtf8`), for a `rm`, `find`, `cargo`, `uv`, `pip`, `npm`,
-/// `pnpm`, `yarn` or `conda env` that names no tree or leaves a flag without its value
-/// (`MissingOperand`), and for a `rm` that does not start with [`RM_PREFIX`]
+/// --unused -y` and `conda clean --all -y` are listed. `Err` for a `RemoveTree`,
+/// `RemoveReadOnlyTree` or `ToolCommandAt` path that is not UTF-8
+/// (`NonUtf8`), for a `rm`, `chmod`, `find`, `cargo`, `uv`, `pip`, `npm`,
+/// `pnpm`, `yarn` or `conda env` that names no tree or leaves a flag without
+/// its value (`MissingOperand`), for a `rm` or `chmod` that does not start with
+/// [`RM_PREFIX`] or [`CHMOD_PREFIX`] (`MissingOperand`), and for a bare `go`
+/// argv, which names no tree: only a `ToolCommandAt` pins it
 /// (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
     match clean {
-        CleanMethod::RemoveTree { path } => path
+        CleanMethod::RemoveTree { path } | CleanMethod::RemoveReadOnlyTree { path } => path
             .to_str()
             .map(|path| Some(vec![path]))
             .ok_or(UnsafePath::NonUtf8),
+        CleanMethod::ToolCommandAt { argv, path } => {
+            let mut trees = vec![path.to_str().ok_or(UnsafePath::NonUtf8)?];
+            // `go` names no tree; any other program's own trees are checked
+            // too, so the path beside it cannot hide what it removes.
+            if !argv
+                .first()
+                .is_some_and(|program| basename(program) == "go")
+            {
+                trees.extend(command_trees(argv)?.unwrap_or_default());
+            }
+            Ok(Some(trees))
+        }
         CleanMethod::ToolCommand { argv } => command_trees(argv),
         CleanMethod::Privileged { .. } | CleanMethod::InSteam { .. } => Ok(None),
     }
@@ -1077,7 +1134,9 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
         return Ok(None);
     };
     let trees = match basename(program) {
-        "rm" => rm_operands(args).ok_or(UnsafePath::MissingOperand)?,
+        "rm" => operands_after(args, RM_PREFIX).ok_or(UnsafePath::MissingOperand)?,
+        "chmod" => operands_after(args, CHMOD_PREFIX).ok_or(UnsafePath::MissingOperand)?,
+        "go" => return Err(UnsafePath::MissingOperand),
         "find" => find_start_points(args),
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
         "uv" | "pip" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
@@ -1201,13 +1260,14 @@ fn check_one_filesystem(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
     }
 }
 
-/// The paths `rm` removes: every argument after [`RM_PREFIX`]. `None` when
-/// `args` do not start with that prefix, so no argument is skipped unchecked.
-fn rm_operands(args: &[String]) -> Option<Vec<&str>> {
-    if args.len() < RM_PREFIX.len() || args.iter().zip(RM_PREFIX).any(|(arg, flag)| arg != flag) {
+/// The paths a `rm` or `chmod` acts on: every argument after `prefix`,
+/// [`RM_PREFIX`] or [`CHMOD_PREFIX`]. `None` when `args` do not start with
+/// that prefix, so no argument is skipped unchecked.
+fn operands_after<'a>(args: &'a [String], prefix: &[&str]) -> Option<Vec<&'a str>> {
+    if args.len() < prefix.len() || args.iter().zip(prefix).any(|(arg, flag)| arg != flag) {
         return None;
     }
-    Some(args[RM_PREFIX.len()..].iter().map(String::as_str).collect())
+    Some(args[prefix.len()..].iter().map(String::as_str).collect())
 }
 
 /// The starting points of `find`: the arguments before the first option or
@@ -1374,7 +1434,10 @@ fn group<'a>(items: &[(ItemId, &'a Item)]) -> Vec<Group<'a>> {
 /// one tree, which merging would hide.
 fn never_merges(clean: &CleanMethod) -> bool {
     match clean {
-        CleanMethod::RemoveTree { .. } | CleanMethod::InSteam { .. } => true,
+        CleanMethod::RemoveTree { .. }
+        | CleanMethod::RemoveReadOnlyTree { .. }
+        | CleanMethod::ToolCommandAt { .. }
+        | CleanMethod::InSteam { .. } => true,
         CleanMethod::ToolCommand { argv } => argv
             .first()
             .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo")),
@@ -1402,10 +1465,17 @@ fn build_step(
             let display = CleanMethod::Privileged { op: op.clone() }.display();
             (StepKind::Privileged { op }, display)
         }
-        user => match user.commands().into_iter().next() {
-            Some(argv) => (StepKind::UserCommand { argv }, user.display()),
-            None => return Err(PlanError::EmptyArgv { item: lead_id }),
-        },
+        user => {
+            let mut argvs = user.commands();
+            let kind = match argvs.len() {
+                0 => return Err(PlanError::EmptyArgv { item: lead_id }),
+                1 => StepKind::UserCommand {
+                    argv: argvs.remove(0),
+                },
+                _ => StepKind::UserCommands { argvs },
+            };
+            (kind, user.display())
+        }
     };
     let mut labels: Vec<&str> = Vec::new();
     for (_, item) in group {
@@ -1626,6 +1696,8 @@ fn order(steps: Vec<Step>) -> Vec<Step> {
 /// The version tag every fingerprint starts with. Bump it when the encoding
 /// below changes.
 /// `v2` added the Move kind, tagged `2`, with its source and destination.
+/// The UserCommands kind, tagged `3`, left every earlier encoding as it was,
+/// so it did not bump the version.
 const FINGERPRINT_VERSION: &str = "leteo-plan-v2";
 
 /// Hashes what each ordered Step does and to what. Titles are cosmetic and
@@ -1639,6 +1711,10 @@ fn fingerprint(steps: &[Step]) -> Fingerprint {
             StepKind::UserCommand { argv } => {
                 encoder.u8(0);
                 vec![argv.clone()]
+            }
+            StepKind::UserCommands { argvs } => {
+                encoder.u8(3);
+                argvs.clone()
             }
             StepKind::Privileged { op } => {
                 encoder.u8(1);
@@ -2999,6 +3075,181 @@ mod tests {
         }
     }
 
+    fn go_clean(argv: &[&str], path: &str) -> CleanMethod {
+        CleanMethod::ToolCommandAt {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            path: PathBuf::from(path),
+        }
+    }
+
+    fn read_only_tree(path: &str) -> CleanMethod {
+        CleanMethod::RemoveReadOnlyTree {
+            path: PathBuf::from(path),
+        }
+    }
+
+    #[test]
+    fn go_clean_plans_only_as_shown_at_its_reported_cache() {
+        for flag in ["-cache", "-modcache"] {
+            let plan = plan_with(go_clean(&["go", "clean", flag], "/home/ana/.cache/x"));
+            let plan = plan.expect("go clean at its cache plans");
+            let step = plan
+                .steps()
+                .iter()
+                .find(|s| s.item_paths() == [PathBuf::from("/home/ana/.cache/x")])
+                .expect("the go Step");
+            assert_eq!(
+                step.kind(),
+                &StepKind::UserCommand {
+                    argv: ["go", "clean", flag].map(String::from).to_vec()
+                }
+            );
+            assert_eq!(
+                step.display(),
+                format!("go clean {flag}  # /home/ana/.cache/x")
+            );
+            assert!(!step.needs_root());
+            // An extra argument could widen or move what go removes.
+            for extra in ["-n", "-i", "-r", "-x", "./...", "/home/ana/.cache/x"] {
+                let argv = ["go", "clean", flag, extra];
+                assert_eq!(
+                    plan_with(go_clean(&argv, "/home/ana/.cache/x")),
+                    Err(PlanError::UnlistedProgram {
+                        item: ItemId(1),
+                        argv: argv.map(String::from).to_vec(),
+                    }),
+                    "{argv:?}"
+                );
+            }
+            // Its reported cache passes the remove-path refusals.
+            assert_eq!(
+                plan_with(go_clean(&["go", "clean", flag], HOME)),
+                unsafe_path(HOME, UnsafePath::Home)
+            );
+            assert_eq!(
+                plan_with(go_clean(&["go", "clean", flag], "/mnt/data")),
+                unsafe_path("/mnt/data", UnsafePath::MountRoot)
+            );
+            assert_eq!(
+                plan_with(go_clean(&["go", "clean", flag], "go/pkg/mod")),
+                unsafe_path("go/pkg/mod", UnsafePath::Relative)
+            );
+            // Bare, it names no tree, so go would pick the cache it removes.
+            assert_eq!(
+                plan_with(tool(&["go", "clean", flag])),
+                unsafe_path("", UnsafePath::MissingOperand)
+            );
+        }
+        for argv in [&["go", "clean"][..], &["go", "clean", "-testcache"]] {
+            assert_eq!(
+                plan_with(go_clean(argv, "/home/ana/.cache/x")),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_command_at_still_checks_the_trees_its_argv_names() {
+        let rm = ["rm", "-rf", "--one-file-system", "--", HOME];
+        assert_eq!(
+            plan_with(go_clean(&rm, "/home/ana/.cache/x")),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+    }
+
+    #[test]
+    fn a_read_only_tree_is_one_step_that_makes_it_writable_then_removes_it() {
+        let path = "/home/ana/go/pkg/mod";
+        let scan = scan(vec![item(
+            path,
+            Category::PackageCaches,
+            10,
+            read_only_tree(path),
+        )]);
+        let plan = Plan::from_selection(&scan, &ids(&[0]), &[]).expect("plans");
+        let [step] = plan.steps() else {
+            panic!("one Step: {:?}", plan.steps());
+        };
+        assert_eq!(
+            step.kind(),
+            &StepKind::UserCommands {
+                argvs: vec![
+                    ["chmod", "-R", "u+w", "--", path]
+                        .map(String::from)
+                        .to_vec(),
+                    ["rm", "-rf", "--one-file-system", "--", path]
+                        .map(String::from)
+                        .to_vec(),
+                ]
+            }
+        );
+        assert_eq!(
+            step.display(),
+            format!("chmod -R u+w -- {path} && rm -rf --one-file-system -- {path}")
+        );
+        assert!(!step.needs_root());
+        assert_eq!(step.removed_operands(), [PathBuf::from(path)]);
+        assert_eq!(
+            plan.dry_run(),
+            [format!(
+                "1. chmod -R u+w -- {path} && rm -rf --one-file-system -- {path}"
+            )]
+        );
+        assert_eq!(
+            serde_json::to_value(step.kind()).unwrap()["kind"],
+            "user-commands"
+        );
+    }
+
+    #[test]
+    fn a_read_only_tree_at_home_or_a_mount_root_is_refused() {
+        assert_eq!(
+            plan_with(read_only_tree(HOME)),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            plan_with(read_only_tree("/mnt/data")),
+            unsafe_path("/mnt/data", UnsafePath::MountRoot)
+        );
+        assert_eq!(
+            plan_with(read_only_tree("/home/ana/../bea")),
+            unsafe_path("/home/ana/../bea", UnsafePath::ParentComponent)
+        );
+    }
+
+    #[test]
+    fn chmod_plans_only_after_its_pinned_prefix_and_with_a_safe_operand() {
+        assert!(plan_with(tool(&["chmod", "-R", "u+w", "--", "/home/ana/.cache/x"])).is_ok());
+        let refused: &[&[&str]] = &[
+            &["chmod", "-R", "u+w", "--"],
+            &["chmod", "-R", "u+w", "/home/ana/.cache/x"],
+            &["chmod", "-R", "777", "--", "/home/ana/.cache/x"],
+            &["chmod", "u+w", "--", "/home/ana/.cache/x"],
+        ];
+        for argv in refused {
+            assert_eq!(
+                plan_with(tool(argv)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            plan_with(tool(&["chmod", "-R", "u+w", "--", HOME])),
+            unsafe_path(HOME, UnsafePath::Home)
+        );
+        assert_eq!(
+            plan_with(tool(&["chmod", "-R", "u+w", "--", "/"])),
+            unsafe_path("/", UnsafePath::Root)
+        );
+    }
+
     #[test]
     fn pip_cache_purge_plans_only_with_its_cache_pinned() {
         assert!(plan_with(tool(PIP_PURGE)).is_ok());
@@ -3324,18 +3575,29 @@ mod tests {
     }
 
     #[test]
-    fn rm_operands_are_read_only_after_the_pinned_prefix() {
+    fn rm_and_chmod_operands_are_read_only_after_the_pinned_prefix() {
         let args = |args: &[&str]| -> Vec<String> { args.iter().map(|a| a.to_string()).collect() };
         // An unlisted prefix is not skipped: no operand is read past it.
-        assert_eq!(rm_operands(&args(&["-r", "-f", "/", "x"])), None);
-        assert_eq!(rm_operands(&args(&["-rf", "--one-file-system"])), None);
+        let rm = |a: &[&str]| operands_after(&args(a), RM_PREFIX).map(|o| o.join(" "));
+        let chmod = |a: &[&str]| operands_after(&args(a), CHMOD_PREFIX).map(|o| o.join(" "));
+        assert_eq!(rm(&["-r", "-f", "/", "x"]), None);
+        assert_eq!(rm(&["-rf", "--one-file-system"]), None);
         assert_eq!(
-            rm_operands(&args(&["-rf", "--one-file-system", "--", "/home/ana/x"])),
-            Some(vec!["/home/ana/x"])
+            rm(&["-rf", "--one-file-system", "--", "/home/ana/x"]),
+            Some("/home/ana/x".to_string())
+        );
+        assert_eq!(chmod(&["u+w", "-R", "--", "/home/ana/x"]), None);
+        assert_eq!(
+            chmod(&["-R", "u+w", "--", "/home/ana/x"]),
+            Some("/home/ana/x".to_string())
         );
         // So the removed-tree reader refuses it, whoever calls it.
         assert_eq!(
             removed_trees(&tool(&["rm", "-r", "-f", "/", "x"])),
+            Err(UnsafePath::MissingOperand)
+        );
+        assert_eq!(
+            removed_trees(&tool(&["chmod", "-R", "u+w", "/home/ana/x"])),
             Err(UnsafePath::MissingOperand)
         );
     }

@@ -12,6 +12,8 @@ export type Fingerprint = string;
 /** What a Step runs. Every argv runs without a shell. */
 export type StepKind =
   | { kind: 'user-command'; argv: string[] }
+  /** Several argvs run as the user in order, each only once the one before exits 0. */
+  | { kind: 'user-commands'; argvs: string[][] }
   /** A validated op, run as root through polkit: a Gate. */
   | { kind: 'privileged'; op: PrivilegedOp }
   /**

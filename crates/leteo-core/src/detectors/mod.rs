@@ -70,6 +70,8 @@ pub mod firefox;
 mod fixture;
 pub mod flatpak_system;
 pub mod flatpak_user;
+pub mod go_build;
+pub mod go_mod;
 pub mod gradle;
 pub mod hugging_face;
 pub mod jetbrains;
@@ -611,6 +613,8 @@ pub static REGISTRY: &[Detector] = &[
     poetry::DETECTOR,
     conda_pkgs::DETECTOR,
     conda_env::DETECTOR,
+    go_build::DETECTOR,
+    go_mod::DETECTOR,
     pacman_cache::DETECTOR,
     docker::DETECTOR,
     podman::DETECTOR,

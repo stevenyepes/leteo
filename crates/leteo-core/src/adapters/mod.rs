@@ -18,6 +18,8 @@
 //!   decimal sizes.
 //! - [`cargo_config`]: the parser for a cargo config file into its
 //!   `build.target-dir`, resolved against home.
+//! - [`go_env`]: the parser for `go env GOCACHE` / `go env GOMODCACHE`
+//!   output into the cache path go resolved.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
 //!   `btrfs subvolume get-default /` into snapper snapshot numbers, and for
 //!   `btrfs subvolume list -s` into a filesystem's snapshot subvolumes, and
@@ -60,6 +62,7 @@ pub mod docker;
 pub mod findmnt;
 pub mod flatpak;
 pub mod git;
+pub mod go_env;
 pub mod journalctl;
 pub mod lsblk;
 pub mod mountinfo;

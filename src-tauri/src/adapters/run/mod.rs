@@ -177,6 +177,10 @@ pub struct RunStep {
     /// The exact argv shown to the user, program first; empty for a Gate
     /// and for a Move, whose argvs its [`moving`](Self::moving) holds.
     pub argv: Vec<String>,
+    /// The argvs that run after [`argv`](Self::argv), in order, each only
+    /// once the one before it ended done: a [`StepKind::UserCommands`]'s
+    /// argvs after its first. Empty for any other Step.
+    pub then: Vec<Vec<String>>,
     /// Whether the Step is a Gate.
     pub gated: bool,
     /// The operation a Gate asks the privileged helper to run; `Some`
@@ -221,14 +225,19 @@ impl RunStep {
     /// An Item path `scan` has no Item at, by the Step's
     /// [`Step::item_ids`], occupies itself, so it is judged as any Item.
     pub fn of(step: &Step, scan: &ScanResult) -> Self {
-        let (argv, op, moving) = match step.kind() {
-            StepKind::UserCommand { argv } => (argv.clone(), None, None),
-            StepKind::Privileged { op } => (Vec::new(), Some(op.clone()), None),
+        let (argv, then, op, moving) = match step.kind() {
+            StepKind::UserCommand { argv } => (argv.clone(), Vec::new(), None, None),
+            StepKind::UserCommands { argvs } => match argvs.split_first() {
+                Some((first, rest)) => (first.clone(), rest.to_vec(), None, None),
+                None => (Vec::new(), Vec::new(), None, None),
+            },
+            StepKind::Privileged { op } => (Vec::new(), Vec::new(), Some(op.clone()), None),
             StepKind::Move {
                 source,
                 destination,
                 argvs,
             } => (
+                Vec::new(),
                 Vec::new(),
                 None,
                 Some(RunMove {
@@ -241,6 +250,7 @@ impl RunStep {
         Self {
             id: step.id(),
             argv,
+            then,
             gated: step.needs_root(),
             op,
             depends_on: step.depends_on().to_vec(),

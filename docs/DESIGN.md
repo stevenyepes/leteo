@@ -473,9 +473,12 @@ from System & apps to this screen, and `~/.cache/paru` leaves the `~/.cache`
 remainder, so paru's other subdirectories are no longer listed.
 
 The canvas also draws rows the Scan has no detector for, and the screen draws none
-of them (Departure 40): Go (`go clean -modcache`), Gradle, Maven and NuGet
-caches. It flags toolchains that no project pins "no project pins this"
-(D15); like the Maven repository, which can hold artifacts no remote has, they stay
+of them (Departure 40): Gradle, Maven and NuGet caches. Go's build and module
+caches are emerald rows (D280): `go clean -cache` or `go clean -modcache`, shown
+with the cache's path as a trailing `# <path>` comment, once a probe reports
+that path; until then `rm -rf` of the build cache and `chmod -R u+w -- <path> &&
+rm -rf --one-file-system -- <path>` of the module cache. The screen flags
+toolchains that no project pins "no project pins this" (D15); like the Maven repository, which can hold artifacts no remote has, they stay
 amber. The flag is computed in core, on each version's `toolchain.unpinned`, but
 not yet shown (Departure 43). When it is, its tooltip, `UNPINNED_TOOLTIP`, says
 what the pin index does not cover: other Volumes (D121), directories the Scan could not list
@@ -1342,8 +1345,14 @@ Where the app knowingly differs from the canvas:
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
 40. **No rows for detectors that do not exist.** The Package caches, Containers
-    and System & apps artboards draw rows the Scan cannot produce: Go, Gradle,
+    and System & apps artboards draw rows the Scan cannot produce: Gradle,
     Maven and NuGet, Podman and libvirt.
+    The Go build and module caches now exist (D280), and differ from the
+    artboard: `go clean -modcache` is shown with the cache's path as a trailing
+    `# <path>` comment, and only once a probe reports that path, which nothing
+    does yet; until then the module cache's command is `chmod -R u+w -- <path>
+    && rm -rf --one-file-system -- <path>`. Their age is unknown, so neither
+    starts ticked.
     The journal and coredumps now exist (D239), and differ from the artboard: the
     journal row is amber, the user's call, not a pre-selected Gate, and its command
     is `/usr/bin/journalctl --vacuum-size=<bytes>`, with the 500 MiB target in
