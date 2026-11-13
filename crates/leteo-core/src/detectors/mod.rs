@@ -70,12 +70,14 @@ pub mod firefox;
 mod fixture;
 pub mod flatpak_system;
 pub mod flatpak_user;
+pub mod gradle;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod journal;
 pub mod large_file;
 pub mod libvirt;
 pub mod lm_studio;
+pub mod maven;
 pub mod mise;
 pub mod node_modules;
 pub mod npm;
@@ -631,6 +633,11 @@ pub static REGISTRY: &[Detector] = &[
     mise::DETECTOR,
     cargo_shared_target::DETECTOR,
     cargo_target::DETECTOR,
+    gradle::CACHE,
+    gradle::BUILD,
+    gradle::PROJECT_CACHE,
+    maven::REPOSITORY,
+    maven::TARGET,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,

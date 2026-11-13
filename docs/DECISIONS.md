@@ -7044,3 +7044,54 @@ Rejected:
 - **One poetry Item at the cache dir.** It would bundle every poetry venv into
   a pre-selectable emerald row.
 - **`conda env remove -n <name>`.** See above.
+
+## 2026-11-12 — D279: Gradle and Maven output is removed with rm; maven-target yields to cargo
+
+The Java/Kotlin detectors add Gradle and Maven as five pure detectors in
+`detectors/gradle.rs` and `detectors/maven.rs`, listed in `REGISTRY` right after
+`cargo-target`. Every Item is emerald (Regenerates) and removed with
+`rm -rf --one-file-system -- <path>`, which the Plan's `rm` row already takes.
+
+- **Caches.** `gradle-cache` claims `~/.gradle/caches` and
+  `~/.gradle/wrapper/dists` as one Package caches Item each, with a note to stop
+  any running daemon (`gradle --stop`) first. `maven-repository` claims
+  `~/.m2/repository`. `~/.gradle` and `~/.m2` themselves are never claimed: they
+  hold `gradle.properties`, `init.d` and `settings.xml`, which nothing
+  regenerates.
+- **Project output.** `gradle-build` claims `build/` and `gradle-project-cache`
+  claims `.gradle/` beside a `build.gradle` or `build.gradle.kts` regular file
+  (a symlink or directory by that name does not count). `maven-target` claims
+  `target/` beside a `pom.xml` regular file. All three are Build artifacts, so
+  they get the Owner and ProjectGroup of their repository like any other.
+- **`~/.gradle` refusal.** `gradle-project-cache` never claims `~/.gradle`, even
+  beside a `~/build.gradle`: a stray build script in home would otherwise turn
+  the Gradle user home, credentials included, into one pre-selected Item. The
+  walk descends instead and finds the two caches.
+- **The `target/` marker rule.** cargo also writes `target/`. `maven-target`
+  refuses one whose parent holds a `Cargo.toml`, or that holds a `CACHEDIR.TAG`
+  written by cargo, even beside a `pom.xml`; `cargo-target` lists it. It reads
+  `CACHEDIR.TAG` through its own `files_to_read`, so it does not rely on
+  `cargo-target` being registered. A tie at specificity 2 would also go to
+  `cargo-target` by registry order.
+- **Not followed yet.** `GRADLE_USER_HOME` and Maven's `maven.repo.local` /
+  `settings.xml` `localRepository` can move the caches. No host probe fills a
+  `tool_paths` key for them, so the fixed `~/` paths are used; a later probe
+  can switch to `Signature::ToolPath`/`ToolPathChild` as poetry does (D278).
+  A Gradle subproject with no build script of its own has a `build/` this rule
+  does not claim: claiming one without a marker risks taking non-Gradle output.
+
+Not verified: no Gradle or Maven install was available and there was no
+network, so the paths are from the tools' documented defaults, not a real
+home.
+
+Rejected:
+
+- **`./gradlew clean`.** Executability is not in `DirEvidence`, so the core
+  cannot tell a `gradlew` is runnable. The Plan admits only bare program names
+  or `/usr/bin/<name>`, and a Step runs from `/`, so `./gradlew` would resolve
+  to `/gradlew`. It runs the repository's own build scripts and may download a
+  distribution. And `clean` removes what the build configures, every
+  subproject's `build/` but never `.gradle/`, so the tree removed would differ
+  from the tree shown (D64, D278).
+- **`mvn clean`.** The same: it runs the project's plugins and removes what the
+  build configures rather than the claimed path.
