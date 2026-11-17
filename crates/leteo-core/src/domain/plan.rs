@@ -794,8 +794,9 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// arguments it must start with and the shape of the rest, so a trailing
 /// flag cannot move or widen the removed tree past the path check (D64).
 /// `uv`, `pip`, `npm`, `pnpm` and `yarn` must pin the tree they remove;
-/// `go clean`, `dotnet nuget locals global-packages --clear` and `ccache -C`
-/// name no tree and pass only as a `ToolCommandAt` (D280, D281);
+/// `go clean`, `dotnet nuget locals global-packages --clear`, `ccache -C`,
+/// `gem cleanup`, `composer clear-cache` and `dart pub cache clean` name no
+/// tree and pass only as a `ToolCommandAt` (D280, D281, D282);
 /// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
 /// uninstall --user --unused -y` (D221) or `conda clean --all -y`. `conda env
 /// remove -y` must pin the environment by `--prefix`, never by a `-n` name
@@ -870,7 +871,7 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
     ("go", &["clean", "-cache"], Tail::Empty),
     ("go", &["clean", "-modcache"], Tail::Empty),
     // Like `go clean`, these take no path and pass only as a `ToolCommandAt`
-    // (D281). `global-packages`, never `all`: `all` also clears NuGet's HTTP,
+    // (D282). `global-packages`, never `all`: `all` also clears NuGet's HTTP,
     // temp and plugins caches, which the Item never shows.
     (
         "dotnet",
@@ -878,6 +879,12 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         Tail::Empty,
     ),
     ("ccache", &["-C"], Tail::Empty),
+    // Nor do these: each acts on the directory its tool's own environment
+    // or config names, so the ruby, composer and dart detectors emit them
+    // only as a `ToolCommandAt` at a probe-reported path (D281).
+    ("gem", &["cleanup", "--user-install"], Tail::Empty),
+    ("composer", &["clear-cache"], Tail::Empty),
+    ("dart", &["pub", "cache", "clean", "-f"], Tail::Empty),
     // The first half of `RemoveReadOnlyTree`: Go writes its module cache
     // read-only, so `rm` alone fails partway (D280).
     ("chmod", CHMOD_PREFIX, Tail::Operands),
@@ -1100,7 +1107,7 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 
 /// The trees a user-level command removes: the path of a `RemoveTree`, a
 /// `RemoveReadOnlyTree` or a `ToolCommandAt` (with its argv's own trees,
-/// unless it runs one of [`PATHLESS_PROGRAMS`]), the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
+/// unless it runs one of [`TREELESS_PROGRAMS`]), the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
 /// `cargo clean`, the `--cache-dir` of `uv` and `pip`, the `--cache` of
 /// `npm`, the `--store-dir` of `pnpm`, the `--cache-folder` of `yarn` and the
 /// `--prefix` of `conda env remove`. `Ok(None)`
@@ -1112,8 +1119,8 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 /// (`NonUtf8`), for a `rm`, `chmod`, `find`, `cargo`, `uv`, `pip`, `npm`,
 /// `pnpm`, `yarn` or `conda env` that names no tree or leaves a flag without
 /// its value (`MissingOperand`), for a `rm` or `chmod` that does not start with
-/// [`RM_PREFIX`] or [`CHMOD_PREFIX`] (`MissingOperand`), and for a bare
-/// argv of one of [`PATHLESS_PROGRAMS`], which names no tree: only a
+/// [`RM_PREFIX`] or [`CHMOD_PREFIX`] (`MissingOperand`), and for a bare argv
+/// of one of the [`TREELESS_PROGRAMS`], which names no tree: only a
 /// `ToolCommandAt` pins it (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
     match clean {
@@ -1123,12 +1130,12 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
             .ok_or(UnsafePath::NonUtf8),
         CleanMethod::ToolCommandAt { argv, path } => {
             let mut trees = vec![path.to_str().ok_or(UnsafePath::NonUtf8)?];
-            // A pathless program names no tree; any other program's own
+            // A tree-less program names no tree; any other program's own
             // trees are checked too, so the path beside it cannot hide what
             // it removes.
             if !argv
                 .first()
-                .is_some_and(|program| PATHLESS_PROGRAMS.contains(&basename(program)))
+                .is_some_and(|program| TREELESS_PROGRAMS.contains(&basename(program)))
             {
                 trees.extend(command_trees(argv)?.unwrap_or_default());
             }
@@ -1139,9 +1146,11 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
     }
 }
 
-/// The listed programs that take no path and remove the tree they resolve
-/// themselves, so they plan only as a `ToolCommandAt` (D280, D281).
-const PATHLESS_PROGRAMS: &[&str] = &["go", "dotnet", "ccache"];
+/// The [`USER_PROGRAMS`] whose argv names no tree: each removes the
+/// directory its own environment or config picks, so it plans only as a
+/// `ToolCommandAt`, whose probe-reported path is checked instead (D280, D281,
+/// D282).
+const TREELESS_PROGRAMS: &[&str] = &["go", "dotnet", "ccache", "gem", "composer", "dart"];
 
 /// [`removed_trees`] of one user-level argv.
 fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
@@ -1151,7 +1160,7 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
     let trees = match basename(program) {
         "rm" => operands_after(args, RM_PREFIX).ok_or(UnsafePath::MissingOperand)?,
         "chmod" => operands_after(args, CHMOD_PREFIX).ok_or(UnsafePath::MissingOperand)?,
-        p if PATHLESS_PROGRAMS.contains(&p) => return Err(UnsafePath::MissingOperand),
+        name if TREELESS_PROGRAMS.contains(&name) => return Err(UnsafePath::MissingOperand),
         "find" => find_start_points(args),
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
         "uv" | "pip" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
@@ -3229,6 +3238,72 @@ mod tests {
     }
 
     #[test]
+    fn gem_composer_and_dart_plan_only_as_shown_at_their_reported_cache() {
+        let path = "/home/ana/.cache/x";
+        for argv in [
+            &["gem", "cleanup", "--user-install"][..],
+            &["composer", "clear-cache"],
+            &["dart", "pub", "cache", "clean", "-f"],
+        ] {
+            let plan =
+                plan_with(go_clean(argv, path)).expect("the tool command at its cache plans");
+            let step = plan
+                .steps()
+                .iter()
+                .find(|s| s.item_paths() == [PathBuf::from(path)])
+                .expect("the tool Step");
+            assert_eq!(
+                step.kind(),
+                &StepKind::UserCommand {
+                    argv: argv.iter().map(|a| a.to_string()).collect()
+                }
+            );
+            assert_eq!(step.display(), format!("{}  # {path}", argv.join(" ")));
+            assert!(!step.needs_root());
+            // An extra argument could widen or move what the tool removes.
+            for extra in ["--dry-run", "-v", path] {
+                let longer: Vec<&str> = argv.iter().copied().chain([extra]).collect();
+                assert_eq!(
+                    plan_with(go_clean(&longer, path)),
+                    Err(PlanError::UnlistedProgram {
+                        item: ItemId(1),
+                        argv: longer.iter().map(|a| a.to_string()).collect(),
+                    }),
+                    "{longer:?}"
+                );
+            }
+            // Its reported cache passes the remove-path refusals.
+            assert_eq!(
+                plan_with(go_clean(argv, HOME)),
+                unsafe_path(HOME, UnsafePath::Home)
+            );
+            // Bare, it names no tree, so the tool would pick what it removes.
+            assert_eq!(
+                plan_with(tool(argv)),
+                unsafe_path("", UnsafePath::MissingOperand)
+            );
+        }
+        // Without the pinning flag, or with another subcommand, nothing is
+        // listed.
+        for argv in [
+            &["gem", "cleanup"][..],
+            &["gem", "uninstall", "--all"],
+            &["composer", "clearcache"],
+            &["dart", "pub", "cache", "clean"],
+            &["dart", "pub", "cache", "repair"],
+        ] {
+            assert_eq!(
+                plan_with(go_clean(argv, path)),
+                Err(PlanError::UnlistedProgram {
+                    item: ItemId(1),
+                    argv: argv.iter().map(|a| a.to_string()).collect(),
+                }),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tool_command_at_still_checks_the_trees_its_argv_names() {
         let rm = ["rm", "-rf", "--one-file-system", "--", HOME];
         assert_eq!(
@@ -3468,6 +3543,7 @@ mod tests {
         (trash::DETECTOR.clean)(&Candidate {
             dir: &dir,
             parent: None,
+            grandparent: None,
             project: &ProjectContext::default(),
             home: std::path::Path::new(HOME),
             host: &host,
@@ -4053,6 +4129,7 @@ mod tests {
             candidate: Candidate {
                 dir: &dir,
                 parent: None,
+                grandparent: None,
                 project: &ProjectContext::default(),
                 home: Path::new(HOME),
                 host: &host,

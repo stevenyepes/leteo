@@ -250,6 +250,7 @@ mod tests {
             &Candidate {
                 dir: &dir,
                 parent,
+                grandparent: None,
                 project: &project,
                 home: Path::new("/home/ana"),
                 host: &host,

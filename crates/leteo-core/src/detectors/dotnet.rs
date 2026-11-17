@@ -5,12 +5,12 @@
 //! NuGet restores every package and MSBuild rebuilds both directories on the
 //! next build, so every Item regenerates. `bin/` and `obj/` are removed with
 //! `rm`, never `dotnet clean`: that runs the project's own MSBuild targets
-//! and leaves `obj/` behind (D281).
+//! and leaves `obj/` behind (D282).
 //!
 //! `dotnet nuget locals global-packages --clear` takes no path: NuGet clears
 //! the folder it resolves from `NUGET_PACKAGES` and its `NuGet.Config` files.
 //! So it is used only when a probe reported the folder claimed, and the Step
-//! shows that path beside the command (D280, D281). Never `locals all`: it
+//! shows that path beside the command (D280, D282). Never `locals all`: it
 //! also clears caches the Item never shows.
 
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
@@ -175,6 +175,7 @@ mod tests {
         detector.matches(&Candidate {
             dir: &dir,
             parent: Some(parent),
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,
@@ -202,6 +203,7 @@ mod tests {
             NUGET.matches(&Candidate {
                 dir: &dir(path),
                 parent: None,
+                grandparent: None,
                 project: &project,
                 home: Path::new(HOME),
                 host: &host,

@@ -169,6 +169,7 @@ mod tests {
         DETECTOR.matches(&Candidate {
             dir,
             parent: Some(parent),
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,
@@ -211,6 +212,7 @@ mod tests {
         assert!(!DETECTOR.matches(&Candidate {
             dir: &dir,
             parent: None,
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,

@@ -10,12 +10,12 @@
 //!
 //! Never `cmake --build . --target clean`: it runs the project's own build
 //! rules, removes whatever the generator lists rather than the tree shown,
-//! and leaves the configured tree behind (D281).
+//! and leaves the configured tree behind (D282).
 //!
 //! `ccache -C` takes no path: ccache clears the cache it resolves from
 //! `CCACHE_DIR` and its config files. So it is used only when a probe of
 //! `ccache -k cache_dir` reported the cache claimed, and the Step shows that
-//! path beside the command (D280, D281).
+//! path beside the command (D280, D282).
 
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety, CCACHE_DIR};
@@ -197,6 +197,7 @@ mod tests {
         detector.matches(&Candidate {
             dir,
             parent: Some(parent),
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,

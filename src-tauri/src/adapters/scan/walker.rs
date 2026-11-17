@@ -73,6 +73,9 @@ pub struct Unit {
     pub owner: Owner,
     /// Its parent's evidence, unless it is a root or inside a claimed Item.
     pub parent: Option<Arc<DirEvidence>>,
+    /// Its parent's parent's evidence, unless its parent is a root or it is
+    /// inside a claimed Item.
+    pub grandparent: Option<Arc<DirEvidence>>,
     /// The repository context it was reached in: its parent's.
     pub project: Arc<ProjectContext>,
     /// Whether its files may be candidates for the file passes: true for a
@@ -101,6 +104,7 @@ impl Unit {
             scan_dev: meta.dev(),
             owner: Owner::Unclaimed,
             parent,
+            grandparent: None,
             project,
             offers_files: true,
             own_bytes: disk_bytes(meta.blocks()),
@@ -580,6 +584,9 @@ fn process<R>(
             ),
         }
     };
+    // A child's grandparent is this unit's parent, while the child has a
+    // parent at all: never inside a claimed Item.
+    let grandparent = parent.as_ref().and(unit.parent.as_ref()).map(Arc::clone);
     if owner != Owner::Unclaimed || !offers_files {
         listing.large.clear();
         listing.images.clear();
@@ -592,6 +599,7 @@ fn process<R>(
             scan_dev: unit.scan_dev,
             owner,
             parent: parent.clone(),
+            grandparent: grandparent.clone(),
             project: Arc::clone(&project),
             offers_files,
             own_bytes: sub.bytes,
@@ -899,6 +907,7 @@ mod tests {
             scan_dev: SCAN_DEV,
             owner: Owner::Unclaimed,
             parent: None,
+            grandparent: None,
             project: Arc::default(),
             offers_files: true,
             own_bytes: 0,

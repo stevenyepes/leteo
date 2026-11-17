@@ -12,11 +12,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, conda_env, conda_pkgs, cpp, detector_ids, docker, dotnet, firefox,
-    go_build, go_mod, gradle, hugging_face, jetbrains, large_file, lm_studio, maven, mise,
-    node_modules, npm, nvm, ollama, paru, pip, pnpm, poetry, pyenv, python_pycache, python_venv,
-    python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash, uv, vm_image, vscode, yarn,
-    yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, composer, conda_env, conda_pkgs, cpp, dart, detector_ids, docker,
+    dotnet, firefox, go_build, go_mod, gradle, hugging_face, jetbrains, large_file, lm_studio,
+    maven, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, poetry, pyenv, python_pycache,
+    python_venv, python_venv_unmanaged, ruby, rustup, sdkman, steam, thumbnails, trash, uv,
+    vm_image, vscode, yarn, yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal,
+    REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -78,6 +79,13 @@ static WALK_REGISTRY: &[Detector] = &[
     cpp::CMAKE_BUILD,
     cpp::CMAKE_IN_SOURCE,
     cpp::CCACHE,
+    ruby::GEMS,
+    ruby::BUNDLE,
+    composer::CACHE,
+    composer::VENDOR,
+    dart::PUB_CACHE,
+    dart::DART_TOOL,
+    dart::BUILD,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,
@@ -1401,6 +1409,50 @@ fn rescan_of_the_pycache_category_folds_it_back_into_one_item() {
     assert!(argv[4..].is_sorted(), "{argv:?}");
     assert_eq!(after.size_bytes, before.size_bytes);
     assert!(category.items[0].size_complete);
+}
+
+/// A `vendor/bundle` is Bundler's only with a `Gemfile.lock` two levels up,
+/// which the walk hands the detector as the grandparent. The rescan, which
+/// starts at the Item itself, reads it from the disk instead.
+#[test]
+fn a_vendor_bundle_is_claimed_only_below_a_gemfile_lock_on_scan_and_rescan() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let rails = run.home.join("rails");
+    write(&rails.join("Gemfile.lock"), b"GEM\n");
+    write(
+        &rails.join("vendor/bundle/ruby/3.3.0/gems/z.rb"),
+        &noise(8 * 1024, 7),
+    );
+    write(&rails.join("vendor/javascript/hand.js"), b"x");
+    // No lockfile: neither `vendor/` nor its `bundle/` is claimed.
+    write(
+        &run.home.join("lib/vendor/bundle/ruby/3.3.0/gems/z.rb"),
+        &noise(8 * 1024, 8),
+    );
+    let bundle = rails.join("vendor/bundle");
+
+    let report = run.report(WALK_REGISTRY);
+    let scanned = result(&report, ruby::BUNDLE.id);
+    let paths: Vec<_> = scanned.items.iter().map(|i| &i.item.path).collect();
+    assert_eq!(paths, [&bundle], "{scanned:?}");
+    assert!(
+        !items(&report)
+            .iter()
+            .any(|i| i.item.path.starts_with(run.home.join("lib"))),
+        "{report:?}"
+    );
+
+    let category = rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        &report,
+        ruby::BUNDLE.id,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+    assert_eq!(category.items.len(), 1, "{category:?}");
+    assert_eq!(category.items[0].item.path, bundle);
+    assert_eq!(category.items[0].item.size_bytes, du(&bundle));
 }
 
 #[test]

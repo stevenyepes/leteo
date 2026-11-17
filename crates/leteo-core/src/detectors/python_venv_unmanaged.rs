@@ -81,6 +81,7 @@ mod tests {
         detector.matches(&Candidate {
             dir,
             parent,
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,

@@ -136,6 +136,7 @@ mod tests {
         detector.matches(&Candidate {
             dir: &dir,
             parent: Some(parent),
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,

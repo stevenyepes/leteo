@@ -104,6 +104,7 @@ mod tests {
         Candidate {
             dir,
             parent: Some(parent),
+            grandparent: None,
             project,
             home: Path::new("/home/ana"),
             host: &HOST,
@@ -188,6 +189,7 @@ mod tests {
         );
         let c = Candidate {
             parent: None,
+            grandparent: None,
             ..candidate(&dir, &parent, &project)
         };
         assert_refused(c);

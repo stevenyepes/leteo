@@ -217,6 +217,9 @@ crate.
 │           │   ├── cargo_target.rs    target/ and the scope_recurrence_tip post-pass (D83, D90)
 │           │   ├── gradle.rs          CACHE: ~/.gradle/{caches,wrapper/dists}; BUILD and PROJECT_CACHE: build/ and .gradle/ beside build.gradle(.kts), never ~/.gradle; rm of each (D279)
 │           │   ├── maven.rs           REPOSITORY: ~/.m2/repository; TARGET: target/ beside pom.xml unless cargo's; rm of each (D279)
+│           │   ├── ruby.rs            GEMS: ~/.gem/ruby/* and ~/.local/share/gem/ruby/*, one amber Item per ABI dir; BUNDLE: vendor/bundle below a Gemfile.lock (D281)
+│           │   ├── composer.rs        CACHE: ~/.cache/composer through COMPOSER_CACHE; VENDOR: vendor/ beside composer.lock and no Gemfile.lock (D281)
+│           │   ├── dart.rs            PUB_CACHE: ~/.pub-cache through PUB_CACHE; DART_TOOL and BUILD: .dart_tool/ and build/ beside pubspec.yaml (D281)
 │           │   ├── paru.rs            ~/.cache/paru/clone, rm of the exact path (D221)
 │           │   ├── yay.rs             ~/.cache/yay, rm of the exact path (D221)
 │           │   ├── cache_remainder.rs the ~/.cache remainder post-pass (D38); occupied() reads a grouped Item's rm operands (D233)
@@ -574,7 +577,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    reading one file there reads that filesystem; it never walks it, so `-xdev`
    still holds.
 2. `classify` offers the directory, as a `Candidate` (the directory, its parent's
-   evidence, the project, the home directory and the `HostContext`), to every
+   and grandparent's evidence, the project, the home directory and the
+   `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
    Scan: the commands found on `PATH`; `tool_paths`, the paths tools reported
    for themselves, such as `pnpm store path` under `PNPM_STORE`; and
@@ -584,6 +588,11 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    `HF_HUB`, from `$HF_HOME` (D227), so every other `ToolPath` detector matches
    its default. `GO_BUILD_CACHE` and `GO_MOD_CACHE` have a pure parser for the
    probe's output, `adapters::go_env::path`, but nothing runs `go env` yet (D280).
+   The grandparent is `None` when the parent is a root or the directory is inside
+   a claimed Item; it lets a rule read a marker two levels up, such as
+   `vendor/bundle` below a `Gemfile.lock` (D281). The walker carries it on each
+   queued `Unit`; a rescan reads it from the disk unless the parent is the walk
+   root.
 3. Among the detectors whose `Signature` matches, the most specific wins:
    `KnownPath`, `PathPattern`, `ToolPath`, `ToolPathChild`, `ConfiguredTargetDir`
    and a `Probe` that claims a path (3) > `MarkerBeside`, `DirNamed`, `NamedTag` and `HoldsFile` (2) >

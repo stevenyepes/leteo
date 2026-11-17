@@ -7164,7 +7164,78 @@ Rejected:
   row refuses every `-exec`.
 - **Two Steps for `chmod` and `rm`.** The Plan would need a dependency between
   them, and the user approves one removal, not two.
-## 2026-11-17 — D281: .NET and C/C++ detectors; `dotnet` and `ccache` clean only at a probe-reported path
+
+## 2026-11-17 — D281: Ruby, Composer and Dart/Flutter detectors; `Candidate::grandparent`
+
+Seven pure detectors in `detectors/ruby.rs`, `composer.rs` and `dart.rs`, listed in
+`REGISTRY` right after `maven-target`:
+
+| id | claims | Category | Safety |
+|---|---|---|---|
+| `ruby-gems` | `~/.gem/ruby/*`, `~/.local/share/gem/ruby/*` | Package caches | YourCall |
+| `bundler-vendor` | `bundle/` in a `vendor/` below a `Gemfile.lock` | Build artifacts | Regenerates |
+| `composer-cache` | `COMPOSER_CACHE`, else `~/.cache/composer` | Package caches | Regenerates |
+| `composer-vendor` | `vendor/` beside `composer.lock`, no `Gemfile.lock` | Build artifacts | Regenerates |
+| `pub-cache` | `PUB_CACHE`, else `~/.pub-cache` | Package caches | Regenerates |
+| `dart-tool` | `.dart_tool/` beside `pubspec.yaml` | Build artifacts | Regenerates |
+| `dart-build` | `build/` beside `pubspec.yaml` | Build artifacts | Regenerates |
+
+Every marker must be a regular file; a symlink or directory by that name does not
+count. Project output takes the newest child dir as staleness and is removed with
+`rm`.
+
+- **One Item per Ruby ABI dir, the user's call.** `~/.gem` and
+  `~/.local/share/gem` also hold `credentials` (the RubyGems API key) and
+  `specs/`, and the `rm` fallback would delete them, the same reasoning as
+  `~/.gradle` and `~/.m2` (D279). So each `ruby/<abi>` dir is its own Item, as in
+  `nvm-node`. A user gem may be a tool the user installed on purpose, and nothing
+  reinstalls it, so the Item is amber and never pre-selected.
+- **`Candidate::grandparent`.** Bundler's `vendor/bundle` sits two levels below
+  its `Gemfile.lock`, and a `Candidate` carried only the directory and its parent.
+  A shape-only rule (`bundle/` in any `vendor/`) would claim one with no
+  lockfile. So `Candidate` gains `grandparent`, the parent's parent, `None` when the
+  parent is where the Scan started or the directory is inside a claimed Item. The
+  walker's `Unit` carries it, and a rescan reads it from the disk unless the
+  parent is the walk root.
+- **A `vendor/` needs its lockfile, and only one.** `composer-vendor` refuses a
+  `vendor/` beside a `Gemfile.lock` too: in a Rails app with a `composer.lock`,
+  `vendor/` may also hold hand-vendored code such as `vendor/javascript`. The walk
+  descends and claims `vendor/bundle` alone. A `vendor/` beside a `go.mod`, or
+  beside nothing, is never claimed.
+- **Tool commands only at a probe-reported path (D280).** `gem cleanup`,
+  `composer clear-cache` and `dart pub cache clean` take no path: each acts on what
+  its environment or config names. So each is a `ToolCommandAt` only when the host
+  has the program **and** reported the claimed path under `GEM_USER_DIR`
+  (`gem-user-dir`), `COMPOSER_CACHE` (`composer-cache`) or `PUB_CACHE`
+  (`pub-cache`). Otherwise the Item is `RemoveTree`. No probe fills these keys yet
+  (OPEN_QUESTIONS §16), so today every Item falls back to `rm`.
+- **`gem cleanup` frees less than the Item.** It removes only older versions of
+  each gem, so its Reconciliation frees far less than the ABI dir's size. It
+  carries `--user-install` so it never touches `GEM_HOME` or `GEM_PATH` dirs that
+  were never shown.
+- **The pub cache's note.** The cache also holds tools installed with
+  `dart pub global activate`, which nothing reinstalls; `dart pub cache clean -f`
+  and `rm` both remove them, so the Item says so in its note.
+- **Three allowlist rows (Gate, approved).** `USER_PROGRAMS` gains
+  `gem cleanup --user-install`, `composer clear-cache` and
+  `dart pub cache clean -f`, each `Tail::Empty`. `TREELESS_PROGRAMS` (`go`, `gem`,
+  `composer`, `dart`) lists the programs whose argv names no tree: a bare
+  `ToolCommand` of one is refused `MissingOperand`, and a `ToolCommandAt` of one is
+  checked by its path alone. The feature brief named the three commands, which is
+  the user's approval of these rows, as in D234 and D280.
+
+Not verified: no `gem`, `ruby`, `composer`, `dart` or `flutter` was installed and
+there was no network, so `gem cleanup --user-install` and `dart pub cache clean -f`
+come from the tools' documentation and were not run.
+
+Rejected:
+
+- **Claiming `~/.gem` whole.** See above.
+- **`composer-vendor` claiming a `vendor/` beside both lockfiles.** It would take
+  hand-vendored code with it.
+- **A `vendor/bundle` rule by shape alone.** It would claim one with no lockfile.
+
+## 2026-11-17 — D282: .NET and C/C++ detectors; `dotnet` and `ccache` clean only at a probe-reported path
 
 Two pure detector modules, `detectors::dotnet` and `detectors::cpp`, add six detectors
 after `maven::TARGET` in the registry. Core runs nothing; no dependency or capability
