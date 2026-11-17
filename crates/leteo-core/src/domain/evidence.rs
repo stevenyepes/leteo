@@ -36,6 +36,19 @@ pub const GO_BUILD_CACHE: &str = "go-build-cache";
 /// GOMODCACHE` reports it.
 pub const GO_MOD_CACHE: &str = "go-mod-cache";
 
+/// The [`HostContext::tool_paths`] key for the RubyGems user-install
+/// directory, as `gem env user_gemhome` reports it: one Ruby ABI dir such as
+/// `~/.local/share/gem/ruby/3.3.0`.
+pub const GEM_USER_DIR: &str = "gem-user-dir";
+
+/// The [`HostContext::tool_paths`] key for the Composer cache directory, as
+/// `composer config --global cache-dir` reports it.
+pub const COMPOSER_CACHE: &str = "composer-cache";
+
+/// The [`HostContext::tool_paths`] key for the Dart pub cache, `$PUB_CACHE`
+/// when the user set it.
+pub const PUB_CACHE: &str = "pub-cache";
+
 /// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
 /// `hub` directory under `$HF_HOME` when the user set it.
 pub const HF_HUB: &str = "huggingface-hub";
@@ -347,6 +360,9 @@ mod tests {
         assert_eq!(POETRY_CACHE, "poetry-cache");
         assert_eq!(GO_BUILD_CACHE, "go-build-cache");
         assert_eq!(GO_MOD_CACHE, "go-mod-cache");
+        assert_eq!(GEM_USER_DIR, "gem-user-dir");
+        assert_eq!(COMPOSER_CACHE, "composer-cache");
+        assert_eq!(PUB_CACHE, "pub-cache");
         assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

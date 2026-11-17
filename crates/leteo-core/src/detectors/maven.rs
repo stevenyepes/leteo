@@ -133,6 +133,7 @@ mod tests {
         TARGET.matches(&Candidate {
             dir: target,
             parent: Some(parent),
+            grandparent: None,
             project: &project,
             home: Path::new(HOME),
             host: &host,

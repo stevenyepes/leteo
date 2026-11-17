@@ -1317,10 +1317,18 @@ fn accept(
             .and_then(|p| walker::evidence(p, dev, wanted))
             .map(|(evidence, _)| evidence)
     };
+    let grandparent = match path.parent() {
+        Some(p) if parent.is_some() && p != walk_root => p
+            .parent()
+            .and_then(|g| walker::evidence(g, dev, wanted))
+            .map(|(evidence, _)| evidence),
+        _ => None,
+    };
     let project = project_at(walk_root, dev, &dir, parent.as_ref(), input);
     let candidate = Candidate {
         dir: &dir,
         parent: parent.as_ref(),
+        grandparent: grandparent.as_ref(),
         project: &project,
         home: input.home,
         host: input.host,
@@ -1524,6 +1532,7 @@ fn visit_dir(
     let candidate = Candidate {
         dir: dir.evidence,
         parent: unit.parent.as_deref(),
+        grandparent: unit.grandparent.as_deref(),
         project: &project,
         home: input.home,
         host: input.host,

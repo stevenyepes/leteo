@@ -30,6 +30,7 @@ pub fn matches_at(detector: &Detector, path: &str) -> bool {
     detector.matches(&Candidate {
         dir: &dir,
         parent: None,
+        grandparent: None,
         project: &project,
         home: Path::new(HOME),
         host: &host,
@@ -45,7 +46,7 @@ pub fn item_at(
     host: &HostContext,
     size_bytes: u64,
 ) -> Item {
-    item_in(detector, dir, None, host, size_bytes)
+    item_in(detector, dir, None, None, host, size_bytes)
 }
 
 /// [`item_at`], with `parent` as the directory's parent.
@@ -56,13 +57,33 @@ pub fn item_beside(
     host: &HostContext,
     size_bytes: u64,
 ) -> Item {
-    item_in(detector, dir, Some(parent), host, size_bytes)
+    item_in(detector, dir, Some(parent), None, host, size_bytes)
+}
+
+/// [`item_beside`], with `grandparent` as the parent's parent.
+pub fn item_below(
+    detector: &'static Detector,
+    dir: &DirEvidence,
+    parent: &DirEvidence,
+    grandparent: &DirEvidence,
+    host: &HostContext,
+    size_bytes: u64,
+) -> Item {
+    item_in(
+        detector,
+        dir,
+        Some(parent),
+        Some(grandparent),
+        host,
+        size_bytes,
+    )
 }
 
 fn item_in(
     detector: &'static Detector,
     dir: &DirEvidence,
     parent: Option<&DirEvidence>,
+    grandparent: Option<&DirEvidence>,
     host: &HostContext,
     size_bytes: u64,
 ) -> Item {
@@ -72,6 +93,7 @@ fn item_in(
         candidate: Candidate {
             dir,
             parent,
+            grandparent,
             project: &project,
             home: Path::new(HOME),
             host,
@@ -304,7 +326,7 @@ impl Tree {
             nested_of_interest: union_over(registry, nested_dirs),
         };
         let mut found = Found::default();
-        walk.visit(Path::new(""), None, &mut found);
+        walk.visit(Path::new(""), None, None, &mut found);
         found
     }
 
@@ -448,11 +470,18 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn visit(&self, rel: &Path, parent: Option<&DirEvidence>, found: &mut Found) {
+    fn visit(
+        &self,
+        rel: &Path,
+        parent: Option<&DirEvidence>,
+        grandparent: Option<&DirEvidence>,
+        found: &mut Found,
+    ) {
         let dir = self.evidence(rel);
         let candidate = Candidate {
             dir: &dir,
             parent,
+            grandparent,
             project: self.project_of(rel),
             home: self.home,
             host: self.host,
@@ -465,7 +494,7 @@ impl<'a> Walk<'a> {
                 }
                 for (child, node) in self.tree.children(rel) {
                     if self.tree.may_enter(rel, node) {
-                        self.visit(child, Some(&dir), found);
+                        self.visit(child, Some(&dir), parent, found);
                     }
                 }
             }
@@ -540,15 +569,16 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        conda_env, conda_pkgs, firefox, go_build, go_mod, gradle, jetbrains, maven, node_modules,
-        npm, nvm, pip, pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged,
-        rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature, StalenessSignal,
-        CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        composer, conda_env, conda_pkgs, dart, firefox, go_build, go_mod, gradle, jetbrains, maven,
+        node_modules, npm, nvm, pip, pnpm, poetry, pyenv, python_pycache, python_venv,
+        python_venv_unmanaged, ruby, rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature,
+        StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
         Safety, ScanReport, ScanResult, Settings, Staleness, ToolchainDefaults, Volume,
-        VolumeMount, GO_BUILD_CACHE, GO_MOD_CACHE, PNPM_STORE, YARN_CACHE,
+        VolumeMount, COMPOSER_CACHE, GEM_USER_DIR, GO_BUILD_CACHE, GO_MOD_CACHE, PNPM_STORE,
+        PUB_CACHE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -3496,5 +3526,184 @@ mod tests {
         let cache = item_of(&items, "/home/ana/.gradle/caches");
         assert_eq!(cache.project, None);
         assert_eq!(cache.owner, None);
+    }
+
+    /// A home holding RubyGems' user gems, a Rails project, a Composer
+    /// project and a Flutter app, plus what lies beside them and must not be
+    /// claimed: the RubyGems credentials and specs, and hand-vendored code.
+    fn ruby_php_dart_home() -> Tree {
+        Tree::new(HOME)
+            .file(".gem/ruby/3.3.0/gems/x/x.rb", 10)
+            .file(".gem/credentials", 1)
+            .file(".gem/specs/rubygems.org/x", 1)
+            .file(".local/share/gem/ruby/3.2.0/gems/y/y.rb", 20)
+            .file("rails/Gemfile.lock", 1)
+            .file("rails/vendor/bundle/ruby/3.3.0/gems/z.rb", 30)
+            .file("rails/vendor/javascript/hand.js", 1)
+            .file(".cache/composer/files/x.zip", 40)
+            .file("php/composer.lock", 1)
+            .file("php/vendor/autoload.php", 50)
+            .file(".pub-cache/hosted/pub.dev/x/x.dart", 60)
+            .file("app/pubspec.yaml", 1)
+            .file("app/.dart_tool/package_config.json", 70)
+            .file("app/build/app.bin", 80)
+    }
+
+    #[test]
+    fn ruby_php_and_dart_caches_and_project_output_are_each_one_plannable_item() {
+        let items = scan(&ruby_php_dart_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.cache/composer".into(), "composer-cache"),
+                ("/home/ana/.gem/ruby/3.3.0".into(), "ruby-gems"),
+                ("/home/ana/.local/share/gem/ruby/3.2.0".into(), "ruby-gems"),
+                ("/home/ana/.pub-cache".into(), "pub-cache"),
+                ("/home/ana/app/.dart_tool".into(), "dart-tool"),
+                ("/home/ana/app/build".into(), "dart-build"),
+                ("/home/ana/php/vendor".into(), "composer-vendor"),
+                ("/home/ana/rails/vendor/bundle".into(), "bundler-vendor"),
+            ]
+        );
+        for item in &items {
+            let path = item.path.display();
+            let cache =
+                [ruby::GEMS.id, composer::CACHE.id, dart::PUB_CACHE.id].contains(&item.detector);
+            let category = if cache {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{path}");
+            let safety = if item.detector == ruby::GEMS.id {
+                Safety::YourCall
+            } else {
+                Safety::Regenerates
+            };
+            assert_eq!(item.safety, safety, "{path}");
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                },
+                "{path}"
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn a_vendor_dir_without_a_regular_lockfile_beside_it_is_never_claimed() {
+        let tree = Tree::new(HOME)
+            .file("lib/vendor/autoload.php", 10)
+            .file("lib/vendor/bundle/ruby/3.3.0/gems/z.rb", 20)
+            .file("gomod/go.mod", 1)
+            .file("gomod/vendor/example.com/x/x.go", 30)
+            .dir("fake/composer.lock")
+            .file("fake/vendor/autoload.php", 40)
+            .dir("fake/Gemfile.lock")
+            .file("fake/vendor/bundle/ruby/3.3.0/gems/z.rb", 50)
+            .symlink("linked/composer.lock", "../php/composer.lock")
+            .symlink("linked/Gemfile.lock", "../rails/Gemfile.lock")
+            .file("linked/vendor/bundle/ruby/3.3.0/gems/z.rb", 60);
+        let items = scan(&tree, REGISTRY);
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.path.ends_with("vendor") || item.path.ends_with("vendor/bundle")),
+            "{:?}",
+            by_path(&items)
+        );
+    }
+
+    #[test]
+    fn a_vendor_dir_beside_both_lockfiles_leaves_all_but_bundle_alone() {
+        let tree = Tree::new(HOME)
+            .file("app/composer.lock", 1)
+            .file("app/Gemfile.lock", 1)
+            .file("app/vendor/autoload.php", 10)
+            .file("app/vendor/javascript/hand.js", 1)
+            .file("app/vendor/bundle/ruby/3.3.0/gems/z.rb", 20);
+        assert_eq!(
+            by_path(&scan(&tree, REGISTRY)),
+            [("/home/ana/app/vendor/bundle".into(), ruby::BUNDLE.id)]
+        );
+    }
+
+    #[test]
+    fn user_gems_are_the_users_call_and_the_gem_home_is_never_claimed() {
+        let items = scan(&ruby_php_dart_home(), REGISTRY);
+        let gems: Vec<_> = items
+            .iter()
+            .filter(|item| item.detector == ruby::GEMS.id)
+            .collect();
+        assert_eq!(gems.len(), 2, "{:?}", by_path(&items));
+        for item in gems {
+            assert_eq!(item.safety, Safety::YourCall);
+            assert!(!preselected(item, NOW, &Settings::default()));
+        }
+        for kept in [
+            "/home/ana/.gem",
+            "/home/ana/.gem/credentials",
+            "/home/ana/.gem/specs",
+            "/home/ana/.local/share/gem",
+        ] {
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| Path::new(kept).starts_with(&item.path)),
+                "{kept} is claimed: {:?}",
+                by_path(&items)
+            );
+        }
+    }
+
+    #[test]
+    fn ruby_php_and_dart_caches_clean_through_their_tool_at_a_reported_path() {
+        const GEMS: &str = "/home/ana/.local/share/gem/ruby/3.2.0";
+        let host = HostContext {
+            commands: ["gem", "composer", "dart"].map(String::from).into(),
+            tool_paths: BTreeMap::from([
+                (GEM_USER_DIR.to_string(), PathBuf::from(GEMS)),
+                (
+                    COMPOSER_CACHE.to_string(),
+                    PathBuf::from("/home/ana/.cache/composer"),
+                ),
+                (PUB_CACHE.to_string(), PathBuf::from("/home/ana/.pub-cache")),
+            ]),
+            ..HostContext::default()
+        };
+        let items =
+            ruby_php_dart_home().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        let tool = |argv: &[&str], path: &str| CleanMethod::ToolCommandAt {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            path: PathBuf::from(path),
+        };
+        for (path, clean) in [
+            (GEMS, tool(&["gem", "cleanup", "--user-install"], GEMS)),
+            (
+                "/home/ana/.cache/composer",
+                tool(&["composer", "clear-cache"], "/home/ana/.cache/composer"),
+            ),
+            (
+                "/home/ana/.pub-cache",
+                tool(
+                    &["dart", "pub", "cache", "clean", "-f"],
+                    "/home/ana/.pub-cache",
+                ),
+            ),
+            // Another Ruby's ABI dir was not the one gem reported.
+            (
+                "/home/ana/.gem/ruby/3.3.0",
+                CleanMethod::RemoveTree {
+                    path: PathBuf::from("/home/ana/.gem/ruby/3.3.0"),
+                },
+            ),
+        ] {
+            assert_eq!(item_of(&items, path).clean, clean, "{path}");
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
     }
 }
