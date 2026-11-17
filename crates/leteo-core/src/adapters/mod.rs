@@ -20,6 +20,10 @@
 //!   `build.target-dir`, resolved against home.
 //! - [`go_env`]: the parser for `go env GOCACHE` / `go env GOMODCACHE`
 //!   output into the cache path go resolved.
+//! - [`nuget_locals`]: the parser for `dotnet nuget locals global-packages
+//!   --list` output into the global packages folder NuGet resolved.
+//! - [`ccache`]: the parser for `ccache -k cache_dir` output into the cache
+//!   directory ccache resolved.
 //! - [`snapshots`]: the parsers for `findmnt -no FSROOT /` and
 //!   `btrfs subvolume get-default /` into snapper snapshot numbers, and for
 //!   `btrfs subvolume list -s` into a filesystem's snapshot subvolumes, and
@@ -56,6 +60,7 @@
 //! its text to the parsers in this module.
 
 pub mod cargo_config;
+pub mod ccache;
 pub mod coredumpctl;
 pub mod df;
 pub mod docker;
@@ -66,6 +71,7 @@ pub mod go_env;
 pub mod journalctl;
 pub mod lsblk;
 pub mod mountinfo;
+pub mod nuget_locals;
 pub mod ollama;
 pub mod pacman;
 pub mod pairs;

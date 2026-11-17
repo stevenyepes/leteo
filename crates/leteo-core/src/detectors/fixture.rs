@@ -569,16 +569,16 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        composer, conda_env, conda_pkgs, dart, firefox, go_build, go_mod, gradle, jetbrains, maven,
-        node_modules, npm, nvm, pip, pnpm, poetry, pyenv, python_pycache, python_venv,
-        python_venv_unmanaged, ruby, rustup, thumbnails, trash, uv, vscode, yarn, zen, Signature,
-        StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        composer, conda_env, conda_pkgs, cpp, dart, dotnet, firefox, go_build, go_mod, gradle,
+        jetbrains, maven, node_modules, npm, nvm, pip, pnpm, poetry, pyenv, python_pycache,
+        python_venv, python_venv_unmanaged, ruby, rustup, thumbnails, trash, uv, vscode, yarn, zen,
+        Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
         Safety, ScanReport, ScanResult, Settings, Staleness, ToolchainDefaults, Volume,
-        VolumeMount, COMPOSER_CACHE, GEM_USER_DIR, GO_BUILD_CACHE, GO_MOD_CACHE, PNPM_STORE,
-        PUB_CACHE, YARN_CACHE,
+        VolumeMount, CCACHE_DIR, COMPOSER_CACHE, GEM_USER_DIR, GO_BUILD_CACHE, GO_MOD_CACHE,
+        NUGET_PACKAGES, PNPM_STORE, PUB_CACHE, YARN_CACHE,
     };
 
     fn remove_tree(c: &Candidate<'_>) -> CleanMethod {
@@ -3528,6 +3528,73 @@ mod tests {
         assert_eq!(cache.owner, None);
     }
 
+    /// The host a probe gives: `command` on `PATH`, having reported the
+    /// tool path parsed from `stdout` under `key`.
+    fn probed_host(command: &str, key: &str, path: Option<PathBuf>) -> HostContext {
+        HostContext {
+            commands: BTreeSet::from([command.to_string()]),
+            tool_paths: path
+                .map(|p| BTreeMap::from([(key.to_string(), p)]))
+                .unwrap_or_default(),
+            ..HostContext::default()
+        }
+    }
+
+    // Hand-written `dotnet nuget locals global-packages --list` and
+    // `ccache -k cache_dir` stdout.
+    const NUGET_LOCALS: &str =
+        include_str!("../adapters/fixtures/nuget-locals-global-packages.txt");
+    const CCACHE_K_CACHE_DIR: &str = include_str!("../adapters/fixtures/ccache-k-cache-dir.txt");
+
+    /// A home holding the NuGet packages folder and four .NET-looking
+    /// projects, one of them without a project file.
+    fn dotnet_home() -> Tree {
+        Tree::new(HOME)
+            .file(".nuget/packages/newtonsoft.json/13.0.3/x.nupkg", 10)
+            .file("app/App.csproj", 1)
+            .file("app/Program.cs", 1)
+            .file("app/bin/Debug/net8.0/app.dll", 20)
+            .file("app/obj/project.assets.json", 30)
+            .file("lib/Lib.fsproj", 1)
+            .file("lib/bin/x", 40)
+            .file("vb/V.vbproj", 1)
+            .file("vb/obj/x", 50)
+            .file("nope/bin/x", 60)
+    }
+
+    #[test]
+    fn dotnet_packages_and_project_output_are_each_one_plannable_item() {
+        let items = scan(&dotnet_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.nuget/packages".into(), dotnet::NUGET.id),
+                ("/home/ana/app/bin".into(), dotnet::BIN.id),
+                ("/home/ana/app/obj".into(), dotnet::OBJ.id),
+                ("/home/ana/lib/bin".into(), dotnet::BIN.id),
+                ("/home/ana/vb/obj".into(), dotnet::OBJ.id),
+            ]
+        );
+        assert_eq!(item_of(&items, "/home/ana/app/bin").size_bytes, 20);
+        for item in &items {
+            let category = if item.detector == dotnet::NUGET.id {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{}", item.path.display());
+            assert_eq!(item.safety, Safety::Regenerates, "{}", item.path.display());
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                }
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
     /// A home holding RubyGems' user gems, a Rails project, a Composer
     /// project and a Flutter app, plus what lies beside them and must not be
     /// claimed: the RubyGems credentials and specs, and hand-vendored code.
@@ -3591,6 +3658,123 @@ mod tests {
         }
         let plan = plans_all(items);
         assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn the_nuget_folder_the_probe_reported_is_cleaned_by_dotnet_and_plannable() {
+        let reported = crate::adapters::nuget_locals::global_packages(NUGET_LOCALS);
+        let host = probed_host("dotnet", NUGET_PACKAGES, reported);
+        let items =
+            dotnet_home().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+        let nuget = item_of(&items, "/home/ana/.nuget/packages");
+        assert_eq!(
+            nuget.clean.display(),
+            "dotnet nuget locals global-packages --clear  # /home/ana/.nuget/packages"
+        );
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn an_out_of_source_cmake_build_is_one_item_removed_whole() {
+        let tree = Tree::new(HOME)
+            .file("proj/CMakeLists.txt", 1)
+            .file("proj/src/main.c", 1)
+            .file("proj/build/CMakeCache.txt", 2)
+            .file("proj/build/CMakeFiles/app.dir/main.o", 30)
+            .file("proj/build/app", 40);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [("/home/ana/proj/build".into(), cpp::CMAKE_BUILD.id)]
+        );
+        let build = &items[0];
+        assert_eq!(build.size_bytes, 72);
+        assert_eq!(build.category, Category::BuildArtifacts);
+        assert_eq!(build.safety, Safety::Regenerates);
+        assert_eq!(
+            build.clean,
+            CleanMethod::RemoveTree {
+                path: PathBuf::from("/home/ana/proj/build")
+            }
+        );
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    #[test]
+    fn an_in_source_cmake_build_offers_only_cmake_s_files_as_the_user_s_call() {
+        let tree = Tree::new(HOME)
+            .file("src/CMakeLists.txt", 1)
+            .file("src/main.c", 1)
+            .file("src/Makefile", 1)
+            .file("src/CMakeCache.txt", 2)
+            .file("src/CMakeFiles/app.dir/main.o", 30);
+        let items = scan(&tree, REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [("/home/ana/src/CMakeFiles".into(), cpp::CMAKE_IN_SOURCE.id)]
+        );
+        let files = &items[0];
+        assert_eq!(files.safety, Safety::YourCall);
+        assert!(!preselected(files, 1_800_000_000, &Settings::default()));
+        assert_eq!(
+            files.clean.commands(),
+            vec![[
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                "/home/ana/src/CMakeFiles",
+                "/home/ana/src/CMakeCache.txt",
+            ]
+            .map(String::from)
+            .to_vec()]
+        );
+        assert!(!Path::new("/home/ana/src").starts_with(&files.path));
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    fn ccache_home() -> Tree {
+        Tree::new(HOME)
+            .file_with(".cache/ccache/CACHEDIR.TAG", &tag())
+            .file(".cache/ccache/a/b/x", 10)
+            .file(".cache/ccache/ccache.conf", 1)
+    }
+
+    #[test]
+    fn the_ccache_cache_beats_its_own_tag_and_is_cleaned_by_what_the_host_reported() {
+        let reported = crate::adapters::ccache::cache_dir(CCACHE_K_CACHE_DIR);
+        let cases = [
+            (
+                probed_host("ccache", CCACHE_DIR, reported),
+                "ccache -C  # /home/ana/.cache/ccache",
+            ),
+            (
+                probed_host("ccache", CCACHE_DIR, None),
+                "rm -rf --one-file-system -- /home/ana/.cache/ccache",
+            ),
+        ];
+        for (host, shown) in cases {
+            let items =
+                ccache_home().scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host);
+            assert_eq!(
+                by_path(&items),
+                [("/home/ana/.cache/ccache".into(), cpp::CCACHE.id)]
+            );
+            assert_eq!(items[0].category, Category::PackageCaches);
+            assert_eq!(items[0].safety, Safety::Regenerates);
+            assert_eq!(items[0].clean.display(), shown);
+            let rest = remainder(
+                Path::new(HOME),
+                &ccache_home().cache_entries(".cache"),
+                &items,
+            );
+            assert!(rest.is_empty(), "{rest:?}");
+            let plan = plans_all(items);
+            assert!(plan.is_ok(), "{:?}", plan.err());
+        }
     }
 
     #[test]

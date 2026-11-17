@@ -36,6 +36,14 @@ pub const GO_BUILD_CACHE: &str = "go-build-cache";
 /// GOMODCACHE` reports it.
 pub const GO_MOD_CACHE: &str = "go-mod-cache";
 
+/// The [`HostContext::tool_paths`] key for the NuGet global packages folder,
+/// as `dotnet nuget locals global-packages --list` reports it.
+pub const NUGET_PACKAGES: &str = "nuget-packages";
+
+/// The [`HostContext::tool_paths`] key for the ccache cache directory, as
+/// `ccache -k cache_dir` reports it.
+pub const CCACHE_DIR: &str = "ccache-dir";
+
 /// The [`HostContext::tool_paths`] key for the RubyGems user-install
 /// directory, as `gem env user_gemhome` reports it: one Ruby ABI dir such as
 /// `~/.local/share/gem/ruby/3.3.0`.
@@ -360,6 +368,9 @@ mod tests {
         assert_eq!(POETRY_CACHE, "poetry-cache");
         assert_eq!(GO_BUILD_CACHE, "go-build-cache");
         assert_eq!(GO_MOD_CACHE, "go-mod-cache");
+        assert_eq!(NUGET_PACKAGES, "nuget-packages");
+        assert_eq!(CCACHE_DIR, "ccache-dir");
+
         assert_eq!(GEM_USER_DIR, "gem-user-dir");
         assert_eq!(COMPOSER_CACHE, "composer-cache");
         assert_eq!(PUB_CACHE, "pub-cache");

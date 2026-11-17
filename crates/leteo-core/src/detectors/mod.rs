@@ -65,8 +65,10 @@ pub mod composer;
 pub mod conda_env;
 pub mod conda_pkgs;
 pub mod coredump;
+pub mod cpp;
 pub mod dart;
 pub mod docker;
+pub mod dotnet;
 pub mod firefox;
 #[cfg(test)]
 mod fixture;
@@ -649,6 +651,12 @@ pub static REGISTRY: &[Detector] = &[
     gradle::PROJECT_CACHE,
     maven::REPOSITORY,
     maven::TARGET,
+    dotnet::NUGET,
+    dotnet::BIN,
+    dotnet::OBJ,
+    cpp::CMAKE_BUILD,
+    cpp::CMAKE_IN_SOURCE,
+    cpp::CCACHE,
     ruby::GEMS,
     ruby::BUNDLE,
     composer::CACHE,
