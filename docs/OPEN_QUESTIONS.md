@@ -479,6 +479,15 @@ one that is settled goes into DECISIONS.md and leaves this list.
   not found. `~/.gem/jruby/*` and `~/.gem/truffleruby/*` are not claimed either.
   Once a probe fills them, each tool re-resolves its directory at Run time, the
   pinning gap of §7.
+- **Nothing reads the Zig, Haskell or Elixir roots** ([D283](DECISIONS.md)).
+  `ZIG_GLOBAL_CACHE_DIR`, `STACK_ROOT`, `STACK_XDG` (`~/.local/share/stack`),
+  `CABAL_DIR`, `MIX_HOME`, `MIX_XDG` and `HEX_HOME` move those tools' caches, and
+  only the shell can read the environment. Until it does, the detectors claim only
+  the default paths, and a moved cache is not found. A cache moved under `~/.cache`
+  still shows as part of the `~/.cache` remainder. Each package's own `.stack-work/`
+  in a multi-package Stack project sits beside the package's `package.yaml` or
+  `*.cabal`, not beside `stack.yaml`, so it is not claimed either; a rule reading
+  `stack.yaml` from `Candidate::grandparent` would close that.
 - **Nothing reads `PIPX_HOME` or `UV_TOOL_DIR`.** Neither venv detector claims a
   direct child of `~/.local/share/pipx/venvs`, the legacy `~/.local/pipx/venvs`
   or `~/.local/share/uv/tools`, because removing an installed tool's venv breaks
