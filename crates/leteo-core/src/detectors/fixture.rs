@@ -569,10 +569,10 @@ mod tests {
     use crate::detectors::scan::{category_result, report, Findings, ReportInput};
     use crate::detectors::{
         bun, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target, cargo_target, chromium,
-        composer, conda_env, conda_pkgs, cpp, dart, dotnet, firefox, go_build, go_mod, gradle,
-        jetbrains, maven, node_modules, npm, nvm, pip, pnpm, poetry, pyenv, python_pycache,
-        python_venv, python_venv_unmanaged, ruby, rustup, thumbnails, trash, uv, vscode, yarn, zen,
-        Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
+        composer, conda_env, conda_pkgs, cpp, dart, dotnet, elixir, firefox, go_build, go_mod,
+        gradle, haskell, jetbrains, maven, node_modules, npm, nvm, pip, pnpm, poetry, pyenv,
+        python_pycache, python_venv, python_venv_unmanaged, ruby, rustup, thumbnails, trash, uv,
+        vscode, yarn, zen, zig, Signature, StalenessSignal, CACHEDIR_TAG_SIGNATURE, REGISTRY,
     };
     use crate::domain::{
         preselected, stale_worktree, Category, CleanMethod, OwnerKind, Pin, Plan, ProjectGroup,
@@ -3648,6 +3648,212 @@ mod tests {
                 Safety::Regenerates
             };
             assert_eq!(item.safety, safety, "{path}");
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                },
+                "{path}"
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    /// The path of every Item that holds `path`, the path itself included.
+    fn holders_of<'a>(items: &'a [Item], path: &str) -> Vec<&'a Path> {
+        items
+            .iter()
+            .filter(|item| Path::new(path).starts_with(&item.path))
+            .map(|item| item.path.as_path())
+            .collect()
+    }
+
+    /// A home holding Zig's global cache, a project with `.zig-cache/` and
+    /// `zig-out/`, an old project with the legacy `zig-cache/`, and output
+    /// beside no `build.zig` or beside a symlinked one, which must not be
+    /// claimed.
+    fn zig_home() -> Tree {
+        Tree::new(HOME)
+            .file(".cache/zig/p/pkg/x", 10)
+            .file("proj/build.zig", 1)
+            .file("proj/.zig-cache/o/x", 20)
+            .file("proj/zig-out/bin/app", 30)
+            .file("old/build.zig", 1)
+            .file("old/zig-cache/x", 40)
+            .file("nozig/zig-out/x", 50)
+            .symlink("sym/build.zig", "../proj/build.zig")
+            .file("sym/.zig-cache/x", 60)
+    }
+
+    #[test]
+    fn zig_cache_and_project_output_are_each_one_plannable_item() {
+        let items = scan(&zig_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.cache/zig".into(), zig::GLOBAL_CACHE.id),
+                ("/home/ana/old/zig-cache".into(), zig::ZIG_CACHE_LEGACY.id),
+                ("/home/ana/proj/.zig-cache".into(), zig::ZIG_CACHE.id),
+                ("/home/ana/proj/zig-out".into(), zig::ZIG_OUT.id),
+            ]
+        );
+        for (path, size) in [
+            ("/home/ana/.cache/zig", 10),
+            ("/home/ana/proj/.zig-cache", 20),
+            ("/home/ana/proj/zig-out", 30),
+            ("/home/ana/old/zig-cache", 40),
+        ] {
+            assert_eq!(item_of(&items, path).size_bytes, size, "{path}");
+        }
+        for item in &items {
+            let path = item.path.display();
+            let category = if item.detector == zig::GLOBAL_CACHE.id {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{path}");
+            assert_eq!(item.safety, Safety::Regenerates, "{path}");
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                },
+                "{path}"
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    /// A home holding a Stack project, two Cabal projects, Stack's and
+    /// Cabal's caches, and what must not be claimed: a `dist-newstyle/`
+    /// beside no marker, one directly in home beside a stray `*.cabal`, and
+    /// Stack's own config.
+    fn haskell_home() -> Tree {
+        Tree::new(HOME)
+            .file("st/stack.yaml", 1)
+            .file("st/.stack-work/x", 10)
+            .file("cb/foo.cabal", 1)
+            .file("cb/dist-newstyle/x", 20)
+            .file("cp/cabal.project", 1)
+            .file("cp/dist-newstyle/x", 30)
+            .file("bare/dist-newstyle/x", 40)
+            .file("stray.cabal", 1)
+            .file("dist-newstyle/x", 45)
+            .file(".stack/programs/x86_64-linux/ghc-9.6.6/bin/ghc", 50)
+            .file(".stack/programs/x86_64-linux/ghc-9.6.6.installed", 1)
+            .file(".stack/snapshots/x", 60)
+            .file(".stack/indices/x", 70)
+            .file(".stack/config.yaml", 1)
+            .file(".stack/global-project/stack.yaml", 1)
+            .file(".cabal/store/ghc-9.6/x", 80)
+            .file(".cabal/config", 1)
+            .file(".local/state/cabal/store/ghc-9.6/x", 90)
+    }
+
+    #[test]
+    fn haskell_caches_and_project_output_are_each_one_plannable_item() {
+        let items = scan(&haskell_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.cabal/store".into(), haskell::CABAL_STORE.id),
+                (
+                    "/home/ana/.local/state/cabal/store".into(),
+                    haskell::CABAL_STORE.id
+                ),
+                ("/home/ana/.stack/indices".into(), haskell::STACK_CACHE.id),
+                (
+                    "/home/ana/.stack/programs".into(),
+                    haskell::STACK_PROGRAMS.id
+                ),
+                ("/home/ana/.stack/snapshots".into(), haskell::STACK_CACHE.id),
+                (
+                    "/home/ana/cb/dist-newstyle".into(),
+                    haskell::DIST_NEWSTYLE.id
+                ),
+                (
+                    "/home/ana/cp/dist-newstyle".into(),
+                    haskell::DIST_NEWSTYLE.id
+                ),
+                ("/home/ana/st/.stack-work".into(), haskell::STACK_WORK.id),
+            ]
+        );
+        for path in [
+            "/home/ana/.stack/config.yaml",
+            "/home/ana/.stack/global-project/stack.yaml",
+            "/home/ana/.cabal/config",
+        ] {
+            assert!(holders_of(&items, path).is_empty(), "{path}");
+        }
+        assert_eq!(item_of(&items, "/home/ana/.stack/programs").size_bytes, 51);
+        for item in &items {
+            let path = item.path.display();
+            let project = [haskell::STACK_WORK.id, haskell::DIST_NEWSTYLE.id];
+            let category = if project.contains(&item.detector) {
+                Category::BuildArtifacts
+            } else {
+                Category::PackageCaches
+            };
+            assert_eq!(item.category, category, "{path}");
+            if item.detector == haskell::STACK_PROGRAMS.id {
+                assert_eq!(item.safety, Safety::YourCall, "{path}");
+                assert!(!preselected(item, NOW, &Settings::default()), "{path}");
+            } else {
+                assert_eq!(item.safety, Safety::Regenerates, "{path}");
+            }
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: item.path.clone()
+                },
+                "{path}"
+            );
+        }
+        let plan = plans_all(items);
+        assert!(plan.is_ok(), "{:?}", plan.err());
+    }
+
+    /// A home holding Hex's and Mix's caches, a Mix project, and what must
+    /// not be claimed: Hex's config and a `deps/` beside a `package.json`.
+    fn elixir_home() -> Tree {
+        Tree::new(HOME)
+            .file("app/mix.exs", 1)
+            .file("app/_build/dev/lib/x", 10)
+            .file("app/deps/jason/x", 20)
+            .file("js/package.json", 1)
+            .file("js/deps/x", 30)
+            .file(".hex/packages/hexpm/x", 40)
+            .file(".hex/hex.config", 1)
+            .file(".mix/archives/x", 50)
+    }
+
+    #[test]
+    fn elixir_caches_and_project_output_are_each_one_plannable_item() {
+        let items = scan(&elixir_home(), REGISTRY);
+        assert_eq!(
+            by_path(&items),
+            [
+                ("/home/ana/.hex/packages".into(), elixir::HEX.id),
+                ("/home/ana/.mix".into(), elixir::MIX.id),
+                ("/home/ana/app/_build".into(), elixir::BUILD.id),
+                ("/home/ana/app/deps".into(), elixir::DEPS.id),
+            ]
+        );
+        assert!(holders_of(&items, "/home/ana/.hex/hex.config").is_empty());
+        assert_eq!(item_of(&items, "/home/ana/app/deps").size_bytes, 20);
+        for item in &items {
+            let path = item.path.display();
+            let cache = [elixir::HEX.id, elixir::MIX.id].contains(&item.detector);
+            let category = if cache {
+                Category::PackageCaches
+            } else {
+                Category::BuildArtifacts
+            };
+            assert_eq!(item.category, category, "{path}");
+            assert_eq!(item.safety, Safety::Regenerates, "{path}");
             assert_eq!(
                 item.clean,
                 CleanMethod::RemoveTree {

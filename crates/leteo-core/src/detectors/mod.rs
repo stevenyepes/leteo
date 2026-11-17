@@ -69,6 +69,7 @@ pub mod cpp;
 pub mod dart;
 pub mod docker;
 pub mod dotnet;
+pub mod elixir;
 pub mod firefox;
 #[cfg(test)]
 mod fixture;
@@ -77,6 +78,7 @@ pub mod flatpak_user;
 pub mod go_build;
 pub mod go_mod;
 pub mod gradle;
+pub mod haskell;
 pub mod hugging_face;
 pub mod jetbrains;
 pub mod journal;
@@ -116,6 +118,7 @@ pub mod walk;
 pub mod yarn;
 pub mod yay;
 pub mod zen;
+pub mod zig;
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -664,6 +667,19 @@ pub static REGISTRY: &[Detector] = &[
     dart::PUB_CACHE,
     dart::DART_TOOL,
     dart::BUILD,
+    zig::GLOBAL_CACHE,
+    zig::ZIG_CACHE,
+    zig::ZIG_CACHE_LEGACY,
+    zig::ZIG_OUT,
+    haskell::STACK_WORK,
+    haskell::DIST_NEWSTYLE,
+    haskell::STACK_PROGRAMS,
+    haskell::STACK_CACHE,
+    haskell::CABAL_STORE,
+    elixir::BUILD,
+    elixir::DEPS,
+    elixir::HEX,
+    elixir::MIX,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,

@@ -7310,3 +7310,76 @@ Rejected:
 - **`dotnet nuget locals all --clear`**, above.
 - **Claiming the in-source source directory**, or the generated Makefiles beside
   `CMakeFiles/`: they cannot be told from the user's own files.
+
+## 2026-11-17 — D283: Zig, Haskell and Elixir detectors; `~/.stack/programs` is the user's call, `~/.hex` is never claimed whole
+
+Three pure detector modules, `detectors::zig`, `detectors::haskell` and
+`detectors::elixir`, add thirteen detectors after `dart::BUILD` in the registry. Every
+Item is removed with `rm`: no tool command, no new tool-path key, no allowlist row, no
+dependency and no capability change.
+
+| id | claims | Category | Safety |
+|---|---|---|---|
+| `zig-global-cache` | `~/.cache/zig` | Package caches | Regenerates |
+| `zig-cache` | `.zig-cache/` beside `build.zig` | Build artifacts | Regenerates |
+| `zig-cache-legacy` | `zig-cache/` beside `build.zig` | Build artifacts | Regenerates |
+| `zig-out` | `zig-out/` beside `build.zig` | Build artifacts | Regenerates |
+| `stack-work` | `.stack-work/` beside `stack.yaml` | Build artifacts | Regenerates |
+| `cabal-dist-newstyle` | `dist-newstyle/` beside `*.cabal` or `cabal.project`, not in home | Build artifacts | Regenerates |
+| `stack-programs` | `~/.stack/programs` | Package caches | YourCall |
+| `stack-cache` | `~/.stack/snapshots`, `~/.stack/indices` | Package caches | Regenerates |
+| `cabal-store` | `~/.cabal/store`, `~/.local/state/cabal/store` | Package caches | Regenerates |
+| `mix-build` | `_build/` beside `mix.exs` | Build artifacts | Regenerates |
+| `mix-deps` | `deps/` beside `mix.exs` | Build artifacts | Regenerates |
+| `hex-cache` | `~/.hex/packages` | Package caches | Regenerates |
+| `mix-home` | `~/.mix` | Package caches | Regenerates |
+
+Every marker must be a regular file; a symlink or directory by that name does not
+count. Project output takes the newest child dir as staleness; the home caches are
+Unknown.
+
+- **All `rm`.** Zig has no clean command. `stack clean` and `cabal clean` run inside
+  one project and need its config to load. `mix clean --deps` needs the project to
+  load and its dependencies to compile, so it fails on exactly the broken or stale
+  project the user wants to clear, and it removes what Mix decides rather than the
+  tree shown.
+- **`~/.stack/programs` is the user's call, one Item.** It holds the GHC installs
+  Stack downloaded. Stack downloads one again only when a project's resolver asks
+  for it, so whether each is still needed is the user's call, as `rustup` and
+  `pyenv` are: amber, in Package caches, never pre-selected, with a note naming GHC.
+  It is one Item, not one per GHC: the `*.installed` marker files beside each GHC dir
+  would otherwise be left behind, and per-version Items would need
+  `toolchains::identity` support.
+- **`~/.stack` and `~/.cabal` are never claimed whole.** They also hold
+  `config.yaml`, `global-project/` and `config`, which the user wrote, the same
+  reasoning as `~/.gradle`, `~/.m2` (D279) and `~/.gem` (D281). Only the cache
+  subdirectories are claimed; `~/.stack/pantry` is left for now.
+- **`dist-newstyle` refuses home.** As `dotnet-bin` (D282), a stray `*.cabal` or
+  `cabal.project` in home never turns `~/dist-newstyle` into a pre-selected Item.
+  A `*.cabal` must have a name before the extension.
+- **`~/.hex/packages`, not `~/.hex` (narrows the brief).** The brief named `~/.hex`,
+  but `~/.hex/hex.config` holds the user's Hex API key (`mix hex.user auth`), which
+  nothing regenerates, the same problem D281 solved for `~/.gem/credentials`. So the
+  Item is the package tarball cache alone, as D282 narrowed `locals all`.
+- **`~/.mix` is Regenerates, with a note.** It holds Hex, Rebar and any archive or
+  escript installed with `mix archive.install` or `mix escript.install`. Mix offers to
+  reinstall Hex and Rebar on the next `mix deps.get`, but not the user's archives or
+  escripts, so the Item says so, as the pub cache does for `global activate` (D281).
+- **`zig-out` carries a note.** It is the default install prefix, and a binary the
+  user runs from `zig-out/bin` is gone until the next `zig build`.
+
+Known gaps (OPEN_QUESTIONS §16):
+
+- **Relocated roots are not honoured.** `ZIG_GLOBAL_CACHE_DIR`, `STACK_ROOT`,
+  `STACK_XDG`, `CABAL_DIR`, `MIX_HOME`, `MIX_XDG` and `HEX_HOME` are not read; only
+  the default paths are claimed.
+- **Multi-package Stack projects.** Each package's own `.stack-work/` sits beside its
+  `package.yaml` or `*.cabal`, not beside `stack.yaml`, so it is not claimed.
+
+Not verified: no `zig`, `stack`, `cabal`, `ghc`, `mix` or `elixir` was installed and
+there was no network, so the directory layouts come from the tools' documentation.
+
+Rejected:
+
+- **Claiming `~/.hex`, `~/.stack` or `~/.cabal` whole**, above.
+- **`mix clean --deps`, `stack clean`, `cabal clean`**, above.
