@@ -36,6 +36,14 @@ pub const GO_BUILD_CACHE: &str = "go-build-cache";
 /// GOMODCACHE` reports it.
 pub const GO_MOD_CACHE: &str = "go-mod-cache";
 
+/// The [`HostContext::tool_paths`] key for the NuGet global packages folder,
+/// as `dotnet nuget locals global-packages --list` reports it.
+pub const NUGET_PACKAGES: &str = "nuget-packages";
+
+/// The [`HostContext::tool_paths`] key for the ccache cache directory, as
+/// `ccache -k cache_dir` reports it.
+pub const CCACHE_DIR: &str = "ccache-dir";
+
 /// The [`HostContext::tool_paths`] key for the Hugging Face hub cache, the
 /// `hub` directory under `$HF_HOME` when the user set it.
 pub const HF_HUB: &str = "huggingface-hub";
@@ -347,6 +355,8 @@ mod tests {
         assert_eq!(POETRY_CACHE, "poetry-cache");
         assert_eq!(GO_BUILD_CACHE, "go-build-cache");
         assert_eq!(GO_MOD_CACHE, "go-mod-cache");
+        assert_eq!(NUGET_PACKAGES, "nuget-packages");
+        assert_eq!(CCACHE_DIR, "ccache-dir");
         assert_eq!(HF_HUB, "huggingface-hub");
     }
 }

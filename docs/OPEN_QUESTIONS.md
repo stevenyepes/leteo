@@ -461,6 +461,15 @@ one that is settled goes into DECISIONS.md and leaves this list.
   and the module cache to `chmod -R u+w` then `rm -rf`. Once a probe fills them,
   `go clean` re-resolves its cache at Run time, the pinning gap of §7, so the
   runner should probe again before the Step and refuse it when the path moved.
+- **Nothing fills `NUGET_PACKAGES` or `CCACHE_DIR`** ([D281](DECISIONS.md)).
+  `adapters::nuget_locals::global_packages` and `adapters::ccache::cache_dir` parse
+  `dotnet nuget locals global-packages --list` and `ccache -k cache_dir`, but
+  nothing runs them. Until the shell does, the detectors claim only
+  `~/.nuget/packages` and `~/.cache/ccache`, and `dotnet nuget locals
+  global-packages --clear` or `ccache -C` is never chosen: both fall back to
+  `rm -rf`. Once a probe fills them, both re-resolve their folder at Run time, the
+  same pinning gap as `go clean` above. The probe fixtures are hand-written; check
+  them against the real tools then.
 - **Nothing reads `PIPX_HOME` or `UV_TOOL_DIR`.** Neither venv detector claims a
   direct child of `~/.local/share/pipx/venvs`, the legacy `~/.local/pipx/venvs`
   or `~/.local/share/uv/tools`, because removing an installed tool's venv breaks

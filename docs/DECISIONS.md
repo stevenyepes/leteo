@@ -7164,3 +7164,78 @@ Rejected:
   row refuses every `-exec`.
 - **Two Steps for `chmod` and `rm`.** The Plan would need a dependency between
   them, and the user approves one removal, not two.
+## 2026-11-17 — D281: .NET and C/C++ detectors; `dotnet` and `ccache` clean only at a probe-reported path
+
+Two pure detector modules, `detectors::dotnet` and `detectors::cpp`, add six detectors
+after `maven::TARGET` in the registry. Core runs nothing; no dependency or capability
+changes.
+
+- **NuGet (`nuget-packages`).** A `ToolPath` on the new key `NUGET_PACKAGES`
+  (`nuget-packages`), default `~/.nuget/packages`: one `Regenerates` Item in Package
+  caches, Unknown staleness, never orphaned. `adapters::nuget_locals::global_packages`
+  reads `dotnet nuget locals global-packages --list` (`global-packages: <path>/`)
+  into the path, by `go_env::path`'s rules once the label and one trailing `/` are
+  stripped.
+- **`global-packages`, never `all`.** The brief named `dotnet nuget locals all
+  --clear`, but `all` also clears NuGet's HTTP cache, temp and plugins cache, which
+  the Item never shows: an AGENTS §2 breach. `dotnet nuget locals global-packages
+  --clear` removes only the shown tree. Should the other locals be wanted, each
+  becomes its own Item with its own path.
+- **`bin/` and `obj/` (`dotnet-bin`, `dotnet-obj`).** `DirNamed`, accepted when the
+  parent holds a regular `*.csproj`, `*.fsproj` or `*.vbproj` (a symlink or directory
+  by that name does not count) and the parent is not home, so a stray project file
+  never turns `~/bin`, the user's own scripts, into a pre-selected Item. Build
+  artifacts, `Regenerates`, newest-child-dir staleness, removed with `rm`. Never
+  `dotnet clean`: it runs the project's own MSBuild targets and leaves `obj/`.
+- **Out-of-source CMake builds (`cmake-build`).** `HoldsFile` on `CMakeCache.txt`,
+  accepted only beside a `CMakeFiles/` directory and without a `CMakeLists.txt`:
+  CMake configured it and no source tree shares it. `HoldsFile` already refuses the
+  scan root, home and its ancestors, a Volume root and a repository root. Requiring
+  `CMakeFiles/` goes beyond the brief's "identified by `CMakeCache.txt`", so a stray
+  cache file never makes an arbitrary directory a pre-selected `Regenerates` Item.
+  Removed whole with `rm`, newest-child-dir staleness.
+- **In-source CMake builds (`cmake-in-source`).** A source tree configured in place
+  mixes CMake's output with the user's files, so the source directory is never
+  claimed. The `CMakeFiles/` directory beside both `CMakeCache.txt` and
+  `CMakeLists.txt` is, as `Safety::YourCall`, never pre-selected. Its clean is one
+  `rm -rf --one-file-system -- <src>/CMakeFiles <src>/CMakeCache.txt`; `command_trees`
+  path-checks both operands. Because `cmake-build` refuses the source directory, the
+  walk descends into it; inside an out-of-source build `CMakeFiles/` is never offered,
+  its parent being claimed whole. The Item's size counts `CMakeFiles/` only; the
+  removed `CMakeCache.txt` is tens of KB.
+- **Never `cmake --build . --target clean`.** It runs the project's build rules,
+  removes what the generator lists rather than the tree shown, and leaves the
+  configured tree behind (D64, D279).
+- **ccache (`ccache`).** A `ToolPath` on the new key `CCACHE_DIR` (`ccache-dir`),
+  default `~/.cache/ccache`: one `Regenerates` Item in Package caches, Unknown
+  staleness. Its specificity, 3, beats `cachedir-tag` on ccache's own `CACHEDIR.TAG`.
+  `adapters::ccache::cache_dir` reads `ccache -k cache_dir` by `go_env::path`'s rules.
+  The legacy `~/.ccache` is not claimed by default.
+- **Tool commands only at a reported path, as D280.** `dotnet nuget locals
+  global-packages --clear` and `ccache -C` take no path and re-resolve their own
+  folder, so each is a `ToolCommandAt` chosen only when the host has the program
+  **and** reported the claimed path under its key; otherwise the Item is a
+  `RemoveTree`. The Plan's "names no tree" exemption becomes `PATHLESS_PROGRAMS`
+  (`go`, `dotnet`, `ccache`): their `ToolCommandAt` checks only the reported path,
+  and a bare `ToolCommand` running any of them is refused as `MissingOperand`.
+- **Two allowlist rows (Gate, approved).** `USER_PROGRAMS` gains `dotnet nuget locals
+  global-packages --clear` and `ccache -C`, each `Tail::Empty`. The feature brief
+  named both tools' clean commands, which is the user's approval, as in D234 and
+  D280; `global-packages` narrows the brief's `all` as above. If withdrawn, the rows
+  go and both detectors use `RemoveTree` only.
+
+Known gaps:
+
+- **No probe fills `NUGET_PACKAGES` or `CCACHE_DIR`** (OPEN_QUESTIONS §16), so until
+  one does every NuGet and ccache Item falls back to `rm`.
+- **The probe fixtures are hand-written**, not captured from real `dotnet` and
+  `ccache`; check the `global-packages: <path>/` and `cache_dir` formats against the
+  real tools when the probe lands.
+- **Nested in-source `CMakeFiles/`.** Subdirectories of an in-source tree hold their
+  own `CMakeFiles/` with no `CMakeCache.txt` beside them; those are not claimed.
+
+Rejected:
+
+- **`dotnet nuget locals all --clear`**, above.
+- **Claiming the in-source source directory**, or the generated Makefiles beside
+  `CMakeFiles/`: they cannot be told from the user's own files.

@@ -12,11 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
-    cargo_target, chromium, conda_env, conda_pkgs, detector_ids, docker, firefox, go_build, go_mod,
-    gradle, hugging_face, jetbrains, large_file, lm_studio, maven, mise, node_modules, npm, nvm,
-    ollama, paru, pip, pnpm, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged,
-    rustup, sdkman, steam, thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, Candidate,
-    Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
+    cargo_target, chromium, conda_env, conda_pkgs, cpp, detector_ids, docker, dotnet, firefox,
+    go_build, go_mod, gradle, hugging_face, jetbrains, large_file, lm_studio, maven, mise,
+    node_modules, npm, nvm, ollama, paru, pip, pnpm, poetry, pyenv, python_pycache, python_venv,
+    python_venv_unmanaged, rustup, sdkman, steam, thumbnails, trash, uv, vm_image, vscode, yarn,
+    yay, zen, Candidate, Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
@@ -72,6 +72,12 @@ static WALK_REGISTRY: &[Detector] = &[
     gradle::PROJECT_CACHE,
     maven::REPOSITORY,
     maven::TARGET,
+    dotnet::NUGET,
+    dotnet::BIN,
+    dotnet::OBJ,
+    cpp::CMAKE_BUILD,
+    cpp::CMAKE_IN_SOURCE,
+    cpp::CCACHE,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,
