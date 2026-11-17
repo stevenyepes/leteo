@@ -461,6 +461,15 @@ one that is settled goes into DECISIONS.md and leaves this list.
   and the module cache to `chmod -R u+w` then `rm -rf`. Once a probe fills them,
   `go clean` re-resolves its cache at Run time, the pinning gap of §7, so the
   runner should probe again before the Step and refuse it when the path moved.
+- **Nothing fills `GEM_USER_DIR`, `COMPOSER_CACHE` or `PUB_CACHE`**
+  ([D281](DECISIONS.md)). Until a probe runs `gem env user_gemhome`, reads
+  Composer's cache dir and reads `PUB_CACHE`, `gem cleanup --user-install`,
+  `composer clear-cache` and `dart pub cache clean -f` are never chosen and every
+  Item falls back to `rm -rf`. A pub cache moved by `PUB_CACHE`, a Composer cache
+  moved by `COMPOSER_CACHE_DIR` or config, and the legacy `~/.composer/cache` are
+  not found. `~/.gem/jruby/*` and `~/.gem/truffleruby/*` are not claimed either.
+  Once a probe fills them, each tool re-resolves its directory at Run time, the
+  pinning gap of §7.
 - **Nothing reads `PIPX_HOME` or `UV_TOOL_DIR`.** Neither venv detector claims a
   direct child of `~/.local/share/pipx/venvs`, the legacy `~/.local/pipx/venvs`
   or `~/.local/share/uv/tools`, because removing an installed tool's venv breaks

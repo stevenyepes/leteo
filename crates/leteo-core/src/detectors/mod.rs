@@ -61,9 +61,11 @@ pub mod cargo_registry;
 pub mod cargo_shared_target;
 pub mod cargo_target;
 pub mod chromium;
+pub mod composer;
 pub mod conda_env;
 pub mod conda_pkgs;
 pub mod coredump;
+pub mod dart;
 pub mod docker;
 pub mod firefox;
 #[cfg(test)]
@@ -97,6 +99,7 @@ pub mod pyenv;
 pub mod python_pycache;
 pub mod python_venv;
 pub mod python_venv_unmanaged;
+pub mod ruby;
 pub mod rustup;
 pub mod scan;
 pub mod sdkman;
@@ -538,6 +541,10 @@ pub struct Candidate<'a> {
     pub dir: &'a DirEvidence,
     /// Its parent, unless the directory is where the Scan started.
     pub parent: Option<&'a DirEvidence>,
+    /// Its parent's parent, unless the parent is where the Scan started.
+    /// A rule that needs a marker two levels up reads it here, such as
+    /// `vendor/bundle` beside a `Gemfile.lock`.
+    pub grandparent: Option<&'a DirEvidence>,
     /// The repository it belongs to.
     pub project: &'a ProjectContext,
     /// The user's home directory, which a leading `~` expands to.
@@ -642,6 +649,13 @@ pub static REGISTRY: &[Detector] = &[
     gradle::PROJECT_CACHE,
     maven::REPOSITORY,
     maven::TARGET,
+    ruby::GEMS,
+    ruby::BUNDLE,
+    composer::CACHE,
+    composer::VENDOR,
+    dart::PUB_CACHE,
+    dart::DART_TOOL,
+    dart::BUILD,
     paru::DETECTOR,
     yay::DETECTOR,
     steam::PREFIX,
@@ -1172,6 +1186,7 @@ mod tests {
         Candidate {
             dir,
             parent,
+            grandparent: None,
             project,
             home: Path::new(HOME),
             host: &HOST,

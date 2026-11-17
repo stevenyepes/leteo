@@ -126,6 +126,7 @@ mod tests {
         let c = Candidate {
             dir: &dir,
             parent: Some(&parent),
+            grandparent: None,
             project: &project,
             home: Path::new("/home/ana"),
             host: &HostContext::default(),
@@ -145,6 +146,7 @@ mod tests {
         let c = Candidate {
             dir: &dir,
             parent: Some(&parent),
+            grandparent: None,
             project: &project,
             home: Path::new("/home/ana"),
             host: &HostContext::default(),
@@ -158,6 +160,7 @@ mod tests {
         let c = Candidate {
             dir: &dir,
             parent: Some(&parent),
+            grandparent: None,
             project: &project,
             home: Path::new("/home/ana"),
             host: &HostContext::default(),
