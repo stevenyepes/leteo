@@ -3371,6 +3371,12 @@ svg {
   color: var(--tone-hint);
 }
 
+/* Why a row's toggle is disabled, shown under it in slate: the row is inert. */
+.category-table__reason {
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
+}
+
 .category-table__badge {
   justify-self: start;
   max-width: 100%;

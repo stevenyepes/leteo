@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import moveFixture from '../../crates/leteo-core/src/domain/fixtures/move-command-lines.json';
-import type { CategoryResult, Owner, ScanItem, ScanReport } from '../lib/scan';
+import type { Owner, ScanItem } from '../lib/scan';
 import {
   AMBIGUOUS_PATH_REASON,
   ageBucket,
-  ambiguousPaths,
   deriveTable,
   type GroupKey,
   isStaleWorktree,
@@ -13,6 +12,7 @@ import {
   type SortKey,
   type WillRunLine,
 } from './categoryTable';
+import { itemKeysOf } from './itemKey';
 
 const DAY = 86_400;
 const NOW = 1_000 * DAY;
@@ -58,7 +58,7 @@ function derive(
     protectedPaths?: string[];
     ungroupedLabel?: string;
     unavailableReasonFor?: (item: ScanItem) => string | null;
-    ambiguousPaths?: ReadonlySet<string>;
+    keys?: ReturnType<typeof itemKeysOf>;
     moves?: ReadonlyMap<string, string>;
   } = {},
 ) {
@@ -73,7 +73,7 @@ function derive(
     groupKeyOf: projectKeyOf,
     ungroupedLabel: options.ungroupedLabel,
     unavailableReasonFor: options.unavailableReasonFor,
-    ambiguousPaths: options.ambiguousPaths,
+    keys: options.keys,
     moves: options.moves,
   });
 }
@@ -472,16 +472,22 @@ describe('moveCommandLines', () => {
 });
 
 describe('deriveTable unavailableReason', () => {
-  const items = [item('/w/shared', 3), item('/w/instance', 2), item('/w/free', 1)];
+  const twin = (path: string, sizeBytes: number) =>
+    item(path, sizeBytes, { label: 'Twin', detector: 'docker' });
+  const items = [
+    twin('/w/shared', 4),
+    twin('/w/shared', 3),
+    item('/w/instance', 2),
+    item('/w/free', 1),
+  ];
+  const keys = itemKeysOf({ categories: [{ items }] });
   const instanceReason = (target: ScanItem) =>
     target.path === '/w/free' ? null : 'Remove this toolchain with rustup.';
 
-  it('gives an ambiguous path its reason first, then the instance reason, then none', () => {
-    const table = derive(items, {
-      ambiguousPaths: new Set(['/w/shared']),
-      unavailableReasonFor: instanceReason,
-    });
+  it('gives an unnamed Item its reason first, then the instance reason, then none', () => {
+    const table = derive(items, { keys, unavailableReasonFor: instanceReason });
     expect(table.listed.map((row) => row.unavailableReason)).toEqual([
+      AMBIGUOUS_PATH_REASON,
       AMBIGUOUS_PATH_REASON,
       'Remove this toolchain with rustup.',
       null,
@@ -489,74 +495,45 @@ describe('deriveTable unavailableReason', () => {
   });
 
   it('is null for every row when given neither', () => {
-    expect(derive(items).listed.map((row) => row.unavailableReason)).toEqual([null, null, null]);
+    expect(derive(items).listed.map((row) => row.unavailableReason)).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 
   it('leaves protection as it was', () => {
-    const table = derive([item('/w/shared', 1, { protected: true })], {
-      ambiguousPaths: new Set(['/w/shared']),
-    });
+    const both = [twin('/w/shared', 1), { ...twin('/w/shared', 1), protected: true }];
+    const table = derive(both, { keys: itemKeysOf({ categories: [{ items: both }] }) });
     expect(table.listed.map((row) => [row.protected, row.unavailableReason])).toEqual([
+      [false, AMBIGUOUS_PATH_REASON],
       [true, AMBIGUOUS_PATH_REASON],
     ]);
   });
 });
 
-describe('ambiguousPaths', () => {
-  function result(id: string, category: ScanItem['category'], items: ScanItem[]): CategoryResult {
-    return {
-      id,
-      category,
-      label: id,
-      items,
-      readings: [],
-      totalBytes: items.reduce((sum, i) => sum + i.sizeBytes, 0),
-      error: null,
-      denied: null,
-    };
-  }
+describe('deriveTable keys', () => {
+  const items = [
+    item('/var/lib/docker', 3, { detector: 'docker', label: 'Volumes' }),
+    item('/var/lib/docker', 2, { detector: 'docker', label: 'Unused images' }),
+    item('/w/a', 1),
+  ];
+  const keys = itemKeysOf({ categories: [{ items }] });
 
-  function report(categories: CategoryResult[]): ScanReport {
-    return {
-      volume: {
-        uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',
-        fsType: 'ext4',
-        encrypted: false,
-        sizeBytes: 1,
-        usedBytes: 1,
-        availBytes: 0,
-        mounts: [{ target: '/', fsroot: '/', subvolume: null, options: ['rw'] }],
-        containsHome: true,
-      },
-      categories,
-      denied: [],
-      unclaimedBytes: 0,
-      durationMs: 1,
-      scannedAt: NOW,
-      snapperConfigured: false,
-      pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
-    };
-  }
-
-  it('finds a path two Items in different categories share', () => {
-    const shared = '/home/u/.cache/thing';
-    const found = ambiguousPaths(
-      report([
-        result('cargo-target', 'build-artifacts', [item(shared, 2), item('/w/a', 1)]),
-        result('pip', 'package-caches', [item(shared, 3, { category: 'package-caches' })]),
-      ]),
-    );
-    expect([...found]).toEqual([shared]);
+  it('lets each Item at a shared path be selected on its own, by its qualified key', () => {
+    const volumes = '/var/lib/docker\0docker\0Volumes';
+    const table = derive(items, { keys, selection: [volumes, '/w/a'] });
+    expect(table.listed.map((row) => [row.key, row.selected, row.unavailableReason])).toEqual([
+      [volumes, true, null],
+      ['/var/lib/docker\0docker\0Unused images', false, null],
+      ['/w/a', true, null],
+    ]);
   });
 
-  it('finds nothing when every path is unique', () => {
-    const found = ambiguousPaths(
-      report([
-        result('cargo-target', 'build-artifacts', [item('/w/a', 1), item('/w/b', 1)]),
-        result('pip', 'package-caches', [item('/w/c', 1, { category: 'package-caches' })]),
-      ]),
-    );
-    expect(found.size).toBe(0);
+  it('never matches a shared path selected bare', () => {
+    const table = derive(items, { keys, selection: ['/var/lib/docker'] });
+    expect(table.listed.map((row) => row.selected)).toEqual([false, false, false]);
   });
 });
 

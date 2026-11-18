@@ -7383,3 +7383,40 @@ Rejected:
 
 - **Claiming `~/.hex`, `~/.stack` or `~/.cabal` whole**, above.
 - **`mix clean --deps`, `stack clean`, `cabal clean`**, above.
+
+## 2026-11-18 — D284: Items that share a path are selected by a qualified key
+
+D190 left every Item whose path another Item also has unselectable, because selection
+and the Run request were keyed by path. On a real machine that left the whole
+Containers screen inert: the Docker Items all sit at `/var/lib/docker` and the Podman
+Items all at `~/.local/share/containers/storage`.
+
+An Item's **selection key** is now its path, unless another Item of the report has the
+same path; then it is `path\0detector\0label`. NUL never occurs in a Unix path, so the
+two forms cannot collide. `ScanResult::ids_of` resolves both: a plain path to the one
+Item at it, a qualified key to the one Item with that path, detector and label, and it
+still refuses a key no Item, or more than one Item, has. The webview computes keys over
+the whole report (`src/state/itemKey.ts`), and the selection store, the Category table,
+the Overview and seeding all hold and compare keys. Only an Item with an identical twin
+(same path, detector and label) stays unselectable, with the reason now shown under the
+row as well as read out.
+
+Keeping the plain path for every other Item leaves what is keyed by path as it was:
+queued moves, the in-use retry and the snapper prune review, which only ever name
+Items alone at their paths. A retry that named a shared path would be refused by
+`ids_of`, never widened. A move queued at a path unticks every Item at it. Clearing an
+Item also clears its bare path, which a selection made before the path became shared
+may still hold; any other change of report drops a key no Item has.
+
+This changes no command, allowlist row or privilege: it decides only which Items the
+user's selection names. A Podman Item can now be ticked, but `podman` is still not in
+`USER_PROGRAMS` (D238), so the Plan refuses it until that Gate is approved.
+
+Rejected:
+
+- **Always qualifying the key**, which would rekey moves, retries and pins, and every
+  test and fixture that names a selection by path, for no gain on unshared paths.
+- **Keys computed by the backend and sent on each Item**: a per-Category rescan would
+  have to resend every key, and the webview already holds the whole report.
+- **Selection by `ItemId`**: ids are Scan positions and are not stable across a rescan
+  (D129).

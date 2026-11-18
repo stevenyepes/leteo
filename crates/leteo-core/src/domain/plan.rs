@@ -4283,6 +4283,39 @@ mod tests {
     }
 
     #[test]
+    fn docker_prunes_sharing_one_path_plan_one_at_a_time_by_qualified_key() {
+        let prune = |label: &'static str, args: &[&str]| Item {
+            detector: "docker",
+            label,
+            safety: Safety::YourCall,
+            ..item(
+                "/var/lib/docker",
+                Category::Containers,
+                10,
+                tool(&pinned(args)),
+            )
+        };
+        let scan = scan(vec![
+            prune("Unused images", &["image", "prune", "-a", "-f"]),
+            prune("Volumes", &["volume", "prune", "-f"]),
+            prune("Build cache", &["builder", "prune", "-f"]),
+        ]);
+        let key = |label: &str| PathBuf::from(format!("/var/lib/docker\0docker\0{label}"));
+        let picked = scan
+            .ids_of(&[key("Volumes"), key("Build cache")])
+            .expect("each key names one Item");
+        let plan = Plan::from_selection(&scan, &picked, &[]).expect("the prunes plan");
+        let argvs: Vec<&StepKind> = plan.steps().iter().map(|s| s.kind()).collect();
+        let user = |args: &[&str]| StepKind::UserCommand {
+            argv: pinned(args).iter().map(|a| a.to_string()).collect(),
+        };
+        assert_eq!(argvs.len(), 2);
+        assert!(argvs.contains(&&user(&["volume", "prune", "-f"])));
+        assert!(argvs.contains(&&user(&["builder", "prune", "-f"])));
+        assert!(!argvs.contains(&&user(&["image", "prune", "-a", "-f"])));
+    }
+
+    #[test]
     fn a_docker_prune_with_any_other_argument_or_program_path_is_unlisted() {
         // Each row is `Tail::Empty` and pins `--host` to the rootful socket:
         // no flag can widen a prune or point it at another daemon, and only

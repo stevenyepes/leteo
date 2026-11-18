@@ -87,13 +87,13 @@ describe('deriveOverview cards', () => {
     expect(overview.cards.map((card) => card.id)).toEqual(['mixed', 'later']);
     expect(overview.cards[0]).toMatchObject({
       tone: 'safe',
-      emeraldPaths: ['/safe'],
+      emeraldKeys: ['/safe'],
       detail: '2 items · 1 need your call',
       sizeBytes: 200,
     });
     expect(overview.cards[1]).toMatchObject({
       tone: 'decision',
-      emeraldPaths: [],
+      emeraldKeys: [],
       detail: '1 item',
     });
   });
@@ -168,7 +168,7 @@ describe('deriveOverview cards', () => {
 
     expect(card).toMatchObject({
       tone: 'safe',
-      emeraldPaths: ['/safe-a', '/safe-b'],
+      emeraldKeys: ['/safe-a', '/safe-b'],
       pressed: 'true',
       protectedCount: 2,
     });
@@ -184,7 +184,7 @@ describe('deriveOverview cards', () => {
     const overview = deriveOverview(scan, new Set([bench.path]), ['/home/u/work']);
 
     expect(overview.cards[0]).toMatchObject({
-      emeraldPaths: ['/home/u/workbench/target'],
+      emeraldKeys: ['/home/u/workbench/target'],
       pressed: 'true',
       protectedCount: 2,
       detail: '4 items · 1 need your call',
@@ -199,38 +199,59 @@ describe('deriveOverview cards', () => {
 
     expect(card).toMatchObject({
       tone: 'safe',
-      emeraldPaths: [],
+      emeraldKeys: [],
       pressed: 'false',
       protectedCount: 1,
     });
   });
 
-  it('leaves a path several Items share out of the toggle set, in any Category', () => {
+  it('toggles each Item at a shared path by its own key, in any Category', () => {
     const docker = '/var/lib/docker';
+    const kind = (label: string) => ({ detector: 'docker', label });
     const shared = result('docker', [
-      item(docker, 'regenerates', 10),
-      item(docker, 'regenerates', 20),
-      item(docker, 'your-call', 30),
-      item(docker, 'your-call', 40),
-      item(docker, 'your-call', 50),
+      item(docker, 'regenerates', 10, kind('Dangling images')),
+      item(docker, 'regenerates', 20, kind('Build cache')),
+      item(docker, 'your-call', 30, kind('Unused images')),
+      item(docker, 'your-call', 40, kind('Volumes')),
     ]);
     const mixed = result('mixed', [
       item('/unique', 'regenerates', 5),
       item('/twice', 'regenerates', 6),
     ]);
-    const elsewhere = result('elsewhere', [item('/twice', 'regenerates', 7)]);
-    const [dockerCard, mixedCard] = deriveOverview(
+    const elsewhere = result('elsewhere', [item('/twice', 'regenerates', 7, { detector: 'pip' })]);
+    const dangling = `${docker}\0docker\0Dangling images`;
+    const data = deriveOverview(
       report([shared, mixed, elsewhere]),
-      new Set([docker, '/twice']),
-    ).cards;
+      new Set([dangling, docker, '/twice']),
+    );
+    const [dockerCard, mixedCard] = data.cards;
 
     expect(dockerCard).toMatchObject({
       tone: 'safe',
-      emeraldPaths: [],
-      pressed: 'false',
-      detail: '5 items · 3 need your call',
+      emeraldKeys: [dangling, `${docker}\0docker\0Build cache`],
+      pressed: 'mixed',
+      detail: '4 items · 2 need your call',
     });
-    expect(mixedCard).toMatchObject({ emeraldPaths: ['/unique'], pressed: 'false' });
+    // A bare shared path names no Item, so it counts as nothing selected.
+    expect(mixedCard).toMatchObject({
+      emeraldKeys: ['/unique', '/twice\0cargo-target\0/twice'],
+      pressed: 'false',
+    });
+    expect(data.selectedBytes).toBe(10);
+  });
+
+  it('leaves out of the toggle set an Item whose key another Item also has', () => {
+    const twin = { detector: 'docker', label: 'Volumes' };
+    const card = deriveOverview(
+      report([
+        result('docker', [
+          item('/var/lib/docker', 'regenerates', 1, twin),
+          item('/var/lib/docker', 'regenerates', 2, twin),
+        ]),
+      ]),
+      new Set(),
+    ).cards[0];
+    expect(card).toMatchObject({ emeraldKeys: [], pressed: 'false' });
   });
 });
 

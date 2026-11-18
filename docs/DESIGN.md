@@ -371,9 +371,9 @@ when it has one, and "built N days ago", then the badge, a
 share-of-total bar and the size. A size the Scan could only bound from below reads
 "≥ …". An amber row has an amber edge, and a gated row (a privileged clean) carries an
 amber lock on its badge. A row that cannot be selected, because it is protected,
-because another Item of the Scan has the same path (Departure 41), because the
+because another Item of the Scan has the same path, detector and label (Departure 41), because the
 Scan marks it unavailable (`item.unavailable`, taken before the instance's reason) or
-because the instance gives a reason (Departure 42), has a disabled toggle whose reason is read
+because the instance gives a reason (Departure 42), has a disabled toggle, and its reason is shown under the row in slate and read
 out; the arrow keys skip it. **Select all**
 ticks the listed, selectable emerald Items only, and an amber note says how many amber
 Items it left out, to tick one by one (D168). Beside the table, the Selected
@@ -496,9 +496,9 @@ canvas also writes each prune bare, such as `docker volume prune -f`; Leteo rend
 it as `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the
 shown command names the daemon it prunes (D107). The badge, under the heading
 "Kind", is the Item's label, and the toolbar groups by Kind (Departure 44). Every
-one of these rows has the path `/var/lib/docker`, and selection is keyed by path
-(D97), so while they share it none can be selected: each toggle is disabled with its
-reason read out, and Select all is disabled (Departure 41).
+one of these rows has the path `/var/lib/docker`, so each is selected by its own
+qualified key (D284): every row can be ticked alone, its toggle named "Include
+<Kind> at <path>", and Select all ticks the emerald prunes only (Departure 41).
 
 A system Docker daemon whose socket is root-only shows one gated row through
 `docker-prune` (D12), with an amber lock on its badge. The canvas writes it
@@ -1372,19 +1372,16 @@ Where the app knowingly differs from the canvas:
     a privileged op, so adding one is a Gate of its own. The "Needs admin rights"
     Section of System & apps appears only when the Scan finds orphan packages,
     system Flatpak runtimes, a journal over its target or core dumps.
-41. **Docker rows cannot be selected while they share `/var/lib/docker`.** The
-    artboard draws each prune with its own toggle. Every Docker Item has the same
-    path, and selection is keyed by path (D97), so ticking one would tick all of
-    them, amber volumes included, and the Plan would refuse the selection as
-    ambiguous (D129). Any Item whose path another Item of the Scan also has, in
-    any Category, is shown with its command but cannot be selected: its toggle is
-    disabled, the reason "Several Items share this path, so Leteo cannot select
-    one of them alone yet." is read out, and Select all leaves it out. The lone
-    gated `docker-prune` row is the only Item at its path, so it can be opted in.
-    The Overview card applies the same rule: a shared path is left out of its
-    toggle, so the Docker card has none, and seeding never selects one (D192).
-    Selection stays keyed by path; giving each Docker Item its own identity needs
-    a backend change.
+41. **Only an Item with an identical twin cannot be selected.** The artboard
+    draws each prune with its own toggle, and since D284 so does Leteo: Items that
+    share a path, such as every Docker or Podman row, are each selected by a key
+    qualified with their detector and label, and the toggle's name says which
+    ("Include Volumes at /var/lib/docker"). Only an Item whose path, detector and
+    label another Item of the Scan also has, in any Category, is shown with its
+    command but cannot be selected: its toggle is disabled, the reason "Another Item
+    at this path is of the same kind, so Leteo cannot select this one alone." is
+    shown under the row and read out, and Select all leaves it out. The Overview
+    card and seeding apply the same rule (D192). The artboard has no such state.
 42. **rustup toolchain rows, and the pacman cache without `paccache`, cannot be
     selected.** The artboard draws them as amber
     rows to opt in to. `rustup` is not yet a program a Plan may run (D59), so a

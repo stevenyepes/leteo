@@ -3,6 +3,7 @@ import { getAppInfo } from '../lib/appInfo';
 import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
 import type { MoveRequest } from '../lib/run';
 import type { NavId } from '../nav';
+import { type ItemKeys, itemKey } from '../state/itemKey';
 import { getMoves, useMoves } from '../state/moves';
 import { useNow } from '../state/now';
 import {
@@ -153,10 +154,12 @@ function StaleBanner({
 
 function CategoryCards({
   cards,
+  keys,
   selection,
   onNavigate,
 }: {
   cards: OverviewCard[];
+  keys: ItemKeys;
   selection: ReadonlySet<string>;
   onNavigate: OverviewProps['onNavigate'];
 }) {
@@ -168,15 +171,18 @@ function CategoryCards({
       </div>
       <ul className="category-grid">
         {cards.map((card) => {
-          const selected = card.result.items.some((item) => selection.has(item.path));
-          // On selects only the card's toggle set, so a path other Items share is never
-          // pulled in; off clears every emerald Item, a shared one already selected too.
+          const selected = card.result.items.some((item) => selection.has(itemKey(item, keys)));
+          // On selects only the card's toggle set, so an Item no key names alone is never
+          // pulled in; off clears every emerald Item, such an Item already selected too.
           const toggle = () =>
             card.pressed === 'true'
-              ? setCategorySelected(card.result, false)
+              ? setCategorySelected(card.result, false, keys)
               : setItemsSelected(
-                  card.result.items.filter((item) => card.emeraldPaths.includes(item.path)),
+                  card.result.items.filter((item) =>
+                    card.emeraldKeys.includes(itemKey(item, keys)),
+                  ),
                   true,
+                  keys,
                 );
           return (
             <li
@@ -184,7 +190,7 @@ function CategoryCards({
               className={`category-card${card.tone === 'decision' ? ' category-card--decision' : ''}${selected ? ' category-card--selected' : ''}`}
             >
               <div className="category-card__header">
-                {card.emeraldPaths.length ? (
+                {card.emeraldKeys.length ? (
                   <button
                     type="button"
                     className="category-card__toggle"
@@ -332,9 +338,15 @@ export function Overview({
   const reportItemPaths = result
     ? new Set(report.categories.flatMap((category) => category.items.map((item) => item.path)))
     : null;
-  const hasSelectedItem = Boolean(
-    reportItemPaths && [...reportItemPaths].some((path) => selection.has(path)),
-  );
+  const reportKeys =
+    data && report
+      ? new Set(
+          report.categories.flatMap((category) =>
+            category.items.map((item) => itemKey(item, data.keys)),
+          ),
+        )
+      : null;
+  const hasSelectedItem = Boolean(reportKeys && [...reportKeys].some((key) => selection.has(key)));
   // A queued move alone is enough to review: its Step is in the Plan with or without removals.
   const hasQueuedMove = Boolean(
     reportItemPaths && [...queuedMoves.keys()].some((path) => reportItemPaths.has(path)),
@@ -400,7 +412,7 @@ export function Overview({
                 canReview && (hasSelectedItem || hasQueuedMove)
                   ? () =>
                       openReview(
-                        Array.from(selection).filter((path) => reportItemPaths?.has(path)),
+                        Array.from(selection).filter((key) => reportKeys?.has(key)),
                         getMoves().filter((move) => reportItemPaths?.has(move.path)),
                       )
                   : undefined
@@ -467,7 +479,12 @@ export function Overview({
                 <SnapshotNote onNavigate={onNavigate} />
               ) : null}
               {data.cards.length ? (
-                <CategoryCards cards={data.cards} selection={selection} onNavigate={onNavigate} />
+                <CategoryCards
+                  cards={data.cards}
+                  keys={data.keys}
+                  selection={selection}
+                  onNavigate={onNavigate}
+                />
               ) : (
                 <section className="overview__panel glass-panel">
                   <div className="empty-state">

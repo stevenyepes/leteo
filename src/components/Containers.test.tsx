@@ -207,7 +207,7 @@ describe('Containers', () => {
       }
     });
 
-    it('keeps every row unselectable, with a reason, since the five share one path', async () => {
+    it('lets each of the five, which share one path, be ticked on its own', async () => {
       await loadReport(report([docker({ items: [...PRUNES] })]));
       const errors = vi.spyOn(console, 'error');
       render(<Containers volume={volume} onNavigate={navigate} />);
@@ -215,19 +215,16 @@ describe('Containers', () => {
       const rows = toggles();
       expect(rows).toHaveLength(PRUNES.length);
       for (const toggle of rows) {
-        expect(toggle).toBeDisabled();
+        expect(toggle).toBeEnabled();
         expect(toggle).toHaveAttribute('aria-pressed', 'false');
-        expect(toggle).toHaveAccessibleDescription(/Several Items share this path/);
       }
-      const selectAll = screen.getByRole('button', { name: 'Select all' });
-      expect(selectAll).toBeDisabled();
 
-      for (const toggle of rows) fireEvent.click(toggle);
-      fireEvent.click(selectAll);
-      expect(getSelection().size).toBe(0);
-      for (const toggle of toggles()) {
-        expect(toggle).toHaveAttribute('aria-pressed', 'false');
-      }
+      const volumes = screen.getByRole('button', { name: `Include Volumes at ${DATA_ROOT}` });
+      fireEvent.click(volumes);
+      expect([...getSelection()]).toEqual([`${DATA_ROOT}\0docker\0Volumes`]);
+      expect(toggles().filter((toggle) => toggle.getAttribute('aria-pressed') === 'true')).toEqual([
+        screen.getByRole('button', { name: `Exclude Volumes at ${DATA_ROOT}` }),
+      ]);
 
       const keyWarnings = errors.mock.calls.filter((call) =>
         call.some((arg) => typeof arg === 'string' && /same key/.test(arg)),
@@ -235,30 +232,26 @@ describe('Containers', () => {
       expect(keyWarnings).toEqual([]);
     });
 
-    it('lets a shared path already in the selection be cleared, but not ticked again', async () => {
+    it('selects all ticks the emerald prunes only, each by its own key', async () => {
       await loadReport(report([docker({ items: [...PRUNES] })]));
-      act(() => setItemSelected(PRUNES[0], true));
       render(<Containers volume={volume} onNavigate={navigate} />);
 
-      const rows = toggles();
-      expect(rows).toHaveLength(PRUNES.length);
-      for (const toggle of rows) {
-        expect(toggle).toBeEnabled();
-        expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      }
+      fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+      expect([...getSelection()].sort()).toEqual([
+        `${DATA_ROOT}\0docker\0Build cache`,
+        `${DATA_ROOT}\0docker\0Dangling images`,
+      ]);
+    });
 
-      const [, , amber] = rows;
-      fireEvent.click(amber);
-      expect(getSelection().size).toBe(0);
+    it('ticks no row for a bare shared path, which names none of them', async () => {
+      await loadReport(report([docker({ items: [...PRUNES] })]));
+      act(() => setItemSelected(PRUNES[0], true));
+      expect([...getSelection()]).toEqual([DATA_ROOT]);
+      render(<Containers volume={volume} onNavigate={navigate} />);
+
       for (const toggle of toggles()) {
-        expect(toggle).toBeDisabled();
         expect(toggle).toHaveAttribute('aria-pressed', 'false');
       }
-      const willRun = screen.getByRole('region', { name: 'Will run' });
-      expect(within(willRun).getByText('Nothing selected')).toBeInTheDocument();
-
-      fireEvent.click(toggles()[0]);
-      expect(getSelection().size).toBe(0);
     });
 
     it('groups the rows by Kind', async () => {

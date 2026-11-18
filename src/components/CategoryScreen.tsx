@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo } from 'react';
 import { formatBytes, scanAgeSecs } from '../lib/format';
 import type { CategoryResult, ScanItem } from '../lib/scan';
 import type { NavId } from '../nav';
-import { ambiguousPaths } from '../state/categoryTable';
+import { itemKeysOf } from '../state/itemKey';
 import { useNow } from '../state/now';
 import { beginScan, stopScan, useScan } from '../state/scan';
 import { refreshProtectedPaths, useProtectedPaths } from '../state/selection';
@@ -147,8 +147,8 @@ export function CategoryScreen({
     [result, category],
   );
   const items = useMemo(() => results.flatMap((entry) => entry.items), [results]);
-  // Over the whole report: a path another Category also claims is ambiguous here too.
-  const shared = useMemo(() => (result ? ambiguousPaths(result) : undefined), [result]);
+  // Over the whole report: a path another Category also claims is shared here too.
+  const keys = useMemo(() => (result ? itemKeysOf(result) : undefined), [result]);
   const denied = results.filter((entry) => entry.denied !== null);
   const errors = results.filter((entry) => entry.error !== null);
   const stale = result !== null && scanAgeSecs(result.scannedAt, now) > staleAfterSecs;
@@ -223,7 +223,7 @@ export function CategoryScreen({
                 nowSecs={nowSecs}
                 protectedPaths={protectedPaths}
                 unavailableReasonFor={unavailableReasonFor}
-                ambiguousPaths={shared}
+                itemKeys={keys}
                 onUpdatePlan={() => onNavigate('overview')}
                 showSize={showSize}
                 sizeHeading={sizeHeading}

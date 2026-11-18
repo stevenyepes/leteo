@@ -635,19 +635,21 @@ describe('Overview', () => {
       return view;
     }
 
-    it('gives the Docker card no toggle and never selects its path', async () => {
-      const { container } = await renderShared();
+    it('gives the Docker card a toggle over its emerald prunes, each by its own key', async () => {
+      await renderShared();
+      const key = (label: string) => `/var/lib/docker\0docker\0${label}`;
+      // The preselected emerald prune is seeded by its own key.
+      expect([...getSelection()]).toEqual([key('build cache')]);
 
-      const card = container.querySelector('.category-grid > .category-card');
-      expect(card).toHaveTextContent('Docker');
-      expect(card?.querySelector('[aria-pressed]')).toBeNull();
-      expect(screen.queryByRole('button', { name: /Docker$/ })).toHaveAccessibleName('Open Docker');
-      for (const button of card?.querySelectorAll('button') ?? []) fireEvent.click(button);
+      fireEvent.click(screen.getByRole('button', { name: 'Include all of Docker' }));
+      expect([...getSelection()].sort()).toEqual([key('build cache'), key('dangling images')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Exclude Docker' }));
       expect(getSelection().size).toBe(0);
     });
 
-    it('selects only the unique path when a card is switched on', async () => {
+    it('selects only the Item a key names alone when a card is switched on', async () => {
       await renderShared();
+      act(() => resetSelection());
 
       fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
       expect([...getSelection()]).toEqual(['/data/unique']);
@@ -657,12 +659,14 @@ describe('Overview', () => {
       );
     });
 
-    it('still clears an already selected shared path when a card is switched off', async () => {
+    it('still clears an already selected unnamed Item when a card is switched off', async () => {
       await renderShared();
       act(() => {
+        resetSelection();
         const [, build] = sharedReport.categories;
         for (const entry of build?.items ?? []) setItemSelected(entry, true);
       });
+      // Selected without the report's keys, as before a rescan made the path shared.
       expect([...getSelection()].sort()).toEqual(['/data/twice', '/data/unique']);
 
       fireEvent.click(screen.getByRole('button', { name: 'Exclude Build output' }));

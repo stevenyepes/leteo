@@ -11,6 +11,7 @@ import { copyText } from '../lib/clipboard';
 import { formatBytes, formatDaysAgo } from '../lib/format';
 import type { RecurrenceTip, ScanItem } from '../lib/scan';
 import { deriveTable, type GroupKey, type SortKey, type TableRow } from '../state/categoryTable';
+import { type ItemKeys, itemKey, NO_KEYS } from '../state/itemKey';
 import { setItemSelected, setItemsSelected, useSelection } from '../state/selection';
 import { CheckIcon, LockIcon } from './icons';
 
@@ -60,8 +61,8 @@ type CategoryTableProps = AgeProps & {
   protectedPaths: readonly string[];
   /** Why an Item cannot be selected yet, or `null` when it can; keep it stable, as the derivation memoises on it. The Scan's `unavailable` comes first. */
   unavailableReasonFor?: (item: ScanItem) => string | null;
-  /** Paths more than one Item of the report has; such Items cannot be selected alone. */
-  ambiguousPaths?: ReadonlySet<string>;
+  /** The report's selection keys (see ../state/itemKey); every key a path by default. */
+  itemKeys?: ItemKeys;
   /** Update plan: the instance takes the user to where the Plan is reviewed. */
   onUpdatePlan: () => void;
   /** Whether the Size and Share columns and the size sort are shown; on by default. */
@@ -103,9 +104,6 @@ function groupOptions(
 }
 
 const PROTECTED_REASON = 'This path is protected, so it cannot be selected.';
-
-// One Set for every table given none, so the derivation's memo holds.
-const NO_PATHS: ReadonlySet<string> = new Set();
 
 const NO_COLUMNS: readonly TableColumn[] = [];
 
@@ -253,7 +251,7 @@ export function CategoryTable({
   nowSecs,
   protectedPaths,
   unavailableReasonFor,
-  ambiguousPaths = NO_PATHS,
+  itemKeys = NO_KEYS,
   onUpdatePlan,
   showSize = true,
   sizeHeading = 'Size',
@@ -310,7 +308,7 @@ export function CategoryTable({
         groupKeyOf,
         ungroupedLabel,
         unavailableReasonFor: reasonFor,
-        ambiguousPaths,
+        keys: itemKeys,
       }),
     [
       items,
@@ -323,7 +321,7 @@ export function CategoryTable({
       groupKeyOf,
       ungroupedLabel,
       reasonFor,
-      ambiguousPaths,
+      itemKeys,
     ],
   );
   const ids = useMemo(() => rowIds(items), [items]);
@@ -346,7 +344,7 @@ export function CategoryTable({
 
   // A row that cannot be selected is never ticked; if it already is, it is cleared.
   function toggle(row: TableRow) {
-    if (isToggleable(row)) setItemSelected(row.item, !row.selected);
+    if (isToggleable(row)) setItemSelected(row.item, !row.selected, itemKeys);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, row: TableRow) {
@@ -400,7 +398,7 @@ export function CategoryTable({
           }}
           type="button"
           className="category-table__toggle"
-          aria-label={`${row.selected ? 'Exclude' : 'Include'} ${item.path}`}
+          aria-label={`${row.selected ? 'Exclude' : 'Include'} ${row.key === item.path ? item.path : `${item.label} at ${item.path}`}`}
           aria-pressed={row.selected}
           disabled={!isToggleable(row)}
           aria-describedby={reason !== null ? reasonId : undefined}
@@ -411,15 +409,15 @@ export function CategoryTable({
         >
           {row.protected ? <LockIcon /> : row.selected ? <CheckIcon /> : null}
         </button>
-        {reason !== null ? (
-          <span id={reasonId} className="visually-hidden">
-            {reason}
-          </span>
-        ) : null}
         <div className="category-table__item">
           <span className="category-table__path mono">{item.path}</span>
           <code className="category-table__command mono">{item.command}</code>
           {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
+          {reason !== null ? (
+            <span id={reasonId} className="category-table__reason">
+              {reason}
+            </span>
+          ) : null}
           {(ageText && row.ageDays !== null) || flag ? (
             <span className="category-table__meta">
               {ageText && row.ageDays !== null ? <span>{ageText(row.ageDays)}</span> : null}
@@ -488,7 +486,7 @@ export function CategoryTable({
     return { key: `${line.command}#${n}`, line };
   });
 
-  const selectedItems = items.filter((item) => selection.has(item.path));
+  const selectedItems = items.filter((item) => selection.has(itemKey(item, itemKeys)));
   const selectedBytes = selectedItems.reduce((sum, item) => sum + item.sizeBytes, 0);
 
   return (
@@ -530,6 +528,7 @@ export function CategoryTable({
               setItemsSelected(
                 selectAllRows.map((row) => row.item),
                 !allOn,
+                itemKeys,
               )
             }
           >

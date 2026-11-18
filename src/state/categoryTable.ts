@@ -1,6 +1,7 @@
 import { daysSince, SECS_PER_DAY } from '../lib/format';
-import type { ScanItem, ScanReport } from '../lib/scan';
+import type { ScanItem } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
+import { type ItemKeys, itemKey, NO_KEYS } from './itemKey';
 
 export type SortKey = 'size' | 'path' | 'age';
 export type GroupKey = 'none' | 'project' | 'age';
@@ -14,6 +15,8 @@ export interface TableRow {
   ageDays: number | null;
   /** Whether the Scan marked it or one of the current protected paths covers it. */
   protected: boolean;
+  /** Its selection key (see ./itemKey). */
+  key: string;
   selected: boolean;
   /** Why it cannot be selected, other than protection; `null` when it can. */
   unavailableReason: string | null;
@@ -41,8 +44,8 @@ export interface TableInput {
   ungroupedLabel?: string;
   /** Why an Item cannot be selected; `null` when it can. Always `null` by default. */
   unavailableReasonFor?: (item: ScanItem) => string | null;
-  /** Paths more than one Item of the report has (see `ambiguousPaths`); none by default. */
-  ambiguousPaths?: ReadonlySet<string>;
+  /** The report's item keys (see ./itemKey `itemKeysOf`); every key a path by default. */
+  keys?: ItemKeys;
   /** The queued moves, `itemPath → targetDir` (see ./moves `useMoves`); none by default. */
   moves?: ReadonlyMap<string, string>;
 }
@@ -83,9 +86,12 @@ const AGE_BUCKETS: readonly { key: AgeBucket; label: string }[] = [
 const NO_PROJECT_KEY = 'no-project';
 const NO_PROJECT_LABEL = 'No project';
 
-/** Why an Item whose path another Item of the report also has cannot be selected. */
+/**
+ * Why an Item cannot be selected when another Item of the report has its path, detector
+ * and label all three, so no key names it alone.
+ */
 export const AMBIGUOUS_PATH_REASON =
-  'Several Items share this path, so Leteo cannot select one of them alone yet.';
+  'Another Item at this path is of the same kind, so Leteo cannot select this one alone.';
 
 /** The age bucket an Item of `ageDays` falls in when grouping by age. */
 export function ageBucket(ageDays: number | null): AgeBucket {
@@ -303,19 +309,21 @@ export function moveCommandLines(source: string, targetDir: string): string[] {
  */
 export function deriveTable(input: TableInput): TableData {
   const { items, selection, protectedPaths, nowSecs, sort, group, query, groupKeyOf } = input;
-  const ambiguous = input.ambiguousPaths ?? new Set<string>();
+  const keys = input.keys ?? NO_KEYS;
   const moves = input.moves ?? new Map<string, string>();
   const allBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
 
   const rows: TableRow[] = items.map((item) => {
     const at = usedAt(item);
+    const key = itemKey(item, keys);
     return {
       item,
       share: allBytes === 0 ? 0 : item.sizeBytes / allBytes,
       ageDays: at === null ? null : daysSince(at, nowSecs),
       protected: item.protected || protectingEntry(item.path, protectedPaths) !== null,
-      selected: selection.has(item.path),
-      unavailableReason: ambiguous.has(item.path)
+      key,
+      selected: selection.has(key),
+      unavailableReason: keys.duplicates.has(key)
         ? AMBIGUOUS_PATH_REASON
         : (input.unavailableReasonFor?.(item) ?? null),
     };
@@ -343,23 +351,6 @@ export function deriveTable(input: TableInput): TableData {
       return [{ command: row.item.command, gated: row.item.clean.kind === 'privileged' }];
     }),
   };
-}
-
-/**
- * Every path that more than one Item of `report` has, across all its categories. Selection
- * is keyed by path report-wide, as leteo-core's `ScanResult::ids_of` is, so such an Item
- * cannot be selected alone.
- */
-export function ambiguousPaths(report: ScanReport): ReadonlySet<string> {
-  const seen = new Set<string>();
-  const shared = new Set<string>();
-  for (const result of report.categories) {
-    for (const item of result.items) {
-      if (seen.has(item.path)) shared.add(item.path);
-      else seen.add(item.path);
-    }
-  }
-  return shared;
 }
 
 /**

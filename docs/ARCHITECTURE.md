@@ -1113,14 +1113,15 @@ are in `leteo-core`'s `domain/run.rs` and `domain/gate.rs`, and the five command
 in `src-tauri/src/commands/run.rs` only parse, call it and map errors.
 
 **The input is a selection, the queued moves and a reviewed fingerprint** (D129).
-The webview sends the selected Item paths, as its selection store holds them (D97),
-the queued moves as `{ path, targetDir }`, and the 16-hex fingerprint of the Plan it
+The webview sends the selected Items' selection keys, as its selection store holds them
+(D97, D284): an Item's path, or `path\0detector\0label` when another Item of the report
+has the same path. The queued moves as `{ path, targetDir }`, and the 16-hex fingerprint of the Plan it
 showed. The engine takes one snapshot of the stored Scan
 (`ScanSession::last_scan()`), turns it into a `ScanResult` (`LastScan::scan_result`:
 home, every walked root, skipped path and mount of the scanned Volume as mount
-points, the Items in report order) and maps each path to the one Item that has it
+points, the Items in report order) and maps each key to the one Item that has it
 (`ScanResult::ids_of`). Each move's `path` is mapped the same way, into a
-`MoveRequest` with its `targetDir`. A path no Item has, or that two Items share,
+`MoveRequest` with its `targetDir`. A key no Item has, or that two Items share,
 refuses the request. `Plan::from_selection` then rebuilds the Plan, and
 `check_fingerprint` refuses it unless it is the one reviewed. A move rebuilt with
 another target folder has another destination and argvs, so its fingerprint

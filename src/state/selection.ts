@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { getSettings, protectingEntry } from '../lib/settings';
-import { ambiguousPaths } from './categoryTable';
+import { type ItemKeys, itemKey, itemKeysOf, NO_KEYS, pathOfKey } from './itemKey';
 import { dropMoves, keepMovesWhere } from './moveQueue';
 
-// The selected Items, keyed by `ScanItem.path`. Every change publishes a new Set, so
+// The selected Items, by selection key (./itemKey): the Item's path, or a qualified key
+// when several Items share it. Every change publishes a new Set, so
 // `useSyncExternalStore` sees it by identity; a published Set is never mutated.
 //
 // The store also holds the current protected paths. `ScanItem.protected` was marked when
@@ -53,6 +54,20 @@ function isSelectable(item: ScanItem): boolean {
   );
 }
 
+/**
+ * Removes `item` from `next` by its `key`, and by its bare path too: a path selected before
+ * another Item came to share it names no Item now, so clearing the Item clears it as well.
+ */
+function clear(next: Set<string>, item: ScanItem, key: string): void {
+  next.delete(key);
+  next.delete(item.path);
+}
+
+/** Whether `item` has a key that names it alone; see `ItemKeys.duplicates`. */
+function isNamed(item: ScanItem, keys: ItemKeys): boolean {
+  return !keys.duplicates.has(itemKey(item, keys));
+}
+
 export function getSelection(): ReadonlySet<string> {
   return selection;
 }
@@ -78,7 +93,7 @@ export function protectedPathsGeneration(): number {
 }
 
 /**
- * Replaces the protected paths and drops every selected path, and every queued move, one of
+ * Replaces the protected paths and drops every selected Item, and every queued move, one of
  * them covers.
  */
 export function setProtectedPaths(paths: readonly string[]): void {
@@ -87,7 +102,9 @@ export function setProtectedPaths(paths: readonly string[]): void {
     paths.length !== protectedPaths.length || paths.some((path, i) => path !== protectedPaths[i]);
   protectedPaths = paths;
   keepMovesWhere((path) => protectingEntry(path, paths) === null);
-  const next = new Set([...selection].filter((path) => protectingEntry(path, paths) === null));
+  const next = new Set(
+    [...selection].filter((key) => protectingEntry(pathOfKey(key), paths) === null),
+  );
   if (next.size !== selection.size) publish(next);
   else if (listChanged) publish(selection);
 }
@@ -108,17 +125,17 @@ export async function refreshProtectedPaths(): Promise<void> {
 
 /**
  * Replaces the selection with the Items that are preselected AND emerald AND not protected
- * AND not unavailable, leaving out a path several Items share, which would opt every one
- * of them in. Every queued move is cancelled and none is queued: moves are never pre-queued.
+ * AND not unavailable, leaving out an Item no key names alone. Every queued move is
+ * cancelled and none is queued: moves are never pre-queued.
  */
 export function seedSelection(report: ScanReport): void {
   keepMovesWhere(() => false);
-  const shared = ambiguousPaths(report);
+  const keys = itemKeysOf(report);
   const next = new Set<string>();
   for (const result of report.categories) {
     for (const item of result.items) {
-      if (item.preselected && isEmerald(item) && isSelectable(item) && !shared.has(item.path)) {
-        next.add(item.path);
+      if (item.preselected && isEmerald(item) && isSelectable(item) && isNamed(item, keys)) {
+        next.add(itemKey(item, keys));
       }
     }
   }
@@ -127,75 +144,95 @@ export function seedSelection(report: ScanReport): void {
 
 /**
  * Applies a re-computed `preselected` to the selection, touching only the Items whose flag
- * flipped from `before` to `after` (matched by result id and path): one flipped on is added
+ * flipped from `before` to `after` (matched by result id and key): one flipped on is added
  * under the same filters as `seedSelection`, so never amber, protected, unavailable or
- * shared; one flipped off is removed. Every other Item keeps the user's choice. A fresh
+ * unnamed; one flipped off is removed. Every other Item keeps the user's choice. A fresh
  * Scan or a cached load uses `seedSelection` instead.
  */
 export function reseedSelectionDelta(before: ScanReport, after: ScanReport): void {
   const was = new Map<string, boolean>();
+  const beforeKeys = itemKeysOf(before);
   for (const result of before.categories) {
-    for (const item of result.items) was.set(`${result.id}\0${item.path}`, item.preselected);
+    for (const item of result.items) {
+      was.set(`${result.id}\0${itemKey(item, beforeKeys)}`, item.preselected);
+    }
   }
-  const shared = ambiguousPaths(after);
+  const keys = itemKeysOf(after);
   const next = new Set(selection);
   for (const result of after.categories) {
     for (const item of result.items) {
-      const prior = was.get(`${result.id}\0${item.path}`);
+      const key = itemKey(item, keys);
+      const prior = was.get(`${result.id}\0${key}`);
       if (prior === undefined || prior === item.preselected) continue;
-      if (!item.preselected) next.delete(item.path);
-      else if (isEmerald(item) && isSelectable(item) && !shared.has(item.path)) {
-        next.add(item.path);
-      }
+      if (!item.preselected) next.delete(key);
+      else if (isEmerald(item) && isSelectable(item) && isNamed(item, keys)) next.add(key);
     }
   }
-  if (next.size !== selection.size || [...next].some((path) => !selection.has(path))) {
+  if (next.size !== selection.size || [...next].some((key) => !selection.has(key))) {
     publish(next);
   }
 }
 
 /**
- * Drops every selected path, and every queued move, that no Item of `report` has, or whose
- * Item is now protected or unavailable; nothing is added. Publishes only when a path was
- * dropped.
+ * Drops every selected key that no Item of `report` has, or whose Item is now protected,
+ * unavailable or no longer named alone, and every queued move whose path no Item has or
+ * whose Item is now protected or unavailable; nothing is added. Publishes only when a key
+ * was dropped.
  */
 export function keepSelectionWithin(report: ScanReport): void {
-  const present = new Set<string>();
-  const unselectable = new Set<string>();
+  const keys = itemKeysOf(report);
+  const presentKeys = new Set<string>();
+  const unselectableKeys = new Set<string>();
+  const presentPaths = new Set<string>();
+  const unselectablePaths = new Set<string>();
   for (const result of report.categories) {
     for (const item of result.items) {
-      present.add(item.path);
-      if (!isSelectable(item)) unselectable.add(item.path);
+      const key = itemKey(item, keys);
+      presentKeys.add(key);
+      presentPaths.add(item.path);
+      if (!isSelectable(item) || !isNamed(item, keys)) unselectableKeys.add(key);
+      if (!isSelectable(item)) unselectablePaths.add(item.path);
     }
   }
-  const keep = (path: string): boolean => present.has(path) && !unselectable.has(path);
-  keepMovesWhere(keep);
-  const next = new Set([...selection].filter(keep));
+  keepMovesWhere((path) => presentPaths.has(path) && !unselectablePaths.has(path));
+  const next = new Set(
+    [...selection].filter((key) => presentKeys.has(key) && !unselectableKeys.has(key)),
+  );
   if (next.size !== selection.size) publish(next);
 }
 
 /**
  * Selects (on) or clears (off) every emerald Item of `result`; amber Items are untouched,
- * and protected or unavailable ones are cleared but never selected. Selecting an Item
- * cancels its queued move.
+ * and protected, unavailable or unnamed ones are cleared but never selected. `keys` are
+ * the report's (see ./itemKey). Selecting an Item cancels its queued move.
  */
-export function setCategorySelected(result: CategoryResult, on: boolean): void {
-  setItemsSelected(result.items, on);
+export function setCategorySelected(
+  result: CategoryResult,
+  on: boolean,
+  keys: ItemKeys = NO_KEYS,
+): void {
+  setItemsSelected(result.items, on, keys);
 }
 
 /**
  * Selects (on) or clears (off) the emerald Items among `items`, which may span several
- * results; amber Items are untouched, and protected or unavailable ones are cleared but
- * never selected. Selecting an Item cancels its queued move.
+ * results; amber Items are untouched, and protected, unavailable or unnamed ones are
+ * cleared but never selected. `keys` are the report's (see ./itemKey). Selecting an Item
+ * cancels its queued move.
  */
-export function setItemsSelected(items: readonly ScanItem[], on: boolean): void {
+export function setItemsSelected(
+  items: readonly ScanItem[],
+  on: boolean,
+  keys: ItemKeys = NO_KEYS,
+): void {
   const next = new Set(selection);
   const selected: string[] = [];
   for (const item of items) {
     if (!isEmerald(item)) continue;
-    if (!on) next.delete(item.path);
-    else if (isSelectable(item)) {
-      next.add(item.path);
+    const key = itemKey(item, keys);
+    if (!on) clear(next, item, key);
+    else if (isSelectable(item) && isNamed(item, keys)) {
+      next.add(key);
       selected.push(item.path);
     }
   }
@@ -205,25 +242,28 @@ export function setItemsSelected(items: readonly ScanItem[], on: boolean): void 
 
 /**
  * The per-Item opt-in later screens use; the only way an amber Item is selected. Opting a
- * protected or unavailable Item in leaves the selection as it is; clearing one still
- * removes it. Opting an Item in cancels its queued move.
+ * protected, unavailable or unnamed Item in leaves the selection as it is; clearing one
+ * still removes it. `keys` are the report's (see ./itemKey). Opting an Item in cancels its
+ * queued move.
  */
-export function setItemSelected(item: ScanItem, on: boolean): void {
-  if (on && !isSelectable(item)) return;
+export function setItemSelected(item: ScanItem, on: boolean, keys: ItemKeys = NO_KEYS): void {
+  if (on && !(isSelectable(item) && isNamed(item, keys))) return;
+  const key = itemKey(item, keys);
   const next = new Set(selection);
   if (on) {
-    next.add(item.path);
+    next.add(key);
     dropMoves([item.path]);
-  } else next.delete(item.path);
+  } else clear(next, item, key);
   publish(next);
 }
 
-/** Unticks the removal of `path`, as queueing a move does; publishes only if it was ticked. */
+/**
+ * Unticks the removal of every Item at `path`, as queueing a move does; publishes only if
+ * one was ticked.
+ */
 export function deselectPath(path: string): void {
-  if (!selection.has(path)) return;
-  const next = new Set(selection);
-  next.delete(path);
-  publish(next);
+  const next = new Set([...selection].filter((key) => pathOfKey(key) !== path));
+  if (next.size !== selection.size) publish(next);
 }
 
 /**

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SECS_PER_DAY } from '../lib/format';
 import type { ScanItem } from '../lib/scan';
 import { AMBIGUOUS_PATH_REASON, projectKeyOf } from '../state/categoryTable';
+import { type ItemKeys, itemKeysOf } from '../state/itemKey';
 import { getSelection, resetSelection, setItemSelected } from '../state/selection';
 import { type CategoryBadge, CategoryTable, type TableColumn } from './CategoryTable';
 
@@ -67,7 +68,7 @@ function renderTable(
     groupLabel?: string;
     ungroupedLabel?: string;
     unavailableReasonFor?: (item: ScanItem) => string | null;
-    ambiguousPaths?: ReadonlySet<string>;
+    itemKeys?: ItemKeys;
     showSize?: boolean;
     sizeHeading?: string;
     columns?: readonly TableColumn[];
@@ -89,6 +90,13 @@ function renderTable(
       {...extra}
     />,
   );
+}
+
+/** The report keys of `items` plus a twin of the Item at `path`, so no key names it alone. */
+function twinned(path: string): ItemKeys {
+  const twin = items.find((entry) => entry.path === path);
+  if (!twin) throw new Error(`no item at ${path}`);
+  return itemKeysOf({ categories: [{ items: [...items, twin] }] });
 }
 
 function toggles(scope: HTMLElement = screen.getByRole('region', { name: 'Test Items' })) {
@@ -279,17 +287,16 @@ describe('CategoryTable', () => {
       expect(toggleFor(ZETA)).toHaveAccessibleDescription(HINT);
     });
 
-    it('disables a row whose path is ambiguous and says why', () => {
-      renderTable(items, [], () => {}, { ambiguousPaths: new Set([ALPHA]) });
+    it('disables a row no key names alone and shows why', () => {
+      renderTable(items, [], () => {}, { itemKeys: twinned(ALPHA) });
       const toggle = toggleFor(ALPHA);
       expect(toggle).toBeDisabled();
       expect(toggle).toHaveAccessibleDescription(AMBIGUOUS_PATH_REASON);
+      expect(screen.getByText(AMBIGUOUS_PATH_REASON)).toBeVisible();
     });
 
     it('gives the protected reason first when a row is both protected and unavailable', () => {
-      renderTable(items, ['/home/ana/code/zeta'], () => {}, {
-        ambiguousPaths: new Set([ZETA]),
-      });
+      renderTable(items, ['/home/ana/code/zeta'], () => {}, { itemKeys: twinned(ZETA) });
       expect(toggleFor(ZETA)).toHaveAccessibleDescription(/protected/);
     });
 
@@ -306,7 +313,7 @@ describe('CategoryTable', () => {
     it('leaves an unavailable row out of Select all and the selection', () => {
       renderTable(items, [], () => {}, {
         unavailableReasonFor: notYetFor,
-        ambiguousPaths: new Set([ALPHA]),
+        itemKeys: twinned(ALPHA),
       });
       fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
       expect(toggleFor(ZETA)).toHaveAttribute('aria-pressed', 'true');

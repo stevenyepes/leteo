@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
+import { itemKeysOf } from './itemKey';
 import {
   deselectPath,
   getProtectedPaths,
@@ -550,5 +551,70 @@ describe('snapshots', () => {
       seedSelection(report([mixed]));
     });
     expect([...hook.current]).toEqual([safePre.path]);
+  });
+});
+
+describe('selection keys at a shared path', () => {
+  const DOCKER = '/var/lib/docker';
+  const prune = (label: string, safety: ScanItem['safety'], preselected = false): ScanItem => ({
+    ...item(DOCKER, safety, preselected),
+    detector: 'docker',
+    label,
+  });
+  const cache = prune('Build cache', 'regenerates', true);
+  const volumes = prune('Volumes', 'your-call');
+  const shared = report([
+    result('docker', [cache, volumes]),
+    result('t', [item('/w/a', 'regenerates', true)]),
+  ]);
+  const keys = itemKeysOf(shared);
+  const CACHE = `${DOCKER}\0docker\0Build cache`;
+  const VOLUMES = `${DOCKER}\0docker\0Volumes`;
+
+  afterEach(() => resetSelection());
+
+  it('seeds a preselected emerald Item at a shared path by its own key', () => {
+    seedSelection(shared);
+    expect([...getSelection()].sort()).toEqual([CACHE, '/w/a']);
+  });
+
+  it('opts in and clears one Item at a shared path alone', () => {
+    setItemSelected(volumes, true, keys);
+    expect([...getSelection()]).toEqual([VOLUMES]);
+    setItemSelected(cache, true, keys);
+    setItemSelected(volumes, false, keys);
+    expect([...getSelection()]).toEqual([CACHE]);
+  });
+
+  it('never opts in an Item whose key another Item also has', () => {
+    const twins = report([result('docker', [volumes, volumes])]);
+    setItemSelected(volumes, true, itemKeysOf(twins));
+    expect(getSelection().size).toBe(0);
+    seedSelection(report([result('docker', [cache, cache])]));
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('drops a qualified key when its path is protected', () => {
+    setItemSelected(cache, true, keys);
+    setItemSelected(volumes, true, keys);
+    setProtectedPaths(['/var/lib']);
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('unticks every Item at a path a move is queued for', () => {
+    setItemSelected(cache, true, keys);
+    setItemSelected(volumes, true, keys);
+    deselectPath(DOCKER);
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('keeps a qualified key within a report that still has it, and drops a bare path', () => {
+    setItemSelected(volumes, true, keys);
+    setItemSelected(cache, true);
+    expect([...getSelection()].sort()).toEqual([DOCKER, VOLUMES]);
+    keepSelectionWithin(shared);
+    expect([...getSelection()]).toEqual([VOLUMES]);
+    keepSelectionWithin(report([result('docker', [cache])]));
+    expect(getSelection().size).toBe(0);
   });
 });

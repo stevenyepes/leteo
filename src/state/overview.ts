@@ -1,7 +1,7 @@
 import { formatBytes } from '../lib/format';
 import type { Category, CategoryResult, ScanReport } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
-import { ambiguousPaths } from './categoryTable';
+import { type ItemKeys, itemKey, itemKeysOf } from './itemKey';
 
 export interface OverviewCard {
   id: string;
@@ -10,10 +10,10 @@ export interface OverviewCard {
   result: CategoryResult;
   tone: 'safe' | 'decision';
   /**
-   * The emerald Items the card's toggle selects; protected ones, and ones whose path another
-   * Item of the Scan also has, are never among them.
+   * The selection keys of the emerald Items the card's toggle selects; protected ones, and
+   * ones no key names alone (see ./itemKey), are never among them.
    */
-  emeraldPaths: readonly string[];
+  emeraldKeys: readonly string[];
   pressed: 'true' | 'false' | 'mixed';
   sizeBytes: number;
   size: string;
@@ -42,6 +42,8 @@ export interface OverviewStat {
 
 export interface OverviewData {
   cards: OverviewCard[];
+  /** The report's selection keys (see ./itemKey). */
+  keys: ItemKeys;
   errors: { id: string; label: string; error: string }[];
   selectedBytes: number;
   capacity: Capacity;
@@ -65,7 +67,7 @@ function percent(bytes: number, sizeBytes: number): number {
 /**
  * Derives every Overview display value from one completed Scan and its Item selection. An
  * Item is protected when the Scan marked it or one of the current `protectedPaths` covers it.
- * A path several Items share is never toggled from a card, as on the Category screens.
+ * An Item no key names alone is never toggled from a card, as on the Category screens.
  */
 export function deriveOverview(
   report: ScanReport,
@@ -78,7 +80,7 @@ export function deriveOverview(
   let amberBytes = 0;
   let amberCount = 0;
   let selectedCategories = 0;
-  const shared = ambiguousPaths(report);
+  const keys = itemKeysOf(report);
 
   for (const result of report.categories) {
     const first = result.items[0];
@@ -89,7 +91,7 @@ export function deriveOverview(
       continue;
     }
 
-    const emeraldPaths: string[] = [];
+    const emeraldKeys: string[] = [];
     const commands = new Set<string>();
     let emeraldInCard = false;
     let amberInCard = 0;
@@ -99,19 +101,20 @@ export function deriveOverview(
     let categorySelected = false;
 
     for (const item of result.items) {
+      const key = itemKey(item, keys);
       commands.add(item.command);
       const isProtected = item.protected || protectingEntry(item.path, protectedPaths) !== null;
       if (isProtected) protectedCount += 1;
       if (item.safety === 'regenerates') {
         emeraldInCard = true;
-        if (!isProtected && !shared.has(item.path)) emeraldPaths.push(item.path);
+        if (!isProtected && !keys.duplicates.has(key)) emeraldKeys.push(key);
       } else if (!isProtected) {
         // A protected amber Item is not the user's call: nothing they decide removes it.
         amberInCard += 1;
         amberCount += 1;
         amberBytes += item.sizeBytes;
       }
-      if (selection.has(item.path)) {
+      if (selection.has(key)) {
         selectedBytes += item.sizeBytes;
         categorySelected = true;
       }
@@ -122,11 +125,11 @@ export function deriveOverview(
     if (categorySelected) selectedCategories += 1;
     // Protection does not change what an Item is: an all-protected emerald card stays safe.
     const tone = emeraldInCard ? 'safe' : 'decision';
-    const selectedEmeraldCount = emeraldPaths.filter((path) => selection.has(path)).length;
+    const selectedEmeraldCount = emeraldKeys.filter((key) => selection.has(key)).length;
     const pressed =
       selectedEmeraldCount === 0
         ? 'false'
-        : selectedEmeraldCount === emeraldPaths.length
+        : selectedEmeraldCount === emeraldKeys.length
           ? 'true'
           : 'mixed';
     const size = formatBytes(result.totalBytes);
@@ -137,7 +140,7 @@ export function deriveOverview(
       label: result.label,
       result,
       tone,
-      emeraldPaths,
+      emeraldKeys,
       pressed,
       sizeBytes: result.totalBytes,
       size: incomplete ? `≥ ${size}` : size,
@@ -167,6 +170,7 @@ export function deriveOverview(
 
   return {
     cards,
+    keys,
     errors,
     selectedBytes,
     capacity,
