@@ -49,11 +49,13 @@ function entries(overrides = {}) {
   return list.concat(overrides.extra ?? []);
 }
 
-// `dpkg-deb -c`: perms owner/group size date time ./path
-const debListing = (overrides) =>
+// `dpkg-deb -c`: perms owner/group size date time ./path. Tauri's bundler names
+// its tar entries without the "./" (usr/…); `prefix: ''` lists them that way.
+const debListing = ({ prefix = '.', ...overrides }) =>
   entries(overrides)
     .map(
-      (e) => `${e.perms} ${e.user}/${e.group} ${'1234'.padStart(8)} 2026-01-01 00:00 .${e.path}\n`,
+      (e) =>
+        `${e.perms} ${e.user}/${e.group} ${'1234'.padStart(8)} 2026-01-01 00:00 ${prefix}${prefix ? e.path : e.path.slice(1)}\n`,
     )
     .join('');
 // `rpm -qp --queryformat '[%{FILEMODES:perms} %{FILEUSERNAME} %{FILEGROUPNAME} %{FILENAMES}\n]'`
@@ -119,6 +121,12 @@ const fails = (run, pattern) => {
 
 test('a correct deb and rpm pass', () => {
   const run = checkBundle();
+  assert.equal(run.status, 0, run.out);
+  assert.match(run.stdout, /✔/);
+});
+
+test('a deb whose entries have no ./ prefix, as Tauri writes them, passes', () => {
+  const run = checkBundle({ deb: { prefix: '' } });
   assert.equal(run.status, 0, run.out);
   assert.match(run.stdout, /✔/);
 });

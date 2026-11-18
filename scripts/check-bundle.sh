@@ -64,15 +64,19 @@ only_package() {
 # dpkg-deb -c: "perms user/group size date time ./path[ -> target]". It prints
 # the uid/gid instead when the tar header has no names, as Tauri's deterministic
 # headers do, so exactly 0 is mapped to root; any other number stays as printed.
+# The path is printed as the tar entry is named: "./usr/…" from dpkg-deb -b,
+# but "usr/…" from Tauri's bundler, so either prefix becomes a leading "/".
 if ! deb_raw="$(dpkg-deb -c "$DEB")"; then die "dpkg-deb -c failed on $DEB"; fi
 DEB_LIST=""
 while read -r perms owner _size _date _time path; do
   [ -n "${perms:-}" ] || continue
   path="${path%% -> *}"
+  path="${path#./}"
+  path="/${path#/}"
   user="${owner%%/*}" group="${owner#*/}"
   [ "$user" != 0 ] || user=root
   [ "$group" != 0 ] || group=root
-  DEB_LIST+="$perms $user $group ${path#.}"$'\n'
+  DEB_LIST+="$perms $user $group $path"$'\n'
 done <<<"$deb_raw"
 
 # rpm -qlp lists names only; the query format adds mode and owner to each.
