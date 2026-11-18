@@ -129,7 +129,8 @@ These are permitted, but not yours to decide alone. **Ask before:**
 
 - Adding an npm or cargo dependency (including dev-dependencies).
 - Changing anything in `src-tauri/capabilities/` — capabilities are the app's security
-  boundary, and today it grants `core:default` only.
+  boundary, and today it grants `core:default` plus the opener plugin's `open-url`
+  scoped to `steam://` URLs.
 - Writing any code path that deletes files or runs as root.
 - Running the **Promote Release** workflow — it bumps versions, tags and pushes `main`.
 
@@ -166,7 +167,7 @@ Read the relevant doc before modifying that area.
 | Tokens, semantic colours, type, screens, fonts | [docs/DESIGN.md](docs/DESIGN.md) |
 | The mockups, readable without a browser | [docs/design/](docs/design/README.md) |
 | Why things are the way they are (append-only) | [docs/DECISIONS.md](docs/DECISIONS.md) |
-| Unresolved questions: scanner, snapshots, privileged helper, AUR | [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) |
+| Unresolved questions: scanner, scheduled scan | [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md) |
 | PR flow, commit spec, releases | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | The single checks gate | [scripts/checks.sh](scripts/checks.sh) |

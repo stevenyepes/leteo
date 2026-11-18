@@ -1,0 +1,24 @@
+"AppState"
+{
+	"appid"		"1091500"
+	"universe"		"1"
+	"name"		"Cyberpunk 2077 \"Ultimate\""
+	"StateFlags"		"4"
+	"installdir"		"Cyberpunk 2077"
+	"LastUpdated"		"1725000000"
+	"LastPlayed"		"1726000000"
+	"SizeOnDisk"		"70867181568"
+	"buildid"		"15385614"
+	"InstalledDepots"
+	{
+		"1091501"
+		{
+			"manifest"		"8239720718273449520"
+			"size"		"70867181568"
+		}
+	}
+	"UserConfig"
+	{
+		"language"		"english"
+	}
+}

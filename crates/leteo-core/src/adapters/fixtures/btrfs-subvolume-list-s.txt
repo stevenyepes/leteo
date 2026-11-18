@@ -1,0 +1,9 @@
+ID 259 gen 1310 cgen 1204 top level 258 otime 2026-10-01 09:12:44 path @snapshots/1/snapshot
+ID 260 gen 1402 cgen 1398 top level 258 otime 2026-10-14 18:03:10 path @snapshots/2/snapshot
+ID 261 gen 1405 cgen 1403 top level 258 otime 2026-10-14 18:05:52 path @snapshots/3/snapshot
+ID 262 gen 1530 cgen 1527 top level 258 otime 2026-10-20 07:00:01 path @snapshots/4/snapshot
+ID 263 gen 1611 cgen 1609 top level 258 otime 2026-10-22 21:40:17 path @snapshots/5/snapshot
+ID 265 gen 1560 cgen 1558 top level 264 otime 2026-10-21 10:00:00 path @home/.snapshots/1/snapshot
+ID 266 gen 1597 cgen 1595 top level 264 otime 2026-10-22 10:00:00 path @home/.snapshots/2/snapshot
+ID 267 gen 1604 cgen 1602 top level 264 otime 2026-10-22 16:30:05 path @home/.snapshots/3/snapshot
+ID 270 gen 1620 cgen 1618 top level 5 otime 2026-10-23 08:15:00 path @backups/before kernel 6.17

@@ -67,7 +67,7 @@ svg {
 }
 
 :focus-visible {
-  outline: 2px solid var(--tone-primary);
+  outline: 2px solid var(--tone-focus);
   outline-offset: 2px;
 }
 
@@ -92,8 +92,7 @@ svg {
 /* Small section label: uppercase mono, wide tracking, quiet grey. */
 .label {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 500;
+  font-size: var(--text-2xs);
   letter-spacing: var(--tracking-label);
   text-transform: uppercase;
   color: var(--tone-label);
@@ -115,11 +114,11 @@ svg {
 .rail {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-1);
   flex-shrink: 0;
   width: var(--rail-width);
   height: 100%;
-  padding: var(--space-5) var(--space-3);
+  padding: var(--space-5) var(--space-3-5);
   background-color: var(--bg-sidebar);
   border-right: 1px solid var(--border-glass);
 }
@@ -127,18 +126,31 @@ svg {
 .rail__brand {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
+  gap: var(--space-2-5);
+  padding: var(--space-1) var(--space-2) var(--space-5-5);
+}
+
+.rail__brand-tile {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--brand-tile-size);
+  height: var(--brand-tile-size);
+  border: 1px solid var(--tone-brand-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--tone-brand-fill);
 }
 
 .rail__brand-mark {
-  color: var(--tone-primary);
+  color: var(--tone-brand);
 }
 
 .rail__wordmark {
   font-family: var(--font-heading);
   font-size: var(--text-xl);
   font-weight: 600;
+  letter-spacing: var(--tracking-wordmark);
   color: var(--text-primary);
 }
 
@@ -152,12 +164,12 @@ svg {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2-5);
   width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: 500;
+  padding: var(--rail-item-pad-y) var(--space-2-5);
+  border-radius: var(--radius-item);
+  font-size: var(--text-base);
+  font-weight: 400;
   text-align: left;
   color: var(--text-secondary);
   transition:
@@ -174,10 +186,11 @@ svg {
   flex-shrink: 0;
 }
 
-/* Selected: violet text and a violet bar on the leading edge. */
+/* Selected: violet tint and text, and a violet bar on the leading edge. */
 .rail__item[aria-current="page"] {
-  background-color: var(--tone-primary-glow);
-  color: var(--tone-primary);
+  background-color: var(--tone-selected);
+  color: var(--tone-selected-text);
+  font-weight: 500;
 }
 
 .rail__item[aria-current="page"]::before {
@@ -191,15 +204,210 @@ svg {
   background-color: var(--tone-primary);
 }
 
-/* Page header: the screen title in Outfit, the app version in mono. */
+/* Pushes the Volume section to the bottom of the rail. */
+.rail__spacer {
+  flex-grow: 1;
+}
+
+.rail__volume-label {
+  padding: 0 var(--space-2-5) var(--space-2);
+}
+
+/* Settings, under the Volume picker and a hairline, outside the list (Departure 13). */
+.rail__footer {
+  margin-top: var(--space-2-5);
+  padding-top: var(--space-2-5);
+  border-top: 1px solid var(--border-glass);
+}
+
+/*
+ * Volume picker: an emerald dot when a Volume is shown, its mount point and fs type,
+ * a detail line with the LUKS lock and used/free, then chevrons.
+ */
+/* Positions the listbox, which opens upward from the bottom of the rail. */
+.volume-picker-anchor {
+  position: relative;
+}
+
+.volume-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  width: 100%;
+  padding: var(--space-2-5);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--transition-fast);
+}
+
+.volume-picker:not(:disabled):hover {
+  background-color: var(--bg-panel-hover);
+}
+
+.volume-picker:disabled {
+  cursor: not-allowed;
+}
+
+.volume-picker__dot {
+  flex-shrink: 0;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+  background-color: var(--tone-safe);
+  box-shadow: 0 0 var(--space-2) var(--tone-safe-halo);
+}
+
+.volume-picker__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-grow: 1;
+  min-width: 0;
+}
+
+.volume-picker__label {
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.volume-picker__detail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+/* LUKS: a small lock before used/free, in the detail line's grey. */
+.volume-picker__lock {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.volume-picker__detail .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Loading and "No Volume detected": quiet slate text. */
+.volume-picker__empty {
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+/* Detection failed: ruby. */
+.volume-picker__error {
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+}
+
+/*
+ * Under a failed picker: the reason, muted mono, clamped to three lines (the full
+ * text is in its title), then an outlined Retry.
+ */
+.volume-picker__reason {
+  display: -webkit-box;
+  margin-top: var(--space-1-5);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.volume-picker__retry {
+  margin-top: var(--space-2);
+}
+
+.volume-picker__chevrons {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.volume-picker:disabled .volume-picker__chevrons {
+  color: var(--tone-inert);
+}
+
+/* The open listbox: a panel above the button, one row per Volume. */
+.volume-picker__listbox {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-1);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-sidebar);
+}
+
+.volume-picker__option {
+  position: relative;
+  display: flex;
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-item);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+/* The keyboard's or pointer's current option. */
+.volume-picker__option--active {
+  background-color: var(--bg-panel-hover);
+}
+
+/* The shown Volume: violet, with the rail's selection bar. */
+.volume-picker__option[aria-selected="true"] {
+  background-color: var(--tone-selected);
+  color: var(--tone-selected-text);
+}
+
+.volume-picker__option[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background-color: var(--tone-primary);
+}
+
+/* Keyboard focus sits on the listbox, so ring the active option instead. */
+.volume-picker__listbox:focus-visible {
+  outline: none;
+}
+
+.volume-picker__listbox:focus-visible .volume-picker__option--active {
+  outline: 2px solid var(--tone-focus);
+  outline-offset: -2px;
+}
+
+/* Page header: the title and a mono meta line on the left, actions on the right. */
 .page-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-4);
-  height: var(--header-height);
-  padding: 0 var(--space-8);
+  min-height: var(--header-height);
+  padding: var(--space-5-5) var(--space-8);
   border-bottom: 1px solid var(--border-glass);
+}
+
+.page-header__heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex-grow: 1;
+  min-width: 0;
 }
 
 .page-header__title {
@@ -207,17 +415,28 @@ svg {
   color: var(--text-primary);
 }
 
-.page-header__version {
-  font-size: var(--text-xs);
-  color: var(--text-muted);
+.page-header__meta {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
 }
 
-/* Overview: a two-column panel grid under the header. */
+/* A screen's cyan hint in place of the version, such as Settings' "next Scan" note. */
+.page-header__hint {
+  color: var(--tone-hint);
+}
+
+.page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+}
+
+/* Overview states fill the body under the header. */
 .overview__body {
   display: grid;
-  grid-template-columns: 2fr 1fr;
   gap: var(--space-6);
-  padding: var(--space-8);
+  padding: var(--space-6) var(--space-8);
 }
 
 .overview__panel {
@@ -227,25 +446,507 @@ svg {
   padding: var(--space-6);
 }
 
-/* Buttons */
-.button {
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--space-2);
+/* Scan result: capacity, selected space, and space that is still free. */
+.capacity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5-5) var(--space-6);
+}
+
+.capacity__stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.capacity__meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.capacity__bar {
+  --capacity-gap: calc(var(--space-1) / 2);
+
+  display: flex;
+  gap: var(--capacity-gap);
+  height: var(--space-3-5);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-tag-fill);
+}
+
+.capacity__segment {
+  flex-shrink: 0;
+  width: calc(var(--share, 0) * (100% - 2 * var(--capacity-gap)));
+  transition: width var(--transition-smooth);
+}
+
+.capacity__segment--kept {
+  background-color: var(--tone-kept);
+}
+
+.capacity__segment--reclaim {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--tone-primary) 0 var(--space-1-5),
+    var(--tone-primary-fill) var(--space-1-5) var(--space-3)
+  );
+}
+
+.capacity__segment--free {
+  background-color: var(--tone-free-fill);
+}
+
+.capacity__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5-5);
   font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.capacity__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.capacity__legend-item::before {
+  content: "";
+  width: var(--space-2-5);
+  height: var(--space-2-5);
+  border-radius: var(--radius-item);
+}
+
+.capacity__legend-item--kept::before {
+  background-color: var(--tone-kept);
+}
+
+.capacity__legend-item--reclaim::before {
+  background-color: var(--tone-primary);
+}
+
+.capacity__legend-item--free::before {
+  background-color: var(--tone-free-legend);
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.stat__label {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.stat__value {
+  font-family: var(--font-mono);
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--tone-text);
+}
+
+.stat--selected .stat__value {
+  color: var(--tone-brand);
+}
+
+.stat--after .stat__value {
+  color: var(--tone-safe-bright);
+}
+
+.stat--decision .stat__value {
+  color: var(--tone-decision-text);
+}
+
+.stat__hint {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+/* The warning is shown only when the Scan detects btrfs and Snapper. */
+.snapshot-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3-5);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-field);
+  background-color: var(--tone-note-fill);
+}
+
+.snapshot-note__icon {
+  flex-shrink: 0;
+  color: var(--tone-decision-text);
+}
+
+.snapshot-note__content {
+  flex: 1;
+  min-width: 0;
+}
+
+.snapshot-note__title {
   font-weight: 500;
+  color: var(--tone-note-title);
+}
+
+.snapshot-note__body {
+  font-size: var(--text-sm);
+  color: var(--tone-control);
+}
+
+.snapshot-note__action {
+  flex-shrink: 0;
+  padding: var(--space-2-5) var(--space-1);
+  font-size: var(--text-md);
+  color: var(--tone-brand);
+}
+
+/* Scan age: when the shown data was measured, and a cyan hint once it is stale. */
+.scan-age {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.stale-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--tone-hint) 25%, transparent);
+  border-radius: var(--radius-item);
+  background-color: color-mix(in srgb, var(--tone-hint) 6%, transparent);
+}
+
+.stale-banner__text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-md);
+  color: var(--tone-hint);
+}
+
+.stale-banner__action {
+  flex-shrink: 0;
+}
+
+.category-section {
+  display: grid;
+  gap: var(--space-3-5);
+}
+
+.category-section__heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.category-section__heading h2 {
+  font-size: var(--text-lg);
+}
+
+.category-section__heading p {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.category-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3-5);
+}
+
+.category-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3-5);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--tone-surface);
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
+}
+
+.category-card--selected {
+  border-color: var(--tone-brand-edge);
+  background-color: var(--tone-card-selected);
+}
+
+.category-card--decision {
+  border-color: var(--tone-note-edge);
+}
+
+.category-card__header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.category-card__content {
+  flex: 1;
+  min-width: 0;
+}
+
+.category-card__open,
+.category-card__title {
+  font-weight: 500;
+  text-align: left;
+  color: var(--tone-text);
+}
+
+.category-card__open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.category-card__toggle {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-on-primary);
+}
+
+.category-card__toggle[aria-pressed="true"],
+.category-card__toggle[aria-pressed="mixed"] {
+  border-color: var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+.category-card__size {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-text);
+}
+
+.category-card__detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.category-card__footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.category-card__command {
+  min-width: 0;
+  max-width: 50%;
+  margin-left: auto;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tone-muted);
+}
+
+/* Protected Items: a slate lock and their count, never selectable from the card. */
+.category-card__protected {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
+}
+
+.category-card__more {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  color: var(--tone-muted);
+}
+
+.badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border-radius: var(--radius-item);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.badge--safe {
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.badge--decision {
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.badge--sudo {
+  background-color: var(--tone-tag-fill);
+  color: var(--tone-tag-text);
+}
+
+.scan-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  color: var(--tone-hint);
+}
+
+.scan-progress__path {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tone-subtle);
+}
+
+.denied-list,
+.category-errors {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-field);
+  color: var(--tone-decision-text);
+}
+
+.denied-list {
+  overflow-wrap: anywhere;
+}
+
+.denied-list .mono {
+  color: var(--tone-control);
+}
+
+.category-errors {
+  border-color: var(--tone-error);
+  color: var(--tone-error);
+}
+
+@media (max-width: 1100px) {
+  .category-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 750px) {
+  .capacity__stats,
+  .category-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .snapshot-note,
+  .stale-banner {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capacity__segment {
+    transition: none;
+  }
+}
+
+/* Buttons: a violet primary with a halo, and a quiet outlined secondary. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height);
+  border-radius: var(--radius-control);
+  font-size: var(--text-base);
+  font-weight: 500;
+  white-space: nowrap;
   transition:
     background-color var(--transition-fast),
     opacity var(--transition-fast);
 }
 
 .button--primary {
-  background-color: var(--tone-primary);
-  color: var(--text-primary);
+  padding: 0 var(--space-4);
+  background-color: var(--tone-primary-fill);
+  color: var(--text-on-primary);
+  box-shadow: 0 0 24px var(--tone-primary-halo);
 }
 
+.button--secondary {
+  padding: 0 var(--space-3-5);
+  background-color: transparent;
+  border: 1px solid var(--border-control);
+  color: var(--text-control);
+}
+
+/* Ruby, for an action that stops work. No transition, so it never pulses. */
+.button--danger {
+  padding: 0 var(--space-3-5);
+  background-color: var(--tone-error-fill);
+  border: 1px solid var(--tone-error);
+  color: var(--tone-error);
+  transition: none;
+}
+
+/* Disabled: dimmed and without the halo, so an inert action does not glow. */
 .button:disabled {
   cursor: not-allowed;
   opacity: 0.4;
+  box-shadow: none;
+}
+
+/*
+ * Hosts a disabled action's tooltip. Inline-flex, not contents, so it keeps a
+ * hover box the size of its button. The button lets the pointer through, so the
+ * hover lands on the wrapper even where disabled controls swallow mouse events.
+ */
+.action-tooltip {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+
+.action-tooltip > .button:disabled {
+  pointer-events: none;
+}
+
+/* Text for assistive tech only: a disabled control's reason, or a fallback label. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Empty state: a quiet message, a hint and an optional action, centred. */
@@ -274,20 +975,2952 @@ svg {
   margin-top: var(--space-3);
 }
 
-/* Coming soon: one inert panel under the header for screens not built yet. */
-.coming-soon__body {
-  padding: var(--space-8);
+/* Category screen: the Category table, or why there is none, under the header. */
+.category-screen__body {
+  display: grid;
+  gap: var(--space-3-5);
+  padding: var(--space-6) var(--space-8);
 }
 
-.coming-soon__panel {
+.category-screen__panel {
   padding: var(--space-6);
 }
 
-.coming-soon__panel .empty-state__title {
+/* A probe that failed: its title in ruby, the error message verbatim beneath. */
+.probe-error {
+  display: grid;
+  gap: var(--space-2);
+  border-color: var(--tone-error);
+}
+
+.probe-error__title {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--tone-error);
+}
+
+.probe-error__message {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--tone-error);
+  border-radius: var(--radius-field);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+/* Snapshots: the amber List snapshots Gate, then its listing; hints in cyan. */
+.snapshots__gate {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.snapshots__intro,
+.snapshots__note {
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+.snapshots__note {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.snapshots__stderr {
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.snapshots-listing,
+.snapshots-skipped,
+.snapshots-failed,
+.snapshots-cached {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.snapshots-listing__title,
+.snapshots-skipped__title,
+.snapshots-cached__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+
+.snapshots-listing__title {
+  color: var(--tone-decision-text);
+}
+
+/* Skipped is the user's choice or polkit's, never a failure: slate. */
+.snapshots-skipped__title,
+.snapshots-skipped__text {
   color: var(--tone-inert);
 }
 
-.coming-soon__hint {
+.snapshots-failed {
+  border-color: var(--tone-error);
+  color: var(--tone-error);
+}
+
+.snapshots-failed .mono {
+  overflow-wrap: anywhere;
+}
+
+.snapshots__alert {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--tone-error);
+  border-radius: var(--radius-field);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+}
+
+/* The raw btrfs listing: read-only rows, slate, with no toggle (D12). */
+.snapshots-raw {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.snapshots-raw__title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-text);
+}
+
+.snapshots-raw__uuid {
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
+}
+
+.snapshots-raw__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.snapshots-raw__row {
+  display: grid;
+  grid-template-columns: var(--space-8) minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+.snapshots-raw__id {
+  text-align: right;
+}
+
+.snapshots-raw__path {
+  overflow-wrap: anywhere;
+}
+
+.snapshots-raw__none {
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+/* Readings: what a probe measured but nothing removes; inert, so slate and no toggle. */
+.readings {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.readings__title {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-text);
+}
+
+.readings__hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.readings__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readings__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--tone-subtle);
+}
+
+.readings__label {
+  overflow-wrap: anywhere;
+}
+
+.readings__size {
+  flex-shrink: 0;
+  color: var(--tone-control);
+}
+
+/* Review Plan: modal sheet above the current Overview. */
+.review-sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+}
+
+.review-sheet__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--tone-sheet-backdrop);
+  pointer-events: auto;
+}
+
+.review-sheet {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  /* The main area beside the rail, at least the canvas's 760px and at most
+     1200px, so long commands wrap less (Departure 46). The UA sheet gives a
+     dialog `height: fit-content`; auto lets top and bottom stretch it. */
+  width: min(max(760px, 100vw - var(--rail-width)), 1200px, 100vw);
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--tone-surface);
+  color: var(--tone-text);
+  border: 0;
+  border-left: 1px solid var(--tone-surface-edge);
+  box-shadow: 0 10px 30px var(--tone-sheet-backdrop);
+  pointer-events: auto;
+  animation: review-sheet-enter var(--transition-smooth) both;
+}
+
+@keyframes review-sheet-enter {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.review-sheet__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-5-5) var(--space-8) var(--space-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.review-sheet__header h2 {
+  margin-top: var(--space-1-5);
+  font-size: var(--text-2xl);
+}
+
+.review-sheet__close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-subtle);
+}
+
+.review-sheet__counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2-5);
+  padding: var(--space-3-5) var(--space-8);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.review-sheet__dry-banner,
+.review-sheet__preflight-error,
+.review-sheet__protected-note {
+  margin: var(--space-3) var(--space-8) 0;
+  padding: var(--space-2-5) var(--space-3-5);
+  border-radius: var(--radius-field);
+  font-size: var(--text-xs);
+}
+
+.review-sheet__dry-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--tone-hint);
+  background: var(--tone-hint-fill);
+  border: 1px solid var(--tone-hint-edge);
+}
+
+.review-sheet__preflight-error,
+.review-sheet__protected-note {
+  color: var(--tone-error);
+  background: var(--tone-error-fill);
+}
+
+.review-sheet__result-count {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--tone-tag-fill);
+  color: var(--tone-tag-text);
+  font-size: var(--text-xs);
+}
+
+.review-sheet__user-count,
+.review-sheet__gated-count {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.review-sheet__user-count {
+  background: var(--tone-tag-fill);
+  color: var(--tone-tag-text);
+}
+
+.review-sheet__gated-count {
+  background: var(--tone-decision-fill);
+  border: 1px solid var(--tone-note-edge);
+  color: var(--tone-decision-text);
+}
+
+.review-sheet__total {
+  margin-left: auto;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+}
+
+.review-sheet__state,
+.review-sheet__list-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-4) var(--space-5);
+}
+
+.review-sheet__state {
+  color: var(--tone-subtle);
+}
+
+.review-sheet__error {
+  overflow-wrap: anywhere;
+  color: var(--tone-error);
+}
+
+.review-sheet__steps {
+  display: flex;
+  flex-direction: column;
+}
+
+.review-sheet__step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-field);
+}
+
+.review-sheet__step--gated,
+.review-sheet__step--move {
+  margin: var(--space-1) 0;
+  background: var(--tone-note-fill);
+  border-color: var(--tone-note-edge);
+}
+
+.review-sheet__number {
+  flex: none;
+  width: 18px;
+  text-align: right;
+  color: var(--tone-muted);
+}
+
+.review-sheet__step-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px dashed var(--tone-inert);
+  border-radius: 50%;
+}
+
+/* Keep this weaker than the result-tone rules below after a dry run. */
+:where(.review-sheet__step--gated, .review-sheet__step--move) .review-sheet__step-icon {
+  border: 0;
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.review-sheet__step-icon--safe,
+.review-sheet__step-icon--inert,
+.review-sheet__step-icon--decision,
+.review-sheet__step-icon--error {
+  border: 0;
+}
+
+.review-sheet__step-icon--safe {
+  color: var(--tone-safe-bright);
+  background: var(--tone-safe-fill);
+}
+.review-sheet__step-icon--inert {
+  color: var(--tone-inert);
+  background: var(--tone-tag-fill);
+}
+.review-sheet__step-icon--decision {
+  color: var(--tone-decision-text);
+  background: var(--tone-decision-fill);
+}
+.review-sheet__step-icon--error {
+  color: var(--tone-error);
+  background: var(--tone-error-icon-fill);
+}
+
+.review-sheet__result-detail {
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+}
+.review-sheet__result-detail--safe {
+  color: var(--tone-safe-bright);
+}
+.review-sheet__result-detail--inert {
+  color: var(--tone-inert);
+}
+.review-sheet__result-detail--decision {
+  color: var(--tone-decision-text);
+}
+.review-sheet__result-detail--error {
+  color: var(--tone-error);
+}
+
+.review-sheet__step-end {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+.review-sheet__result-label {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  font-size: var(--text-2xs);
+}
+.review-sheet__result-label--safe {
+  color: var(--tone-safe-bright);
+  background: var(--tone-safe-fill);
+}
+.review-sheet__result-label--inert {
+  color: var(--tone-inert);
+  background: var(--tone-tag-fill);
+}
+.review-sheet__result-label--decision {
+  color: var(--tone-decision-text);
+  background: var(--tone-decision-fill);
+}
+.review-sheet__result-label--error {
+  color: var(--tone-error);
+  background: var(--tone-error-fill);
+}
+
+.review-sheet__step-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.review-sheet__step-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.review-sheet__badge {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-2xs);
+}
+
+.review-sheet__display,
+.review-sheet__op {
+  overflow-wrap: anywhere;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+}
+
+.review-sheet__op {
+  color: var(--tone-decision-text);
+}
+
+.review-sheet__size {
+  flex: none;
+  min-width: 84px;
+  text-align: right;
+  color: var(--tone-text);
+}
+
+.review-sheet__step--gated .review-sheet__step-heading,
+.review-sheet__step--gated .review-sheet__size,
+.review-sheet__step--move .review-sheet__step-heading,
+.review-sheet__step--move .review-sheet__size {
+  color: var(--tone-decision-text);
+}
+
+.review-sheet__hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2-5);
+  padding: var(--space-3) var(--space-8);
+  border-top: 1px solid var(--tone-surface-edge);
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+}
+
+.review-sheet__hint svg {
+  flex: none;
+  color: var(--tone-hint);
+}
+
+/* The approval of every gated Step: amber, the user's decision about a Gate (D285). */
+.review-sheet__approve {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-3) var(--space-8);
+  border-top: 1px solid var(--tone-surface-edge);
+  color: var(--tone-decision-text);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.review-sheet__footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-8);
+  border-top: 1px solid var(--tone-surface-edge);
+}
+
+.review-sheet__escape {
+  margin-right: auto;
+  color: var(--tone-muted);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 600px) {
+  .review-sheet__header,
+  .review-sheet__counts,
+  .review-sheet__hint,
+  .review-sheet__approve,
+  .review-sheet__footer {
+    padding-right: var(--space-4);
+    padding-left: var(--space-4);
+  }
+  .review-sheet__footer {
+    flex-wrap: wrap;
+  }
+  .review-sheet__escape {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-sheet {
+    animation: none;
+  }
+}
+
+/* Minimal live Run and retained result. */
+.run-return {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--tone-surface-edge);
+  color: var(--tone-hint);
+}
+
+/* A main column beside the 440px Output aside, as on the run-results canvas. */
+.run-view__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 440px;
+  align-items: start;
+  gap: var(--space-5);
+  padding: var(--space-6);
+}
+
+.run-view__main {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .run-view__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.run-view__panel {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+
+.run-view__status {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--tone-hint-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.run-view__status--finished {
+  border-color: var(--tone-safe-edge);
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+.run-view__status--incomplete {
+  border-color: var(--tone-note-edge);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+.run-view__status--waiting-on-you {
+  border-color: var(--tone-decision-edge);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+.run-view__status--failed {
+  border-color: var(--tone-error);
+  background-color: var(--tone-error-fill);
+  color: var(--tone-error);
+}
+/* Stopped is a ruby outline, as on the run-states board; failed is filled. */
+.run-view__status--stopped {
+  border-color: var(--tone-error);
+  background-color: transparent;
+  color: var(--tone-error);
+}
+
+/* The Output aside: a dark well of live Step output, cyan and mono, with no motion. */
+.run-view__aside {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--bg-well);
+}
+
+.run-output__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.run-output__title {
+  flex-grow: 1;
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.run-output__live {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
+.run-output__hint {
+  padding: var(--space-2) var(--space-4) 0;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+}
+
+.run-output {
+  /* Lines measure offsetTop from the well; OutputWell holds the reader's place by hand. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 560px;
+  overflow: auto;
+  overflow-anchor: none;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  scroll-behavior: auto;
+}
+
+.run-output--live {
+  color: var(--tone-hint);
+}
+
+.run-output__line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.run-output__line--command {
+  margin-top: var(--space-2);
+  color: var(--tone-text);
+}
+.run-output__line--command:first-child {
+  margin-top: 0;
+}
+
+.run-output__prompt {
+  color: var(--tone-primary);
+}
+
+.run-output__note {
+  color: var(--tone-subtle);
+  font-style: italic;
+}
+
+/*
+ * The Reconciliation: three figures over a bar that splits Deleted into free space gained
+ * (emerald) and space not yet returned (amber hatch), as on the run-results canvas.
+ */
+.run-reconciliation__figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.run-reconciliation__figures div {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.run-reconciliation__figures dt {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tone-subtle);
+}
+.run-reconciliation__figures dd {
+  font-size: var(--text-2xl);
+}
+.run-reconciliation__value--gained {
+  color: var(--tone-safe);
+}
+.run-reconciliation__value--pending {
+  color: var(--tone-decision);
+}
+/* While btrfs settles, the gain is not known yet: an interim value, cyan as live output is. */
+.run-reconciliation__value--interim {
+  color: var(--tone-hint);
+}
+.run-reconciliation__figures .run-reconciliation__sub {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.run-reconciliation__bar {
+  --reconciliation-gap: calc(var(--space-1) / 2);
+
+  display: flex;
+  gap: var(--reconciliation-gap);
+  height: var(--space-3);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-tag-fill);
+}
+
+/* Widths come from `--share`, set by the component; the same pattern as `.capacity__segment`. */
+.run-reconciliation__segment {
+  flex-shrink: 0;
+  width: calc(var(--share, 0) * (100% - var(--reconciliation-gap)));
+  transition: width var(--transition-smooth);
+}
+
+.run-reconciliation__segment--gained {
+  background-color: var(--tone-safe);
+}
+
+.run-reconciliation__segment--pending {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--tone-decision) 0 var(--space-1-5),
+    transparent var(--space-1-5) var(--space-3)
+  );
+}
+
+/*
+ * The settle wait (D275): a cyan bar filling towards the final df reading. Its width comes from
+ * `--progress`, set by the component, as `--share` is for the segments.
+ */
+.run-reconciliation__progress {
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-hint-fill);
+}
+.run-reconciliation__progress-fill {
+  display: block;
+  width: calc(var(--progress, 0) * 100%);
+  height: 100%;
+  background-color: var(--tone-hint);
+  transition: width var(--transition-smooth);
+}
+.run-reconciliation__countdown {
+  color: var(--tone-hint);
+}
+
+.run-reconciliation__pending,
+.run-reconciliation__note {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+/* A hint about how to read the figures, such as compression (D219): cyan, as hints are. */
+.run-reconciliation__note--hint {
+  color: var(--tone-hint);
+}
+
+/*
+ * Pinned by snapshots (D277): the snapper snapshots that may pin the space not yet returned.
+ * Every snapshot is the user's call, so its toggle and badge are amber; Prune is violet.
+ */
+.pinned-snapshots__intro,
+.pinned-snapshots__empty {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__total {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.pinned-snapshots__total dt {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--tone-subtle);
+}
+.pinned-snapshots__total dd {
+  font-size: var(--text-xl);
+  color: var(--tone-decision);
+}
+
+.pinned-snapshots__note {
+  display: grid;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-3-5);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-item);
+  background-color: var(--tone-note-fill);
+  color: var(--tone-note-title);
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__stderr {
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+  white-space: pre-wrap;
+}
+
+.pinned-snapshots__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pinned-snapshots__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3-5);
+  padding: var(--space-2) var(--space-3);
+  box-shadow: inset 2px 0 0 var(--tone-decision);
+}
+
+.pinned-snapshots__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-decision);
+  border-radius: var(--radius-item);
+  color: var(--tone-decision-text);
+}
+.pinned-snapshots__toggle[aria-pressed="true"] {
+  border-color: var(--tone-decision-edge);
+  background-color: var(--tone-decision-fill);
+}
+.pinned-snapshots__toggle:disabled {
+  border-style: dashed;
+  border-color: var(--tone-inert);
+  background-color: transparent;
+  color: var(--tone-inert);
+  cursor: not-allowed;
+}
+
+.pinned-snapshots__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.pinned-snapshots__path {
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+.pinned-snapshots__description {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__date {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__holds {
+  justify-self: end;
+  font-size: var(--text-sm);
+}
+
+.pinned-snapshots__badge {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-decision-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.pinned-snapshots__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3-5);
+}
+.pinned-snapshots__count {
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+.pinned-snapshots__prune {
+  padding: 0 var(--space-4);
+  border: 1px solid var(--tone-primary);
+  background-color: var(--tone-selected);
+  color: var(--tone-selected-text);
+}
+
+/*
+ * The Plan's Steps, one row each: a 24px glyph disc, the title over the exact command, then
+ * the state badge and the size. Every state has its own glyph and label, never colour alone.
+ */
+.run-view__steps {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1-5) 0;
+}
+
+.run-step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3-5);
+  padding: var(--space-2) var(--space-5);
+  --run-step-tone: var(--tone-inert);
+  --run-step-fill: var(--tone-tag-fill);
+}
+
+.run-step--tone-live {
+  --run-step-tone: var(--tone-hint);
+  --run-step-fill: var(--tone-hint-fill);
+}
+.run-step--tone-safe {
+  --run-step-tone: var(--tone-safe);
+  --run-step-fill: var(--tone-safe-fill);
+}
+.run-step--tone-error {
+  --run-step-tone: var(--tone-error);
+  --run-step-fill: var(--tone-error-icon-fill);
+}
+.run-step--tone-decision {
+  --run-step-tone: var(--tone-decision);
+  --run-step-fill: var(--tone-decision-fill);
+}
+
+.run-step__disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--run-step-fill);
+  color: var(--run-step-tone);
+}
+
+/* Slate rings for Steps that did not run; the queued ring is dashed. */
+.run-step--tone-inert .run-step__disc {
+  border: 1.5px solid var(--tone-toggle-edge);
+  background: transparent;
+}
+.run-step__disc--ring-dashed {
+  border-style: dashed;
+}
+
+.run-step__disc--ring-spin {
+  border: 2px solid var(--tone-hint-edge);
+  border-top-color: var(--tone-hint);
+  background: transparent;
+  animation: run-step-spin 1s linear infinite;
+}
+
+@keyframes run-step-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Failed is a ruby fill; stopped is a ruby outline. */
+.run-step--stopped .run-step__disc {
+  border: 1.5px solid var(--tone-error);
+  background: transparent;
+}
+
+.run-step__body {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: calc(var(--space-1) / 2);
+  min-width: 0;
+}
+
+.run-step__command {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+  overflow-wrap: anywhere;
+  /* A Move Step's display is its four commands, one per line. */
+  white-space: pre-line;
+}
+
+.run-step__detail {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+/* A running Gate's polkit note: a hint, so cyan. */
+.run-step__note {
   font-size: var(--text-sm);
   color: var(--tone-hint);
+  overflow-wrap: anywhere;
+}
+
+.run-step__stderr {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) var(--space-2-5);
+  border-left: 2px solid var(--tone-error);
+  border-radius: var(--radius-item);
+  background: var(--tone-error-fill);
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The in-use row's Retry sits under its detail, drawn like the canvas's smaller Retry. */
+.run-step__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.run-step__retry {
+  height: 30px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-item);
+  font-size: var(--text-md);
+}
+
+.run-step__hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+/*
+ * The Gate a Run waits on, drawn as the run-states canvas's Gate card: what root will run in a
+ * dark well, a cyan polkit hint, then Skip and an amber Authenticate. No pulse: nothing moves.
+ */
+.run-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--tone-decision-edge);
+  border-radius: var(--radius-field);
+  background: var(--tone-decision-card);
+}
+
+.run-gate__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.run-gate__disc {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.run-gate__title {
+  color: var(--tone-note-title);
+  font-weight: 500;
+}
+
+.run-gate__label {
+  color: var(--tone-label);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+
+.run-gate__well {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  background: var(--bg-well);
+  color: var(--tone-control);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.run-gate__line {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.run-gate__line--command {
+  color: var(--tone-subtle);
+}
+
+.run-gate__prompt {
+  color: var(--tone-primary);
+}
+
+.run-gate__mark {
+  color: var(--tone-muted);
+}
+
+.run-gate__hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+}
+
+.run-gate__hint svg {
+  flex: none;
+  color: var(--tone-hint);
+}
+
+.run-gate__hint code {
+  font-size: var(--text-sm);
+}
+
+.run-gate__error {
+  margin: 0;
+  color: var(--tone-error);
+  font-size: var(--text-sm);
+}
+
+.run-gate__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2-5);
+}
+
+/* Amber, for the user's decision; no transition, so it never pulses. */
+.run-gate__authenticate {
+  padding: 0 var(--space-3-5);
+  background-color: var(--tone-decision-strong);
+  color: var(--tone-on-decision);
+  font-weight: 600;
+  transition: none;
+}
+
+.run-step__badge {
+  flex: none;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--run-step-fill);
+  color: var(--run-step-tone);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.run-step--tone-inert .run-step__badge {
+  background: var(--tone-tag-fill);
+}
+.run-step--stopped .run-step__badge {
+  border: 1px solid var(--tone-error);
+  background: transparent;
+}
+
+.run-step__size {
+  flex: none;
+  min-width: 70px;
+  text-align: right;
+  font-size: var(--text-md);
+  color: var(--run-step-tone);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-step__disc--ring-spin {
+    animation: none;
+  }
+  .run-reconciliation__segment {
+    transition: none;
+  }
+  .run-reconciliation__progress-fill {
+    transition: none;
+  }
+}
+
+/* Settings: two columns of panels under the header. */
+.settings__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-8);
+}
+
+.settings__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+}
+
+.settings-panel__title {
+  font-size: var(--text-lg);
+}
+
+.settings-panel__hint {
+  margin-bottom: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* A cyan hint under the list, apart from the ruby message line. */
+.settings-panel__note {
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+/* One row per path: the path in mono, a slate lock, and a quiet remove button. */
+.path-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.path-list__path {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.path-list__lock {
+  flex-shrink: 0;
+  color: var(--tone-inert);
+}
+
+/* A quiet mono label beside a path, such as the default agent checkout root. */
+.path-list__tag {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--tone-muted);
+}
+
+.path-list__remove {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--space-6) + var(--space-1));
+  height: calc(var(--space-6) + var(--space-1));
+  border-radius: var(--radius-item);
+  color: var(--tone-muted);
+  transition: color var(--transition-fast);
+}
+
+.path-list__remove:hover {
+  color: var(--tone-control);
+}
+
+/* One row per Volume: a native checkbox, the mount and fs type in mono, then the size. */
+.volume-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1-5) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.volume-list__name {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.volume-list__detail {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.volume-list__status {
+  font-size: var(--text-sm);
+  color: var(--tone-inert);
+}
+
+/* A native checkbox drawn as the canvas box: slate when clear, violet when checked. */
+.volume-check {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.volume-check__input {
+  appearance: none;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  margin: 0;
+  border: 1.5px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  background-color: transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.volume-check__input:checked {
+  border: 1px solid var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+.volume-check__input:focus-visible {
+  outline: 2px solid var(--tone-focus);
+  outline-offset: 2px;
+}
+
+.volume-check__input:disabled {
+  cursor: default;
+}
+
+/* The check sits over the box and lets clicks through to it. */
+.volume-check__mark {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--tone-on-primary);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.volume-check__input:checked + .volume-check__mark {
+  visibility: visible;
+}
+
+/* Detectors in two columns: a safety dot, the label, then its switch. */
+.detector-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-6);
+}
+
+.detector-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-1-5) 0;
+}
+
+/* Colour by meaning: emerald regenerates, amber is the user's call. */
+.detector-list__dot {
+  flex-shrink: 0;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+}
+
+.detector-list__dot--regenerates {
+  background-color: var(--tone-safe);
+}
+
+.detector-list__dot--your-call {
+  background-color: var(--tone-decision);
+}
+
+.detector-list__label {
+  display: flex;
+  flex-grow: 1;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.detector-list__name {
+  flex-grow: 1;
+  min-width: 0;
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* A native checkbox drawn as the canvas switch: violet track when on, slate when off. */
+.detector-switch {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.detector-switch__input {
+  appearance: none;
+  width: calc(var(--space-6) + var(--space-2-5));
+  height: var(--space-5);
+  margin: 0;
+  border-radius: var(--radius-field);
+  background-color: var(--tone-kept);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.detector-switch__input:checked {
+  background-color: var(--tone-primary-fill);
+}
+
+.detector-switch__input:focus-visible {
+  outline: 2px solid var(--tone-focus);
+  outline-offset: 2px;
+}
+
+.detector-switch__input:disabled {
+  cursor: default;
+}
+
+/* The thumb sits over the track and lets clicks through to it. */
+.detector-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: var(--space-4);
+  height: var(--space-4);
+  border-radius: 50%;
+  background-color: var(--tone-subtle);
+  pointer-events: none;
+  transition:
+    transform var(--transition-fast),
+    background-color var(--transition-fast);
+}
+
+.detector-switch__input:checked + .detector-switch__thumb {
+  background-color: var(--tone-on-primary);
+  transform: translateX(calc(var(--space-6) + var(--space-2-5) - var(--space-4) - 4px));
+}
+
+/* The add field: a mono input and Add, then the message line under them. */
+.path-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1);
+}
+
+.path-field__row {
+  display: flex;
+  gap: var(--space-2-5);
+}
+
+.path-field__input {
+  flex-grow: 1;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+}
+
+.path-field__input[aria-invalid="true"] {
+  border-color: var(--tone-error);
+}
+
+/* Errors only, so always ruby. Empty but kept, so aria-describedby has a target. */
+.path-field__message {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+.path-field__message-icon {
+  flex-shrink: 0;
+}
+
+/* A number setting: label and hint, a mono input, its unit and its default. */
+.number-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-glass);
+}
+
+.number-field__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3-5);
+}
+
+.number-field__text {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 3px;
+  min-width: 0;
+}
+
+.number-field__label {
+  font-size: var(--text-base);
+  color: var(--text-primary);
+}
+
+.number-field__hint {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.number-field__input {
+  flex-shrink: 0;
+  width: calc(var(--space-8) * 2 + var(--space-2));
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  text-align: right;
+}
+
+.number-field__input[aria-invalid="true"] {
+  border-color: var(--tone-error);
+}
+
+.number-field__unit {
+  flex-shrink: 0;
+  width: calc(var(--space-8) + var(--space-2));
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.number-field__default {
+  flex-shrink: 0;
+  width: calc(var(--space-8) * 3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .settings__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * History: the trend and the recorded Runs, newest first, beside the 380px Privileged
+ * actions aside, as on the history canvas. No motion.
+ */
+.history__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  align-items: start;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+}
+
+.history__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .history__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.history__loading {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.history__panel {
+  overflow: hidden;
+}
+
+/* The trend panel: a label and the legend over the chart. Swatches reuse the Reconciliation bar's fills. */
+.history__trend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5) var(--space-3);
+}
+
+.history__trend-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.history__trend-title {
+  flex-grow: 1;
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.history__legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.history__swatch {
+  width: var(--space-2-5);
+  height: var(--space-2-5);
+  border-radius: 3px;
+}
+
+/* The history could not be read: a ruby heading, the backend's message and Retry. */
+.history__failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-6);
+}
+
+.history__failure h2 {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--tone-error);
+}
+
+.history__failure p {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.history__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.history__table th {
+  padding: var(--space-2-5) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--tone-label);
+}
+
+.history__table td {
+  padding: var(--space-2-5) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.history__table th:first-child,
+.history__table td:first-child {
+  padding-left: var(--space-5);
+}
+
+.history__table th:last-child,
+.history__table td:last-child {
+  padding-right: var(--space-5);
+}
+
+.history__row {
+  border-top: 1px solid var(--border-glass);
+}
+
+.history__volume {
+  color: var(--text-secondary);
+}
+
+.history__numeric,
+.history__table .history__steps,
+.history__table .history__size {
+  text-align: right;
+}
+
+.history__table .history__size {
+  font-size: var(--text-md);
+}
+
+/* Freed is emerald, space not yet returned amber; a missing reading is slate. */
+.history__freed {
+  color: var(--tone-safe-bright);
+}
+
+.history__not-yet {
+  color: var(--tone-decision-text);
+}
+
+.history__not-measured {
+  color: var(--tone-inert);
+}
+
+/* A Run's date is its toggle; the chevron turns down while its Steps are shown. */
+.history__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.history__chevron {
+  color: var(--text-secondary);
+  transition: transform var(--transition-fast);
+}
+
+.history__chevron--open {
+  transform: rotate(90deg);
+}
+
+.history__row--open,
+.history__detail {
+  background: var(--tone-card-selected);
+}
+
+/* The Steps line up under the date: the cell's inset, the 14px chevron and its gap. */
+.history__table .history__detail td {
+  padding: 0 var(--space-5) var(--space-3-5)
+    calc(var(--space-5) + var(--space-3-5) + var(--space-2));
+}
+
+/* One line per planned Step: glyph, title, the exact command in mono, and its result. */
+.history__step-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.history__step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+}
+
+.history__glyph {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+}
+
+.history__glyph--done {
+  background: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.history__glyph--failed {
+  border-color: var(--tone-error);
+  background: var(--tone-error);
+  color: var(--tone-on-primary);
+}
+
+.history__glyph--stopped {
+  border-color: var(--tone-error);
+  color: var(--tone-error);
+}
+
+.history__glyph--held {
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.history__glyph--inert {
+  border-color: var(--tone-toggle-edge);
+  color: var(--tone-subtle);
+}
+
+.history__step-title {
+  width: 250px;
+  flex-shrink: 0;
+}
+
+.history__step-display {
+  flex-grow: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history__step-result {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.history__step-result--done {
+  color: var(--tone-safe-bright);
+}
+
+.history__step-result--failed,
+.history__step-result--stopped {
+  color: var(--tone-error);
+}
+
+.history__step-result--held {
+  color: var(--tone-decision-text);
+}
+
+.history__step-result--inert {
+  color: var(--tone-subtle);
+}
+
+.history__hint {
+  margin-top: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--tone-hint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .history__chevron {
+    transition: none;
+  }
+}
+
+/*
+ * The trend chart (`TrendChart.tsx`), from docs/design/history.dc.html. Geometry is in
+ * the SVG's attributes; these rules give it only colour and type. No motion.
+ */
+.trend {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.trend__grid {
+  stroke: var(--tone-surface-edge);
+  stroke-width: 1;
+}
+
+.trend__grid--zero {
+  stroke: var(--tone-kept);
+}
+
+.trend__tick-label,
+.trend__latest {
+  font-family: var(--font-mono);
+}
+
+.trend__tick-label {
+  font-size: var(--text-2xs);
+  fill: var(--tone-muted);
+  text-anchor: end;
+}
+
+.trend__latest {
+  font-size: var(--text-xs);
+  fill: var(--tone-text);
+  text-anchor: middle;
+}
+
+.trend__bar--freed {
+  fill: var(--tone-safe);
+}
+
+/* The not-yet-returned segment fills from the `<pattern>`; its two rects carry the amber. */
+.trend__hatch-ground {
+  fill: var(--tone-note-edge);
+}
+
+.trend__hatch-stripe {
+  fill: var(--tone-decision);
+}
+
+.trend__bar--not-measured {
+  fill: var(--tone-inert);
+}
+
+/*
+ * Privileged actions (`PrivilegedActions.tsx`), from docs/design/history.dc.html: one
+ * line per helper run. Ok is emerald; failed and refused are ruby. No motion.
+ */
+.audit {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.audit__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3-5) var(--space-4);
+}
+
+.audit__title {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.audit__source {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.audit__source code {
+  font-family: var(--font-mono);
+  color: var(--tone-control);
+}
+
+.audit__loading,
+.audit__no-run {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.audit__loading {
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.audit__failure,
+.audit__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--tone-surface-edge);
+}
+
+.audit__failure-title {
+  font-weight: 500;
+  color: var(--tone-error);
+}
+
+.audit__failure-message {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+.audit__empty-title {
+  font-weight: 500;
+  color: var(--tone-subtle);
+}
+
+.audit__empty-hint {
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.audit__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit__entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-4);
+  border-top: 1px solid var(--tone-surface-edge);
+}
+
+.audit__head {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--space-2);
+}
+
+.audit__time {
+  flex-grow: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--tone-muted);
+}
+
+.audit__result {
+  padding: 3px 7px;
+  border-radius: var(--radius-item);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.audit__result--ok {
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.audit__result--failed,
+.audit__result--refused {
+  background-color: var(--tone-error-fill);
+  color: var(--tone-error);
+}
+
+.audit__op,
+.audit__command {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.audit__op {
+  color: var(--tone-text);
+}
+
+.audit__args {
+  color: var(--tone-control);
+}
+
+.audit__argv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.audit__command {
+  color: var(--tone-subtle);
+}
+
+.audit__meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.audit__reason {
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+/* The Run link is a quiet violet text button: it opens that Run's row in the table. */
+.audit__run-link {
+  padding: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-brand);
+}
+
+.audit__run-link:hover {
+  text-decoration: underline;
+}
+
+/*
+ * Category table: the template every Category screen is an instance of. Column widths
+ * from docs/design/build-artifacts.dc.html: toggle, path, badge, share, size.
+ */
+.category-table {
+  --category-table-columns: var(--control-height) minmax(0, 1fr) 150px 170px 80px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* An instance may hide the size and share, and add columns after the path. */
+.category-table--no-size {
+  --category-table-columns: var(--control-height) minmax(0, 1fr) 150px;
+}
+
+/* --category-table-extra-count is set from a ref, as --share is. */
+.category-table--extra {
+  --category-table-columns: var(--control-height) minmax(0, 1fr)
+    repeat(var(--category-table-extra-count), minmax(0, 1fr)) 150px 170px 80px;
+}
+
+.category-table--extra.category-table--no-size {
+  --category-table-columns: var(--control-height) minmax(0, 1fr)
+    repeat(var(--category-table-extra-count), minmax(0, 1fr)) 150px;
+}
+
+.category-table__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-3-5) var(--space-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-table__control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Floated, a legend stops sitting in the fieldset's border and lays out as a flex item. */
+.category-table__control > legend {
+  float: left;
+  padding: 0;
+}
+
+/* A row of pressed buttons, one of them on: the canvas's "Group by" control. */
+.pressed-group {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-input);
+}
+
+.pressed-group__option {
+  height: calc(var(--control-height) - var(--space-2));
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-item);
+  font-size: var(--text-md);
+  color: var(--tone-subtle);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.pressed-group__option:hover {
+  color: var(--tone-text);
+}
+
+.pressed-group__option[aria-pressed="true"] {
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-table__search {
+  flex-grow: 1;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-field);
+  background-color: var(--bg-input);
+  color: var(--tone-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+}
+
+.category-table__head,
+.category-table__row {
+  display: grid;
+  grid-template-columns: var(--category-table-columns);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+}
+
+.category-table__head {
+  border-bottom: 1px solid var(--tone-surface-edge);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--tone-label);
+}
+
+.category-table__no-match {
+  padding: var(--space-6) var(--space-5);
+  color: var(--tone-subtle);
+}
+
+.category-table__group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) var(--space-1-5);
+}
+
+.category-table__group-label {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--tone-label);
+  overflow-wrap: anywhere;
+}
+
+.category-table__group-size {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.category-table__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.category-table__row {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+/* An instance's row action takes a last column, sized to the widest. */
+.category-table--action .category-table__head,
+.category-table--action .category-table__row {
+  grid-template-columns: var(--category-table-columns) auto;
+}
+
+/* Amber: the user's decision, marked on the row's leading edge. */
+.category-table__row--decision {
+  box-shadow: inset 2px 0 0 var(--tone-decision);
+}
+
+.category-table__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-on-primary);
+}
+
+.category-table__toggle[aria-pressed="true"] {
+  border-color: var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+/* Amber: an amber-bordered box until the user opts in. */
+.category-table__row--decision .category-table__toggle[aria-pressed="false"] {
+  border-color: var(--tone-decision);
+}
+
+/* Protected: a slate dashed lock in place of the box. */
+.category-table__toggle:disabled {
+  border-style: dashed;
+  border-color: var(--tone-inert);
+  background-color: transparent;
+  color: var(--tone-inert);
+  cursor: not-allowed;
+}
+
+.category-table__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.category-table__path {
+  overflow: hidden;
+  font-size: var(--text-md);
+  color: var(--tone-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2-5);
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.category-table__flag {
+  color: var(--tone-decision-text);
+}
+
+/* The Scan's command, verbatim: what this Item's Step would run. */
+.category-table__command {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__cell {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--tone-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-table__action {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.category-table__note {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
+/* Why a row's toggle is disabled, shown under it in slate: the row is inert. */
+.category-table__reason {
+  font-size: var(--text-xs);
+  color: var(--tone-inert);
+}
+
+.category-table__badge {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px var(--space-1-5);
+  border-radius: var(--radius-item);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.category-table__badge--emerald {
+  background-color: var(--tone-safe-fill);
+  color: var(--tone-safe-bright);
+}
+
+.category-table__badge--amber {
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.category-table__badge--violet {
+  background-color: var(--tone-selected);
+  color: var(--tone-brand);
+}
+
+.category-table__badge--cyan {
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-table__badge--ruby {
+  background-color: var(--tone-error-fill);
+  color: var(--tone-error);
+}
+
+.category-table__badge--slate {
+  background-color: var(--tone-tag-fill);
+  color: var(--tone-tag-text);
+}
+
+/* A gated Item: its Step needs polkit, whatever tone the badge has. */
+.category-table__badge-lock {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  margin-right: var(--space-1);
+  color: var(--tone-decision-text);
+  vertical-align: -0.15em;
+}
+
+/* The width comes from --share, set from a ref: the CSP allows no inline style. */
+.category-table__share {
+  display: block;
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: 3px;
+  background-color: var(--tone-tag-fill);
+}
+
+.category-table__share-fill {
+  display: block;
+  width: calc(var(--share, 0) * 100%);
+  height: 100%;
+  border-radius: 3px;
+  background-color: var(--tone-toggle-edge);
+  transition: width var(--transition-smooth);
+}
+
+.category-table__share-fill--selected {
+  background-color: var(--tone-primary);
+}
+
+.category-table__size {
+  font-size: var(--text-md);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Select all: the listed emerald Items only. Amber stays out, and the note says so. */
+.category-table__select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2-5) var(--space-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-table__select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  font-size: var(--text-md);
+  color: var(--tone-control);
+}
+
+.category-table__select-all:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.category-table__select-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5-5);
+  height: var(--space-5-5);
+  border: 1px solid var(--tone-toggle-edge);
+  border-radius: var(--radius-item);
+  color: var(--tone-on-primary);
+}
+
+.category-table__select-all[aria-pressed="true"] .category-table__select-box {
+  border-color: var(--tone-primary);
+  background-color: var(--tone-primary-fill);
+}
+
+.category-table__amber-note {
+  font-size: var(--text-sm);
+  color: var(--tone-decision-text);
+}
+
+/* The table and, beside it, this screen's selection and the lines it will run. */
+.category-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.category-view > .category-table {
+  flex: 1 1 560px;
+}
+
+.category-view__side {
+  display: flex;
+  flex: 0 1 380px;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.category-view__selected {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+}
+
+.category-view__figure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2-5);
+}
+
+.category-view__bytes {
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  color: var(--tone-selected-text);
+}
+
+.category-view__count {
+  font-size: var(--text-md);
+  color: var(--tone-subtle);
+}
+
+.category-view__selected > .button {
+  justify-content: center;
+  margin-top: var(--space-2);
+}
+
+/* The recurrence tip: a cyan hint with its snippet, which Copy or a hand selection takes. */
+.category-view__tips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid color-mix(in srgb, var(--tone-hint) 25%, transparent);
+  border-radius: var(--radius-panel);
+  background-color: color-mix(in srgb, var(--tone-hint) 6%, transparent);
+}
+
+.category-view__tips-head {
+  font-weight: 500;
+  color: var(--tone-hint);
+}
+
+.category-view__tip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.category-view__tip-text {
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--text-control);
+}
+
+.category-view__snippet {
+  display: block;
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-well);
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.category-view__tip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2-5);
+}
+
+.category-view__copy {
+  padding: 0 var(--space-3);
+  border: 1px solid var(--tone-hint-edge);
+  background-color: var(--tone-hint-fill);
+  color: var(--tone-hint);
+}
+
+.category-view__copy-status {
+  font-size: var(--text-sm);
+}
+
+.category-view__copy-status--copied {
+  color: var(--tone-hint);
+}
+
+.category-view__copy-status--unavailable {
+  color: var(--tone-subtle);
+}
+
+/* Will run: the Scan's commands verbatim, as a terminal would show them. */
+.category-view__will-run {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--bg-well);
+}
+
+.category-view__will-run-head {
+  padding: var(--space-2-5) var(--space-3-5);
+  border-bottom: 1px solid var(--tone-surface-edge);
+}
+
+.category-view__commands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: var(--space-3) var(--space-3-5);
+  list-style: none;
+}
+
+.category-view__command {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--tone-subtle);
+}
+
+.category-view__command code {
+  overflow-wrap: anywhere;
+}
+
+.category-view__prompt {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  color: var(--tone-primary);
+}
+
+/* A gated line: its Step needs polkit, so a lock stands where the prompt would. */
+.category-view__lock {
+  flex-shrink: 0;
+  width: 1.1em;
+  height: 1.1em;
+  color: var(--tone-decision-text);
+}
+
+.category-view__nothing {
+  padding: var(--space-3) var(--space-3-5);
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+/*
+ * The Move panel (Large files & games): the target Volumes as a radio group, each
+ * with its fit line, the Folder field and the four commands the move will run.
+ */
+.move-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-panel);
+  background-color: var(--tone-surface);
+}
+
+.move-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.move-panel__title {
+  flex-grow: 1;
+}
+
+/* The user's decision, so amber; a Move is never a Gate (D262). */
+.move-panel__badge {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-item);
+  background: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+}
+
+.move-panel__source {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2-5);
+  font-size: var(--text-sm);
+  color: var(--tone-text);
+}
+
+.move-panel__path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.move-panel__note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-muted);
+}
+
+.move-panel__error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-error);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__targets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.move-panel__target {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  cursor: pointer;
+}
+
+.move-panel__target[aria-checked="true"] {
+  border-color: var(--tone-primary-halo);
+  background-color: var(--tone-card-selected);
+}
+
+/* Doesn't fit: a ruby edge, and it cannot be checked. */
+.move-panel__target[aria-disabled="true"] {
+  border-color: var(--tone-error-edge);
+  cursor: not-allowed;
+}
+
+.move-panel__dot {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--tone-toggle-edge);
+  border-radius: 50%;
+}
+
+.move-panel__target[aria-checked="true"] .move-panel__dot {
+  border: 5px solid var(--tone-primary);
+}
+
+.move-panel__target-text {
+  display: flex;
+  flex-grow: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.move-panel__target-name {
+  font-size: var(--text-sm);
+  color: var(--tone-text);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__target[aria-disabled="true"] .move-panel__target-name {
+  color: var(--tone-subtle);
+}
+
+.move-panel__fit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.move-panel__fit--fits {
+  color: var(--tone-safe-bright);
+}
+
+.move-panel__fit--short {
+  color: var(--tone-error-text);
+}
+
+.move-panel__folder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.move-panel__folder-label {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+.move-panel__hint {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
+/* The four commands verbatim, one per line. */
+.move-panel__commands {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--tone-subtle);
+  overflow-wrap: anywhere;
+}
+
+.move-panel__actions {
+  display: flex;
+  gap: var(--space-2-5);
+}
+
+/* Adds to the Plan; nothing runs yet, so a quiet violet, not the primary fill. */
+.move-panel__add {
+  flex-grow: 1;
+  justify-content: center;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--tone-brand-edge);
+  background-color: var(--tone-brand-fill);
+  color: var(--tone-selected-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .category-table__share-fill {
+    transition: none;
+  }
+}
+
+/* Large files & games: a row's Move… or its queued move, drawn like the canvas's 30px button. */
+.large-files__move {
+  height: 30px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-item);
+  font-size: var(--text-sm);
+}
+
+.large-files__queued {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Amber: the move is the user's own decision, queued but not run. */
+.large-files__queued-to {
+  max-width: 180px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  color: var(--tone-decision-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A Steam game's two buttons, then the hint or the error under them, right-aligned. */
+.large-files__steam {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.large-files__steam-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* Cyan: a hint, here why the buttons are disabled. */
+.large-files__steam-hint {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
+/* Ruby: Steam could not be opened. */
+.large-files__steam-error {
+  font-size: var(--text-xs);
+  color: var(--tone-error);
 }

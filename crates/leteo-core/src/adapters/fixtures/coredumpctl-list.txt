@@ -1,0 +1,4 @@
+TIME                           PID  UID  GID SIG     COREFILE EXE                  SIZE
+Mon 2026-10-12 09:14:02 CEST  4211 1000 1000 SIGSEGV present  /usr/bin/example-app 12.4M
+Wed 2026-10-21 18:40:57 CEST  9876 1000 1000 SIGABRT present  /usr/lib/example/svc  3.1M
+Tue 2026-10-27 07:02:13 CET  15022 1000 1000 SIGSEGV missing  /usr/bin/example-cli     -

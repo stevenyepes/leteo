@@ -1,0 +1,15 @@
+[package]
+name = "leteo-bench"
+description = "Scanner benchmark for OQ1: an in-process walker against du. Never an app dependency."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# No dependencies: the walker is `std` only. The `jwalk` contestant was never
+# measured and was waived at the evaluation gate (DECISIONS.md D26).
+[dependencies]

@@ -45,18 +45,84 @@ describe('tokens.css', () => {
     '--accent-violet-glow',
     '--accent-cyan',
     '--accent-cyan-glow',
+    '--accent-cyan-tint',
+    '--accent-cyan-edge',
     '--accent-emerald',
     '--accent-emerald-glow',
+    '--accent-emerald-400',
+    '--accent-emerald-tint',
+    '--accent-emerald-wash',
+    '--accent-emerald-legend',
+    '--accent-emerald-edge',
     '--accent-ruby',
     '--accent-ruby-glow',
+    '--accent-ruby-tint',
+    '--accent-ruby-wash',
+    '--accent-sheet-backdrop',
     '--accent-amber',
     '--accent-amber-glow',
+    '--accent-amber-400',
+    '--accent-amber-200',
+    '--accent-amber-wash',
+    '--accent-amber-edge',
+    '--accent-gray-700',
+    '--accent-gray-600',
+    '--accent-violet-200',
+    '--accent-violet-300',
+    '--accent-violet-600',
+    '--accent-violet-tint',
+    '--accent-violet-halo',
+    '--accent-violet-ring',
+    '--accent-violet-faint',
     '--slate-300',
     '--slate-400',
-    '--slate-500',
     '--text-primary',
     '--text-secondary',
     '--text-muted',
+    '--text-control',
+    '--text-on-primary',
+    '--border-hairline',
+    '--border-control',
+    '--tone-selected',
+    '--tone-selected-text',
+    '--tone-primary-fill',
+    '--tone-primary-halo',
+    '--tone-focus',
+    '--tone-decision-text',
+    '--tone-brand',
+    '--tone-brand-fill',
+    '--tone-brand-edge',
+    '--tone-safe-halo',
+    '--tone-kept',
+    '--tone-safe-bright',
+    '--tone-safe-fill',
+    '--tone-safe-edge',
+    '--tone-free-fill',
+    '--tone-free-legend',
+    '--tone-decision-fill',
+    '--tone-note-fill',
+    '--tone-note-edge',
+    '--tone-note-title',
+    '--tone-hint-fill',
+    '--tone-hint-edge',
+    '--tone-error-fill',
+    '--tone-error-icon-fill',
+    '--tone-sheet-backdrop',
+    '--tone-card-selected',
+    '--tone-toggle-edge',
+    '--tone-tag-fill',
+    '--tone-tag-text',
+    '--tone-surface',
+    '--tone-surface-edge',
+    '--tone-surface-hover',
+    '--tone-text',
+    '--tone-subtle',
+    '--tone-muted',
+    '--tone-control',
+    '--tone-on-primary',
+    '--accent-violet-wash',
+    '--accent-emerald-halo',
+    '--brand-tile-size',
     '--font-heading',
     '--font-sans',
     '--font-mono',
@@ -64,10 +130,18 @@ describe('tokens.css', () => {
     '--transition-normal',
     '--rail-width',
     '--header-height',
+    '--control-height',
+    '--rail-item-pad-y',
     '--space-1',
     '--space-4',
+    '--text-2xs',
     '--text-xs',
     '--text-base',
+    '--text-3xl',
+    '--tracking-wordmark',
+    '--radius-item',
+    '--radius-control',
+    '--radius-field',
   ])('defines %s under :root', (name) => {
     expect(tokenValue(name)).toBeTruthy();
   });
@@ -83,13 +157,91 @@ describe('tokens.css', () => {
     ['--accent-amber', 'f59e0b'],
     ['--slate-300', 'cbd5e1'],
     ['--slate-400', '94a3b8'],
-    ['--slate-500', '64748b'],
+    ['--accent-violet-200', 'ddd6fe'],
+    ['--accent-violet-300', 'c4b5fd'],
+    ['--accent-violet-600', '7c3aed'],
+    ['--accent-amber-400', 'fbbf24'],
+    ['--accent-amber-200', 'fde68a'],
+    ['--accent-emerald-400', '34d399'],
+    ['--accent-ruby-300', 'fca5a5'],
+    ['--accent-gray-700', '374151'],
+    ['--accent-gray-600', '4b5563'],
+    ['--text-control', 'd1d5db'],
+    ['--text-on-primary', 'ffffff'],
   ])('%s is #%s', (name, hex) => {
     expect(tokenValue(name)).toBe(`#${hex}`);
   });
 
   it('keeps the panel radius at 12px', () => {
     expect(tokenValue('--radius-panel')).toBe('12px');
+  });
+
+  // Layout, measured from docs/design/overview.dc.html (header height derived from the
+  // heading stack at line-height 1.5: 22 + 36 + 4 + 18 + 22).
+  it.each([
+    ['--rail-width', '232px'],
+    ['--header-height', '102px'],
+    ['--control-height', '40px'],
+    ['--rail-item-pad-y', '9px'],
+    ['--space-1', '4px'],
+    ['--space-1-5', '6px'],
+    ['--space-2', '8px'],
+    ['--space-2-5', '10px'],
+    ['--space-3', '12px'],
+    ['--space-3-5', '14px'],
+    ['--space-4', '16px'],
+    ['--space-5', '20px'],
+    ['--space-5-5', '22px'],
+    ['--space-6', '24px'],
+    ['--space-8', '32px'],
+    ['--text-2xs', '10px'],
+    ['--text-xs', '11px'],
+    ['--text-sm', '12px'],
+    ['--text-md', '13px'],
+    ['--text-base', '14px'],
+    ['--text-lg', '16px'],
+    ['--text-xl', '18px'],
+    ['--text-2xl', '24px'],
+    ['--text-3xl', '32px'],
+    ['--tracking-label', '0.14em'],
+    ['--tracking-wordmark', '0.01em'],
+    ['--radius-item', '8px'],
+    ['--radius-control', '9px'],
+    ['--radius-field', '10px'],
+    ['--radius-panel', '12px'],
+  ])('layout token %s is %s', (name, value) => {
+    expect(tokenValue(name)).toBe(value);
+  });
+
+  // Translucent colours, measured from the canvas artboards (hex ones are above).
+  it.each([
+    ['--accent-violet-tint', 'rgba(139, 92, 246, 0.1)'],
+    ['--accent-violet-halo', 'rgba(139, 92, 246, 0.35)'],
+    ['--accent-violet-ring', 'rgba(139, 92, 246, 0.7)'],
+    ['--accent-amber-glow', 'rgba(245, 158, 11, 0.1)'],
+    ['--accent-violet-wash', 'rgba(139, 92, 246, 0.15)'],
+    ['--accent-emerald-halo', 'rgba(16, 185, 129, 0.6)'],
+    ['--accent-emerald-tint', 'rgba(16, 185, 129, 0.1)'],
+    ['--accent-emerald-edge', 'rgba(16, 185, 129, 0.3)'],
+    ['--accent-emerald-wash', 'rgba(16, 185, 129, 0.18)'],
+    ['--accent-emerald-legend', 'rgba(16, 185, 129, 0.45)'],
+    ['--accent-amber-wash', 'rgba(245, 158, 11, 0.08)'],
+    ['--accent-amber-edge', 'rgba(245, 158, 11, 0.25)'],
+    ['--accent-violet-faint', 'rgba(139, 92, 246, 0.06)'],
+    ['--accent-cyan-tint', 'rgba(6, 182, 212, 0.1)'],
+    ['--accent-cyan-edge', 'rgba(6, 182, 212, 0.3)'],
+    ['--accent-ruby-tint', 'rgba(239, 68, 68, 0.1)'],
+    ['--accent-ruby-wash', 'rgba(239, 68, 68, 0.12)'],
+    ['--accent-sheet-backdrop', 'rgba(0, 0, 0, 0.6)'],
+    ['--border-glass-focus', 'rgba(139, 92, 246, 0.4)'],
+    ['--border-hairline', 'rgba(255, 255, 255, 0.06)'],
+    ['--border-control', 'rgba(255, 255, 255, 0.1)'],
+  ])('colour token %s is %s', (name, value) => {
+    expect(tokenValue(name)).toBe(value);
+  });
+
+  it('no longer defines --slate-500, which the canvas never draws', () => {
+    expect(tokenValue('--slate-500')).toBeUndefined();
   });
 
   it.each([
@@ -108,9 +260,48 @@ describe('tokens.css', () => {
     ['--tone-primary', '--accent-violet'],
     ['--tone-hint', '--accent-cyan'],
     ['--tone-error', '--accent-ruby'],
-    ['--tone-inert', '--slate-500'],
+    ['--tone-inert', '--text-muted'],
     ['--tone-primary-glow', '--accent-violet-glow'],
     ['--tone-label', '--slate-400'],
+    ['--tone-selected', '--accent-violet-tint'],
+    ['--tone-selected-text', '--accent-violet-200'],
+    ['--tone-primary-fill', '--accent-violet-600'],
+    ['--tone-primary-halo', '--accent-violet-halo'],
+    ['--tone-focus', '--accent-violet-ring'],
+    ['--tone-decision-text', '--accent-amber-400'],
+    ['--tone-brand', '--accent-violet-300'],
+    ['--tone-brand-fill', '--accent-violet-wash'],
+    ['--tone-brand-edge', '--border-glass-focus'],
+    ['--tone-safe-halo', '--accent-emerald-halo'],
+    ['--tone-kept', '--accent-gray-700'],
+    ['--tone-safe-bright', '--accent-emerald-400'],
+    ['--tone-safe-fill', '--accent-emerald-tint'],
+    ['--tone-safe-edge', '--accent-emerald-edge'],
+    ['--tone-free-fill', '--accent-emerald-wash'],
+    ['--tone-free-legend', '--accent-emerald-legend'],
+    ['--tone-decision-fill', '--accent-amber-glow'],
+    ['--tone-note-fill', '--accent-amber-wash'],
+    ['--tone-note-edge', '--accent-amber-edge'],
+    ['--tone-note-title', '--accent-amber-200'],
+    ['--tone-hint-fill', '--accent-cyan-tint'],
+    ['--tone-hint-edge', '--accent-cyan-edge'],
+    ['--tone-error-fill', '--accent-ruby-tint'],
+    ['--tone-error-icon-fill', '--accent-ruby-wash'],
+    ['--tone-error-text', '--accent-ruby-300'],
+    ['--tone-error-edge', '--accent-ruby-line'],
+    ['--tone-sheet-backdrop', '--accent-sheet-backdrop'],
+    ['--tone-card-selected', '--accent-violet-faint'],
+    ['--tone-toggle-edge', '--accent-gray-600'],
+    ['--tone-tag-fill', '--border-glass'],
+    ['--tone-tag-text', '--slate-300'],
+    ['--tone-surface', '--bg-panel'],
+    ['--tone-surface-edge', '--border-glass'],
+    ['--tone-surface-hover', '--bg-panel-hover'],
+    ['--tone-text', '--text-primary'],
+    ['--tone-subtle', '--text-secondary'],
+    ['--tone-muted', '--text-muted'],
+    ['--tone-control', '--text-control'],
+    ['--tone-on-primary', '--text-on-primary'],
   ])('maps %s to %s', (alias, accent) => {
     expect(tokenValue(alias)).toBe(`var(${accent})`);
   });
@@ -190,7 +381,185 @@ describe('no remote styles or fonts', () => {
   });
 });
 
+function stylesheetRules(cssSource: string) {
+  const css = cssSource.replace(/\/\*[\s\S]*?\*\//g, '');
+  const frames: { selector: string; bodyStart: number; mediaQuery: string | null }[] = [];
+  const rules: { selector: string; body: string; mediaQuery: string | null }[] = [];
+  let boundary = 0;
+
+  for (let index = 0; index < css.length; index += 1) {
+    if (css[index] === '{') {
+      const selector = css.slice(boundary, index).trim();
+      frames.push({
+        selector,
+        bodyStart: index + 1,
+        mediaQuery: selector.startsWith('@media')
+          ? selector
+          : (frames[frames.length - 1]?.mediaQuery ?? null),
+      });
+      boundary = index + 1;
+    } else if (css[index] === '}') {
+      const frame = frames.pop();
+      if (frame) {
+        rules.push({
+          selector: frame.selector,
+          body: css.slice(frame.bodyStart, index),
+          mediaQuery: frame.mediaQuery,
+        });
+      }
+      boundary = index + 1;
+    }
+  }
+
+  return rules;
+}
+
 describe('base stylesheet', () => {
+  it('lets preflight result tones override a gated Step icon', () => {
+    const rules = stylesheetRules(appCss);
+    const gatedIndex = rules.findIndex(
+      (rule) =>
+        rule.selector.includes('.review-sheet__step-icon') &&
+        rule.selector.includes('.review-sheet__step--gated'),
+    );
+    expect(gatedIndex).toBeGreaterThanOrEqual(0);
+    const classSpecificity = (selector: string) =>
+      (selector.replace(/:where\([^)]*\)/g, '').match(/\.[\w-]+/g) ?? []).length;
+    const gatedSpecificity = classSpecificity(rules[gatedIndex].selector);
+    for (const tone of ['safe', 'inert', 'decision', 'error']) {
+      const toneIndex = rules.findIndex(
+        (rule) => rule.selector === `.review-sheet__step-icon--${tone}`,
+      );
+      expect(toneIndex).toBeGreaterThan(gatedIndex);
+      expect(classSpecificity(rules[toneIndex].selector)).toBeGreaterThanOrEqual(gatedSpecificity);
+      expect(rules[toneIndex].body).toMatch(/color:\s*var\(--tone-/);
+      expect(rules[toneIndex].body).toMatch(/background:\s*var\(--tone-/);
+    }
+  });
+
+  it('stretches the review sheet to full height and wraps its Plan error', () => {
+    const rules = stylesheetRules(appCss);
+    const body = (selector: string) =>
+      rules.find((rule) => rule.selector === selector && rule.mediaQuery === null)?.body ?? '';
+    const sheet = body('.review-sheet');
+    expect(sheet).toMatch(/top:\s*0;/);
+    expect(sheet).toMatch(/bottom:\s*0;/);
+    expect(sheet).toMatch(/(?:^|\s)height:\s*auto;/);
+    expect(sheet).toMatch(/width:\s*min\(max\(760px,/);
+    expect(body('.review-sheet__error')).toMatch(/overflow-wrap:\s*anywhere;/);
+  });
+
+  it('fits the capacity gaps inside the bar width', () => {
+    const rules = stylesheetRules(appCss);
+    const barRule = rules.find(
+      (rule) => rule.selector === '.capacity__bar' && rule.mediaQuery === null,
+    );
+    const segmentRule = rules.find(
+      (rule) => rule.selector === '.capacity__segment' && rule.mediaQuery === null,
+    );
+    expect(barRule?.body).toMatch(/--capacity-gap:\s*calc\(var\(--space-1\)\s*\/\s*2\)\s*;/);
+    const gapVariable = /(?:^|;)\s*gap:\s*var\((--[\w-]+)\)\s*;/.exec(barRule?.body ?? '')?.[1];
+    expect(gapVariable).toBe('--capacity-gap');
+    expect(segmentRule?.body).toContain(
+      `width: calc(var(--share, 0) * (100% - 2 * var(${gapVariable})));`,
+    );
+  });
+
+  it('animates capacity shares except when reduced motion is requested', () => {
+    const rules = stylesheetRules(appCss);
+    expect(
+      rules.some(
+        (rule) =>
+          rule.selector === '.capacity__segment' &&
+          rule.mediaQuery === null &&
+          /(?:^|;)\s*transition:\s*width var\(--transition-smooth\)\s*;/.test(rule.body),
+      ),
+    ).toBe(true);
+    expect(
+      rules.some(
+        (rule) =>
+          rule.selector === '.capacity__segment' &&
+          rule.mediaQuery === '@media (prefers-reduced-motion: reduce)' &&
+          /(?:^|;)\s*transition:\s*none\s*;/.test(rule.body),
+      ),
+    ).toBe(true);
+  });
+
+  describe('Run screen motion', () => {
+    const REDUCED_MOTION = '@media (prefers-reduced-motion: reduce)';
+    const RUN_SCREEN = /\.(run-[\w-]*|button--danger)\b/;
+    const MOTION = /(?:^|;)\s*((?:animation|transition)(?:-[\w-]+)?)\s*:\s*([^;]+)/g;
+    // The only motion the Run screen is allowed: the running ring, the Reconciliation bar and
+    // the settle wait's progress fill.
+    const ALLOWED = [
+      { selector: '.run-step__disc--ring-spin', property: 'animation' },
+      { selector: '.run-reconciliation__segment', property: 'transition' },
+      { selector: '.run-reconciliation__progress-fill', property: 'transition' },
+    ];
+
+    function motionDeclarations() {
+      return stylesheetRules(appCss)
+        .filter((rule) => !rule.selector.startsWith('@') && RUN_SCREEN.test(rule.selector))
+        .flatMap((rule) =>
+          [...rule.body.matchAll(MOTION)].map(([, property, value]) => ({
+            selector: rule.selector,
+            mediaQuery: rule.mediaQuery,
+            property,
+            value: value.trim(),
+          })),
+        );
+    }
+
+    it('spins the running ring and grows the Reconciliation and settle bars, all off under reduced motion', () => {
+      const declarations = motionDeclarations();
+      expect(declarations).toContainEqual({
+        selector: '.run-step__disc--ring-spin',
+        mediaQuery: null,
+        property: 'animation',
+        value: 'run-step-spin 1s linear infinite',
+      });
+      expect(declarations).toContainEqual({
+        selector: '.run-reconciliation__segment',
+        mediaQuery: null,
+        property: 'transition',
+        value: 'width var(--transition-smooth)',
+      });
+      expect(declarations).toContainEqual({
+        selector: '.run-reconciliation__progress-fill',
+        mediaQuery: null,
+        property: 'transition',
+        value: 'width var(--transition-smooth)',
+      });
+      for (const { selector, property } of ALLOWED) {
+        expect(declarations).toContainEqual({
+          selector,
+          mediaQuery: REDUCED_MOTION,
+          property,
+          value: 'none',
+        });
+      }
+    });
+
+    it('moves nothing else on the Run screen', () => {
+      const stray = motionDeclarations().filter(
+        ({ selector, property, value }) =>
+          value !== 'none' &&
+          !ALLOWED.some(
+            (allowed) => allowed.selector === selector && allowed.property === property,
+          ),
+      );
+      expect(stray).toEqual([]);
+    });
+  });
+
+  it('moves nothing in the trend chart or the Privileged actions list', () => {
+    const moving = stylesheetRules(appCss)
+      .filter((rule) => /\.(trend|audit)(__[\w-]+)?\b/.test(rule.selector))
+      .filter((rule) => /(?:^|;)\s*(animation|transition)(-[\w-]+)?\s*:/.test(rule.body))
+      .map((rule) => rule.selector);
+    expect(moving).toEqual([]);
+  });
+
   it('reads every value through a token', () => {
     expect(appCss).toMatch(/background(-color)?:\s*var\(--bg-app\)/);
     expect(appCss).toMatch(/font-family:\s*var\(--font-sans\)/);
@@ -203,10 +572,38 @@ describe('base stylesheet', () => {
     expect(appCss).not.toMatch(/var\(--(accent|slate)-/);
   });
 
-  it('draws a 2px solid primary focus ring', () => {
+  it('draws a 2px solid focus ring in the violet ring tone', () => {
     expect(appCss).toMatch(
-      /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--tone-primary\);[^}]*outline-offset:\s*2px;/,
+      /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--tone-focus\);[^}]*outline-offset:\s*2px;/,
     );
+    expect(tokenValue('--tone-focus')).toBe('var(--accent-violet-ring)');
+    expect(tokenValue('--accent-violet-ring')).toBe('rgba(139, 92, 246, 0.7)');
+  });
+
+  // Canvas details measured from docs/design/overview.dc.html.
+  it('draws the brand tile as a 30px violet-tinted, bordered square at the control radius', () => {
+    expect(tokenValue('--brand-tile-size')).toBe('30px');
+    const rule = appCss.match(/\.rail__brand-tile\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/width:\s*var\(--brand-tile-size\);/);
+    expect(rule).toMatch(/height:\s*var\(--brand-tile-size\);/);
+    expect(rule).toMatch(/border-radius:\s*var\(--radius-control\);/);
+    expect(rule).toMatch(/background-color:\s*var\(--tone-brand-fill\);/);
+    expect(rule).toMatch(/border:\s*1px solid var\(--tone-brand-edge\);/);
+    expect(rule).toMatch(/justify-content:\s*center;/);
+  });
+
+  it('sets no weight on .label, as the canvas section labels set none', () => {
+    const rule = appCss.match(/\.label\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).not.toMatch(/font-weight/);
+  });
+
+  it('gives the Volume dot the emerald glow', () => {
+    const rule = appCss.match(/\.volume-picker__dot\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/box-shadow:\s*0 0 var\(--space-2\) var\(--tone-safe-halo\);/);
+  });
+
+  it('never uses a spacing token as a border radius', () => {
+    expect(appCss).not.toMatch(/border-radius:[^;]*var\(--space-/);
   });
 
   it('is imported by main.tsx after fonts.css and tokens.css', () => {

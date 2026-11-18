@@ -1,0 +1,6 @@
+# Toolchains for this project, read by asdf and mise.
+nodejs 20.11.0 18.19.1   # 18 for the legacy build
+
+python 3.12.1
+golang 1.22.0 system
+ruby ref:v3_3_0

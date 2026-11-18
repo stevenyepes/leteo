@@ -1,0 +1,8 @@
+pre-number,type,cleanup,description,date,number
+,single,,current,,0
+,single,,first root filesystem,2026-10-01 09:12:44,1
+,pre,number,pacman -Syu,2026-10-14 18:03:10,2
+2,post,number,pacman -Syu,2026-10-14 18:05:52,3
+,single,timeline,timeline,2026-10-20 07:00:01,4
+,single,,"before ""big"" cleanup, kernel 6.17
+keep until the new kernel boots",2026-10-22 21:40:17,5

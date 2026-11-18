@@ -1,0 +1,3 @@
+Images	12	3	5.123GB	3.9GB (76%)
+Containers	4	1	120.5MB	80MB (66%)
+Local Volumes	2	1	1.2GB	600MB (50%)

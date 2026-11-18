@@ -9,8 +9,9 @@
     // two repos lint commits the same way; reformatting it would break that.
     // `.release/` (written by build.yml) and `artifacts/` (an orchestrator's
     // scratch folder) are git-ignored output; a stray file there must not fail
-    // the gate. `docs/design/` holds verbatim copies of the design canvas's
-    // artboards; they follow the canvas's format, not this repo's rules.
+    // the gate. `docs/design/` holds the design canvas's artboards, as verbatim
+    // copies or drawn in-repo in the same markup; they follow the canvas's format,
+    // not this repo's rules.
     "includes": [
       "**",
       "!.claude",
@@ -58,6 +59,9 @@
       // re-exports `core`, so `import { core } from '@tauri-apps/api'` would
       // otherwise reach `invoke()` too. Every other subpath (`event`, `window`,
       // …) is transport as well and goes through a wrapper in the same way.
+      // Tauri plugin packages count as transport too: `@tauri-apps/plugin-opener`
+      // and its subpaths reach the opener plugin's IPC, so UI code calls the
+      // wrapper in `src/lib/steam.ts` instead of `openUrl()` directly.
       //
       // Tests are exempt: they mock the transport with
       // `vi.mock('@tauri-apps/api/core')`, which is the transport boundary doing
@@ -72,12 +76,17 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@tauri-apps/api": "Reach Tauri through a typed wrapper in src/lib/ — the package root re-exports core, so it is the same raw invoke()."
+                  "@tauri-apps/api": "Reach Tauri through a typed wrapper in src/lib/ — the package root re-exports core, so it is the same raw invoke().",
+                  "@tauri-apps/plugin-opener": "Open URLs through a typed wrapper in src/lib/ — the opener plugin is transport, like invoke()."
                 },
                 "patterns": [
                   {
                     "group": ["@tauri-apps/api/**"],
                     "message": "Reach Tauri through a typed wrapper in src/lib/ — never import the transport outside it."
+                  },
+                  {
+                    "group": ["@tauri-apps/plugin-opener/**"],
+                    "message": "Open URLs through a typed wrapper in src/lib/ — never import the opener plugin outside it."
                   }
                 ]
               }

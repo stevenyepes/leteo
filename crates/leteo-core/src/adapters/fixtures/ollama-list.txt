@@ -1,0 +1,6 @@
+NAME                                         ID              SIZE      MODIFIED       
+llama3.2:latest                              a80c4f17acd5    2.0 GB    3 weeks ago       
+qwen2.5-coder:32b                            4bd6cbf2d094    19 GB     5 days ago        
+user/model:7b                                0a8c26691023    4.7 GB    About an hour ago    
+hf.co/bartowski/Llama-3.2-1B-GGUF:Q4_K_M     1b2c3d4e5f60    807 MB    2 months ago      
+nomic-embed-text:latest                      0a109f422b47    274 MB    4 months ago      

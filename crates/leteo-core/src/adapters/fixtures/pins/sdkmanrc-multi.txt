@@ -1,0 +1,5 @@
+# Candidates for this project, read by SDKMAN! on `sdk env`.
+java=21.0.2-tem
+
+maven = 3.9.6   # for the legacy build
+gradle=

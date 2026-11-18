@@ -1,0 +1,23 @@
+pkgbase = leteo-bin
+	pkgdesc = Disk-space cleaner that shows exactly what it would remove before freeing it
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/stevenyepes/leteo
+	arch = x86_64
+	license = MIT
+	depends = webkit2gtk-4.1
+	depends = gtk3
+	depends = polkit
+	depends = diffutils
+	optdepends = pacman-contrib: paccache, to clean the package cache
+	optdepends = snapper: to list btrfs snapshots that pin deleted data
+	provides = leteo
+	conflicts = leteo
+	options = !strip
+	options = !debug
+	source = leteo-0.1.0.deb::https://github.com/stevenyepes/leteo/releases/download/v0.1.0/Leteo_0.1.0_amd64.deb
+	source = LICENSE-0.1.0::https://raw.githubusercontent.com/stevenyepes/leteo/v0.1.0/LICENSE
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+	sha256sums = 1b22af9b4e31e0bfe4b868a8fa5a1b323ba834c85bcd0cec7db496c7a1912ce9
+
+pkgname = leteo-bin

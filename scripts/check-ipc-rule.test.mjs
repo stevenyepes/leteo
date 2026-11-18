@@ -41,6 +41,10 @@ const ROOT_CORE =
   "import { core } from '@tauri-apps/api';\n\nexport const f = () => core.invoke('x');\n";
 const EVENT =
   "import { listen } from '@tauri-apps/api/event';\n\nexport const f = () => listen('x', () => {});\n";
+const OPENER =
+  "import { openUrl } from '@tauri-apps/plugin-opener';\n\nexport const f = () => openUrl('steam://open/storage');\n";
+const OPENER_SUBPATH =
+  "import { openUrl } from '@tauri-apps/plugin-opener/probe';\n\nexport const f = () => openUrl('steam://open/storage');\n";
 
 const readSource = (path) => readFileSync(join(root, path), 'utf8');
 
@@ -68,6 +72,10 @@ describe('the IPC rule rejects a raw Tauri import outside src/lib', () => {
   test('through the package root re-export of core', () =>
     rejected('src/components/Probe2.ts', ROOT_CORE));
   test('through another subpath', () => rejected('src/screens/Events.ts', EVENT));
+  test('from the opener plugin in a component', () => rejected('src/components/Opener.ts', OPENER));
+  test('from the opener plugin at the src/ root', () => rejected('src/opener.ts', OPENER));
+  test('from an opener plugin subpath', () =>
+    rejected('src/components/OpenerSub.ts', OPENER_SUBPATH));
 });
 
 describe('the IPC rule leaves the transport boundary alone', () => {
@@ -78,6 +86,9 @@ describe('the IPC rule leaves the transport boundary alone', () => {
   test('src/test/setup.ts', () => accepted('src/test/setup.ts', readSource('src/test/setup.ts')));
   test('a .test.ts file', () => accepted('src/screens/Probe.test.ts', RAW_INVOKE));
   test('a .test.tsx file', () => accepted('src/components/Probe.test.tsx', RAW_INVOKE));
+  test('src/lib/steam.ts', () => accepted('src/lib/steam.ts', readSource('src/lib/steam.ts')));
+  test('a .test.ts file importing the opener plugin', () =>
+    accepted('src/components/Opener.test.ts', OPENER));
 });
 
 describe('biome check ignores generated and orchestrator folders', () => {

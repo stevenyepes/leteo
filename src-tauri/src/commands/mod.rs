@@ -4,3 +4,10 @@
 //! and maps the results back. No business logic lives here.
 
 pub mod app_info;
+pub mod history;
+pub mod run;
+pub mod scan;
+pub mod settings;
+pub mod snapshots;
+pub mod steam;
+pub mod volumes;
