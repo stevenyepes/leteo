@@ -32,7 +32,45 @@ fn link_len(path: &Path) -> u64 {
 }
 
 /// du's total for `flag` and the number of errors it reported.
+///
+/// For `-sxb` the total is normalised to the walker's rule that directories
+/// add 0 apparent bytes: GNU du 9.x counts a directory's apparent size as 0,
+/// but 8.x (Ubuntu 22.04, which CI runs) adds its `st_size`, 4096 on ext4.
+/// When the installed du counts directories, their `st_size` is subtracted.
 fn du_with_errors(flag: &str, root: &Path) -> (u64, u64) {
+    let (total, errors) = du_raw(flag, root);
+    if flag != "-sxb" || !du_counts_dir_sizes() {
+        return (total, errors);
+    }
+    (total - dir_sizes(root), errors)
+}
+
+/// Whether the installed du adds a directory's `st_size` to `-sxb`, probed
+/// on an empty directory of its own.
+fn du_counts_dir_sizes() -> bool {
+    let probe = fixture();
+    let (total, _) = du_raw("-sxb", &probe);
+    total != 0 && total == link_len(&probe)
+}
+
+/// The `st_size` of every directory at or under `root`, `root` included,
+/// on its filesystem and never through a symlink, as `du -x` walks them. A
+/// directory that cannot be listed still counts its own size, as in du.
+fn dir_sizes(root: &Path) -> u64 {
+    let meta = fs::symlink_metadata(root).unwrap();
+    if !meta.is_dir() {
+        return 0;
+    }
+    let below: u64 = match fs::read_dir(root) {
+        Ok(entries) => entries.map(|entry| dir_sizes(&entry.unwrap().path())).sum(),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => 0,
+        Err(e) => panic!("{root:?}: {e}"),
+    };
+    meta.len() + below
+}
+
+/// du's raw total for `flag` and the number of errors it reported.
+fn du_raw(flag: &str, root: &Path) -> (u64, u64) {
     // `du` missing fails the test rather than skipping it (AGENTS.md §7).
     let out = Command::new("du").arg(flag).arg(root).output().unwrap();
     let total = String::from_utf8(out.stdout)
