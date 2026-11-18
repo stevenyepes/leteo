@@ -6017,12 +6017,38 @@ fn execute_gated(
 fn execute_probing(
     steps: Vec<RunStep>,
     ctx: PreflightContext,
+    probe: impl FnMut() -> bool + Send + 'static,
+    end: &'static str,
+    on_event: impl FnMut(&RunSession, &RunEvent),
+) -> GatedRun {
+    execute_launching(steps, ctx, probe, end, false, on_event)
+}
+
+/// [`execute_gated`] with the helper installed and every Gate approved
+/// before the Run starts, as the Review sheet's approval does (D285).
+fn execute_approved(
+    steps: Vec<RunStep>,
+    ctx: PreflightContext,
+    end: &'static str,
+    on_event: impl FnMut(&RunSession, &RunEvent),
+) -> GatedRun {
+    execute_launching(steps, ctx, || true, end, true, on_event)
+}
+
+/// [`execute_probing`], every Gate approved up front when `approved`.
+fn execute_launching(
+    steps: Vec<RunStep>,
+    ctx: PreflightContext,
     mut probe: impl FnMut() -> bool + Send + 'static,
     end: &'static str,
+    approved: bool,
     mut on_event: impl FnMut(&RunSession, &RunEvent),
 ) -> GatedRun {
     let runs = RunSession::default();
     let run = runs.begin(&ScanSession::default()).unwrap();
+    if approved {
+        run.gate().approve_all();
+    }
     let stdin_file = fixture().join("stdin.json");
     let launch_file = stdin_file.clone();
     let launches = Arc::new(AtomicU32::new(0));
@@ -6064,6 +6090,71 @@ fn answering(decision: GateDecision) -> impl FnMut(&RunSession, &RunEvent) {
             assert!(runs.answer_gate(*step, decision));
         }
     }
+}
+
+#[test]
+fn approved_gates_launch_without_waiting_and_send_no_gate_waiting() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["x", "coredump", "journal"]);
+
+    let run = execute_approved(steps, ctx, "exit=0", |_, event| {
+        assert!(
+            !matches!(event, RunEvent::GateWaiting { .. }),
+            "an approved Gate waits on nobody: {event:?}"
+        );
+    });
+
+    assert_eq!(
+        outcomes(&run.results),
+        [StepOutcome::Done, StepOutcome::Done, StepOutcome::Done]
+    );
+    assert_eq!(run.launches, 2);
+    assert!(!paths[0].exists());
+}
+
+#[test]
+fn a_dismissed_polkit_dialog_withdraws_the_approval_so_the_next_gate_waits() {
+    let root = fixture();
+    let (steps, ctx, _) = gated_steps(&root, &["coredump", "journal"]);
+    let second = steps[1].id;
+    let mut waited = Vec::new();
+
+    let run = execute_approved(steps, ctx, "exit=126", |runs, event| {
+        if let RunEvent::GateWaiting { step, .. } = event {
+            waited.push(*step);
+            assert!(runs.answer_gate(*step, GateDecision::Skip));
+        }
+    });
+
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::PolkitDismissed
+            },
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::ByYou
+            },
+        ]
+    );
+    assert_eq!(waited, [second]);
+    assert_eq!(run.launches, 1);
+}
+
+#[test]
+fn approved_gates_whose_helper_is_missing_still_skip_without_a_launch() {
+    let root = fixture();
+    let (steps, ctx, _) = gated_steps(&root, &["coredump"]);
+
+    let run = execute_launching(steps, ctx, || false, "exit=0", true, |_, _| {});
+
+    assert_eq!(
+        outcomes(&run.results),
+        [StepOutcome::GateSkipped {
+            reason: GateSkipReason::HelperMissing
+        }]
+    );
+    assert_eq!(run.launches, 0);
 }
 
 #[test]

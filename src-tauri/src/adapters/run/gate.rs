@@ -13,6 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -283,8 +284,15 @@ fn installed_at(paths: &[&Path]) -> bool {
 /// The Run opens a wait with [`GateWait::begin_wait`], polls it with
 /// [`GateWait::take_decision`] and closes it with [`GateWait::end_wait`];
 /// [`RunSession::answer_gate`](super::RunSession::answer_gate) answers it.
+///
+/// It also holds whether the user approved every Gate of the Run on the
+/// Review sheet (D285): then the Run opens no wait while the approval
+/// stands, and a polkit dialog dismissed or denied withdraws it.
 #[derive(Debug, Default)]
-pub struct GateWait(Mutex<Option<Wait>>);
+pub struct GateWait {
+    open: Mutex<Option<Wait>>,
+    approved: AtomicBool,
+}
 
 /// One open wait on a Gate.
 #[derive(Debug)]
@@ -298,10 +306,27 @@ struct Wait {
 }
 
 impl GateWait {
+    /// Records that the user approved every Gate of the Run before it
+    /// started, so each one launches without waiting for an answer.
+    pub fn approve_all(&self) {
+        self.approved.store(true, Ordering::SeqCst);
+    }
+
+    /// Withdraws the approval [`GateWait::approve_all`] gave, so every
+    /// later Gate waits for its own answer again.
+    pub fn withdraw_approval(&self) {
+        self.approved.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether every Gate of the Run is approved and launches unasked.
+    pub fn approved(&self) -> bool {
+        self.approved.load(Ordering::SeqCst)
+    }
+
     /// Opens a wait on `step`, replacing any earlier one. The Run opens
     /// one only when the helper is installed (D187).
     pub fn begin_wait(&self, step: StepId) {
-        *lock(&self.0) = Some(Wait {
+        *lock(&self.open) = Some(Wait {
             step,
             answered: false,
             decision: None,
@@ -311,18 +336,20 @@ impl GateWait {
     /// The answer accepted for the open wait, once: later calls return
     /// `None`, and the wait stays answered. Never blocks.
     pub fn take_decision(&self) -> Option<GateDecision> {
-        lock(&self.0).as_mut().and_then(|wait| wait.decision.take())
+        lock(&self.open)
+            .as_mut()
+            .and_then(|wait| wait.decision.take())
     }
 
     /// Closes the open wait, if any, so no later answer is accepted.
     pub fn end_wait(&self) {
-        *lock(&self.0) = None;
+        *lock(&self.open) = None;
     }
 
     /// Accepts `decision` and returns `true` only when the open wait is on
     /// `step` and has no accepted answer yet.
     pub fn answer(&self, step: StepId, decision: GateDecision) -> bool {
-        match lock(&self.0).as_mut() {
+        match lock(&self.open).as_mut() {
             Some(wait) if wait.step == step && !wait.answered => {
                 wait.answered = true;
                 wait.decision = Some(decision);

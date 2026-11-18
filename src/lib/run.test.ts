@@ -182,8 +182,18 @@ describe('startRun', () => {
       selection,
       moves,
       reviewedFingerprint: fingerprint,
+      approveGates: false,
       onEvent: expect.any(Channel),
     });
+  });
+
+  it('sends the approval of every gated Step when the user gave it', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(report);
+    await startRun(selection, [], fingerprint, () => {}, true);
+    expect(invoke).toHaveBeenLastCalledWith(
+      'start_run',
+      expect.objectContaining({ approveGates: true }),
+    );
   });
 
   it('returns the resolved report unchanged', async () => {

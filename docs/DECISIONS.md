@@ -7420,3 +7420,39 @@ Rejected:
   have to resend every key, and the webview already holds the whole report.
 - **Selection by `ItemId`**: ids are Scan positions and are not stable across a rescan
   (D129).
+
+## 2026-11-18 — D285: the review sheet can approve every gated Step of a Run
+
+Each gated Step waited on its own Gate card (D172, D176), so a Plan with a dozen
+orphan packages took a dozen Authenticate clicks. polkit was not the cost: the action
+is `auth_admin_keep` (D11), so it asked for the password once. The clicks were Leteo's.
+
+The review sheet now offers an amber checkbox, "Run the N gated Steps without asking
+again", shown when the Plan has a gated Step and the dry run has not found the helper
+missing. It is never ticked for the user. Start run sends it as `start_run`'s
+`approveGates`, a bare yes or no: what runs as root still comes from the reviewed,
+fingerprinted Plan, and every gated Step's `display` and helper op were on the sheet
+when the user ticked it, so nothing runs that was not shown.
+
+With the approval, `run_gated` opens no `GateWait` and sends no `GateWaiting`: it
+launches the Step as an answered Authenticate does, one helper launch per Step under
+`auth_admin_keep`, so D11 stands. A pending Stop still launches nothing, and a missing
+helper still skips at once (D187). A polkit dialog the user dismissed or denied
+withdraws the approval, so each later Gate waits on its card again rather than raising
+one more dialog the user has just said no to. The approval lives on the Run's
+`GateWait` and ends with the Run.
+
+Amends D172 and D176: a Gate waits for an answer only when the Run was not approved,
+or the approval was withdrawn.
+
+Rejected:
+
+- **"Authenticate all remaining" on the Gate card.** It still stops the Run at the
+  first Gate, so the user-level Steps after it wait for the user to come back.
+- **One Step for every orphan package.** One `pacman -Rn` transaction fails whole when
+  one package does, the Run can no longer report each package, and it helps orphans
+  only.
+- **Keeping the approval after a dismissed dialog.** Each later Gate would raise a
+  polkit dialog the user had just dismissed.
+- **Ticked by default.** Running root Steps unattended is the user's call, made once
+  per Run.

@@ -122,6 +122,7 @@ describe('beginRun', () => {
       selection,
       moves: [],
       reviewedFingerprint: fingerprint,
+      approveGates: false,
       onEvent: expect.any(Channel),
     });
     expect(result.current).toEqual({
@@ -151,6 +152,7 @@ describe('beginRun', () => {
       selection,
       moves,
       reviewedFingerprint: fingerprint,
+      approveGates: false,
       onEvent: expect.any(Channel),
     });
     expect(runCalls()).toBe(1);

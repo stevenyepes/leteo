@@ -1132,8 +1132,11 @@ the review changes the Plan, so its fingerprint catches it.
 - `preflight(selection, moves, reviewedFingerprint)` returns every Step's preflight,
   in Plan order. A dry run: it reads the disk and `/proc`, and runs `df` on a Move's
   target folder, and nothing else.
-- `start_run(selection, moves, reviewedFingerprint, onEvent)` runs the Plan and
-  returns a `RunReport`, streaming `RunEvent`s over a `Channel`.
+- `start_run(selection, moves, reviewedFingerprint, approveGates, onEvent)` runs the
+  Plan and returns a `RunReport`, streaming `RunEvent`s over a `Channel`. With
+  `approveGates` the user approved every gated Step on the review sheet, and each
+  launches without waiting on `answer_gate` until a polkit dialog is dismissed or
+  denied (D285).
 - `stop_run()` asks the running Run to stop; `false` when no Run is running.
 - `answer_gate(step, decision)` answers the Gate the Run is waiting on with `skip`
   or `authenticate`; `true` only when the answer was accepted (see
@@ -1857,7 +1860,7 @@ it points at the caller's callback; the UI never sees the `Channel`.
 
 Moves travel as a `moves` argument beside the selection. `build_plan(selection,
 moves)`, `preflight(selection, moves, reviewedFingerprint)` and `start_run(selection,
-moves, reviewedFingerprint, onEvent)` each take a list of `{ path, targetDir }`.
+moves, reviewedFingerprint, approveGates, onEvent)` each take a list of `{ path, targetDir }`.
 In Rust that is `leteo_core::domain::MovePath`, which rejects unknown fields; it is
 defined in core because `src-tauri` has no `serde` dependency. The wrappers
 `buildPlan()`, `preflight()` and `startRun()` take a `MoveRequest[]`. The webview

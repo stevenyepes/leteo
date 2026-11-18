@@ -985,6 +985,7 @@ describe('Overview', () => {
         selection: [],
         moves: [{ path: '/data/build/second', targetDir: '/mnt/archive' }],
         reviewedFingerprint: reviewPlan.fingerprint,
+        approveGates: false,
         onEvent: expect.any(Channel),
       });
     });
@@ -1074,6 +1075,7 @@ describe('Overview', () => {
         selection: reviewPaths,
         moves: [],
         reviewedFingerprint: 'a1b2c3d4e5f60718',
+        approveGates: false,
         onEvent: expect.any(Channel),
       });
       expect(onStartRun).toHaveBeenCalledOnce();

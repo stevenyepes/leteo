@@ -305,12 +305,15 @@ export async function preflight(
 /**
  * Runs the Plan for `selection` and `moves`, refused unless its fingerprint is
  * `reviewedFingerprint`, sending each Step's start, output lines and end to `onEvent`.
+ * With `approveGates`, the user approved every gated Step on the Review sheet: each one
+ * launches without a Gate card until a polkit dialog is dismissed or denied (D285).
  */
 export async function startRun(
   selection: string[],
   moves: MoveRequest[],
   reviewedFingerprint: Fingerprint,
   onEvent: (e: RunEvent) => void,
+  approveGates = false,
 ): Promise<RunReport> {
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
@@ -318,6 +321,7 @@ export async function startRun(
     selection,
     moves,
     reviewedFingerprint,
+    approveGates,
     onEvent: channel,
   });
 }

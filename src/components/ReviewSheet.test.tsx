@@ -49,7 +49,7 @@ const plan: Plan = {
 };
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const onClose = vi.fn();
-const onStartRun = vi.fn<(paths: readonly string[], plan: Plan) => void>();
+const onStartRun = vi.fn<(paths: readonly string[], plan: Plan, approveGates: boolean) => void>();
 function setup(moves: readonly MoveRequest[] = []) {
   return render(
     <ReviewSheet
@@ -273,6 +273,7 @@ describe('ReviewSheet', () => {
       'This copy of Leteo has no installed helper, so gated Steps will be skipped. Install leteo-bin from the AUR, or the .deb or .rpm, to run them. Steps that run as you still run.',
     );
     expect(hint).not.toHaveTextContent(/polkit/i);
+    expect(screen.queryByRole('checkbox', { name: /without asking again/ })).toBeNull();
     expectNoRun();
   });
 
@@ -346,10 +347,27 @@ describe('ReviewSheet', () => {
     expect(onStartRun).not.toHaveBeenCalled();
     fireEvent.click(start);
     expect(onStartRun).toHaveBeenCalledTimes(1);
-    expect(onStartRun).toHaveBeenCalledWith(paths, plan);
+    expect(onStartRun).toHaveBeenCalledWith(paths, plan, false);
     const [, started] = onStartRun.mock.calls[0];
     expect(started).toBe(plan);
     expect(started.fingerprint).toBe('a1b2c3d4e5f60718');
+    expectNoRun();
+  });
+
+  it('starts with every gated Step approved only once the user ticks the approval', async () => {
+    mockBuild(plan);
+    setup();
+    const dialog = screen.getByRole('dialog');
+    const approve = await screen.findByRole('checkbox', {
+      name: 'Run the gated Step without asking again',
+    });
+    expect(approve).not.toBeChecked();
+    fireEvent.click(approve);
+    expect(approve).toBeChecked();
+    const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
+    expect(hint).toHaveTextContent('Gated Steps run as soon as the Run reaches them');
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    expect(onStartRun).toHaveBeenCalledWith(paths, plan, true);
     expectNoRun();
   });
 
@@ -414,6 +432,7 @@ describe('ReviewSheet', () => {
       '0 gated · need admin rights',
     );
     expect(screen.getByText('2 run as you')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /without asking again/ })).toBeNull();
     expectNoRun();
   });
 

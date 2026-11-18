@@ -236,12 +236,14 @@ export function answerGateDecision(step: StepId, decision: GateDecision): void {
  * fingerprint. When the Run ends, the move of each Move Step that ended `done` is dropped
  * from the queue, so a second Review does not re-add it; a move whose Step failed, stopped
  * or was skipped stays queued, and so does every move of a Run that errors or is
- * superseded. The selection is left as it is; the next Scan clears it.
+ * superseded. The selection is left as it is; the next Scan clears it. `approveGates` is
+ * the Review sheet's approval of every gated Step (D285).
  */
 export function beginRun(
   selection: readonly string[],
   moves: readonly MoveRequest[],
   plan: Plan,
+  approveGates = false,
 ): void {
   if (snapshot.phase === 'running') return;
   attempt += 1;
@@ -264,18 +266,24 @@ export function beginRun(
     dropped: 0,
     settling: null,
   });
-  startRun([...selection], [...moves], plan.fingerprint, (event) => {
-    if (mine !== attempt || snapshot.phase !== 'running') return;
-    if (event.kind === 'settling') {
-      // Interim figures, not output: they never enter the window or move `dropped`.
-      const { kind: _, ...settling } = event;
-      publish({ ...snapshot, settling });
-      return;
-    }
-    const events = appendEvent(event);
-    if (event.kind === 'gate-waiting') clearGateAnswer();
-    publish({ ...snapshot, steps: applyEvent(snapshot.steps, event), events, dropped });
-  }).then(
+  startRun(
+    [...selection],
+    [...moves],
+    plan.fingerprint,
+    (event) => {
+      if (mine !== attempt || snapshot.phase !== 'running') return;
+      if (event.kind === 'settling') {
+        // Interim figures, not output: they never enter the window or move `dropped`.
+        const { kind: _, ...settling } = event;
+        publish({ ...snapshot, settling });
+        return;
+      }
+      const events = appendEvent(event);
+      if (event.kind === 'gate-waiting') clearGateAnswer();
+      publish({ ...snapshot, steps: applyEvent(snapshot.steps, event), events, dropped });
+    },
+    approveGates,
+  ).then(
     (report) => {
       if (mine !== attempt || snapshot.phase !== 'running') return;
       const { settling: _, ...ended } = snapshot;

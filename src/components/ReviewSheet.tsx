@@ -19,7 +19,11 @@ interface ReviewSheetProps {
   moves: readonly MoveRequest[];
   mountPoint: string;
   onClose(): void;
-  onStartRun(paths: readonly string[], plan: Plan): void;
+  /**
+   * Starts the Run. `approveGates` is whether the user ticked the approval of every gated
+   * Step, so none waits on its Gate card (D285).
+   */
+  onStartRun(paths: readonly string[], plan: Plan, approveGates: boolean): void;
 }
 
 type Phase =
@@ -41,6 +45,7 @@ const glyphs = {
 
 export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: ReviewSheetProps) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  const [approveGates, setApproveGates] = useState(false);
   const selection = useRef([...paths]);
   const queuedMoves = useRef(moves.map((move) => ({ ...move })));
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -135,6 +140,9 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
   const gatesNeedPackage =
     phase.kind === 'dry-run' &&
     phase.results.some(({ result }) => result.kind === 'gate-needs-package');
+  // Never ticked for the user: approving root Steps is their call, made here, once per Run.
+  const canApprove = summary !== null && summary.gatedCount > 0 && !gatesNeedPackage;
+  const approved = canApprove && approveGates;
 
   return (
     <div className="review-sheet-layer">
@@ -305,11 +313,31 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
             Nothing runs until you press Start run.{' '}
             {gatesNeedPackage
               ? 'This copy of Leteo has no installed helper, so gated Steps will be skipped. Install leteo-bin from the AUR, or the .deb or .rpm, to run them. Steps that run as you still run.'
-              : 'Gated Steps ask for your password through polkit when the Run reaches them.'}{' '}
+              : approved
+                ? 'Gated Steps run as soon as the Run reaches them; polkit asks for your password once and remembers it for a few minutes. Dismissing its dialog brings back the Authenticate card for the rest.'
+                : 'Gated Steps ask for your password through polkit when the Run reaches them.'}{' '}
             On btrfs, snapshots can hold deleted data: the Run reports what was deleted and what was
             really freed.
           </span>
         </p>
+        {canApprove && summary && (
+          <label className="review-sheet__approve">
+            <span className="volume-check">
+              <input
+                className="volume-check__input"
+                type="checkbox"
+                checked={approveGates}
+                onChange={(event) => setApproveGates(event.currentTarget.checked)}
+              />
+              <CheckIcon size={12} className="volume-check__mark" />
+            </span>
+            <span>
+              Run the{' '}
+              {summary.gatedCount === 1 ? 'gated Step' : `${summary.gatedCount} gated Steps`}{' '}
+              without asking again
+            </span>
+          </label>
+        )}
         <footer className="review-sheet__footer">
           <span className="review-sheet__escape mono">Esc closes</span>
           <button
@@ -343,7 +371,7 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
             type="button"
             disabled={!canStart}
             onClick={() => {
-              if (canStart && 'plan' in phase) onStartRun(selection.current, phase.plan);
+              if (canStart && 'plan' in phase) onStartRun(selection.current, phase.plan, approved);
             }}
           >
             Start run

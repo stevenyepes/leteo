@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use leteo_core::domain::{
     blocking_dependency, gate_launch, GateDecision, GateSkipReason, MoveStage, NotRunReason,
-    OutputStream, PreflightResult, RunEvent, StepId, StepOutcome, StepResult,
+    OutputStream, PreflightResult, PrivilegedOp, RunEvent, StepId, StepOutcome, StepResult,
 };
 
 use super::gate::{run_gate, GateWait};
@@ -507,8 +507,9 @@ fn move_refused(stage: MoveStage, why: String, destination: &Path) -> StepOutcom
 /// It asks `gates` whether the helper is installed. When it is not, the
 /// Gate ends [`GateSkipReason::HelperMissing`] at once: no wait is opened,
 /// no [`RunEvent::GateWaiting`] is sent and nothing is launched, so the
-/// Run goes on to the next Step unattended (D187). Otherwise it opens the
-/// wait on `step` and sends [`RunEvent::GateWaiting`], then polls the wait
+/// Run goes on to the next Step unattended (D187). When the user approved
+/// every Gate of the Run on the Review sheet it launches at once, see
+/// [`run_approved`] (D285). Otherwise it opens the wait on `step` and sends [`RunEvent::GateWaiting`], then polls the wait
 /// and `stop` every [`POLL_INTERVAL`] until one of them answers. Silence is
 /// never taken for an answer: with neither, it waits on. The wait is
 /// closed however it ends.
@@ -537,6 +538,9 @@ fn run_gated(
         return StepOutcome::GateSkipped {
             reason: GateSkipReason::HelperMissing,
         };
+    }
+    if gates.wait.approved() {
+        return run_approved(step.id, op, stop, gates, on_event);
     }
     gates.wait.begin_wait(step.id);
     on_event(RunEvent::GateWaiting {
@@ -575,6 +579,36 @@ fn run_gated(
         }
         Some(GateDecision::Authenticate) => run_gate(step.id, op, (gates.launch)(), on_event),
     }
+}
+
+/// Runs the Gate `step`, whose `op` the user approved on the Review sheet
+/// with every other Gate of the Run (D285): no wait is opened and no
+/// [`RunEvent::GateWaiting`] sent, and it launches at once, as an answered
+/// Authenticate does, unless a Stop is pending. A polkit dialog the user
+/// dismissed or denied withdraws the approval, so each later Gate waits for
+/// its own answer again rather than raising one more dialog.
+fn run_approved(
+    step: StepId,
+    op: &PrivilegedOp,
+    stop: &StopHandle,
+    gates: &mut Gates<'_>,
+    on_event: &mut dyn FnMut(RunEvent),
+) -> StepOutcome {
+    if stop.is_requested() {
+        return StepOutcome::NotRun {
+            reason: NotRunReason::Stopped,
+        };
+    }
+    let outcome = run_gate(step, op, (gates.launch)(), on_event);
+    if matches!(
+        outcome,
+        StepOutcome::GateSkipped {
+            reason: GateSkipReason::PolkitDismissed | GateSkipReason::PolkitDenied
+        }
+    ) {
+        gates.wait.withdraw_approval();
+    }
+    outcome
 }
 
 /// Runs `argv` as Step `step` to its end: [`StepOutcome::Done`] when it

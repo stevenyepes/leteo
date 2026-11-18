@@ -78,6 +78,11 @@ pub async fn preflight(
 /// meanwhile (D275); the Run holds both busy slots until then, and
 /// `stop_run` ends the wait.
 ///
+/// With `approve_gates`, the user approved every gated Step on the Review
+/// sheet, so each one launches pkexec without waiting on its Gate card,
+/// until a polkit dialog is dismissed or denied (D285). It carries only a
+/// yes or no: what runs as root still comes from the reviewed Plan.
+///
 /// The user's protected paths are read afresh from the settings in
 /// `app_config_dir()` on the blocking thread, never taken from the Scan;
 /// settings that cannot be read refuse the Run before any Step starts.
@@ -85,11 +90,16 @@ pub async fn preflight(
 /// Every finished Run is recorded in the history under `app_data_dir()`.
 /// A data dir that cannot be resolved, or a line that cannot be written, is
 /// logged in one line: the Run goes on unrecorded, never refused.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a Tauri command's IPC arguments are its parameters, and Tauri injects its state ones"
+)]
 #[tauri::command]
 pub async fn start_run(
     selection: Vec<String>,
     moves: Vec<MovePath>,
     reviewed_fingerprint: String,
+    approve_gates: bool,
     on_event: Channel<RunEvent>,
     runs: State<'_, RunSession>,
     scans: State<'_, ScanSession>,
@@ -106,6 +116,9 @@ pub async fn start_run(
         }
     };
     let run = runs.begin(&scans).map_err(|e| e.to_string())?;
+    if approve_gates {
+        run.gate().approve_all();
+    }
     let scans = scans.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let settings = settings_store::load(&config_dir).map_err(|e| e.to_string())?;

@@ -654,6 +654,13 @@ expected size. Gated Steps sit on the amber Gate fill and show the backend's
 an amber pill counts the gated Steps beside a slate count of the Steps that run
 as the user. The heading shows the Plan's total expected size.
 
+When the Plan has a gated Step and the dry run has not found the helper missing,
+an amber checkbox above the hint reads "Run the N gated Steps without asking
+again". It is never ticked for the user. Ticked, the hint says gated Steps run as
+soon as the Run reaches them, that polkit asks once and remembers it for a few
+minutes, and that dismissing its dialog brings the Authenticate card back for the
+rest; Start run then sends the approval with the Plan (D285; Departure 69).
+
 The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that order.
 
 - **Start run is never the default-focused control.** Opening the sheet focuses
@@ -1583,6 +1590,12 @@ Where the app knowingly differs from the canvas:
     Gate and `list_snapshots`. It never lists without the user's Authenticate and
     is not recorded in History. **Prune selected** opens the review sheet for a
     new Plan, and the prune is a Run of its own.
+69. **The review sheet can approve every gated Step at once.** The board has no
+    such control: each Gate waits on its own card in the Run. A Plan of a dozen
+    orphan packages meant a dozen Authenticate clicks, though polkit itself asked
+    only once (`auth_admin_keep`, D11). The sheet adds an amber, unticked checkbox
+    beside the hint; approved Gates show no card, and their rows go from Queued
+    to Running like any Step's (D285).
 
 ## Fonts
 

@@ -558,10 +558,10 @@ export function Overview({
             setReview(null);
             onReviewOpenChange?.(false);
           }}
-          onStartRun={(paths, plan) => {
+          onStartRun={(paths, plan, approveGates) => {
             if (volume?.id !== activeReview.volumeId) return;
             // The moves the sheet was opened with, so the Run matches the reviewed Plan.
-            beginRun(paths, activeReview.moves, plan);
+            beginRun(paths, activeReview.moves, plan, approveGates);
             setReview(null);
             onReviewOpenChange?.(false);
             onStartRun?.();
