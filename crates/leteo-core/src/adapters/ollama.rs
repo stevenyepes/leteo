@@ -7,10 +7,15 @@
 //! header, then one row per model. A size such as `4.7 GB` holds one space and
 //! a time such as `3 weeks ago` several, so columns are split on runs of two
 //! or more spaces. Sizes are written by Ollama's `format.HumanBytes`, in
-//! decimal units (D227).
+//! decimal units (D227). A cloud model, such as `deepseek-v3.1:671b-cloud`,
+//! keeps no weights on disk and prints `-` for its SIZE; it holds no space to
+//! reclaim, so its row is skipped.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+/// The SIZE `ollama list` prints for a cloud model, which has no local weights.
+const CLOUD_SIZE: &str = "-";
 
 /// The header `ollama list` prints first, column by column.
 const HEADER: [&str; 4] = ["NAME", "ID", "SIZE", "MODIFIED"];
@@ -73,8 +78,9 @@ impl std::error::Error for ParseError {}
 /// The models `ollama list` printed, in output order.
 ///
 /// The first non-blank line must be the header; blank lines are skipped, so
-/// the header alone gives no models. A row that does not split into exactly 4
-/// columns, or whose SIZE does not parse, is an error.
+/// the header alone gives no models. A cloud model's row, whose SIZE is `-`,
+/// is skipped. A row that does not split into exactly 4 columns, or whose
+/// SIZE does not parse, is an error.
 pub fn parse_list(stdout: &str) -> Result<Vec<Model>, ParseError> {
     let mut lines = stdout
         .lines()
@@ -97,24 +103,30 @@ pub fn parse_list(stdout: &str) -> Result<Vec<Model>, ParseError> {
         }
     }
     lines
-        .map(|(line, text)| {
+        .filter_map(|(line, text)| {
             let fields = columns(text);
             let [name, _id, size, _modified] = fields[..] else {
-                return Err(ParseError {
+                return Some(Err(ParseError {
                     line,
                     reason: ParseReason::Columns {
                         found: fields.len(),
                     },
-                });
+                }));
             };
-            let size_bytes = parse_size(size).ok_or(ParseError {
-                line,
-                reason: ParseReason::Size,
-            })?;
-            Ok(Model {
-                name: name.to_string(),
-                size_bytes,
-            })
+            if size == CLOUD_SIZE {
+                return None;
+            }
+            Some(
+                parse_size(size)
+                    .map(|size_bytes| Model {
+                        name: name.to_string(),
+                        size_bytes,
+                    })
+                    .ok_or(ParseError {
+                        line,
+                        reason: ParseReason::Size,
+                    }),
+            )
         })
         .collect()
 }
@@ -233,6 +245,21 @@ mod tests {
     fn the_header_alone_gives_no_models() {
         assert_eq!(parse_list(EMPTY), Ok(vec![]));
         assert_eq!(parse_list("\nNAME  ID  SIZE  MODIFIED\n\n"), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_cloud_model_is_skipped() {
+        let stdout = "NAME                        ID              SIZE      MODIFIED\n\
+            llama3.2:latest             a80c4f17acd5    2.0 GB    11 months ago\n\
+            deepseek-v3.1:671b-cloud    d3749919e45f    -         11 months ago\n\
+            gpt-oss:20b                 17052f91a42e    13 GB     11 months ago\n";
+        assert_eq!(
+            parse_list(stdout),
+            Ok(vec![
+                model("llama3.2:latest", 2_000_000_000),
+                model("gpt-oss:20b", 13_000_000_000),
+            ])
+        );
     }
 
     #[test]
