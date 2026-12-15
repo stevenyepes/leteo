@@ -44,9 +44,10 @@ interface ScanActionsProps {
 }
 
 /*
- * A selected Volume can be rescanned while no Scan runs. Disabled actions say why
- * through a tooltip and aria-describedby. The tooltip sits on a wrapper because
- * disabled buttons get no mouse events in some webviews (WebKitGTK among them).
+ * A selected Volume can be rescanned while no Scan runs. An unavailable action is
+ * aria-disabled, not disabled, so it keeps its tab stop: its reason is a rendered
+ * element, named by aria-describedby and shown under the button on hover and on
+ * keyboard focus, never only a title tooltip.
  */
 export function ScanActions({
   onRescan,
@@ -66,9 +67,9 @@ export function ScanActions({
     <button
       type="button"
       className="button button--secondary"
-      disabled={!rescanEnabled}
+      aria-disabled={rescanEnabled ? undefined : true}
       aria-describedby={rescanEnabled ? undefined : rescanReasonId}
-      onClick={onRescan}
+      onClick={rescanEnabled ? onRescan : undefined}
     >
       <RescanIcon size={15} />
       Rescan
@@ -79,11 +80,11 @@ export function ScanActions({
       ref={reviewPlanRef}
       type="button"
       className="button button--primary"
-      disabled={!reviewPlanEnabled}
+      aria-disabled={reviewPlanEnabled ? undefined : true}
       aria-describedby={reviewPlanEnabled ? undefined : reviewPlanReasonId}
       aria-haspopup={reviewPlanEnabled ? 'dialog' : undefined}
       aria-expanded={reviewPlanEnabled ? (reviewPlanExpanded ?? false) : undefined}
-      onClick={onReviewPlan}
+      onClick={reviewPlanEnabled ? onReviewPlan : undefined}
     >
       Review plan
     </button>
@@ -94,26 +95,22 @@ export function ScanActions({
       {rescanEnabled ? (
         rescanButton
       ) : (
-        <>
-          <span className="action-tooltip" title={rescanReason}>
-            {rescanButton}
-          </span>
-          <span id={rescanReasonId} className="visually-hidden">
+        <span className="action-tooltip">
+          {rescanButton}
+          <span id={rescanReasonId} className="action-tooltip__reason">
             {rescanReason}
           </span>
-        </>
+        </span>
       )}
       {reviewPlanEnabled ? (
         reviewPlanButton
       ) : (
-        <>
-          <span className="action-tooltip" title={reviewPlanReason}>
-            {reviewPlanButton}
-          </span>
-          <span id={reviewPlanReasonId} className="visually-hidden">
+        <span className="action-tooltip">
+          {reviewPlanButton}
+          <span id={reviewPlanReasonId} className="action-tooltip__reason">
             {reviewPlanReason}
           </span>
-        </>
+        </span>
       )}
     </>
   );

@@ -288,7 +288,7 @@ describe('Overview', () => {
     expect(screen.getByRole('button', { name: 'Scan' })).toHaveAccessibleDescription(
       'No Volume detected yet, so there is nothing to scan.',
     );
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
       'No Volume detected yet, so there is nothing to scan.',
@@ -346,13 +346,13 @@ describe('Overview', () => {
     render(<Overview volume={volume} onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
     const rescan = screen.getByRole('button', { name: 'Rescan' });
-    expect(rescan).toBeEnabled();
+    expect(rescan).not.toHaveAttribute('aria-disabled');
     fireEvent.click(rescan);
     expect(invoke).toHaveBeenCalledWith('start_scan', {
       volumeId: volume.id,
       onProgress: expect.any(Channel),
     });
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
       'A Scan is already running.',
@@ -521,9 +521,16 @@ describe('Overview', () => {
         'title',
         result.items[0]?.command,
       );
-      expect(card?.querySelector('.badge--sudo') !== null).toBe(
-        result.items.some((item) => item.clean.kind === 'privileged'),
-      );
+      const gated = result.items.some((item) => item.clean.kind === 'privileged');
+      expect(card?.querySelector('.badge--gated') !== null).toBe(gated);
+      if (gated) {
+        const badge = card?.querySelector('.badge--gated');
+        expect(badge).toHaveTextContent(
+          'Some Items are gated · admin: they need admin rights through polkit',
+        );
+        expect(badge?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+      }
+      expect(card).not.toHaveTextContent(/sudo/i);
     }
     expect(container.querySelector('.category-card')).not.toHaveTextContent('Empty category');
     expect(cards[0]).toHaveClass('category-card--selected');
@@ -951,7 +958,7 @@ describe('Overview', () => {
       render(<Overview volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
       expect(button).toHaveAttribute('aria-describedby');
       expect(button).toHaveAccessibleDescription(
         'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
@@ -964,7 +971,10 @@ describe('Overview', () => {
       expect(getSelection().size).toBeGreaterThan(0);
       render(<Overview volume={{ ...volume, id: 'another-volume' }} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
-      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
     });
 
     it('requires a selected Item in the shown Volume report', async () => {
@@ -978,7 +988,7 @@ describe('Overview', () => {
       });
       render(<Overview volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
       expect(button).toHaveAccessibleDescription(
         'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
       );
@@ -1014,7 +1024,7 @@ describe('Overview', () => {
       mockReviewPlan();
       render(<Overview volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-disabled');
       fireEvent.click(button);
       expect(invoke).toHaveBeenCalledWith('build_plan', {
         selection: [],
@@ -1044,7 +1054,10 @@ describe('Overview', () => {
       render(<Overview volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       fireEvent.click(screen.getAllByRole('button', { name: 'Rescan' })[0]);
-      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
       await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
     });
 
@@ -1054,7 +1067,7 @@ describe('Overview', () => {
       mockReviewPlan();
       render(<Overview volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-disabled');
       expect(button).toHaveAttribute('aria-haspopup', 'dialog');
       expect(button).toHaveAttribute('aria-expanded', 'false');
       expect(button.closest('.action-tooltip')).toBeNull();

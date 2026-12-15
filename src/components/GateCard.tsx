@@ -1,6 +1,14 @@
 import type { PrivilegedOp } from '../lib/scan';
 import { InfoIcon, LockIcon, ShieldIcon } from './icons';
 
+/** What the Details disclosure holds, counted: `1 op · 2 commands`. */
+function detailsCount(ops: number, commands: number): string {
+  const parts: string[] = [];
+  if (ops > 0) parts.push(`${ops} op${ops === 1 ? '' : 's'}`);
+  if (commands > 0) parts.push(`${commands} command${commands === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
 /**
  * A Gate that waits on the user: exactly what root will run, as the backend sent it, and the
  * user's Skip or Authenticate. Nothing here builds a command; it only joins the argvs it was
@@ -55,19 +63,29 @@ export function GateCard({
         <div className="run-gate__line">
           <span className="run-gate__prompt">$</span> {launch.join(' ')}
         </div>
-        {ops.map((op, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the ops are fixed for the waiting Gate, in launch order
-          <div key={index} className="run-gate__line">
-            <span className="run-gate__mark">op</span> {JSON.stringify(op)}
-          </div>
-        ))}
-        {commands.map((argv, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
-          <div key={index} className="run-gate__line run-gate__line--command">
-            <span className="run-gate__mark">→</span> {argv.join(' ')}
-          </div>
-        ))}
       </div>
+      {/* The pkexec line stays in view; the op JSON and the helper's argvs are one click away. */}
+      {ops.length > 0 || commands.length > 0 ? (
+        <details className="run-gate__details">
+          <summary className="run-gate__summary">
+            Details <span className="mono">· {detailsCount(ops.length, commands.length)}</span>
+          </summary>
+          <div className="run-gate__well mono">
+            {ops.map((op, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: the ops are fixed for the waiting Gate, in launch order
+              <div key={index} className="run-gate__line">
+                <span className="run-gate__mark">op</span> {JSON.stringify(op)}
+              </div>
+            ))}
+            {commands.map((argv, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
+              <div key={index} className="run-gate__line run-gate__line--command">
+                <span className="run-gate__mark">→</span> {argv.join(' ')}
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
       <p className="run-gate__hint">
         <InfoIcon size={14} />
         <span>

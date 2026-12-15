@@ -140,7 +140,7 @@ describe('deriveOverview cards', () => {
       size: '≥ 250 B',
       command: "rm -- '/first'",
       moreCommands: 1,
-      sudo: true,
+      gated: true,
     });
   });
 

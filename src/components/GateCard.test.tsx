@@ -118,6 +118,57 @@ describe('GateCard', () => {
     ]);
   });
 
+  it('keeps the pkexec line in view and folds the op JSON and helper argvs into Details', () => {
+    const commands = [
+      ['/usr/bin/paccache', '-r', '-k', '1'],
+      ['/usr/bin/paccache', '-r', '-u', '-k', '0'],
+    ];
+    const { container } = render(
+      <GateCard
+        title="Trim the pacman cache"
+        launch={LAUNCH}
+        ops={[OP]}
+        commands={commands}
+        subject="Step"
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    const details = container.querySelector('details.run-gate__details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    expect(details?.querySelector('summary')).toHaveTextContent('Details · 1 op · 2 commands');
+    const launchLine = container.querySelector('.run-gate__line');
+    expect(launchLine?.textContent).toBe(`$ ${LAUNCH.join(' ')}`);
+    expect(details?.contains(launchLine ?? null)).toBe(false);
+    const folded = [...(details?.querySelectorAll('.run-gate__line') ?? [])].map(
+      (line) => line.textContent,
+    );
+    expect(folded).toEqual([
+      `op ${JSON.stringify(OP)}`,
+      `→ ${commands[0]?.join(' ')}`,
+      `→ ${commands[1]?.join(' ')}`,
+    ]);
+    // The human hint stays outside the disclosure.
+    expect(details?.contains(container.querySelector('.run-gate__hint'))).toBe(false);
+  });
+
+  it('has no Details when the Gate sends neither an op nor a command', () => {
+    const { container } = render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[]}
+        commands={[]}
+        subject="Step"
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    expect(container.querySelector('details')).toBeNull();
+    expect(container.querySelectorAll('.run-gate__line')).toHaveLength(1);
+  });
+
   it.each([
     ['Step', 'skips this Step;'],
     ['listing', 'skips this listing;'],

@@ -242,7 +242,15 @@ function CategoryCards({
                 <span className={`badge badge--${card.tone}`}>
                   {card.tone === 'safe' ? 'Safe · regenerates' : 'Your call'}
                 </span>
-                {card.sudo ? <span className="badge badge--sudo">sudo</span> : null}
+                {card.gated ? (
+                  // Privilege is its own amber mark beside the safety badge, never a recolour of it.
+                  <span className="badge badge--gated">
+                    <LockIcon className="badge__lock" />
+                    <span className="visually-hidden">Some Items are </span>
+                    gated · admin
+                    <span className="visually-hidden">: they need admin rights through polkit</span>
+                  </span>
+                ) : null}
                 {card.protectedCount ? (
                   <span className="category-card__protected">
                     <LockIcon />

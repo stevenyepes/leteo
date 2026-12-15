@@ -19,7 +19,8 @@ export interface OverviewCard {
   size: string;
   command: string;
   moreCommands: number;
-  sudo: boolean;
+  /** Any Item's clean is a privileged op, so its Step is a Gate through polkit. */
+  gated: boolean;
   /** How many of the card's Items, of either colour, are protected. */
   protectedCount: number;
   detail: string;
@@ -109,7 +110,7 @@ export function deriveOverview(
     let amberInCard = 0;
     let protectedCount = 0;
     let incomplete = false;
-    let sudo = false;
+    let gated = false;
     let categorySelected = false;
 
     for (const item of result.items) {
@@ -136,7 +137,7 @@ export function deriveOverview(
         categorySelected = true;
       }
       if (!item.sizeComplete) incomplete = true;
-      if (item.clean.kind === 'privileged') sudo = true;
+      if (item.clean.kind === 'privileged') gated = true;
     }
 
     if (categorySelected) selectedCategories += 1;
@@ -163,7 +164,7 @@ export function deriveOverview(
       size: incomplete ? `≥ ${size}` : size,
       command: first.command,
       moreCommands: commands.size - 1,
-      sudo,
+      gated,
       protectedCount,
       detail: `${itemCount(result.items.length)}${tone === 'safe' && amberInCard > 0 ? ` · ${amberInCard} need your call` : ''}`,
     });

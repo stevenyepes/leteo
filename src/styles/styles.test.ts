@@ -194,8 +194,8 @@ describe('tokens.css', () => {
     ['--space-5-5', '22px'],
     ['--space-6', '24px'],
     ['--space-8', '32px'],
-    ['--text-2xs', '10px'],
-    ['--text-xs', '11px'],
+    ['--text-2xs', '11px'],
+    ['--text-xs', '12px'],
     ['--text-sm', '12px'],
     ['--text-md', '13px'],
     ['--text-base', '14px'],
@@ -304,6 +304,92 @@ describe('tokens.css', () => {
     ['--tone-on-primary', '--text-on-primary'],
   ])('maps %s to %s', (alias, accent) => {
     expect(tokenValue(alias)).toBe(`var(${accent})`);
+  });
+});
+
+// WCAG 2.x relative luminance and contrast ratio, for the colours tokens.css defines.
+type Rgb = readonly [number, number, number];
+
+function hexOf(name: string): Rgb {
+  const value = tokenValue(name) ?? '';
+  const match = value.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+  if (!match) throw new Error(`${name} is not a six-digit hex colour: ${value}`);
+  return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
+}
+
+function rgbaOf(name: string): { rgb: Rgb; alpha: number } {
+  const value = tokenValue(name) ?? '';
+  const match = value.match(/^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/);
+  if (!match) throw new Error(`${name} is not an rgba() colour: ${value}`);
+  return { rgb: [Number(match[1]), Number(match[2]), Number(match[3])], alpha: Number(match[4]) };
+}
+
+/** A translucent token laid over an opaque ground. */
+function over(name: string, ground: Rgb): Rgb {
+  const { rgb, alpha } = rgbaOf(name);
+  const mix = (i: 0 | 1 | 2) => rgb[i] * alpha + ground[i] * (1 - alpha);
+  return [mix(0), mix(1), mix(2)];
+}
+
+function luminance(rgb: Rgb): number {
+  const [r, g, b] = rgb.map((channel) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe('text contrast', () => {
+  const app = hexOf('--bg-app');
+  const panel = over('--bg-panel', app);
+  const grounds: [string, Rgb][] = [
+    ['--bg-app', app],
+    ['--bg-sidebar', hexOf('--bg-sidebar')],
+    ['--bg-well', hexOf('--bg-well')],
+    ['--bg-panel over --bg-app', panel],
+    ['--bg-panel-hover over --bg-panel', over('--bg-panel-hover', panel)],
+  ];
+
+  it.each(grounds)('gives muted text at least WCAG AA 4.5:1 on %s', (_, ground) => {
+    expect(contrast(hexOf('--text-muted'), ground)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps muted text dimmer than secondary text, so the hierarchy holds', () => {
+    expect(luminance(hexOf('--text-muted'))).toBeLessThan(luminance(hexOf('--text-secondary')));
+  });
+
+  it('matches the ratios tokens.css quotes', () => {
+    expect(contrast(hexOf('--text-muted'), app).toFixed(2)).toBe('6.43');
+    expect(contrast(hexOf('--text-muted'), panel).toFixed(2)).toBe('5.91');
+  });
+});
+
+describe('type sizes', () => {
+  // Every rule of app.css as [selector, declarations].
+  const rules = [...appCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(
+    (match) => [match[1].trim().split('\n').pop() ?? '', match[2]] as const,
+  );
+
+  it('sets no content text under 12px: --text-xs is 12px', () => {
+    expect(Number.parseInt(tokenValue('--text-xs') ?? '', 10)).toBeGreaterThanOrEqual(12);
+  });
+
+  // An 11px uppercase mono label has ~7.6px capitals, taller than a 12px Inter x-height.
+  it('keeps --text-2xs for uppercase labels and badges only', () => {
+    const small = rules.filter(([, body]) => body.includes('var(--text-2xs)'));
+    expect(small.length).toBeGreaterThan(0);
+    const offenders = small
+      .filter(
+        ([selector, body]) =>
+          !/text-transform:\s*uppercase/.test(body) && selector !== '.trend__tick-label',
+      )
+      .map(([selector]) => selector);
+    expect(offenders).toEqual([]);
   });
 });
 

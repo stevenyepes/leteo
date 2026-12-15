@@ -58,12 +58,16 @@ describe('ScanActions', () => {
     const button = screen.getByRole('button', { name: 'Rescan' });
     const reasonId = button.getAttribute('aria-describedby');
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(reasonId).toBeTruthy();
     expect(document.getElementById(reasonId ?? '')).toHaveTextContent(reason);
     expect(button).toHaveAccessibleDescription(reason);
     expect(button).not.toHaveAttribute('title');
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
     fireEvent.click(button);
     expect(onRescan).not.toHaveBeenCalled();
   });
@@ -73,9 +77,13 @@ describe('ScanActions', () => {
     render(<Header title="Overview" actions={<ScanActions />} />);
     const button = screen.getByRole('button', { name: 'Rescan' });
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAccessibleDescription(reason);
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
   });
 
   it('keeps Review plan disabled with its existing reason', () => {
@@ -83,11 +91,15 @@ describe('ScanActions', () => {
     const button = screen.getByRole('button', { name: 'Review plan' });
     const reason = 'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveAccessibleDescription(reason);
     expect(button).not.toHaveAttribute('title');
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
   });
 
   it('enables Review plan with a handler and opens a dialog', () => {
@@ -133,16 +145,33 @@ describe('ScanActions', () => {
     const button = screen.getByRole('button', { name: 'Review plan' });
     const reasonId = button.getAttribute('aria-describedby');
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveClass('button', 'button--primary');
     expect(reasonId).toBeTruthy();
     expect(document.getElementById(reasonId ?? '')).toHaveTextContent(reason);
     expect(button).toHaveAccessibleDescription(reason);
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
     expect(reviewPlanRef.current).toBe(button);
     fireEvent.click(button);
     expect(onReviewPlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unavailable action on the tab order, its reason a rendered element in its wrapper', () => {
+    render(<ScanActions />);
+    for (const name of ['Rescan', 'Review plan']) {
+      const button = screen.getByRole('button', { name });
+      button.focus();
+      expect(button).toHaveFocus();
+      const reason = document.getElementById(button.getAttribute('aria-describedby') ?? '');
+      expect(reason).toHaveClass('action-tooltip__reason');
+      expect(reason).not.toHaveClass('visually-hidden');
+      expect(reason?.parentElement).toBe(button.closest('.action-tooltip'));
+    }
   });
 
   it('gives Review plan no size badge', () => {

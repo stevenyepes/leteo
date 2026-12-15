@@ -129,8 +129,8 @@ element.
 | `--tone-decision-card` | `var(--accent-amber-faint)` | added; Gate card fill |
 | `--tone-card-selected` | `var(--accent-violet-faint)` | added; selected card fill |
 | `--tone-toggle-edge` | `var(--accent-gray-600)` | added; unselected toggle edge |
-| `--tone-tag-fill` | `var(--border-glass)` | added; `sudo` tag fill |
-| `--tone-tag-text` | `var(--slate-300)` | added; `sudo` tag text |
+| `--tone-tag-fill` | `var(--border-glass)` | added; the canvas's `sudo` tag fill, now slate tags |
+| `--tone-tag-text` | `var(--slate-300)` | added; the canvas's `sudo` tag text, now slate tags |
 | `--tone-surface` | `var(--bg-panel)` | added; panel fill |
 | `--tone-surface-edge` | `var(--border-glass)` | added; panel border |
 | `--tone-surface-hover` | `var(--bg-panel-hover)` | added; panel hover fill |
@@ -141,7 +141,7 @@ element.
 | `--tone-on-primary` | `var(--text-on-primary)` | added; primary button text |
 | `--text-primary` | `#f3f4f6` | copied from Demeteo `src/App.css` |
 | `--text-secondary` | `#9ca3af` | copied from Demeteo `src/App.css` |
-| `--text-muted` | `#6b7280` | copied from Demeteo `src/App.css` |
+| `--text-muted` | `#8b93a1` | added: Demeteo's `#6b7280` is 4.12:1 on `--bg-app`, under WCAG AA; this is 6.43:1, and 5.91:1 on `--bg-panel` (checked in `styles.test.ts`) |
 | `--text-dark` | `#1f2937` | copied from Demeteo `src/App.css` |
 | `--text-control` | `#d1d5db` | measured: `overview`, Rescan button text |
 | `--text-on-primary` | `#ffffff` | measured: `overview`, Review plan text |
@@ -168,8 +168,8 @@ element.
 | `--space-5-5` | `22px` | measured: `overview`, header padding-y, brand block padding-bottom |
 | `--space-6` | `24px` | measured: `overview`, body padding-y, Capacity grid `gap` |
 | `--space-8` | `32px` | measured: `overview`, header and body padding-x |
-| `--text-2xs` | `10px` | measured: `overview`, section labels and the "Volume" label |
-| `--text-xs` | `11px` | measured: `overview`, Volume picker second line |
+| `--text-2xs` | `11px` | added: the canvas draws 10px. Uppercase mono labels and badges only, whose capitals stand taller than a 12px Inter x-height (checked in `styles.test.ts`) |
+| `--text-xs` | `12px` | added: the canvas draws 11px; content text is never under 12px |
 | `--text-sm` | `12px` | measured: `overview`, header meta line, Volume picker first line |
 | `--text-md` | `13px` | measured: `overview`, "Inspect snapshots" link |
 | `--text-base` | `14px` | measured: `overview`, rail entries and buttons (body size) |
@@ -201,6 +201,16 @@ cyan marks selection and emerald marks running agents); here selection is violet
 Ruby is the only red. Never use a raw red. Keyboard focus is a 2px
 `--tone-focus` outline, offset 2px, on every focusable control.
 
+**Safety and privilege are two marks, never one colour.** A Category or Item keeps
+its safety colour (emerald when it regenerates, amber when it is the user's call),
+and a privileged clean adds an amber lock beside it: so the pacman cache is an
+emerald "Safe · regenerates" badge with an amber lock, on its Overview card (the
+**gated · admin** tag) and its Category row (the lock on the badge). Once it is a
+Step, safety is settled and only privilege is left, so the review sheet and the
+Run draw the gated Step amber (`gated · admin`, the Gate card). Privilege is named
+one way everywhere: "gated" for the Step, "admin rights" and "polkit" for what it
+asks; never "sudo", since Leteo never runs sudo.
+
 ## Type
 
 Fonts are named by role, not by face.
@@ -211,7 +221,7 @@ Fonts are named by role, not by face.
 | UI | `--font-sans` | Inter | Body text, buttons, rail entries, hints |
 | Machine values | `--font-mono` | Fira Code | Paths, sizes, commands and statuses, the app version, Volume names, and small section labels |
 
-Small section labels (`.label`) are uppercase mono at `--text-2xs` (10px), weight
+Small section labels (`.label`) are uppercase mono at `--text-2xs` (11px), weight
 400, tracked at `--tracking-label` (0.14em), in `--tone-label`. Anything a machine
 produced uses `.mono`.
 
@@ -300,6 +310,9 @@ Scan of the selected Volume and is disabled, with an accessible reason, while a
 Scan is running or no Volume is selected. **Review plan** opens the review sheet
 when this Volume's report is shown, the selection is non-empty and no Scan is
 running. Otherwise it is disabled with an accessible reason. It has no size badge.
+A disabled header action is `aria-disabled`, not `disabled`, so it keeps its tab
+stop: its reason is a rendered element, its `aria-describedby` target, shown under
+the button on hover and on keyboard focus rather than only as a `title` tooltip.
 
 A completed Scan shows a **Capacity** glass panel. Its four stats are **Free
 now**, **Selected to reclaim**, **Free after plan** and **Needs your call**. Their
@@ -315,8 +328,9 @@ less space may be freed than deleted. **Inspect snapshots** opens the Snapshots
 rail entry. The note makes no promise to add a snapshot Step.
 
 **What can go** is a grid of cards for Categories with Items. Each card shows
-its label, Item count, total size in mono, safety badge, a `sudo` tag when any
-Item needs privilege, and the largest Item's exact command in mono. When there
+its label, Item count, total size in mono, safety badge, an amber **gated · admin**
+tag with a lock when any Item's clean is a privileged op (read out as needing admin
+rights through polkit), and the largest Item's exact command in mono. When there
 are other distinct commands, it adds `and N more`. An incomplete Item size
 marks the card size with `≥`. A card with any regenerating Item is emerald and
 has an `aria-pressed` toggle for those Items; amber Items in that card remain
@@ -739,8 +753,10 @@ never a rebuilt one (D161):
   Run stops after it.", because a Stop never signals a launched Gate (D174).
 - **Steps.** Every Plan Step, in Plan order, with its glyph in a 24px disc, its
   title, its `display` verbatim in mono, a mono state badge, a detail line and a
-  size: the expected size until it finishes, then the deleted size. Each row is a
-  keyboard stop named "Step N: title, state". The badge reads one of ten labels,
+  size: the expected size until it finishes, then the deleted size. The list is
+  one tab stop: the arrow keys, Home and End move between its rows, wrapping, and
+  the stop rests on the row last focused, else the Step waiting on you, else the
+  running one, else the first. Each row is named "Step N: title, state". The badge reads one of ten labels,
   so no state relies on colour:
 
   | Label | Tone and glyph | Detail |
@@ -767,7 +783,9 @@ never a rebuilt one (D161):
   (D172, D176). The Step's row reads Waiting on you and opens the Gate card under
   its title: an amber-edged card headed "Needs admin rights" (Departure 35), then
   "Root will run" over a dark mono well holding the `pkexec` line from the event's
-  `launch`, the helper op and each command the helper builds. A cyan hint says
+  `launch`. The helper op and each command the helper builds sit under a closed
+  **Details** disclosure that counts them (`Details · 1 op · 2 commands`); the
+  Step's row above still shows its `display` verbatim. A cyan hint says
   "The system will ask for your password; Leteo never sees it" (Departure 38),
   names `com.stvcloud.leteo.helper` and says a dismissed or denied dialog skips the
   Step, which is not a failure. **Skip** (secondary) and **Authenticate** (amber

@@ -416,12 +416,63 @@ describe('RunView Step list', () => {
     for (const step of statesPlan.steps) {
       const row = stepRow(step.id);
       const label = badge(step.id) ?? '';
-      expect(row.tabIndex).toBeGreaterThanOrEqual(0);
       expect(row.closest('[inert], [disabled], [aria-disabled="true"]')).toBeNull();
       row.focus();
       expect(document.activeElement).toBe(row);
       expect(row).toHaveAccessibleName(new RegExp(`Step ${step.id}\\b.*${step.title}.*${label}`));
     }
+  });
+
+  it('makes the Step list one tab stop, moved by the arrow keys, Home and End', () => {
+    startRun(undefined, statesPlan);
+    const stops = () => stepRows().filter((row) => row.tabIndex === 0);
+    expect(stops()).toEqual([stepRow(1)]);
+    expect(
+      stepRows()
+        .slice(1)
+        .every((row) => row.tabIndex === -1),
+    ).toBe(true);
+
+    stepRow(1).focus();
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowDown' });
+    expect(stepRow(2)).toHaveFocus();
+    expect(stops()).toEqual([stepRow(2)]);
+
+    fireEvent.keyDown(stepRow(2), { key: 'End' });
+    const last = statesPlan.steps.length;
+    expect(stepRow(last)).toHaveFocus();
+    fireEvent.keyDown(stepRow(last), { key: 'ArrowDown' });
+    expect(stepRow(1)).toHaveFocus();
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowUp' });
+    expect(stepRow(last)).toHaveFocus();
+    fireEvent.keyDown(stepRow(last), { key: 'Home' });
+    expect(stepRow(1)).toHaveFocus();
+    expect(stops()).toEqual([stepRow(1)]);
+
+    // The chosen stop survives the Run moving on.
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowDown' });
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    finish(1, { outcome: 'done' });
+    expect(stops()).toEqual([stepRow(2)]);
+  });
+
+  it('leaves keys inside a row alone', () => {
+    startRun(undefined, statesPlan);
+    const row = stepRow(1);
+    const inner = document.createElement('button');
+    row.appendChild(inner);
+    inner.focus();
+    fireEvent.keyDown(inner, { key: 'ArrowDown' });
+    expect(inner).toHaveFocus();
+    inner.remove();
+  });
+
+  it('puts the tab stop on the running Step until the user picks a row', () => {
+    startRun(undefined, statesPlan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    finish(1, { outcome: 'done' });
+    act(() => sendEvent({ kind: 'step-started', step: 2 }));
+    expect(stepRows().filter((row) => row.tabIndex === 0)).toEqual([stepRow(2)]);
   });
 
   it('reads Finished after every Step ends done', async () => {

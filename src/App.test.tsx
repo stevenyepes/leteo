@@ -598,8 +598,11 @@ describe('App', () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'Build artifacts' }));
     expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument();
@@ -795,7 +798,7 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     const review = screen.getByRole('button', { name: 'Review plan' });
-    expect(review).toBeDisabled();
+    expect(review).toHaveAttribute('aria-disabled', 'true');
     expect(review).toHaveAccessibleDescription('A Run is already running.');
     fireEvent.click(review);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

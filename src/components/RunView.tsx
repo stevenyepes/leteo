@@ -1,4 +1,14 @@
-import { type JSX, memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type FocusEvent,
+  type JSX,
+  type KeyboardEvent,
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { formatBytes } from '../lib/format';
 import { type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
 import type { PrivilegedOp } from '../lib/scan';
@@ -297,6 +307,72 @@ function StepDetail({ detail, destination }: { detail: string; destination: stri
   );
 }
 
+/** The Step list's rows: its `li` children that take focus, Step rows and the pin check row. */
+function rowsOf(list: HTMLOListElement): HTMLLIElement[] {
+  return [...list.children].filter(
+    (child): child is HTMLLIElement =>
+      child instanceof HTMLLIElement && child.hasAttribute('tabindex'),
+  );
+}
+
+/**
+ * Makes the Step list one tab stop: the row last focused keeps tabindex 0, the rest -1, and
+ * the arrow keys, Home and End move between rows, wrapping as the category tables do. Until a
+ * row is focused, the stop is the Step waiting on the user, else the running one, else the
+ * first. Rows are read from the DOM, so the pin check row, drawn elsewhere, is one of them.
+ */
+function useRovingRows() {
+  const listRef = useRef<HTMLOListElement>(null);
+  const chosen = useRef<HTMLLIElement | null>(null);
+
+  function sync() {
+    const list = listRef.current;
+    if (!list) return;
+    const rows = rowsOf(list);
+    const stop =
+      (chosen.current !== null && rows.includes(chosen.current) ? chosen.current : null) ??
+      rows.find((row) => row.classList.contains('run-step--waiting')) ??
+      rows.find((row) => row.classList.contains('run-step--running')) ??
+      rows[0];
+    for (const row of rows) row.tabIndex = row === stop ? 0 : -1;
+  }
+
+  // Every render: a row may have mounted, or the waiting Step moved on.
+  useLayoutEffect(sync);
+
+  function onFocus(event: FocusEvent<HTMLOListElement>) {
+    const list = listRef.current;
+    if (!list || !(event.target instanceof HTMLLIElement)) return;
+    if (!rowsOf(list).includes(event.target)) return;
+    chosen.current = event.target;
+    sync();
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLOListElement>) {
+    const list = listRef.current;
+    // Only the row itself moves; keys inside it (Retry, the Gate card) are left alone.
+    if (!list || !(event.target instanceof HTMLLIElement)) return;
+    const rows = rowsOf(list);
+    const index = rows.indexOf(event.target);
+    if (index < 0) return;
+    const next =
+      event.key === 'ArrowDown'
+        ? index + 1
+        : event.key === 'ArrowUp'
+          ? index - 1
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? rows.length - 1
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    rows[(next + rows.length) % rows.length]?.focus();
+  }
+
+  return { listRef, onFocus, onKeyDown };
+}
+
 /** One Step of the Plan; memoised so an output line re-renders no row. */
 const StepRow = memo(function StepRow({
   step,
@@ -357,7 +433,7 @@ const StepRow = memo(function StepRow({
   return (
     <li
       ref={rowRef}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: each Step row is a keyboard stop so its state can be read in turn
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the Step list is one tab stop, its rows reached by arrow keys so each state can be read in turn
       tabIndex={0}
       aria-label={`Step ${step.id}: ${step.title}, ${view.label}`}
       aria-describedby={describedBy}
@@ -572,6 +648,7 @@ export function RunView({ onRetry, onPrune, onRescan }: RunViewProps = {}) {
   const statusRef = useRef<HTMLSpanElement>(null);
   const [stopping, setStopping] = useState(false);
   const [stopMessage, setStopMessage] = useState<string>();
+  const steps = useRovingRows();
 
   useEffect(() => {
     statusRef.current?.focus();
@@ -659,7 +736,13 @@ export function RunView({ onRetry, onPrune, onRescan }: RunViewProps = {}) {
       <div className="run-view__body">
         <div className="run-view__main">
           {run.phase !== 'idle' ? (
-            <ol className="glass-panel run-view__steps" aria-label="Steps">
+            <ol
+              ref={steps.listRef}
+              className="glass-panel run-view__steps"
+              aria-label="Steps"
+              onFocus={steps.onFocus}
+              onKeyDown={steps.onKeyDown}
+            >
               {run.plan.steps.map((step, index) => {
                 const state = run.steps[index];
                 return state ? (

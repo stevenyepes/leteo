@@ -138,10 +138,15 @@
   --tone-control: var(--text-control);
   --tone-on-primary: var(--text-on-primary);
 
-  /* Text colours (copied) */
+  /*
+   * Text colours (copied, but for --text-muted). Demeteo's #6b7280 reads 4.12:1 on
+   * --bg-app, under WCAG AA's 4.5:1, so muted text is raised (added) to #8b93a1:
+   * 6.43:1 on --bg-app, 5.91:1 on --bg-panel over --bg-app, still under
+   * --text-secondary so the hierarchy holds. styles.test.ts recomputes the ratios.
+   */
   --text-primary: #f3f4f6;
   --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  --text-muted: #8b93a1;
   --text-dark: #1f2937;
   --text-control: #d1d5db; /* measured: secondary button text */
   --text-on-primary: #ffffff; /* measured: primary button text */
@@ -182,8 +187,13 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  --text-2xs: 10px;
-  --text-xs: 11px;
+  /*
+   * Content text is never under 12px (added; the canvas draws 10px and 11px). --text-2xs
+   * is only for uppercase mono labels and badges, whose capitals stand ~7.6px tall at
+   * 11px, above a 12px Inter x-height (~6.5px); styles.test.ts holds every use to that.
+   */
+  --text-2xs: 11px;
+  --text-xs: 12px;
   --text-sm: 12px;
   --text-md: 13px;
   --text-base: 14px;
