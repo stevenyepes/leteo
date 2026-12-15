@@ -399,22 +399,37 @@ snippet stays selectable, so the user can still copy it by hand.
 **What would decide it.** A manual check of Copy in `npm run tauri dev`, on the
 WebKitGTK version Leteo targets.
 
-## 15. A Gate wait and a launched Gate have no time limit
+## 15. A launched Gate has no time limit
 
-**Question.** Should a Run be able to leave a Gate that waits on the user, or a
-launched helper that never exits, without quitting the app?
+**Question.** Should a Run be able to leave a launched helper that never exits,
+or a polkit dialog left open, without quitting the app?
 
-**What is settled.** A Gate whose helper is installed waits for **Skip** or
-**Authenticate** with no timeout and no default ([D176](DECISIONS.md)); Stop run
-ends that wait. A Gate whose helper is missing never waits
-([D187](DECISIONS.md)). Once Authenticate launches the helper, a Stop never
-signals it, since it runs as root ([D174](DECISIONS.md)): only dismissing the
-polkit dialog, or the helper exiting, ends it. Until then the Run holds the Run
-and Scan busy slots, so no other Run or Scan can start.
+**What is settled.** A Gate that waits on the user is bounded. With the helper
+installed it waits for **Skip** or **Authenticate** for at most
+`GATE_WAIT_TIMEOUT`, 10 minutes on the monotonic clock, then ends `gate-skipped`
+with the reason `timed-out`: nothing is launched, it is drawn slate, never ruby,
+and its detail reads "timed out waiting for your answer; nothing ran". The Run
+then goes on to its next Step. The Gate card says how long it waits, from the
+`gate-waiting` event's `timeoutSecs`. Stop run while a Gate waits ends it at once
+as `gate-skipped` (`stopped`), "Run stopped while waiting for your answer;
+nothing ran", and the Steps after it `not-run`. Silence is still never taken for
+an answer that runs anything (amends [D176](DECISIONS.md)). A Gate whose helper
+is missing never waits ([D187](DECISIONS.md)), and a Run whose Gates were all
+approved on the Review sheet opens no wait ([D285](DECISIONS.md)).
 
-**What is open.** A Run left at "Waiting on you" holds those slots for as long as
-the window stays open. A helper hung as root, after the dialog was answered,
-holds them until the app quits, with Stop unable to end it.
+Once Authenticate launches the helper, a Stop never signals it, since it runs as
+root ([D174](DECISIONS.md)): only dismissing the polkit dialog, or the helper
+exiting, ends it. Until then the Run holds the Run and Scan busy slots.
+
+**What is open.** A helper hung as root, after the dialog was answered, holds the
+slots until the app quits, with Stop unable to end it. A polkit dialog left open
+after Authenticate does the same: `pkexec` does not exit until it is answered or
+dismissed, and the wait's timeout no longer applies once the launch started.
+
+Each waiting Gate times out on its own, so a Plan with three gated Steps left
+unattended can hold the slots for up to 30 minutes. Skipping the later Gates of
+a Run at once after one times out would shorten that, but would skip Gates the
+user never saw.
 
 A snapshot listing ([D243](DECISIONS.md)) is a launched Gate from its start: it
 holds both slots while its polkit dialog is open and until the helper exits, and
@@ -428,17 +443,20 @@ bounds the dialog.
 
 **Options.**
 
-- Keep both untimed and say so on the screen, as the Stop copy already does for a
-  launched Gate.
-- Time the decision wait out after a long, fixed period and end the Gate
-  `gate-skipped`, which would need a new reason so it is not read as the user's
-  Skip.
+- Keep a launched Gate untimed and say so on the screen, as the Stop copy already
+  does.
 - Give the helper its own time limit for each op, enforced as root by the
   helper, since the Run cannot signal it.
+- Let Stop cancel a launched `pkexec`. The app cannot signal the root helper, but
+  `pkexec` itself runs setuid and the app's user may not be able to signal it
+  either once it has switched credentials; a cancel would need either a polkit
+  agent API to withdraw the pending authentication, or a helper op that reads a
+  cancel request (a pipe the helper polls) and exits cleanly. Either is a new
+  root code path, an AGENTS.md §6 Gate.
 
-**What would decide it.** Whether users leave a Run waiting long enough to be
-surprised that Scan is unavailable, and whether any helper op is seen to hang in
-practice.
+**What would decide it.** Whether any helper op is seen to hang in practice, and
+whether users leave a polkit dialog open long enough to be surprised that Scan is
+unavailable.
 
 ## 16. What the Python detectors leave to the shell and to later tiers
 

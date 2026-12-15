@@ -39,6 +39,43 @@ describe('GateCard', () => {
     expect(onAuthenticate).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [600, 'Left unanswered for 10 minutes, this Step is skipped and nothing runs.'],
+    [60, 'Left unanswered for 1 minute, this Step is skipped and nothing runs.'],
+    [90, 'Left unanswered for 90 seconds, this Step is skipped and nothing runs.'],
+  ])('says a Gate timing out after %i s is skipped and runs nothing', (timeoutSecs, copy) => {
+    render(
+      <GateCard
+        title="Coredumps"
+        launch={LAUNCH}
+        ops={[]}
+        commands={[]}
+        subject="Step"
+        timeoutSecs={timeoutSecs}
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    expect(screen.getByRole('region', { name: 'Gate: Coredumps' })).toHaveTextContent(copy);
+  });
+
+  it('says nothing about a timeout for a Gate that never times out', () => {
+    render(
+      <GateCard
+        title="List snapshots"
+        launch={LAUNCH}
+        ops={[OP]}
+        commands={[]}
+        subject="listing"
+        onSkip={() => {}}
+        onAuthenticate={() => {}}
+      />,
+    );
+    expect(screen.getByRole('region', { name: 'Gate: List snapshots' })).not.toHaveTextContent(
+      /unanswered/i,
+    );
+  });
+
   it('holds both answers while one is in flight and shows a failed answer as an alert', () => {
     render(
       <GateCard

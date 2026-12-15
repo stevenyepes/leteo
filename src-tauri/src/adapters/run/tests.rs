@@ -6183,6 +6183,7 @@ fn a_skipped_gate_launches_nothing_and_the_steps_around_it_run() {
         step: gate,
         launch: gate_launch(),
         commands: PrivilegedOp::CoredumpClean.commands(),
+        timeout_secs: gate::GATE_WAIT_TIMEOUT.as_secs(),
     };
     // The card shows exactly the argv Authenticate spawns.
     let command = gate::gate_command();
@@ -6262,7 +6263,7 @@ fn an_authenticated_gate_launches_once_and_is_done_with_its_expected_bytes() {
 }
 
 #[test]
-fn a_stop_while_a_gate_waits_stops_it_and_every_later_step_and_launches_nothing() {
+fn a_stop_while_a_gate_waits_skips_it_as_stopped_and_every_later_step_is_not_run() {
     let root = fixture();
     let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x", "y"]);
 
@@ -6277,7 +6278,13 @@ fn a_stop_while_a_gate_waits_stops_it_and_every_later_step_and_launches_nothing(
     };
     assert_eq!(
         outcomes(&run.results),
-        [stopped.clone(), stopped.clone(), stopped]
+        [
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::Stopped
+            },
+            stopped.clone(),
+            stopped
+        ]
     );
     assert_eq!((run.launches, run.stdin), (0, None));
     assert!(!run
@@ -6299,16 +6306,71 @@ fn a_stop_and_an_authenticate_in_the_same_poll_launch_nothing() {
         }
     });
 
-    let stopped = StepOutcome::NotRun {
-        reason: NotRunReason::Stopped,
-    };
-    assert_eq!(outcomes(&run.results), [stopped.clone(), stopped]);
+    assert_eq!(
+        outcomes(&run.results),
+        [
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::Stopped
+            },
+            StepOutcome::NotRun {
+                reason: NotRunReason::Stopped,
+            }
+        ]
+    );
     assert_eq!((run.launches, run.stdin), (0, None));
     assert!(!run
         .events
         .iter()
         .any(|e| matches!(e, RunEvent::StepStarted { .. })));
     assert!(paths[1].join("keep").exists());
+}
+
+#[test]
+fn an_unanswered_gate_times_out_as_skipped_launches_nothing_and_the_run_goes_on() {
+    let root = fixture();
+    let (steps, ctx, paths) = gated_steps(&root, &["coredump", "x"]);
+    let gate = steps[0].id;
+    let wait = GateWait::with_timeout(Duration::from_millis(150));
+    let mut events = Vec::new();
+
+    let started = Instant::now();
+    let results = execute(
+        &steps,
+        &ctx,
+        &StopHandle::default(),
+        &mut Gates {
+            wait: &wait,
+            helper_installed: &mut || true,
+            // Panics if the Gate launches anything.
+            launch: &mut no_launch,
+        },
+        &mut read_mountinfo,
+        &mut |event| events.push(event),
+    );
+
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    assert_eq!(
+        outcomes(&results),
+        [
+            StepOutcome::GateSkipped {
+                reason: GateSkipReason::TimedOut
+            },
+            StepOutcome::Done,
+        ]
+    );
+    assert_eq!(results[0].deleted_bytes, 0);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        RunEvent::GateWaiting { step, timeout_secs: 0, .. } if *step == gate
+    )));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, RunEvent::StepStarted { step } if *step == gate)));
+    assert!(!paths[1].exists(), "the Step after the Gate ran");
+    assert!(
+        !wait.answer(gate, GateDecision::Authenticate),
+        "a late answer reaches nothing"
+    );
 }
 
 #[test]

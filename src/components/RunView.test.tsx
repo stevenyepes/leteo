@@ -496,6 +496,7 @@ function waitAtGate(): void {
       step: 8,
       launch: LAUNCH,
       commands: COMMANDS,
+      timeoutSecs: 600,
     }),
   );
 }
@@ -547,7 +548,7 @@ describe('RunView Gate card', () => {
       '→ paccache -ruk1',
     ]);
     expect(card).toHaveTextContent(
-      `${REASSURANCE} Authenticate opens the polkit dialog for com.stvcloud.leteo.helper. Dismissing or denying it skips this Step; it is not a failure.`,
+      `${REASSURANCE} Authenticate opens the polkit dialog for com.stvcloud.leteo.helper. Dismissing or denying it skips this Step; it is not a failure. Left unanswered for 10 minutes, this Step is skipped and nothing runs.`,
     );
     expect(within(card).getByRole('button', { name: 'Skip' })).toHaveClass(
       'button',
@@ -650,6 +651,27 @@ describe('RunView Gate card', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('Waiting on you');
     expect(document.querySelector('[aria-live="polite"]')).not.toHaveTextContent('waiting on you');
   });
+
+  it.each([
+    ['timed-out', 'timed out waiting for your answer; nothing ran'],
+    ['stopped', 'Run stopped while waiting for your answer; nothing ran'],
+  ] as const)(
+    'ends a waiting Gate %s as Skipped, never as an error, and removes its card',
+    (reason, detail) => {
+      startRun(undefined, statesPlan);
+      waitAtGate();
+
+      finish(8, { outcome: 'gate-skipped', reason });
+
+      const row = stepRow(8);
+      expect(within(row).queryByRole('region')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
+      expect(badge(8)).toBe('Skipped');
+      expect(row.querySelector('.run-step__detail')?.textContent).toBe(detail);
+      expect(row).toHaveClass('run-step--tone-inert');
+      expect(screen.getByRole('status')).not.toHaveTextContent('Waiting on you');
+    },
+  );
 
   it('removes the Gate card once the Gate Step starts', () => {
     startRun(undefined, statesPlan);

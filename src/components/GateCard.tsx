@@ -13,6 +13,7 @@ export function GateCard({
   ops,
   commands,
   subject,
+  timeoutSecs = null,
   answered = false,
   error = null,
   onAnswer,
@@ -29,6 +30,8 @@ export function GateCard({
   commands: readonly (readonly string[])[];
   /** What dismissing the dialog skips, as the hint names it: `Step` in a Run. */
   subject: string;
+  /** How long the Gate waits unanswered before it is skipped; null when it never times out. */
+  timeoutSecs?: number | null;
   /** An answer is in flight or accepted, so both buttons are held. */
   answered?: boolean;
   /** Why the last answer failed, shown as an alert. */
@@ -71,6 +74,7 @@ export function GateCard({
           The system will ask for your password; Leteo never sees it. Authenticate opens the polkit
           dialog for <code className="mono">com.stvcloud.leteo.helper</code>. Dismissing or denying
           it skips this {subject}; it is not a failure.
+          {timeoutSecs !== null ? ` ${timeoutCopy(timeoutSecs, subject)}` : null}
         </span>
       </p>
       {error !== null ? (
@@ -105,4 +109,14 @@ export function GateCard({
       </div>
     </section>
   );
+}
+
+/** "Left unanswered for 10 minutes, this Step is skipped and nothing runs." */
+function timeoutCopy(timeoutSecs: number, subject: string): string {
+  const minutes = Math.round(timeoutSecs / 60);
+  const span =
+    timeoutSecs >= 60 && timeoutSecs % 60 === 0
+      ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+      : `${timeoutSecs} second${timeoutSecs === 1 ? '' : 's'}`;
+  return `Left unanswered for ${span}, this ${subject} is skipped and nothing runs.`;
 }

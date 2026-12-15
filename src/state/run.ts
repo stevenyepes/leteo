@@ -21,7 +21,7 @@ import { getScan } from './scan';
  */
 export type StepState =
   | { state: 'queued' }
-  | { state: 'waiting'; launch: string[]; commands: string[][] }
+  | { state: 'waiting'; launch: string[]; commands: string[][]; timeoutSecs: number }
   | { state: 'running' }
   | { state: 'finished'; outcome: StepOutcome; deletedBytes: number };
 
@@ -131,7 +131,12 @@ function applyEvent(
   if (index === undefined || current === undefined) return steps;
   let next: StepState;
   if (event.kind === 'gate-waiting' && current.state === 'queued') {
-    next = { state: 'waiting', launch: event.launch, commands: event.commands };
+    next = {
+      state: 'waiting',
+      launch: event.launch,
+      commands: event.commands,
+      timeoutSecs: event.timeoutSecs,
+    };
   } else if (
     event.kind === 'step-started' &&
     (current.state === 'queued' || current.state === 'waiting')

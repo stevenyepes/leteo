@@ -270,6 +270,7 @@ function RunGateCard({
       launch={state.launch}
       ops={step.kind.kind === 'privileged' ? [step.kind.op] : NO_OPS}
       commands={state.commands}
+      timeoutSecs={state.timeoutSecs}
       subject="Step"
       answered={answered}
       error={mine?.status === 'failed' ? mine.message : null}

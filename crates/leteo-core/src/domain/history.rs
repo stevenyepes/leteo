@@ -476,6 +476,8 @@ mod tests {
                 GateSkipReason::PolkitDismissed,
                 GateSkipReason::PolkitDenied,
                 GateSkipReason::HelperMissing,
+                GateSkipReason::TimedOut,
+                GateSkipReason::Stopped,
             ]
             .map(|reason| result(&step, StepOutcome::GateSkipped { reason }, 0)),
         );

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use leteo_core::domain::{
     gate_outcome, GateDecision, GateSkipReason, OutputStream, PrivilegedOp, RunEvent, StepId,
@@ -280,18 +280,47 @@ fn installed_at(paths: &[&Path]) -> bool {
     })
 }
 
+/// How long a Gate waits for the user's Skip or Authenticate before it
+/// ends [`GateSkipReason::TimedOut`] with nothing launched, so a Run left
+/// at "Waiting on you" frees its Run and Scan slots. Ten minutes: long
+/// enough to read the card and find a password, short enough that a
+/// forgotten window does not block Scans for the rest of the session. It
+/// is measured on the monotonic clock, so time the machine spends
+/// suspended does not count.
+pub const GATE_WAIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How an open wait on a Gate ended; see [`GateWait::await_answer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitEnd {
+    /// The user answered.
+    Answered(GateDecision),
+    /// The Run was asked to stop first.
+    Stopped,
+    /// No answer came within the wait's timeout.
+    TimedOut,
+}
+
 /// The Gate a Run is waiting on, if any, and the answer accepted for it.
-/// The Run opens a wait with [`GateWait::begin_wait`], polls it with
-/// [`GateWait::take_decision`] and closes it with [`GateWait::end_wait`];
+/// The Run opens a wait with [`GateWait::begin_wait`], then waits for its
+/// end with [`GateWait::await_answer`], which closes it;
 /// [`RunSession::answer_gate`](super::RunSession::answer_gate) answers it.
 ///
 /// It also holds whether the user approved every Gate of the Run on the
 /// Review sheet (D285): then the Run opens no wait while the approval
 /// stands, and a polkit dialog dismissed or denied withdraws it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct GateWait {
     open: Mutex<Option<Wait>>,
     approved: AtomicBool,
+    /// How long each wait lasts unanswered: [`GATE_WAIT_TIMEOUT`] outside
+    /// tests.
+    timeout: Duration,
+}
+
+impl Default for GateWait {
+    fn default() -> Self {
+        Self::with_timeout(GATE_WAIT_TIMEOUT)
+    }
 }
 
 /// One open wait on a Gate.
@@ -306,6 +335,20 @@ struct Wait {
 }
 
 impl GateWait {
+    /// A wait whose Gates each time out after `timeout` unanswered.
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self {
+            open: Mutex::new(None),
+            approved: AtomicBool::new(false),
+            timeout,
+        }
+    }
+
+    /// How long each wait lasts unanswered.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// Records that the user approved every Gate of the Run before it
     /// started, so each one launches without waiting for an answer.
     pub fn approve_all(&self) {
@@ -331,6 +374,36 @@ impl GateWait {
             answered: false,
             decision: None,
         });
+    }
+
+    /// Waits for the open wait to end, polling `stop_requested`, then the
+    /// answer, every [`POLL_INTERVAL`], and closes it however it ends, so
+    /// a later answer is never accepted.
+    ///
+    /// A Stop wins over an answer seen in the same poll. Once
+    /// [`GateWait::timeout`] has passed since the call, the wait is closed
+    /// under its lock: an answer accepted before that still counts, and
+    /// none is accepted after, so an Authenticate the user saw accepted is
+    /// never dropped for a timeout.
+    pub fn await_answer(&self, stop_requested: &dyn Fn() -> bool) -> WaitEnd {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            if stop_requested() {
+                self.end_wait();
+                return WaitEnd::Stopped;
+            }
+            if let Some(decision) = self.take_decision() {
+                self.end_wait();
+                return WaitEnd::Answered(decision);
+            }
+            if Instant::now() >= deadline {
+                let decision = lock(&self.open)
+                    .take()
+                    .and_then(|mut wait| wait.decision.take());
+                return decision.map_or(WaitEnd::TimedOut, WaitEnd::Answered);
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
     }
 
     /// The answer accepted for the open wait, once: later calls return
@@ -429,6 +502,66 @@ mod tests {
             let _ = self.release.recv();
             Ok(0)
         }
+    }
+
+    /// The Step the waits below are on.
+    fn step() -> StepId {
+        serde_json::from_value(4.into()).unwrap()
+    }
+
+    #[test]
+    fn an_unanswered_wait_times_out_closed_so_a_late_answer_is_refused() {
+        let wait = GateWait::with_timeout(Duration::from_millis(60));
+        wait.begin_wait(step());
+        let started = Instant::now();
+        assert_eq!(wait.await_answer(&|| false), WaitEnd::TimedOut);
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        assert!(!wait.answer(step(), GateDecision::Authenticate));
+    }
+
+    #[test]
+    fn an_answer_before_the_timeout_ends_the_wait_with_it() {
+        let wait = Arc::new(GateWait::with_timeout(Duration::from_secs(30)));
+        wait.begin_wait(step());
+        let answering = Arc::clone(&wait);
+        let answerer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            assert!(answering.answer(step(), GateDecision::Skip));
+        });
+        assert_eq!(
+            wait.await_answer(&|| false),
+            WaitEnd::Answered(GateDecision::Skip)
+        );
+        answerer.join().unwrap();
+        assert!(!wait.answer(step(), GateDecision::Authenticate), "closed");
+    }
+
+    #[test]
+    fn an_answer_accepted_when_the_timeout_passes_still_counts() {
+        let wait = GateWait::with_timeout(Duration::ZERO);
+        wait.begin_wait(step());
+        assert!(wait.answer(step(), GateDecision::Authenticate));
+        assert_eq!(
+            wait.await_answer(&|| false),
+            WaitEnd::Answered(GateDecision::Authenticate)
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_at_once_before_any_answer_or_timeout() {
+        let wait = GateWait::with_timeout(Duration::from_secs(30));
+        wait.begin_wait(step());
+        assert!(wait.answer(step(), GateDecision::Authenticate));
+        let started = Instant::now();
+        assert_eq!(wait.await_answer(&|| true), WaitEnd::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(wait.take_decision(), None, "closed");
+    }
+
+    #[test]
+    fn a_default_wait_times_out_after_ten_minutes() {
+        assert_eq!(GateWait::default().timeout(), Duration::from_secs(600));
+        assert_eq!(GATE_WAIT_TIMEOUT, Duration::from_secs(600));
     }
 
     #[test]

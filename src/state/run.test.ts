@@ -761,6 +761,7 @@ describe('Gate waiting', () => {
     step: 2,
     launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
     commands: [['/usr/bin/paccache', '-rk2']],
+    timeoutSecs: 600,
   };
 
   it('puts the Gate Step in waiting with its launch and commands', () => {
@@ -775,6 +776,7 @@ describe('Gate waiting', () => {
         state: 'waiting',
         launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
         commands: [['/usr/bin/paccache', '-rk2']],
+        timeoutSecs: 600,
       },
     ]);
     expect(running().events).toEqual([waiting]);
