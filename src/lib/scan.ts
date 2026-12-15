@@ -274,8 +274,7 @@ export type ScanOutcome = { outcome: 'completed'; report: ScanReport } | { outco
 
 /** How a rescan ended. A cancelled rescan leaves the earlier result standing. */
 export type RescanOutcome =
-  | { outcome: 'completed'; category: CategoryResult }
-  | { outcome: 'cancelled' };
+  { outcome: 'completed'; category: CategoryResult } | { outcome: 'cancelled' };
 
 /** How far a running Scan has got. */
 export interface ScanProgress {
