@@ -97,6 +97,19 @@ full gate ends with the bare line.
 - Say so explicitly in the description if your change touches `src-tauri/capabilities/`,
   adds a dependency, or adds any delete or root code path.
 
+### Repository rules
+
+`main` is protected by the rulesets in [`.github/rulesets/`](.github/rulesets/): no
+force-push or deletion, linear history, changes only through a pull request with its
+review threads resolved, squash merge only, and the `frontend`, `rust`, `commits` and
+`title` checks green. Repository admins can bypass them, which Promote Release needs to
+push the version bump. `v*` tags can be created, moved or deleted only by admins. The
+files are the record; to change a rule, edit the file in a PR and apply it with
+`gh api -X PUT repos/stevenyepes/leteo/rulesets/<id> --input <file>`.
+
+Security problems go through private vulnerability reporting, never a public issue: see
+[`SECURITY.md`](SECURITY.md).
+
 ## Commit messages
 
 Every commit follows [Conventional Commits 1.0.0](https://www.conventionalcommits.org/).

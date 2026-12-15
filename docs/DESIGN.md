@@ -7,7 +7,8 @@ This document is the reference for how that system is applied here.
 ## Source of truth
 
 The design canvas is the source of truth:
-<https://claude.ai/artifact/TuGZv7gmmE6BwscnANuR3f>
+<https://claude.ai/artifact/TuGZv7gmmE6BwscnANuR3f>. It is private to the maintainer;
+contributors read its copies in [design/](design/README.md).
 
 The canvas needs a browser. Its three artboards (Overview, Build artifacts, Run &
 results) are copied verbatim into [docs/design/](design/README.md), which also
