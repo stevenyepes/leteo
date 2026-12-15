@@ -1,6 +1,12 @@
 # Weekly update PRs. Commit prefixes keep Dependabot's PR titles and commits
 # conventional, so the commit and title lints pass (CONTRIBUTING.md). A bump is
 # not a new dependency (AGENTS.md §6), but each still needs a green PR.
+#
+# Tauri's minor releases are moved by hand, crate and npm packages together:
+# `tauri build` refuses a crate and `@tauri-apps/*` on different minors, and the
+# two sides often cannot move at once (a plugin crate may still pin the old
+# `tauri-utils`). PR checks do not run `tauri build`, so a split bump would pass
+# them and fail only in build.yml. Patch releases still flow.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -20,6 +26,9 @@ updates:
     commit-message:
       prefix: build
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
@@ -31,6 +40,9 @@ updates:
     commit-message:
       prefix: build
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
