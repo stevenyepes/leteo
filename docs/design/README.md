@@ -3,8 +3,9 @@
 The artboards of the design canvas,
 <https://claude.ai/artifact/TuGZv7gmmE6BwscnANuR3f>, plus the screens it does not
 draw yet. The canvas copies were taken 2026-10-01. The canvas is a JavaScript app, so
-a plain HTTP fetch of it returns an empty shell. These files are how an agent without
-a browser reads the design.
+a plain HTTP fetch of it returns an empty shell, and the canvas is private to the
+maintainer. These files are how contributors, and agents without a browser, read the
+design.
 
 Origin says where a file comes from: a **canvas copy** is taken from the canvas
 unchanged; **drawn in-repo** means it was drawn here, in the same markup, for a screen

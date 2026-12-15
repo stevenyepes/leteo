@@ -79,8 +79,9 @@ one file would *not* infer:
 ## 4. Visual Design
 
 The design canvas is the source of truth:
-**https://claude.ai/artifact/TuGZv7gmmE6BwscnANuR3f**. Open it before writing UI. It
-needs a browser; without one, read the copies in [docs/design/](docs/design/README.md).
+**https://claude.ai/artifact/TuGZv7gmmE6BwscnANuR3f**. It is private to the maintainer;
+open it before writing UI if you can. Without access or a browser, read the copies in
+[docs/design/](docs/design/README.md), which are the public record of the design.
 
 Dark only — there is no light theme. Colour carries meaning, never decoration:
 

@@ -39,7 +39,7 @@ jobs:
       next_version: ${{ steps.derive.outputs.next_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           # History is the input to the -N number.
           fetch-depth: 0
@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # rpm provides rpmbuild for the rpm bundle and the `rpm -qp` that
       # scripts/check-bundle.sh runs (dpkg-deb ships with the image);
@@ -118,19 +118,19 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-15
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
 
       # The workspace target dir is the default `target/` at the repo root
       # (no .cargo/config.toml), shared by leteo-core and src-tauri.
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           cache: npm
@@ -200,7 +200,7 @@ jobs:
       # the write token never shares a job with npm ci or the bundler.
       - name: Upload deb
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: leteo-${{ github.ref_name }}-deb
           path: target/release/bundle/deb/*.deb
@@ -208,7 +208,7 @@ jobs:
 
       - name: Upload rpm
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: leteo-${{ github.ref_name }}-rpm
           path: target/release/bundle/rpm/*.rpm
@@ -216,7 +216,7 @@ jobs:
 
       - name: Upload AppImage
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: leteo-${{ github.ref_name }}-appimage
           path: target/release/bundle/appimage/*.AppImage
@@ -237,7 +237,7 @@ jobs:
       contents: write
     steps:
       - name: Download bundles
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: leteo-${{ github.ref_name }}-*
           path: dist
