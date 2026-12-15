@@ -594,16 +594,42 @@ describe('App', () => {
     expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
   });
 
-  it('shows Rescan and Review plan disabled on Overview only', async () => {
+  it('shows Rescan on Overview only, and the Plan tray on every screen', async () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByRole('banner')).toHaveTextContent('Plan0 Items · 0 B');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Build artifacts' }));
-    expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Review plan' })).not.toBeInTheDocument();
+    for (const screenName of ['Build artifacts', 'History']) {
+      fireEvent.click(screen.getByRole('button', { name: screenName }));
+      expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument();
+      expect(
+        within(screen.getByRole('banner')).getByRole('button', { name: 'Review plan' }),
+      ).toHaveAttribute('aria-disabled', 'true');
+    }
+  });
+
+  it('opens the review sheet from the Plan tray on a Category screen, over that screen', async () => {
+    mockCompletedScan();
+    await completeScan();
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Build output' }));
+    const banner = screen.getByRole('banner');
+    expect(banner).toHaveTextContent(/Plan\d+ Items? · /);
+    const trigger = within(banner).getByRole('button', { name: 'Review plan' });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(trigger.closest('.review-host')).toHaveAttribute('inert');
+    expect(screen.getByRole('region', { name: 'Selected', hidden: true })).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('keeps the rail and Volume picker outside the modal boundary and restores focus on close', async () => {
@@ -611,7 +637,7 @@ describe('App', () => {
     const rail = await completeScan();
     fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
     const trigger = screen.getByRole('button', { name: 'Review plan' });
-    const overviewContent = trigger.closest('.overview__content');
+    const overviewContent = trigger.closest('.review-host');
     const railButton = within(rail).getByRole('button', { name: 'History' });
     const picker = within(rail).getByRole('button', { name: /^Volume \/data · btrfs\b/ });
 
@@ -639,7 +665,7 @@ describe('App', () => {
     expect(rail).not.toHaveAttribute('inert');
     expect(rail).not.toHaveAttribute('aria-hidden');
     expect(overviewContent).not.toHaveAttribute('inert');
-    expect(overviewContent).toHaveAttribute('aria-hidden', 'false');
+    expect(overviewContent).not.toHaveAttribute('aria-hidden');
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
     act(() => picker.focus());
@@ -795,7 +821,7 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     const review = screen.getByRole('button', { name: 'Review plan' });
-    expect(review).toBeDisabled();
+    expect(review).toHaveAttribute('aria-disabled', 'true');
     expect(review).toHaveAccessibleDescription('A Run is already running.');
     fireEvent.click(review);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -933,6 +959,55 @@ describe('App', () => {
       'page',
     );
     expect(startCalls()).toHaveLength(1);
+  });
+
+  it("rescans the Run's Volume from the Run screen and shows it on the Overview", async () => {
+    let finishRun: ((report: RunReport) => void) | undefined;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [scannedVolume];
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      if (cmd === 'build_plan') return buildPlan;
+      if (cmd === 'start_run')
+        return new Promise<RunReport>((resolve) => {
+          finishRun = resolve;
+        });
+      if (cmd === 'start_scan') return new Promise(() => {});
+      return defaultInvoke?.(cmd, args);
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: 'Open Build output' });
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start run' }));
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
+
+    await act(async () =>
+      finishRun?.({
+        steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 1_000 }],
+        reconciliation: {
+          deletedBytes: 1_000,
+          movedBytes: 0,
+          availBeforeBytes: 100_000_000,
+          availAfterBytes: 100_001_000,
+          gainedBytes: 1_000,
+          notYetReturnedBytes: 0,
+          measuredAt: 0,
+          mayStillBeSettling: false,
+          mayBeCompressed: false,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan now' }));
+
+    expect(invoke).toHaveBeenCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: scannedVolume.uuid }),
+    );
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Scanning /data' })).toBeInTheDocument();
   });
 
   it('opens review for the snapshots pruned from the Run screen, as one gated snapper Step', async () => {

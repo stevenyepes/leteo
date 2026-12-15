@@ -2,8 +2,9 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Plan, RunEvent, RunReport, Step } from '../lib/run';
-import type { ScanReport } from '../lib/scan';
+import type { ScanItem, ScanReport } from '../lib/scan';
 import type { Volume } from '../lib/volumes';
+import { qualifiedKey } from './itemKey';
 import { getMoves, queueMove, resetMoves } from './moves';
 import {
   answerGateDecision,
@@ -12,6 +13,7 @@ import {
   getGateAnswer,
   getRun,
   RUN_OUTPUT_LIMIT,
+  rescanAfterRun,
   resetRun,
   type Settling,
   type StepState,
@@ -19,7 +21,7 @@ import {
   useRun,
 } from './run';
 import { beginScan, getScan, resetScan } from './scan';
-import { resetSelection } from './selection';
+import { getRemovedInLastRun, getSelection, resetSelection } from './selection';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const selection = ['/home/ana/.cache/uv', '/home/ana/project/target'];
@@ -761,6 +763,7 @@ describe('Gate waiting', () => {
     step: 2,
     launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
     commands: [['/usr/bin/paccache', '-rk2']],
+    timeoutSecs: 600,
   };
 
   it('puts the Gate Step in waiting with its launch and commands', () => {
@@ -775,6 +778,7 @@ describe('Gate waiting', () => {
         state: 'waiting',
         launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
         commands: [['/usr/bin/paccache', '-rk2']],
+        timeoutSecs: 600,
       },
     ]);
     expect(running().events).toEqual([waiting]);
@@ -1047,5 +1051,185 @@ describe("The Run's Volume", () => {
     act(() => beginRun(selection, [], plan));
 
     expect(running()).toMatchObject({ volume: null, snapperConfigured: false });
+  });
+});
+
+describe('Closing the Run', () => {
+  const volume: Volume = {
+    uuid: '6a1d0c3b-2f4e-4b5a-8c7d-9e0f1a2b3c4d',
+    fsType: 'ext4',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/', subvolume: null, options: ['rw'] }],
+    containsHome: true,
+  };
+
+  function scanItem(path: string): ScanItem {
+    return {
+      path,
+      category: 'build-artifacts',
+      safety: 'regenerates',
+      clean: { kind: 'remove-tree', path },
+      sizeBytes: 1024,
+      staleness: { kind: 'unknown' },
+      orphaned: false,
+      project: null,
+      detector: 'cargo-target',
+      label: 'Cargo target',
+      recurrenceTip: null,
+      note: null,
+      unavailable: null,
+      preselected: true,
+      protected: false,
+      sizeComplete: true,
+      command: `rm -rf -- ${path}`,
+    };
+  }
+
+  const uv = scanItem('/home/ana/.cache/uv');
+  const target = scanItem('/home/ana/project/target');
+  const held: ScanReport = {
+    volume,
+    categories: [
+      {
+        id: 'cargo-target',
+        category: 'build-artifacts',
+        label: 'Cargo target',
+        items: [uv, target],
+        readings: [],
+        totalBytes: 2048,
+        error: null,
+        denied: null,
+      },
+    ],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+
+  /** Completes a Scan with `report` on top of the current `invoke` mock, so it is held. */
+  async function holdReport(report: ScanReport): Promise<void> {
+    const prior = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd === 'start_scan' ? { outcome: 'completed', report } : prior?.(cmd, args),
+    );
+    act(() => beginScan(report.volume.uuid));
+    await vi.waitFor(() => expect(getScan().report).toBe(report));
+  }
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+  });
+
+  it('deselects and marks removed only the Items whose Steps ended done', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+    expect([...getSelection()].sort()).toEqual([uv.path, target.path]);
+
+    act(() => beginRun([uv.path, target.path], [], plan));
+    await act(async () => pending[0]?.resolve(report));
+
+    expect([...getSelection()]).toEqual([target.path]);
+    expect(getRemovedInLastRun()).toEqual({
+      volume: volume.uuid,
+      keys: new Set([qualifiedKey(uv)]),
+    });
+  });
+
+  it('marks nothing when the Run errors', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+
+    act(() => beginRun([uv.path, target.path], [], plan));
+    await act(async () => pending[0]?.reject('Run failed'));
+
+    expect([...getSelection()].sort()).toEqual([uv.path, target.path]);
+    expect(getRemovedInLastRun()).toBeNull();
+  });
+
+  it('marks an Item only when every Step at its path ended done', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+    const twice: Plan = {
+      fingerprint,
+      steps: [step(1, uv.path), { ...step(2, uv.path), title: 'again' }],
+    };
+
+    act(() => beginRun([uv.path], [], twice));
+    await act(async () => pending[0]?.resolve(report));
+
+    expect(getSelection().has(uv.path)).toBe(true);
+    expect(getRemovedInLastRun()).toEqual({ volume: volume.uuid, keys: new Set() });
+  });
+
+  it('never marks the source of a Move Step', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+    const movePlan: Plan = {
+      fingerprint,
+      steps: [
+        {
+          ...step(1, uv.path),
+          kind: { kind: 'move', source: uv.path, destination: '/mnt/uv', argvs: [] },
+        },
+      ],
+    };
+
+    act(() => beginRun([uv.path], [], movePlan));
+    await act(async () => pending[0]?.resolve(report));
+
+    expect(getSelection().has(uv.path)).toBe(true);
+  });
+
+  it('ends the marks when the next Scan of that Volume completes', async () => {
+    const pending = mockRun();
+    await holdReport(held);
+    act(() => beginRun([uv.path, target.path], [], plan));
+    await act(async () => pending[0]?.resolve(report));
+
+    await holdReport({ ...held, scannedAt: held.scannedAt + 60 });
+
+    expect(getRemovedInLastRun()).toBeNull();
+    expect([...getSelection()].sort()).toEqual([uv.path, target.path]);
+  });
+
+  it("rescans the Run's Volume once the Run has ended", async () => {
+    const pending = mockRun();
+    await holdReport(held);
+    expect(rescanAfterRun()).toBeNull();
+
+    act(() => beginRun([uv.path], [], plan));
+    expect(rescanAfterRun()).toBeNull();
+    await act(async () => pending[0]?.resolve(report));
+    vi.mocked(invoke).mockClear();
+
+    let started: string | null = null;
+    act(() => {
+      started = rescanAfterRun();
+    });
+
+    expect(started).toBe(volume.uuid);
+    expect(invoke).toHaveBeenCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: volume.uuid }),
+    );
+  });
+
+  it('starts nothing when the ended Run held no Volume', async () => {
+    const pending = mockRun();
+    act(() => beginRun(selection, [], plan));
+    await act(async () => pending[0]?.reject('Run failed'));
+    vi.mocked(invoke).mockClear();
+
+    expect(rescanAfterRun()).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith('start_scan', expect.anything());
   });
 });

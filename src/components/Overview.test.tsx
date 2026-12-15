@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
@@ -8,9 +9,15 @@ import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } 
 import { queueMove, resetMoves } from '../state/moves';
 import { beginRun, resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
-import { getSelection, resetSelection, setItemSelected } from '../state/selection';
+import {
+  getSelection,
+  markRemovedInLastRun,
+  resetSelection,
+  setItemSelected,
+} from '../state/selection';
 import { Overview } from './Overview';
 import overviewTsx from './Overview.tsx?raw';
+import { ReviewProvider } from './ReviewHost';
 import type { VolumeOption } from './VolumePicker';
 
 const volume: VolumeOption = {
@@ -21,6 +28,22 @@ const volume: VolumeOption = {
   used: '20 GB',
   free: '30 GB',
 };
+
+/** The Overview under the app's review host, which owns the review sheet. */
+function Hosted({
+  onStartRun,
+  onReviewOpenChange,
+  ...props
+}: ComponentProps<typeof Overview> & {
+  onStartRun?: () => void;
+  onReviewOpenChange?: (open: boolean) => void;
+}) {
+  return (
+    <ReviewProvider volume={props.volume} onStartRun={onStartRun} onOpenChange={onReviewOpenChange}>
+      <Overview {...props} />
+    </ReviewProvider>
+  );
+}
 const navigate = vi.fn();
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 
@@ -255,14 +278,14 @@ describe('Overview', () => {
   });
 
   it('renders the version in the mono font', async () => {
-    render(<Overview onNavigate={navigate} />);
+    render(<Hosted onNavigate={navigate} />);
     const version = await screen.findByText('v0.0.0-test');
     expect(version).toHaveClass('mono');
   });
 
   it('leaves the version empty when get_app_info fails', async () => {
     vi.mocked(getAppInfo).mockClear().mockRejectedValueOnce(new Error('no backend'));
-    render(<Overview onNavigate={navigate} />);
+    render(<Hosted onNavigate={navigate} />);
     // Wait for the rejection itself to settle, so the assertions see the final state.
     await waitFor(() =>
       expect(vi.mocked(getAppInfo).mock.settledResults[0]?.type).toBe('rejected'),
@@ -272,7 +295,7 @@ describe('Overview', () => {
   });
 
   it('shows empty states and a disabled scan action', async () => {
-    render(<Overview onNavigate={navigate} />);
+    render(<Hosted onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
     expect(screen.getByText('No Scan yet')).toBeInTheDocument();
     expect(
@@ -283,7 +306,7 @@ describe('Overview', () => {
     expect(screen.getByRole('button', { name: 'Scan' })).toHaveAccessibleDescription(
       'No Volume detected yet, so there is nothing to scan.',
     );
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
       'No Volume detected yet, so there is nothing to scan.',
@@ -292,7 +315,7 @@ describe('Overview', () => {
 
   it('starts a first Scan for the selected Volume', async () => {
     mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
     expect(screen.getByText('No Scan yet')).toBeInTheDocument();
     expect(
@@ -307,7 +330,7 @@ describe('Overview', () => {
 
   it('shows progress, cancels, and returns to first run after cancellation', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () =>
       progressChannel().onmessage({ files: 1234, bytes: 4096, currentPath: '/data/build' }),
@@ -326,7 +349,7 @@ describe('Overview', () => {
 
   it('shows a Scan error and retries', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.reject('access denied'));
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't scan /data");
@@ -338,16 +361,16 @@ describe('Overview', () => {
 
   it('enables Rescan for a Volume and disables it with a reason during a Scan', async () => {
     mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
     const rescan = screen.getByRole('button', { name: 'Rescan' });
-    expect(rescan).toBeEnabled();
+    expect(rescan).not.toHaveAttribute('aria-disabled');
     fireEvent.click(rescan);
     expect(invoke).toHaveBeenCalledWith('start_scan', {
       volumeId: volume.id,
       onProgress: expect.any(Channel),
     });
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-describedby');
     expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAccessibleDescription(
       'A Scan is already running.',
@@ -356,11 +379,11 @@ describe('Overview', () => {
 
   it('disables Scan and Rescan on another Volume while a Scan runs', async () => {
     mockScan();
-    const { rerender } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { rerender } = render(<Hosted volume={volume} onNavigate={navigate} />);
     await screen.findByText('v0.0.0-test');
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     rerender(
-      <Overview volume={{ ...volume, id: 'other', mountPoint: '/other' }} onNavigate={navigate} />,
+      <Hosted volume={{ ...volume, id: 'other', mountPoint: '/other' }} onNavigate={navigate} />,
     );
     expect(screen.getByRole('button', { name: 'Scan /other' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Scan /other' })).toHaveAccessibleDescription(
@@ -373,7 +396,7 @@ describe('Overview', () => {
 
   it('shows the completed Scan capacity bar and four derived stats', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -451,7 +474,7 @@ describe('Overview', () => {
 
   it('shows the snapshot note after Capacity for btrfs with Snapper and opens Snapshots', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -473,7 +496,7 @@ describe('Overview', () => {
     ['ext4 with Snapper', { volume: { ...scanReport.volume, fsType: 'ext4' } }],
   ])('does not show the snapshot note for %s', async (_case, changes) => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () =>
       pending[0]?.resolve({ outcome: 'completed', report: { ...scanReport, ...changes } }),
@@ -488,7 +511,7 @@ describe('Overview', () => {
 
   it('shows one card for each non-empty Category with its Scan details', async () => {
     const pending = mockScan();
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -516,9 +539,16 @@ describe('Overview', () => {
         'title',
         result.items[0]?.command,
       );
-      expect(card?.querySelector('.badge--sudo') !== null).toBe(
-        result.items.some((item) => item.clean.kind === 'privileged'),
-      );
+      const gated = result.items.some((item) => item.clean.kind === 'privileged');
+      expect(card?.querySelector('.badge--gated') !== null).toBe(gated);
+      if (gated) {
+        const badge = card?.querySelector('.badge--gated');
+        expect(badge).toHaveTextContent(
+          'Some Items are gated · admin: they need admin rights through polkit',
+        );
+        expect(badge?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+      }
+      expect(card).not.toHaveTextContent(/sudo/i);
     }
     expect(container.querySelector('.category-card')).not.toHaveTextContent('Empty category');
     expect(cards[0]).toHaveClass('category-card--selected');
@@ -536,7 +566,7 @@ describe('Overview', () => {
 
   it('seeds only preselected emerald Items from the completed Scan', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -551,7 +581,7 @@ describe('Overview', () => {
 
   it('updates both plan stats and pressed state when an emerald toggle is clicked', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -570,7 +600,7 @@ describe('Overview', () => {
 
   it('handles one Space keydown on an emerald toggle exactly once', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -587,13 +617,56 @@ describe('Overview', () => {
 
   it('leaves amber Items unselected when the mixed card is toggled on', async () => {
     const pending = mockScan();
-    render(<Overview volume={volume} onNavigate={navigate} />);
+    render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Include Mixed cache' }));
     expect(getSelection().has('/data/mixed/safe')).toBe(true);
     expect(getSelection().has('/data/mixed/choice')).toBe(false);
+  });
+
+  it('keeps emerald choices across a Rescan with a quiet note, never an amber opt-in', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+    expect(screen.queryByText(/from your last Plan/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include all of Build output' }));
+    const game = scanReport.categories[2]?.items[0];
+    if (!game) throw new Error('fixture has no game');
+    act(() => setItemSelected(game, true));
+
+    const [rescan] = screen.getAllByRole('button', { name: 'Rescan' });
+    if (!rescan) throw new Error('no Rescan button');
+    fireEvent.click(rescan);
+    await act(async () => pending[1]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    expect(screen.getByText('Kept 1 choice from your last Plan')).toHaveClass('kept-note');
+    expect(getSelection().has('/data/build/second')).toBe(true);
+    expect(getSelection().has('/data/game')).toBe(false);
+  });
+
+  it('stops counting the Items removed in the last Run in Free after plan', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(400_000_000));
+
+    act(() => markRemovedInLastRun(scanReport, ['/data/build/first']));
+
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(300_000_000));
+    expect(getSelection().has('/data/build/first')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Include Build output' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
   });
 
   describe('a path several Items share', () => {
@@ -629,7 +702,7 @@ describe('Overview', () => {
 
     async function renderShared() {
       const pending = mockScan();
-      const view = render(<Overview volume={volume} onNavigate={navigate} />);
+      const view = render(<Hosted volume={volume} onNavigate={navigate} />);
       fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
       await act(async () => pending[0]?.resolve({ outcome: 'completed', report: sharedReport }));
       return view;
@@ -676,7 +749,7 @@ describe('Overview', () => {
 
   it('offers item choice instead of a toggle for an all-amber card', async () => {
     const pending = mockScan();
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -715,7 +788,7 @@ describe('Overview', () => {
         ]),
       ],
     };
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: protectedReport }));
 
@@ -769,7 +842,7 @@ describe('Overview', () => {
       return served?.(cmd, args);
     });
 
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
 
     const card = container.querySelector('.category-grid > .category-card');
     await waitFor(() =>
@@ -790,7 +863,7 @@ describe('Overview', () => {
       categories: scanReport.categories.map((result) => category(result.id, result.label, [])),
       denied: [],
     };
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: emptyReport }));
 
@@ -806,7 +879,7 @@ describe('Overview', () => {
 
   it('lists every denied path with the count and reason below the cards', async () => {
     const pending = mockScan();
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
 
@@ -832,7 +905,7 @@ describe('Overview', () => {
       categories: [],
       denied: scanReport.denied.slice(0, 1),
     };
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report: deniedReport }));
 
@@ -851,7 +924,7 @@ describe('Overview', () => {
       categories: [...scanReport.categories, failed],
       denied: [],
     };
-    const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+    const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
     await act(async () => pending[0]?.resolve({ outcome: 'completed', report }));
 
@@ -877,7 +950,7 @@ describe('Overview', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     try {
-      const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+      const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
       fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
       await act(async () => pending[0]?.resolve({ outcome: 'completed', report }));
 
@@ -900,10 +973,10 @@ describe('Overview', () => {
   describe('Review plan', () => {
     it('keeps its disabled reason with an empty selection', async () => {
       await loadCachedReport({ ...scanReport, categories: [] });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
       expect(button).toHaveAttribute('aria-describedby');
       expect(button).toHaveAccessibleDescription(
         'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
@@ -914,9 +987,12 @@ describe('Overview', () => {
     it('is disabled when the cached report belongs to another Volume', async () => {
       await loadCachedReport(scanReport);
       expect(getSelection().size).toBeGreaterThan(0);
-      render(<Overview volume={{ ...volume, id: 'another-volume' }} onNavigate={navigate} />);
+      render(<Hosted volume={{ ...volume, id: 'another-volume' }} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
-      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
     });
 
     it('requires a selected Item in the shown Volume report', async () => {
@@ -928,9 +1004,9 @@ describe('Overview', () => {
           true,
         );
       });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
       expect(button).toHaveAccessibleDescription(
         'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.',
       );
@@ -948,7 +1024,7 @@ describe('Overview', () => {
         setItemSelected(scanReport.categories[0].items[1], true);
       });
       mockReviewPlan();
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       expect(invoke).toHaveBeenCalledWith('build_plan', {
         selection: ['/data/build/second'],
@@ -964,9 +1040,9 @@ describe('Overview', () => {
         queueMove('/data/build/second', '/mnt/archive');
       });
       mockReviewPlan();
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-disabled');
       fireEvent.click(button);
       expect(invoke).toHaveBeenCalledWith('build_plan', {
         selection: [],
@@ -993,10 +1069,13 @@ describe('Overview', () => {
     it('is disabled while a Scan is running over a cached report', async () => {
       await loadCachedReport(scanReport);
       const pending = mockScan();
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       fireEvent.click(screen.getAllByRole('button', { name: 'Rescan' })[0]);
-      expect(screen.getByRole('button', { name: 'Review plan' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
       await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
     });
 
@@ -1004,9 +1083,9 @@ describe('Overview', () => {
       await loadCachedReport(scanReport);
       selectReviewItems();
       mockReviewPlan();
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       const button = screen.getByRole('button', { name: 'Review plan' });
-      expect(button).toBeEnabled();
+      expect(button).not.toHaveAttribute('aria-disabled');
       expect(button).toHaveAttribute('aria-haspopup', 'dialog');
       expect(button).toHaveAttribute('aria-expanded', 'false');
       expect(button.closest('.action-tooltip')).toBeNull();
@@ -1016,8 +1095,8 @@ describe('Overview', () => {
       expect(dialog).toHaveAttribute('aria-modal', 'true');
       expect(dialog).toHaveAccessibleName(/3 Steps on \/data/);
       expect(button).toHaveAttribute('aria-expanded', 'true');
-      expect(button.closest('.overview__content')).toHaveAttribute('inert');
-      expect(button.closest('.overview__content')).toHaveAttribute('aria-hidden', 'true');
+      expect(button.closest('.review-host')).toHaveAttribute('inert');
+      expect(button.closest('.review-host')).toHaveAttribute('aria-hidden', 'true');
       expect(runCalls()).toHaveLength(0);
     });
 
@@ -1026,7 +1105,7 @@ describe('Overview', () => {
       async (close) => {
         await loadCachedReport(scanReport);
         mockReviewPlan();
-        render(<Overview volume={volume} onNavigate={navigate} />);
+        render(<Hosted volume={volume} onNavigate={navigate} />);
         const button = screen.getByRole('button', { name: 'Review plan' });
         fireEvent.click(button);
         const dialog = await screen.findByRole('dialog', { name: /Steps on \/data/ });
@@ -1041,7 +1120,7 @@ describe('Overview', () => {
     it('keeps the sheet open when its backdrop is clicked', async () => {
       await loadCachedReport(scanReport);
       mockReviewPlan();
-      const { container } = render(<Overview volume={volume} onNavigate={navigate} />);
+      const { container } = render(<Hosted volume={volume} onNavigate={navigate} />);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       await screen.findByRole('list', { name: 'Steps, in Run order' });
       const backdrop = container.querySelector('.review-sheet__backdrop');
@@ -1056,7 +1135,7 @@ describe('Overview', () => {
       selectReviewItems();
       mockReviewPlan();
       const onStartRun = vi.fn();
-      render(<Overview volume={volume} onNavigate={navigate} onStartRun={onStartRun} />);
+      render(<Hosted volume={volume} onNavigate={navigate} onStartRun={onStartRun} />);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       await screen.findByRole('list', { name: 'Steps, in Run order' });
       expect(invoke).toHaveBeenCalledWith('build_plan', { selection: reviewPaths, moves: [] });
@@ -1089,7 +1168,7 @@ describe('Overview', () => {
       const onReviewOpenChange = vi.fn();
       const onStartRun = vi.fn();
       const { rerender } = render(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1100,7 +1179,7 @@ describe('Overview', () => {
       await screen.findByRole('dialog', { name: /3 Steps on \/data/ });
 
       rerender(
-        <Overview
+        <Hosted
           volume={{ ...volume, id: 'other-volume', mountPoint: '/other' }}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1114,7 +1193,7 @@ describe('Overview', () => {
       expect(onReviewOpenChange).toHaveBeenLastCalledWith(false);
 
       rerender(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1128,11 +1207,11 @@ describe('Overview', () => {
     it('keeps the opening mount point when the same Volume is renamed', async () => {
       await loadCachedReport(scanReport);
       mockReviewPlan();
-      const { rerender } = render(<Overview volume={volume} onNavigate={navigate} />);
+      const { rerender } = render(<Hosted volume={volume} onNavigate={navigate} />);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
       await screen.findByRole('dialog', { name: /Steps on \/data/ });
 
-      rerender(<Overview volume={{ ...volume, mountPoint: '/renamed' }} onNavigate={navigate} />);
+      rerender(<Hosted volume={{ ...volume, mountPoint: '/renamed' }} onNavigate={navigate} />);
       expect(screen.getByRole('dialog')).toHaveAccessibleName(/Steps on \/data/);
       expect(screen.queryByRole('dialog', { name: /Steps on \/renamed/ })).not.toBeInTheDocument();
     });
@@ -1157,7 +1236,7 @@ describe('Overview', () => {
       const onReviewRequestHandled = vi.fn();
       const reviewRequest = ['/elsewhere/orphan', '/data/build/second'];
       const { rerender } = render(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1176,12 +1255,12 @@ describe('Overview', () => {
       expect(screen.queryByText(/Review is not available/)).not.toBeInTheDocument();
       const button = screen.getByRole('button', { name: 'Review plan', hidden: true });
       expect(button).toHaveAttribute('aria-expanded', 'true');
-      expect(button.closest('.overview__content')).toHaveAttribute('inert');
+      expect(button.closest('.review-host')).toHaveAttribute('inert');
       expect(runCalls()).toHaveLength(0);
 
       fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
       rerender(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1205,7 +1284,7 @@ describe('Overview', () => {
       const onReviewOpenChange = vi.fn();
       const onReviewRequestHandled = vi.fn();
       render(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1230,7 +1309,7 @@ describe('Overview', () => {
       const onReviewOpenChange = vi.fn();
       const onReviewRequestHandled = vi.fn();
       render(
-        <Overview
+        <Hosted
           volume={volume}
           onNavigate={navigate}
           onReviewOpenChange={onReviewOpenChange}
@@ -1255,7 +1334,7 @@ describe('Overview', () => {
       await loadCachedReport(scanReport);
       mockReviewPlan();
       render(
-        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+        <Hosted volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
       );
       await findNotice(/no longer in this Scan/);
       fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
@@ -1268,7 +1347,7 @@ describe('Overview', () => {
     it('clears the dropped-request notice when a Scan starts', async () => {
       await loadCachedReport(scanReport);
       render(
-        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+        <Hosted volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
       );
       await findNotice(/no longer in this Scan/);
       const pending = mockScan();
@@ -1281,11 +1360,11 @@ describe('Overview', () => {
       await loadCachedReport(scanReport);
       mockReviewPlan();
       const { rerender } = render(
-        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
+        <Hosted volume={volume} onNavigate={navigate} reviewRequest={['/elsewhere/orphan']} />,
       );
       await findNotice(/no longer in this Scan/);
       rerender(
-        <Overview volume={volume} onNavigate={navigate} reviewRequest={['/data/build/second']} />,
+        <Hosted volume={volume} onNavigate={navigate} reviewRequest={['/data/build/second']} />,
       );
       await screen.findByRole('dialog', { name: /Steps on \/data/ });
       expect(screen.queryByText(/no longer in this Scan/)).not.toBeInTheDocument();
@@ -1301,7 +1380,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(screen.getByText('Scanned 3 hours ago')).toHaveClass('mono');
       expect(screen.getByRole('region', { name: 'Capacity' })).toBeInTheDocument();
@@ -1313,7 +1392,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 25 * HOUR_SECS });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(screen.getByText('Scanned 1 day ago')).toHaveClass('mono');
       const banner = screen.getByRole('status');
@@ -1334,7 +1413,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 24 * HOUR_SECS });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(screen.getByText('Scanned 1 day ago')).toHaveClass('mono');
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -1345,16 +1424,13 @@ describe('Overview', () => {
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 25 * HOUR_SECS });
       const { rerender } = render(
-        <Overview
-          volume={{ ...volume, id: 'other', mountPoint: '/other' }}
-          onNavigate={navigate}
-        />,
+        <Hosted volume={{ ...volume, id: 'other', mountPoint: '/other' }} onNavigate={navigate} />,
       );
       await screen.findByText('v0.0.0-test');
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Scan /other' }));
       });
-      rerender(<Overview volume={volume} onNavigate={navigate} />);
+      rerender(<Hosted volume={volume} onNavigate={navigate} />);
       const rescan = within(screen.getByRole('status')).getByRole('button', { name: 'Rescan' });
       expect(rescan).toBeDisabled();
       expect(rescan).toHaveAccessibleDescription('A Scan is already running.');
@@ -1364,7 +1440,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 23 * HOUR_SECS });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(screen.getByText('Scanned 23 hours ago')).toBeInTheDocument();
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -1382,7 +1458,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       vi.setSystemTime((NOW_SECS + 2 * HOUR_SECS) * 1_000);
       expect(screen.getByText('Scanned 3 hours ago')).toBeInTheDocument();
@@ -1394,7 +1470,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await loadCachedReport({ ...scanReport, scannedAt: NOW_SECS - 3 * HOUR_SECS });
-      const { unmount } = render(<Overview volume={volume} onNavigate={navigate} />);
+      const { unmount } = render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(vi.getTimerCount()).toBe(1);
       unmount();
@@ -1405,7 +1481,7 @@ describe('Overview', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW_SECS * 1_000);
       await act(async () => loadCached(volume.id));
-      render(<Overview volume={volume} onNavigate={navigate} />);
+      render(<Hosted volume={volume} onNavigate={navigate} />);
       await screen.findByText('v0.0.0-test');
       expect(screen.getByText('No Scan yet')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Scan /data' })).toBeEnabled();
@@ -1421,7 +1497,7 @@ describe('Overview', () => {
           return defaultInvoke?.(cmd, args);
         });
         await act(async () => loadCached(volume.id));
-        render(<Overview volume={volume} onNavigate={navigate} />);
+        render(<Hosted volume={volume} onNavigate={navigate} />);
         await screen.findByText('v0.0.0-test');
         expect(screen.getByText('No Scan yet')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Scan /data' })).toBeEnabled();

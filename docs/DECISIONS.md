@@ -7456,3 +7456,119 @@ Rejected:
   polkit dialog the user had just dismissed.
 - **Ticked by default.** Running root Steps unattended is the user's call, made once
   per Run.
+
+## 2026-12-15 — D286: an unanswered Gate times out as skipped, and a Stop skips a waiting Gate
+
+A Gate waited for Skip or Authenticate with no timeout and no default (D176). A Run left
+at "Waiting on you" therefore held the Run and Scan busy slots for as long as the window
+stayed open, and no Scan could start (OPEN_QUESTIONS §15).
+
+The wait now lasts at most `GATE_WAIT_TIMEOUT`, 10 minutes on the monotonic clock, so
+suspend time does not count. Unanswered by then, the Gate ends `gate-skipped` with the
+new reason `timed-out`: nothing is launched, it is drawn slate like every gate-skipped
+Step (D177), never as a failure, and the Run goes on to its next Step. Silence still
+never runs anything as root. The timeout closes the wait under its lock, so an answer
+`answer_gate` accepted before it still counts, and no answer is accepted after it.
+`RunEvent::GateWaiting` carries `timeoutSecs`, and the Gate card says "Left unanswered
+for 10 minutes, this Step is skipped and nothing runs."
+
+Stop run while a Gate waits now ends that Gate `gate-skipped` with the new reason
+`stopped`, instead of `not-run` (`stopped`): it launched nothing and was the Step the
+user was being asked about. The same holds for a Stop that lands between an accepted
+Authenticate and the spawn. The Steps after it stay `not-run` (`stopped`).
+
+A launched Gate is unchanged: a Stop never signals it (D174), and the timeout does not
+apply once `pkexec` has started.
+
+Amends D176: a Gate waits for an answer for at most `GATE_WAIT_TIMEOUT`.
+
+Rejected:
+
+- **Ending a timed-out Gate as `by-you`.** History and the Run screen would claim the
+  user chose Skip.
+- **Ending it `failed`.** Nothing went wrong and nothing ran; ruby is for errors.
+- **Skipping every later Gate of the Run once one times out.** It would skip Gates the
+  user never saw. Left open in OPEN_QUESTIONS §15.
+- **A shorter timeout (1–2 minutes).** Too short to read the card, find a password and
+  answer the polkit dialog.
+- **Wall-clock time.** A laptop that slept through the wait would skip the Gate the
+  moment it woke.
+
+## 2026-12-15 — D287: emerald choices are remembered across Scans; amber opt-ins never are
+
+Every completed Scan and cached load reseeded the selection, so a Rescan wiped the
+user's choices. The selection store now keeps the user's explicit choices about
+emerald Items, opt-ins and opt-outs alike, keyed by the qualified key
+`path\0detector\0label` (`qualifiedKey`, `src/state/itemKey.ts`), which unlike the
+selection key does not change when another Item comes to share a path. Toggles, bulk
+toggles and leaving a Step out at review (D289) all record it. `seedSelection` uses a
+remembered choice before `preselected`, under the same filters as before: emerald, not
+protected, not unavailable, named alone. `reseedSelectionDelta` leaves a remembered
+Item as it is. The Overview says how many seeded Items came from memory ("Kept N
+choices from your last Plan").
+
+Amber opt-ins are never remembered: AGENTS.md §2 says a judgement Item is never
+pre-selected, and re-ticking an earlier opt-in on a new Scan would be exactly that.
+
+The memory lasts for the webview session; persisting it across a restart is left open
+(the webview stores nothing today, and Settings and the Scan cache are written by Rust).
+
+Amends the "A Volume switch replaces the selection" rule.
+
+Rejected:
+
+- **Remembering amber opt-ins.** Breaks §2.
+- **Keying by selection key.** A Docker or Podman path that becomes shared would lose
+  the choice (D284).
+
+## 2026-12-15 — D288: a finished Run deselects what it removed
+
+When a Run ends, each selected key whose removal Steps at its path all ended `done` is
+deselected and marked removed in last Run, by qualified key and Volume. A Plan Step
+names Items by path only, so Items sharing a path count only when every Step there is
+done; Move Steps are excluded. The marks make the selection refuse those Items and keep
+the Overview from counting them in Selected to reclaim, Free after plan and Needs your
+call. They last until a Scan of that Volume completes; a cached load predates the Run,
+so it keeps them. A finished or failed Run offers Rescan now (`rescanAfterRun`), which
+scans the Run's own Volume.
+
+Rejected: dropping removed Items from the held report. A Run never changes the stored
+Scan, and Rust's last Scan would no longer match the webview's report.
+
+## 2026-12-15 — D289: one review host, and Steps can be left out at review
+
+The review sheet is owned by one `ReviewProvider` in `App`, not by the Overview, so
+Review plan opens from any screen: every header ends with a Plan tray ("Plan · N Items ·
+size", queued moves included) and a Category screen's Update plan became Review plan,
+opening the sheet in place. One host keeps one sheet, one inert boundary and one place
+that starts the Run; the Overview's Retry and Prune requests go through it too. After
+Start run focus is left to the Run view rather than returned to the opener.
+
+Leaving a Step out edits the shared selection, never only the sheet's copy: the host
+calls `deselectKeys` and `cancelMove`, and the Plan is rebuilt with `build_plan`, so
+the fingerprint and what Start run sends always match a Plan the backend built. A
+ticked approval of gated Steps (D285) is cleared on every leave-out, because the set of
+gated Steps may have changed. "Won't run" after a dry run means any preflight result
+other than `ok`, or `gate-asks-polkit` for a Gate, the backend's own rule for which
+results let a Step start. Start run carries the sheet's current moves, so a move left
+out can never reach `start_run`.
+
+Nothing is ever ticked from the sheet: leaving out only removes.
+
+## 2026-12-15 — D290: privilege is a separate mark, and text meets WCAG AA
+
+Safety and privilege are two marks, never one colour. A Category or Item keeps its
+safety tone (emerald when it regenerates, amber when it is the user's call), and a
+privileged clean adds an amber lock beside it, on the Overview card ("gated · admin")
+and the Category row alike. Once it is a Step, safety is settled, so the review sheet
+and the Run draw a gated Step amber. Privilege is named one way: "gated" for the Step,
+"admin rights" and "polkit" for what it asks, never "sudo", because Leteo never runs
+sudo (§2). The Gate card folds the helper op and argvs under Details; the `pkexec`
+line, the Step's `display` and the review sheet still show what root runs.
+
+`--text-muted` is `#8b93a1`, not Demeteo's `#6b7280` (4.12:1 on `--bg-app`, under
+AA's 4.5:1); the new value is 6.43:1 on `--bg-app` and 5.91:1 on `--bg-panel`, and
+`styles.test.ts` recomputes the ratios. Content text is never under 12px:
+`--text-xs` is 12px and `--text-2xs`, 11px, is only for uppercase mono labels and
+badges. Unavailable header actions use `aria-disabled` with a rendered reason, so
+the reason reaches keyboard users.

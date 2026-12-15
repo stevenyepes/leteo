@@ -49,7 +49,16 @@ const plan: Plan = {
 };
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 const onClose = vi.fn();
-const onStartRun = vi.fn<(paths: readonly string[], plan: Plan, approveGates: boolean) => void>();
+const onStartRun =
+  vi.fn<
+    (
+      paths: readonly string[],
+      moves: readonly MoveRequest[],
+      plan: Plan,
+      approveGates: boolean,
+    ) => void
+  >();
+const onLeaveOut = vi.fn<(keys: readonly string[], movePaths: readonly string[]) => void>();
 function setup(moves: readonly MoveRequest[] = []) {
   return render(
     <ReviewSheet
@@ -57,6 +66,7 @@ function setup(moves: readonly MoveRequest[] = []) {
       moves={moves}
       mountPoint="/data"
       onClose={onClose}
+      onLeaveOut={onLeaveOut}
       onStartRun={onStartRun}
     />,
   );
@@ -119,6 +129,7 @@ describe('ReviewSheet', () => {
     vi.mocked(invoke).mockClear();
     onClose.mockClear();
     onStartRun.mockClear();
+    onLeaveOut.mockClear();
   });
 
   it('shows loading with actions disabled, then every Step in order with the total and Gate count', async () => {
@@ -347,8 +358,8 @@ describe('ReviewSheet', () => {
     expect(onStartRun).not.toHaveBeenCalled();
     fireEvent.click(start);
     expect(onStartRun).toHaveBeenCalledTimes(1);
-    expect(onStartRun).toHaveBeenCalledWith(paths, plan, false);
-    const [, started] = onStartRun.mock.calls[0];
+    expect(onStartRun).toHaveBeenCalledWith(paths, [], plan, false);
+    const [, , started] = onStartRun.mock.calls[0];
     expect(started).toBe(plan);
     expect(started.fingerprint).toBe('a1b2c3d4e5f60718');
     expectNoRun();
@@ -367,7 +378,7 @@ describe('ReviewSheet', () => {
     const hint = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
     expect(hint).toHaveTextContent('Gated Steps run as soon as the Run reaches them');
     fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
-    expect(onStartRun).toHaveBeenCalledWith(paths, plan, true);
+    expect(onStartRun).toHaveBeenCalledWith(paths, [], plan, true);
     expectNoRun();
   });
 
@@ -480,5 +491,178 @@ describe('ReviewSheet', () => {
     unmount();
     await expect(act(async () => resolve(plan))).resolves.not.toThrow();
     expectNoRun();
+  });
+
+  describe('editing the Plan', () => {
+    // build_plan answers with the Steps whose Item is still selected, under a new fingerprint.
+    function mockRebuild(preflightAnswer?: StepPreflight[] | Error) {
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        const request = args as { selection: string[]; moves: MoveRequest[] } | undefined;
+        if (cmd === 'build_plan' && request) {
+          const steps = [...plan.steps, { ...movePlan.steps[1], id: 4 }].filter((step) =>
+            step.kind.kind === 'move'
+              ? request.moves.some((move) => move.path === step.itemPaths[0])
+              : request.selection.includes(step.itemPaths[0]),
+          );
+          const first = steps.length === plan.steps.length && request.moves.length === 0;
+          return {
+            steps,
+            fingerprint: first ? plan.fingerprint : `f${steps.length}`.padEnd(16, '0'),
+          };
+        }
+        if (cmd === 'preflight' && preflightAnswer !== undefined) {
+          if (preflightAnswer instanceof Error) throw preflightAnswer;
+          return preflightAnswer;
+        }
+        return defaultInvoke?.(cmd, args);
+      });
+    }
+    function buildCalls() {
+      return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan');
+    }
+
+    it('leaves a Step out in place, says so, and starts the rebuilt Plan', async () => {
+      mockRebuild();
+      setup();
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Leave out Step 2: Second' }));
+      expect(onLeaveOut).toHaveBeenCalledExactlyOnceWith(['/data/b'], []);
+      expect(buildCalls()).toEqual([
+        ['build_plan', { selection: paths, moves: [] }],
+        ['build_plan', { selection: ['/data/a', '/var/cache/pacman/pkg'], moves: [] }],
+      ]);
+      const rows = within(
+        await screen.findByRole('list', { name: 'Steps, in Run order' }),
+      ).getAllByRole('listitem');
+      expect(rows).toHaveLength(2);
+      expect(screen.getByRole('dialog')).not.toHaveTextContent('rm -- /data/b');
+      expect(screen.getByText(/^Left out/)).toHaveTextContent(
+        'Left out Second. It is out of your selection now, and the Plan was rebuilt.',
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+      const [startedPaths, startedMoves, started] = onStartRun.mock.calls[0];
+      expect(startedPaths).toEqual(['/data/a', '/var/cache/pacman/pkg']);
+      expect(startedMoves).toEqual([]);
+      expect(started.steps.map((step) => step.title)).toEqual(['First', 'Package cache']);
+      expect(started.fingerprint).not.toBe(plan.fingerprint);
+      expectNoRun();
+    });
+
+    it('leaves a Move Step out by cancelling its move', async () => {
+      mockRebuild();
+      setup(moves);
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Leave out Step 4: win11.qcow2' }));
+      expect(onLeaveOut).toHaveBeenCalledExactlyOnceWith([], [moveSource]);
+      expect(buildCalls()[buildCalls().length - 1]).toEqual([
+        'build_plan',
+        { selection: paths, moves: [] },
+      ]);
+      const rows = within(
+        await screen.findByRole('list', { name: 'Steps, in Run order' }),
+      ).getAllByRole('listitem');
+      expect(rows).toHaveLength(3);
+      expect(screen.getByRole('dialog')).not.toHaveTextContent(moveLines[0]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+      expect(onStartRun.mock.calls[0][1]).toEqual([]);
+    });
+
+    it('clears the approval of gated Steps when a Step is left out, and says so', async () => {
+      mockRebuild();
+      setup();
+      fireEvent.click(
+        await screen.findByRole('checkbox', { name: 'Run the gated Step without asking again' }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Leave out Step 1: First' }));
+      const approve = await screen.findByRole('checkbox', {
+        name: 'Run the gated Step without asking again',
+      });
+      expect(approve).not.toBeChecked();
+      expect(screen.getByText(/^Left out/)).toHaveTextContent(
+        'Tick the approval of gated Steps again to keep it.',
+      );
+    });
+
+    it('offers to leave out the Steps a dry run found will not run, then reviews again', async () => {
+      mockRebuild([
+        { step: 1, result: { kind: 'missing', path: '/data/a' } },
+        { step: 2, result: { kind: 'ok' } },
+        { step: 3, result: { kind: 'symlink', path: '/var/cache/pacman/pkg' } },
+      ]);
+      setup();
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      await screen.findByRole('list', { name: 'Steps with preflight results' });
+      expect(screen.getByText('2 Steps will not run as things stand.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: "Leave out 2 Steps that won't run" }));
+      expect(onLeaveOut).toHaveBeenCalledExactlyOnceWith(['/data/a', '/var/cache/pacman/pkg'], []);
+      expect(buildCalls()[buildCalls().length - 1]).toEqual([
+        'build_plan',
+        { selection: ['/data/b'], moves: [] },
+      ]);
+      const rows = within(
+        await screen.findByRole('list', { name: 'Steps, in Run order' }),
+      ).getAllByRole('listitem');
+      expect(rows).toHaveLength(1);
+      expect(screen.getByText(/^Left out/)).toHaveTextContent(
+        'Left out 2 Steps: First, Package cache. They are out of your selection now',
+      );
+      expect(screen.getByRole('button', { name: 'Dry run' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: /that won't run/ })).toBeNull();
+      expectNoRun();
+    });
+
+    it('offers nothing to leave out when every Step can start', async () => {
+      mockRebuild([
+        { step: 1, result: { kind: 'ok' } },
+        { step: 2, result: { kind: 'ok' } },
+        { step: 3, result: { kind: 'gate-asks-polkit' } },
+      ]);
+      setup();
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      await screen.findByRole('list', { name: 'Steps with preflight results' });
+      expect(screen.queryByRole('button', { name: /that won't run/ })).toBeNull();
+    });
+
+    it('gives a preflight error a way back to review', async () => {
+      mockRebuild(new Error('FingerprintChanged'));
+      setup();
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      await screen.findByText(/FingerprintChanged/);
+      const back = screen.getByRole('button', { name: 'Back to review' });
+      await waitFor(() => expect(back).toHaveFocus());
+      expect(screen.getByRole('button', { name: 'Dry run' })).toBeDisabled();
+      fireEvent.click(back);
+      expect(screen.queryByText(/FingerprintChanged/)).toBeNull();
+      expect(screen.getByRole('button', { name: 'Dry run' })).toBeEnabled();
+      expectNoRun();
+    });
+
+    it('disables leaving out while a dry run is in flight', async () => {
+      mockBuild(plan, new Promise<StepPreflight[]>(() => {}));
+      setup();
+      await screen.findByRole('list', { name: 'Steps, in Run order' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+      expect(screen.getByRole('button', { name: 'Leave out Step 1: First' })).toBeDisabled();
+    });
+  });
+
+  it("keeps a gated Step's display line in view and its helper op behind Details", async () => {
+    mockBuild(plan);
+    setup();
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps, in Run order' }),
+    ).getAllByRole('listitem');
+    expect(within(rows[2]).getByText('paccache -rk2 -ruk1')).toBeVisible();
+    const details = rows[2].querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute('open');
+    expect(within(rows[2]).getByText('Details').tagName).toBe('SUMMARY');
+    expect(details?.querySelector('code.review-sheet__op')).toHaveTextContent(
+      'op {"op":"paccache-trim","keep":2,"keepUninstalled":1}',
+    );
+    expect(rows[0].querySelector('details')).toBeNull();
   });
 });

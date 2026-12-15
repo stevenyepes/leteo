@@ -8,8 +8,18 @@ it deletes anything, and nothing that needs judgement is pre-selected. When it i
 it reports two numbers: what it deleted and what space was actually freed. The two can
 differ, for example when btrfs snapshots still hold the data.
 
-**Status: scaffold.** This repo holds the app shell, the design system and the build and
-release tooling. It does not scan or delete anything yet.
+**Status: pre-release, version 0.1.0 not yet published.** Leteo scans one Volume at a
+time and sorts what it finds into Build artifacts, Package caches, Containers, System &
+apps, and Large files & games. You pick Items, review the Plan with every
+command or path it will run, and start a Run. Steps that need root go through the polkit
+`leteo-helper`, which runs only a closed list of operations. Each Run ends with a
+Reconciliation and can check for snapper snapshots that still hold the freed space.
+Leteo can also list and prune snapper snapshots, move a VM image or a large file to
+another disk, and show past Runs and the helper's audit log in History. It does not yet
+have a command-line interface, scheduled scans or undo; a Run's deletions are final
+(a Move deletes its source only after the copy is verified).
+It is built for Arch Linux only. ZFS datasets and multi-device bcachefs have no UUID,
+so Leteo does not list them as Volumes yet.
 
 Source: <https://github.com/stevenyepes/leteo>
 
@@ -27,6 +37,13 @@ Source: <https://github.com/stevenyepes/leteo>
 
   For other distributions, see the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+## Installation
+
+There is no release yet. The `leteo-bin` AUR recipe is in
+[`packaging/aur/leteo-bin/`](packaging/aur/leteo-bin/). It repackages the `.deb`
+attached to each GitHub Release, so it cannot be installed until v0.1.0 is published.
+Until then, build from source with the commands below.
 
 ## Commands
 
@@ -53,5 +70,3 @@ Leteo is released under the [MIT licence](LICENSE).
 The bundled fonts (Inter, Outfit and Fira Code) are licensed under the SIL Open Font
 License 1.1. The licence text ships with them in
 [`src/assets/fonts/OFL.txt`](src/assets/fonts/OFL.txt).
-
-Pushed with a Hub-minted token.

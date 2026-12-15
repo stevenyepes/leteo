@@ -63,6 +63,12 @@ pub enum GateSkipReason {
     PolkitDenied,
     /// The helper is not installed, so the Gate could only be skipped.
     HelperMissing,
+    /// The user did not answer the Gate before its wait timed out, so it
+    /// launched nothing. Not the user's Skip, and never a failure.
+    TimedOut,
+    /// The user stopped the Run while the Gate waited for an answer, so it
+    /// launched nothing.
+    Stopped,
 }
 
 /// How a Gate ended, from the exit status of [`PKEXEC`] running [`HELPER`].
@@ -163,6 +169,8 @@ mod tests {
             (GateSkipReason::PolkitDismissed, "polkit-dismissed"),
             (GateSkipReason::PolkitDenied, "polkit-denied"),
             (GateSkipReason::HelperMissing, "helper-missing"),
+            (GateSkipReason::TimedOut, "timed-out"),
+            (GateSkipReason::Stopped, "stopped"),
         ];
         for case in cases {
             let (reason, wire) = case;

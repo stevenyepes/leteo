@@ -1,7 +1,7 @@
 import { formatBytes } from '../lib/format';
 import type { Category, CategoryResult, ScanReport } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
-import { type ItemKeys, itemKey, itemKeysOf } from './itemKey';
+import { type ItemKeys, itemKey, itemKeysOf, qualifiedKey } from './itemKey';
 
 export interface OverviewCard {
   id: string;
@@ -10,8 +10,8 @@ export interface OverviewCard {
   result: CategoryResult;
   tone: 'safe' | 'decision';
   /**
-   * The selection keys of the emerald Items the card's toggle selects; protected ones, and
-   * ones no key names alone (see ./itemKey), are never among them.
+   * The selection keys of the emerald Items the card's toggle selects; protected ones, ones
+   * removed in last Run, and ones no key names alone (see ./itemKey), are never among them.
    */
   emeraldKeys: readonly string[];
   pressed: 'true' | 'false' | 'mixed';
@@ -19,7 +19,8 @@ export interface OverviewCard {
   size: string;
   command: string;
   moreCommands: number;
-  sudo: boolean;
+  /** Any Item's clean is a privileged op, so its Step is a Gate through polkit. */
+  gated: boolean;
   /** How many of the card's Items, of either colour, are protected. */
   protectedCount: number;
   detail: string;
@@ -65,14 +66,26 @@ function percent(bytes: number, sizeBytes: number): number {
 }
 
 /**
+ * The quiet note shown when the last seed took `kept` Items from the user's remembered
+ * choices rather than the pre-selection; null when it took none.
+ */
+export function keptNote(kept: number): string | null {
+  if (kept <= 0) return null;
+  return `Kept ${kept} ${kept === 1 ? 'choice' : 'choices'} from your last Plan`;
+}
+
+/**
  * Derives every Overview display value from one completed Scan and its Item selection. An
  * Item is protected when the Scan marked it or one of the current `protectedPaths` covers it.
- * An Item no key names alone is never toggled from a card, as on the Category screens.
+ * An Item no key names alone is never toggled from a card, as on the Category screens. An
+ * Item whose qualified key (./itemKey) is in `removed`, the last Run's removals on this
+ * report's Volume, is gone already: it is neither counted as selected nor as the user's call.
  */
 export function deriveOverview(
   report: ScanReport,
   selection: ReadonlySet<string>,
   protectedPaths: readonly string[] = [],
+  removed: ReadonlySet<string> = new Set(),
 ): OverviewData {
   const cards: OverviewCard[] = [];
   const errors: OverviewData['errors'] = [];
@@ -97,12 +110,17 @@ export function deriveOverview(
     let amberInCard = 0;
     let protectedCount = 0;
     let incomplete = false;
-    let sudo = false;
+    let gated = false;
     let categorySelected = false;
 
     for (const item of result.items) {
       const key = itemKey(item, keys);
       commands.add(item.command);
+      if (removed.size > 0 && removed.has(qualifiedKey(item))) {
+        // Removal does not change what an Item is: a card of removed emerald Items stays safe.
+        if (item.safety === 'regenerates') emeraldInCard = true;
+        continue;
+      }
       const isProtected = item.protected || protectingEntry(item.path, protectedPaths) !== null;
       if (isProtected) protectedCount += 1;
       if (item.safety === 'regenerates') {
@@ -119,7 +137,7 @@ export function deriveOverview(
         categorySelected = true;
       }
       if (!item.sizeComplete) incomplete = true;
-      if (item.clean.kind === 'privileged') sudo = true;
+      if (item.clean.kind === 'privileged') gated = true;
     }
 
     if (categorySelected) selectedCategories += 1;
@@ -146,7 +164,7 @@ export function deriveOverview(
       size: incomplete ? `≥ ${size}` : size,
       command: first.command,
       moreCommands: commands.size - 1,
-      sudo,
+      gated,
       protectedCount,
       detail: `${itemCount(result.items.length)}${tone === 'safe' && amberInCard > 0 ? ` · ${amberInCard} need your call` : ''}`,
     });

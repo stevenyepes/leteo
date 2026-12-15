@@ -6,6 +6,7 @@ import { LargeFiles } from './components/LargeFiles';
 import { Overview } from './components/Overview';
 import { PackageCaches } from './components/PackageCaches';
 import { Rail } from './components/Rail';
+import { ReviewProvider } from './components/ReviewHost';
 import { RunView } from './components/RunView';
 import { Settings } from './components/Settings';
 import { Snapshots } from './components/Snapshots';
@@ -67,6 +68,12 @@ function App() {
     setReviewRequest([...paths]);
   }, []);
   const clearReviewRequest = useCallback(() => setReviewRequest(undefined), []);
+  // "Rescan now" on an ended Run: back to the Overview of the Run's Volume, where the Scan shows.
+  const rescan = useCallback((volumeId: string) => {
+    setShowRun(false);
+    setActive('overview');
+    setChosenVolumeId(volumeId);
+  }, []);
 
   // Bumped by every detection attempt and on unmount; only the latest attempt may land.
   const attempt = useRef(0);
@@ -167,69 +174,74 @@ function App() {
         onRetryVolumes={detect}
       />
       <main className="app-content">
-        {!showRun && run.phase !== 'idle' ? (
-          <div className="run-return" inert={reviewOpen} aria-hidden={reviewOpen || undefined}>
-            <span>
-              {run.phase === 'running' ? 'A Run is in progress.' : 'A Run result is available.'}
-            </span>
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={() => setShowRun(true)}
-            >
-              View Run
-            </button>
-          </div>
-        ) : null}
-        {showRun ? (
-          <RunView onRetry={retry} onPrune={retry} />
-        ) : active === 'overview' ? (
-          <Overview
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-            onStartRun={() => setShowRun(true)}
-            onReviewOpenChange={setReviewOpen}
-            reviewRequest={reviewRequest}
-            onReviewRequestHandled={clearReviewRequest}
-          />
-        ) : active === 'settings' ? (
-          <Settings />
-        ) : active === 'history' ? (
-          <History />
-        ) : active === 'build-artifacts' ? (
-          <BuildArtifacts
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : active === 'package-caches' ? (
-          <PackageCaches
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : active === 'containers' ? (
-          <Containers
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : active === 'snapshots' ? (
-          <Snapshots
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : active === 'system-apps' ? (
-          <SystemApps
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : active === 'large-files' ? (
-          <LargeFiles
-            volume={volumes.find((v) => v.id === selectedVolumeId)}
-            onNavigate={navigate}
-          />
-        ) : (
-          // Every rail entry has a screen; tsc fails here if a new one is not routed.
-          (active satisfies never)
-        )}
+        {/* The review sheet opens over any screen; the host makes the screen inert under it. */}
+        <ReviewProvider
+          volume={volumes.find((v) => v.id === selectedVolumeId)}
+          onStartRun={() => setShowRun(true)}
+          onOpenChange={setReviewOpen}
+        >
+          {!showRun && run.phase !== 'idle' ? (
+            <div className="run-return">
+              <span>
+                {run.phase === 'running' ? 'A Run is in progress.' : 'A Run result is available.'}
+              </span>
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => setShowRun(true)}
+              >
+                View Run
+              </button>
+            </div>
+          ) : null}
+          {showRun ? (
+            <RunView onRetry={retry} onPrune={retry} onRescan={rescan} />
+          ) : active === 'overview' ? (
+            <Overview
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+              reviewRequest={reviewRequest}
+              onReviewRequestHandled={clearReviewRequest}
+            />
+          ) : active === 'settings' ? (
+            <Settings />
+          ) : active === 'history' ? (
+            <History />
+          ) : active === 'build-artifacts' ? (
+            <BuildArtifacts
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : active === 'package-caches' ? (
+            <PackageCaches
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : active === 'containers' ? (
+            <Containers
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : active === 'snapshots' ? (
+            <Snapshots
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : active === 'system-apps' ? (
+            <SystemApps
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : active === 'large-files' ? (
+            <LargeFiles
+              volume={volumes.find((v) => v.id === selectedVolumeId)}
+              onNavigate={navigate}
+            />
+          ) : (
+            // Every rail entry has a screen; tsc fails here if a new one is not routed.
+            (active satisfies never)
+          )}
+        </ReviewProvider>
       </main>
     </div>
   );

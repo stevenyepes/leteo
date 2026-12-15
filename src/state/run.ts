@@ -12,8 +12,10 @@ import {
   startRun,
 } from '../lib/run';
 import type { Volume } from '../lib/volumes';
+import { pathOfKey } from './itemKey';
 import { dropMoves } from './moveQueue';
-import { getScan } from './scan';
+import { beginScan, getScan } from './scan';
+import { markRemovedInLastRun } from './selection';
 
 /**
  * A Step's state on the Run screen; queued, waiting and running are derived from events, not
@@ -21,7 +23,7 @@ import { getScan } from './scan';
  */
 export type StepState =
   | { state: 'queued' }
-  | { state: 'waiting'; launch: string[]; commands: string[][] }
+  | { state: 'waiting'; launch: string[]; commands: string[][]; timeoutSecs: number }
   | { state: 'running' }
   | { state: 'finished'; outcome: StepOutcome; deletedBytes: number };
 
@@ -131,7 +133,12 @@ function applyEvent(
   if (index === undefined || current === undefined) return steps;
   let next: StepState;
   if (event.kind === 'gate-waiting' && current.state === 'queued') {
-    next = { state: 'waiting', launch: event.launch, commands: event.commands };
+    next = {
+      state: 'waiting',
+      launch: event.launch,
+      commands: event.commands,
+      timeoutSecs: event.timeoutSecs,
+    };
   } else if (
     event.kind === 'step-started' &&
     (current.state === 'queued' || current.state === 'waiting')
@@ -236,8 +243,10 @@ export function answerGateDecision(step: StepId, decision: GateDecision): void {
  * fingerprint. When the Run ends, the move of each Move Step that ended `done` is dropped
  * from the queue, so a second Review does not re-add it; a move whose Step failed, stopped
  * or was skipped stays queued, and so does every move of a Run that errors or is
- * superseded. The selection is left as it is; the next Scan clears it. `approveGates` is
- * the Review sheet's approval of every gated Step (D285).
+ * superseded. Likewise each selected Item whose Steps all ended `done` is deselected and
+ * marked removed in last Run (./selection) until the next Scan of its Volume; every other
+ * Item stays selected. `approveGates` is the Review sheet's approval of every gated Step
+ * (D285).
  */
 export function beginRun(
   selection: readonly string[],
@@ -294,6 +303,7 @@ export function beginRun(
         report,
       });
       dropMoves(movedSources(plan, report));
+      if (held !== null) markRemovedInLastRun(held, removedKeys(selection, plan, report));
     },
     (reason: unknown) => {
       if (mine !== attempt || snapshot.phase !== 'running') return;
@@ -312,6 +322,40 @@ function movedSources(plan: Plan, report: RunReport): string[] {
   return plan.steps.flatMap((step) =>
     step.kind.kind === 'move' && done.has(step.id) ? [step.kind.source] : [],
   );
+}
+
+/**
+ * The keys of `selection` whose removal is done: at least one removal Step of `plan` names
+ * the key's path, and every such Step ended `done` in `report`. Steps name Items by path
+ * only, so Items that share a path (qualified keys) count as removed only when every Step
+ * at that path is done.
+ */
+function removedKeys(selection: readonly string[], plan: Plan, report: RunReport): string[] {
+  const done = new Set(
+    report.steps.filter((result) => result.outcome.outcome === 'done').map(({ step }) => step),
+  );
+  // Path → whether every removal Step naming it ended done.
+  const byPath = new Map<string, boolean>();
+  for (const step of plan.steps) {
+    if (step.kind.kind === 'move') continue;
+    for (const path of step.itemPaths) {
+      byPath.set(path, (byPath.get(path) ?? true) && done.has(step.id));
+    }
+  }
+  return selection.filter((key) => byPath.get(pathOfKey(key)) === true);
+}
+
+/**
+ * Starts a Scan of the Volume the ended Run was on, through beginScan, which does nothing
+ * while a Scan runs. Returns that Volume's id, or null, starting nothing, while no Run has
+ * ended or the Run held no Volume.
+ */
+export function rescanAfterRun(): string | null {
+  if (snapshot.phase !== 'done' && snapshot.phase !== 'error') return null;
+  const volume = snapshot.volume;
+  if (volume === null) return null;
+  beginScan(volume.uuid);
+  return volume.uuid;
 }
 
 /** Test helper: supersedes an in-flight Run and returns to idle. */

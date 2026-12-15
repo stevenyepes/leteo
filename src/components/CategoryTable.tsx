@@ -12,7 +12,9 @@ import { formatBytes, formatDaysAgo } from '../lib/format';
 import type { RecurrenceTip, ScanItem } from '../lib/scan';
 import { deriveTable, type GroupKey, type SortKey, type TableRow } from '../state/categoryTable';
 import { type ItemKeys, itemKey, NO_KEYS } from '../state/itemKey';
+import { itemCountLabel } from '../state/review';
 import { setItemSelected, setItemsSelected, useSelection } from '../state/selection';
+import { ReviewPlanButton } from './Header';
 import { CheckIcon, LockIcon } from './icons';
 
 export type BadgeTone = 'emerald' | 'amber' | 'violet' | 'cyan' | 'ruby' | 'slate';
@@ -63,8 +65,17 @@ type CategoryTableProps = AgeProps & {
   unavailableReasonFor?: (item: ScanItem) => string | null;
   /** The report's selection keys (see ../state/itemKey); every key a path by default. */
   itemKeys?: ItemKeys;
-  /** Update plan: the instance takes the user to where the Plan is reviewed. */
-  onUpdatePlan: () => void;
+  /** Review plan: opens the review sheet; leave it out while the sheet cannot open. */
+  onReviewPlan?: () => void;
+  /** Why Review plan cannot open; the shared Nothing-selected reason by default. */
+  reviewPlanDisabledReason?: string;
+  /** Whether the review sheet is open. */
+  reviewPlanExpanded?: boolean;
+  /**
+   * The whole Plan on this Volume, every Category and queued move included, shown beside
+   * this screen's subtotal; not shown when left out.
+   */
+  planTotals?: { itemCount: number; bytes: number } | null;
   /** Whether the Size and Share columns and the size sort are shown; on by default. */
   showSize?: boolean;
   /** The size column's heading, and its sort option's label; Size by default. */
@@ -252,7 +263,10 @@ export function CategoryTable({
   protectedPaths,
   unavailableReasonFor,
   itemKeys = NO_KEYS,
-  onUpdatePlan,
+  onReviewPlan,
+  reviewPlanDisabledReason,
+  reviewPlanExpanded,
+  planTotals,
   showSize = true,
   sizeHeading = 'Size',
   columns = NO_COLUMNS,
@@ -605,9 +619,19 @@ export function CategoryTable({
               {showSize ? '' : ' selected, size unknown'}
             </span>
           </p>
-          <button type="button" className="button button--primary" onClick={onUpdatePlan}>
-            Update plan
-          </button>
+          {planTotals ? (
+            <p className="category-view__plan-total">
+              <span className="label">Plan total</span>
+              <span className="mono">
+                {itemCountLabel(planTotals.itemCount)} · {formatBytes(planTotals.bytes)}
+              </span>
+            </p>
+          ) : null}
+          <ReviewPlanButton
+            onReviewPlan={onReviewPlan}
+            disabledReason={reviewPlanDisabledReason}
+            expanded={reviewPlanExpanded}
+          />
         </section>
         {aside}
         {tips.length > 0 ? (

@@ -129,8 +129,8 @@ element.
 | `--tone-decision-card` | `var(--accent-amber-faint)` | added; Gate card fill |
 | `--tone-card-selected` | `var(--accent-violet-faint)` | added; selected card fill |
 | `--tone-toggle-edge` | `var(--accent-gray-600)` | added; unselected toggle edge |
-| `--tone-tag-fill` | `var(--border-glass)` | added; `sudo` tag fill |
-| `--tone-tag-text` | `var(--slate-300)` | added; `sudo` tag text |
+| `--tone-tag-fill` | `var(--border-glass)` | added; the canvas's `sudo` tag fill, now slate tags |
+| `--tone-tag-text` | `var(--slate-300)` | added; the canvas's `sudo` tag text, now slate tags |
 | `--tone-surface` | `var(--bg-panel)` | added; panel fill |
 | `--tone-surface-edge` | `var(--border-glass)` | added; panel border |
 | `--tone-surface-hover` | `var(--bg-panel-hover)` | added; panel hover fill |
@@ -141,7 +141,7 @@ element.
 | `--tone-on-primary` | `var(--text-on-primary)` | added; primary button text |
 | `--text-primary` | `#f3f4f6` | copied from Demeteo `src/App.css` |
 | `--text-secondary` | `#9ca3af` | copied from Demeteo `src/App.css` |
-| `--text-muted` | `#6b7280` | copied from Demeteo `src/App.css` |
+| `--text-muted` | `#8b93a1` | added: Demeteo's `#6b7280` is 4.12:1 on `--bg-app`, under WCAG AA; this is 6.43:1, and 5.91:1 on `--bg-panel` (checked in `styles.test.ts`) |
 | `--text-dark` | `#1f2937` | copied from Demeteo `src/App.css` |
 | `--text-control` | `#d1d5db` | measured: `overview`, Rescan button text |
 | `--text-on-primary` | `#ffffff` | measured: `overview`, Review plan text |
@@ -168,8 +168,8 @@ element.
 | `--space-5-5` | `22px` | measured: `overview`, header padding-y, brand block padding-bottom |
 | `--space-6` | `24px` | measured: `overview`, body padding-y, Capacity grid `gap` |
 | `--space-8` | `32px` | measured: `overview`, header and body padding-x |
-| `--text-2xs` | `10px` | measured: `overview`, section labels and the "Volume" label |
-| `--text-xs` | `11px` | measured: `overview`, Volume picker second line |
+| `--text-2xs` | `11px` | added: the canvas draws 10px. Uppercase mono labels and badges only, whose capitals stand taller than a 12px Inter x-height (checked in `styles.test.ts`) |
+| `--text-xs` | `12px` | added: the canvas draws 11px; content text is never under 12px |
 | `--text-sm` | `12px` | measured: `overview`, header meta line, Volume picker first line |
 | `--text-md` | `13px` | measured: `overview`, "Inspect snapshots" link |
 | `--text-base` | `14px` | measured: `overview`, rail entries and buttons (body size) |
@@ -201,6 +201,16 @@ cyan marks selection and emerald marks running agents); here selection is violet
 Ruby is the only red. Never use a raw red. Keyboard focus is a 2px
 `--tone-focus` outline, offset 2px, on every focusable control.
 
+**Safety and privilege are two marks, never one colour.** A Category or Item keeps
+its safety colour (emerald when it regenerates, amber when it is the user's call),
+and a privileged clean adds an amber lock beside it: so the pacman cache is an
+emerald "Safe · regenerates" badge with an amber lock, on its Overview card (the
+**gated · admin** tag) and its Category row (the lock on the badge). Once it is a
+Step, safety is settled and only privilege is left, so the review sheet and the
+Run draw the gated Step amber (`gated · admin`, the Gate card). Privilege is named
+one way everywhere: "gated" for the Step, "admin rights" and "polkit" for what it
+asks; never "sudo", since Leteo never runs sudo.
+
 ## Type
 
 Fonts are named by role, not by face.
@@ -211,7 +221,7 @@ Fonts are named by role, not by face.
 | UI | `--font-sans` | Inter | Body text, buttons, rail entries, hints |
 | Machine values | `--font-mono` | Fira Code | Paths, sizes, commands and statuses, the app version, Volume names, and small section labels |
 
-Small section labels (`.label`) are uppercase mono at `--text-2xs` (10px), weight
+Small section labels (`.label`) are uppercase mono at `--text-2xs` (11px), weight
 400, tracked at `--tracking-label` (0.14em), in `--tone-label`. Anything a machine
 produced uses `.mono`.
 
@@ -297,9 +307,11 @@ The landing screen shows the selected Volume's latest completed Scan. The header
 shows "Overview" in Outfit at `--text-2xl`, with the backend app version beneath
 it in mono; if there is no backend the version stays blank. **Rescan** starts a
 Scan of the selected Volume and is disabled, with an accessible reason, while a
-Scan is running or no Volume is selected. **Review plan** opens the review sheet
-when this Volume's report is shown, the selection is non-empty and no Scan is
-running. Otherwise it is disabled with an accessible reason. It has no size badge.
+Scan is running or no Volume is selected. **Review plan** is the Plan tray's, the
+same on every screen (see [Plan tray](#plan-tray)).
+A disabled header action is `aria-disabled`, not `disabled`, so it keeps its tab
+stop: its reason is a rendered element, its `aria-describedby` target, shown under
+the button on hover and on keyboard focus rather than only as a `title` tooltip.
 
 A completed Scan shows a **Capacity** glass panel. Its four stats are **Free
 now**, **Selected to reclaim**, **Free after plan** and **Needs your call**. Their
@@ -315,8 +327,9 @@ less space may be freed than deleted. **Inspect snapshots** opens the Snapshots
 rail entry. The note makes no promise to add a snapshot Step.
 
 **What can go** is a grid of cards for Categories with Items. Each card shows
-its label, Item count, total size in mono, safety badge, a `sudo` tag when any
-Item needs privilege, and the largest Item's exact command in mono. When there
+its label, Item count, total size in mono, safety badge, an amber **gated · admin**
+tag with a lock when any Item's clean is a privileged op (read out as needing admin
+rights through polkit), and the largest Item's exact command in mono. When there
 are other distinct commands, it adds `and N more`. An incomplete Item size
 marks the card size with `≥`. A card with any regenerating Item is emerald and
 has an `aria-pressed` toggle for those Items; amber Items in that card remain
@@ -377,8 +390,9 @@ because the instance gives a reason (Departure 42), has a disabled toggle, and i
 out; the arrow keys skip it. **Select all**
 ticks the listed, selectable emerald Items only, and an amber note says how many amber
 Items it left out, to tick one by one (D168). Beside the table, the Selected
-panel gives this screen's selected size and count and an **Update plan** that
-returns to the Overview, where Review plan is (D170). Below it, **Will run**
+panel gives this screen's selected size and count, the whole Plan's total beside it
+("Plan total", every Category and queued move included), and a **Review plan** that
+opens the review sheet in place, over this screen. Below it, **Will run**
 lists each selected Item's command verbatim, or "Nothing selected". A gated Item's
 line has an amber lock in place of the `$`, and a notice says gated Steps are not
 available yet (D134). Arrow
@@ -420,7 +434,7 @@ unknown, so it never starts ticked (D233).
 
 Every drawn category screen shares the Build artifacts table: a toggle, the Item's path or
 name, its exact command, an owner or kind badge, a share-of-total bar and a size,
-beside a "Selected" panel, a "Will run" preview and "Update plan". An amber row has
+beside a "Selected" panel, a "Will run" preview and "Review plan". An amber row has
 an amber edge and an amber-bordered box, and never starts ticked. An emerald row
 starts ticked only if it is orphaned or stale (D16). Select all ticks emerald rows
 only. A gated row carries an amber lock on its badge, and a slate dashed lock in
@@ -642,14 +656,27 @@ move unticks that Item's removal, and ticking the Item cancels its move. The Rev
 sheet shows the move as one Step with the **Move** badge and its four lines, and
 never counts it as gated (Departure 62, D262).
 
+### Plan tray
+
+Every screen's header ends with the Plan tray: a small uppercase "Plan" label over
+"N Items · size" in mono and violet, then **Review plan**. It counts every selected
+Item of the shown Volume's Scan and every queued move, each at its scanned size. Review
+plan opens the review sheet over whichever screen is shown, a Category screen, Large
+files or Snapshots included; it is disabled with an accessible reason while nothing is
+selected or queued, a Scan is running or a Run is running. When the sheet closes, focus
+returns to the control that opened it, or to the tray when that control is gone. The
+button itself has no size badge; the size sits beside it.
+
 ### Review sheet
 
-Drawn in [review-plan.dc.html](design/review-plan.dc.html). **Review plan** in the
-Overview header opens the final review sheet: a modal dialog (`role="dialog"`,
-`aria-modal`) that slides in from the right over a dimmed Overview. It lists every
+Drawn in [review-plan.dc.html](design/review-plan.dc.html). **Review plan**, in the
+Plan tray or a Category screen's Selected panel, opens the final review sheet: a modal
+dialog (`role="dialog"`, `aria-modal`) that slides in from the right over the dimmed
+screen. It lists every
 Step in Run order, numbered, with its exact command or path in mono and its
 expected size. Gated Steps sit on the amber Gate fill and show the backend's
-`display` verbatim plus the typed helper op. The sheet does not construct a
+`display` verbatim; the typed helper op is behind a closed **Details** disclosure under
+it. The sheet does not construct a
 `pkexec` line or commands from the op (D10, D12; Departure 22). Above the list,
 an amber pill counts the gated Steps beside a slate count of the Steps that run
 as the user. The heading shows the Plan's total expected size.
@@ -672,6 +699,13 @@ The footer holds **Cancel**, **Dry run** and **Start run** (violet), in that ord
   run and Start run use those same paths; the latter two also use the displayed
   Plan's fingerprint. Start run hands the Run to the store, which keeps events,
   the report and errors after navigation (D157, D158).
+- **A Step can be left out in place.** Each row has a quiet **Leave out** button. It
+  unticks the Step's Items (or cancels its move) in the shared selection, rebuilds the
+  Plan the normal way, with a new fingerprint, and says in cyan what was left out. A
+  ticked approval of gated Steps is cleared, and the note says so. Leaving out is
+  disabled while the Plan builds or a dry run is in flight.
+- **A preflight error has a way back:** **Back to review** returns to the Plan, where
+  Dry run can be tried again.
 
 ### Dry run
 
@@ -697,8 +731,10 @@ that run as you still run; otherwise it keeps the polkit sentence.
 | `gate-not-available-yet` | not available yet | Slate, lock | None; no longer produced (D172), still labelled |
 
 Focus moves to **Back to review**; Start run is still not default-focused, and
-Escape still closes the sheet. The artboard depicts protected and
-permission-denied Steps being left out. The current backend refuses the whole
+Escape still closes the sheet. When any Step's result is not `ok`, or
+`gate-asks-polkit` for a Gate, an amber row says how many Steps will not run and offers
+**Leave out N Steps that won't run**, which leaves them out as above and returns to
+review. The artboard depicts protected and permission-denied Steps being left out. The current backend refuses the whole
 Run when a protected Step is found (D132; Departure 23). The sheet warns of
 that refusal but leaves Start run enabled. An `unreadable` result does not
 produce a run-it-yourself command or Copy control (Departure 21).
@@ -739,8 +775,10 @@ never a rebuilt one (D161):
   Run stops after it.", because a Stop never signals a launched Gate (D174).
 - **Steps.** Every Plan Step, in Plan order, with its glyph in a 24px disc, its
   title, its `display` verbatim in mono, a mono state badge, a detail line and a
-  size: the expected size until it finishes, then the deleted size. Each row is a
-  keyboard stop named "Step N: title, state". The badge reads one of ten labels,
+  size: the expected size until it finishes, then the deleted size. The list is
+  one tab stop: the arrow keys, Home and End move between its rows, wrapping, and
+  the stop rests on the row last focused, else the Step waiting on you, else the
+  running one, else the first. Each row is named "Step N: title, state". The badge reads one of ten labels,
   so no state relies on colour:
 
   | Label | Tone and glyph | Detail |
@@ -767,10 +805,18 @@ never a rebuilt one (D161):
   (D172, D176). The Step's row reads Waiting on you and opens the Gate card under
   its title: an amber-edged card headed "Needs admin rights" (Departure 35), then
   "Root will run" over a dark mono well holding the `pkexec` line from the event's
-  `launch`, the helper op and each command the helper builds. A cyan hint says
+  `launch`. The helper op and each command the helper builds sit under a closed
+  **Details** disclosure that counts them (`Details · 1 op · 2 commands`); the
+  Step's row above still shows its `display` verbatim. A cyan hint says
   "The system will ask for your password; Leteo never sees it" (Departure 38),
   names `com.stvcloud.leteo.helper` and says a dismissed or denied dialog skips the
-  Step, which is not a failure. **Skip** (secondary) and **Authenticate** (amber
+  Step, which is not a failure. The hint ends with how long the Gate waits, from the
+  event's `timeoutSecs`: "Left unanswered for 10 minutes, this Step is skipped and
+  nothing runs." A Gate that times out ends Skipped, slate with the skip glyph, its
+  detail "timed out waiting for your answer; nothing ran"; Stop run while it waits
+  ends it the same way with "Run stopped while waiting for your answer; nothing
+  ran". Neither is drawn ruby (D286). The Snapshots listing Gate passes no timeout
+  and shows no such sentence. **Skip** (secondary) and **Authenticate** (amber
   `--tone-decision-strong`, D179) sit at the bottom right. The card does not move
   focus, and both buttons are disabled once an answer is sent. A refused or
   failed answer shows as a ruby `role="alert"` line above them. When the helper
@@ -1178,9 +1224,9 @@ Where the app knowingly differs from the canvas:
     `line-height: normal`, comes to about 92px. The meta line is always reserved
     (a hidden non-breaking space until the version loads), so the header does not
     shift on first load. The 10px difference comes from the line-height (12).
-11. **"Slate" (inert) is drawn in gray-500 `#6b7280`** (`--text-muted`), as the
-    canvas draws "queued", not in Tailwind slate-500. The role keeps its "Slate"
-    name.
+11. **"Slate" (inert) is drawn in `#8b93a1`** (`--text-muted`), lighter than the
+    canvas's gray-500 `#6b7280`, which is under WCAG AA on the dark surfaces
+    (4.12:1 on `--bg-app`, D290). The role keeps its "Slate" name.
 12. **The body line-height is 1.5**, where the canvas uses `normal` (about 1.2 for
     Inter). Every line of text is taller than drawn: a rail entry is about 39px
     (21px line + 18px padding) against the canvas's 35px, and the header is 102px
@@ -1596,6 +1642,28 @@ Where the app knowingly differs from the canvas:
     only once (`auth_admin_keep`, D11). The sheet adds an amber, unticked checkbox
     beside the hint; approved Gates show no card, and their rows go from Queued
     to Running like any Step's (D285).
+70. **Every screen's header ends with a Plan tray.** The canvas draws Review plan
+    only in the Overview header. Here a small "Plan" label over "N Items · size"
+    in mono and violet, then Review plan, sits on every screen, so the Plan can be
+    reviewed from anywhere (D289). The button still has no size badge (5).
+71. **A Category screen's Update plan is Review plan.** It opens the review sheet in
+    place over the Category screen instead of returning to the Overview, and the
+    Selected panel adds a "Plan total" line beside the screen's subtotal (D289).
+72. **A Step can be left out at review.** Each Step row carries a quiet slate Leave
+    out button under its size; after a dry run an amber row offers "Leave out N
+    Steps that won't run", and a cyan note says what was left out. Gated rows keep
+    the backend `display` in view and put the helper op under Details (refines 22).
+73. **Content type is never under 12px.** The canvas draws section labels at 10px
+    and second lines at 11px. `--text-2xs` is 11px, for uppercase mono labels and
+    badges only, and `--text-xs` is 12px (D290).
+74. **The Overview card's privilege tag is an amber lock reading "gated · admin"**,
+    where the canvas draws a slate `sudo` tag (D290).
+75. **The Gate card folds the helper op and commands under Details**, where the
+    canvas shows the whole well open. The `pkexec` line and the hint stay in view.
+76. **The Overview notes remembered choices, and a finished Run offers Rescan now.**
+    A quiet line under "Scanned …" reads "Kept N choices from your last Plan" when
+    the last seed took any (D287); a done or failed Run's header holds a secondary
+    Rescan now where Stop run sat (D288).
 
 ## Fonts
 

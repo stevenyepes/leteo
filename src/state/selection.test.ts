@@ -2,12 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
-import { itemKeysOf } from './itemKey';
+import { itemKeysOf, qualifiedKey } from './itemKey';
 import {
+  clearRemovedInLastRun,
+  deselectKeys,
   deselectPath,
+  getKeptFromLastPlan,
   getProtectedPaths,
+  getRemovedInLastRun,
   getSelection,
   keepSelectionWithin,
+  markRemovedInLastRun,
   refreshProtectedPaths,
   reseedSelectionDelta,
   resetSelection,
@@ -17,6 +22,7 @@ import {
   setItemsSelected,
   setProtectedPaths,
   subscribeSelection,
+  useKeptFromLastPlan,
   useProtectedPaths,
   useSelection,
 } from './selection';
@@ -377,6 +383,37 @@ describe('deselectPath', () => {
   });
 });
 
+describe('deselectKeys', () => {
+  it('unticks only the keys given', () => {
+    seedSelection(report([mixed, other]));
+    setItemSelected(amber, true);
+    deselectKeys([safePre.path, amber.path, '/never/ticked']);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('publishes nothing when no key given is ticked', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    const listener = vi.fn();
+    const unsubscribe = subscribeSelection(listener);
+    deselectKeys([safePre.path]);
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+    expect(getSelection()).toBe(before);
+  });
+
+  it('remembers leaving an emerald Item out of a report, never an amber one', () => {
+    const scanned = report([mixed, other]);
+    seedSelection(scanned);
+    setItemSelected(amber, true);
+    deselectKeys([safePre.path, amber.path], scanned);
+    seedSelection(scanned);
+    expect(getSelection().has(safePre.path)).toBe(false);
+    expect(getSelection().has(amber.path)).toBe(false);
+    expect(getSelection().has(otherSafe.path)).toBe(true);
+  });
+});
+
 describe('keepSelectionWithin', () => {
   it('drops a selected path no Item of the report has, and keeps the others', () => {
     seedSelection(report([mixed, other]));
@@ -616,5 +653,159 @@ describe('selection keys at a shared path', () => {
     expect([...getSelection()]).toEqual([VOLUMES]);
     keepSelectionWithin(report([result('docker', [cache])]));
     expect(getSelection().size).toBe(0);
+  });
+});
+
+describe('remembered choices', () => {
+  it('keeps an emerald opt-out across a new Scan instead of the pre-selection', () => {
+    seedSelection(report([mixed, other]));
+    setItemSelected(safePre, false);
+    seedSelection(report([mixed, other]));
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+    expect(getKeptFromLastPlan()).toBe(1);
+  });
+
+  it('keeps an emerald opt-in across a new Scan', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(safeNotPre, true);
+    seedSelection(report([mixed]));
+    expect([...getSelection()].sort()).toEqual([safePre.path, safeNotPre.path].sort());
+    expect(getKeptFromLastPlan()).toBe(1);
+  });
+
+  it('never carries an amber opt-in into a new Scan', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(amber, true);
+    setItemSelected(amberPre, true);
+    expect(getSelection().has(amber.path)).toBe(true);
+    seedSelection(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+    expect(getKeptFromLastPlan()).toBe(0);
+  });
+
+  it('remembers what the bulk toggles chose, emerald Items only', () => {
+    seedSelection(report([mixed, other]));
+    setCategorySelected(other, false);
+    setItemsSelected([safeNotPre, amber], true);
+    seedSelection(report([mixed, other]));
+    expect([...getSelection()].sort()).toEqual([safePre.path, safeNotPre.path].sort());
+    expect(getKeptFromLastPlan()).toBe(2);
+  });
+
+  it('counts only the choices that differ from the pre-selection', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(safePre, false);
+    setItemSelected(safePre, true);
+    seedSelection(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+    expect(getKeptFromLastPlan()).toBe(0);
+  });
+
+  it('never applies an opt-in to an Item now protected or unavailable', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(safeNotPre, true);
+    const nowProtected = { ...safeNotPre, protected: true };
+    const nowToolless = { ...safeNotPre, unavailable: 'Install the tool.' };
+    seedSelection(report([result('mixed', [nowProtected])]));
+    expect(getSelection().size).toBe(0);
+    seedSelection(report([result('mixed', [nowToolless])]));
+    expect(getSelection().size).toBe(0);
+    setProtectedPaths([safeNotPre.path]);
+    seedSelection(report([mixed]));
+    expect(getSelection().has(safeNotPre.path)).toBe(false);
+  });
+
+  it('follows an Item whose key becomes qualified when another Item shares its path', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(safeNotPre, true);
+    const sibling = { ...safeNotPre, detector: 'other', label: 'Other' };
+    const next = report([result('mixed', [safeNotPre, sibling])]);
+    seedSelection(next);
+    expect([...getSelection()]).toEqual([qualifiedKey(safeNotPre)]);
+  });
+
+  it('keeps a remembered choice when the pre-selection threshold flips the Item', () => {
+    const before = report([result('mixed', [safeNotPre])]);
+    seedSelection(before);
+    setItemSelected(safeNotPre, false);
+    const after = report([result('mixed', [{ ...safeNotPre, preselected: true }])]);
+    reseedSelectionDelta(before, after);
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('publishes the kept count to useKeptFromLastPlan', () => {
+    const { result: hook } = renderHook(useKeptFromLastPlan);
+    expect(hook.current).toBe(0);
+    act(() => {
+      seedSelection(report([mixed]));
+      setItemSelected(safePre, false);
+      seedSelection(report([mixed]));
+    });
+    expect(hook.current).toBe(1);
+  });
+
+  it('forgets everything on reset', () => {
+    seedSelection(report([mixed]));
+    setItemSelected(safePre, false);
+    resetSelection();
+    seedSelection(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+  });
+});
+
+describe('removed in last Run', () => {
+  const held = report([mixed, other]);
+  const uuid = held.volume.uuid;
+
+  it('deselects the removed Items and marks them by qualified key', () => {
+    seedSelection(held);
+    markRemovedInLastRun(held, [safePre.path]);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+    expect(getRemovedInLastRun()).toEqual({ volume: uuid, keys: new Set([qualifiedKey(safePre)]) });
+  });
+
+  it('refuses to select a removed Item again, by any toggle', () => {
+    seedSelection(held);
+    markRemovedInLastRun(held, [safePre.path]);
+    setItemSelected(safePre, true);
+    setItemsSelected([safePre], true);
+    setCategorySelected(mixed, true);
+    expect(getSelection().has(safePre.path)).toBe(false);
+  });
+
+  it('seeds no removed Item, even a remembered opt-in, until the marks end', () => {
+    seedSelection(held);
+    setItemSelected(safeNotPre, true);
+    markRemovedInLastRun(held, [safePre.path, safeNotPre.path]);
+    seedSelection(held);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+
+    clearRemovedInLastRun(uuid);
+    seedSelection(held);
+    expect([...getSelection()].sort()).toEqual(
+      [safePre.path, safeNotPre.path, otherSafe.path].sort(),
+    );
+  });
+
+  it('adds to the marks of the same Volume and replaces those of another', () => {
+    markRemovedInLastRun(held, [safePre.path]);
+    markRemovedInLastRun(held, [otherSafe.path]);
+    expect(getRemovedInLastRun()?.keys).toEqual(
+      new Set([qualifiedKey(safePre), qualifiedKey(otherSafe)]),
+    );
+    const elsewhere = { ...held, volume: { ...held.volume, uuid: 'other' } };
+    markRemovedInLastRun(elsewhere, [safeNotPre.path]);
+    expect(getRemovedInLastRun()).toEqual({
+      volume: 'other',
+      keys: new Set([qualifiedKey(safeNotPre)]),
+    });
+  });
+
+  it('ends the marks only for their own Volume', () => {
+    markRemovedInLastRun(held, [safePre.path]);
+    clearRemovedInLastRun('other');
+    expect(getRemovedInLastRun()).not.toBeNull();
+    clearRemovedInLastRun(uuid);
+    expect(getRemovedInLastRun()).toBeNull();
   });
 });

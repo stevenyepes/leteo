@@ -416,12 +416,63 @@ describe('RunView Step list', () => {
     for (const step of statesPlan.steps) {
       const row = stepRow(step.id);
       const label = badge(step.id) ?? '';
-      expect(row.tabIndex).toBeGreaterThanOrEqual(0);
       expect(row.closest('[inert], [disabled], [aria-disabled="true"]')).toBeNull();
       row.focus();
       expect(document.activeElement).toBe(row);
       expect(row).toHaveAccessibleName(new RegExp(`Step ${step.id}\\b.*${step.title}.*${label}`));
     }
+  });
+
+  it('makes the Step list one tab stop, moved by the arrow keys, Home and End', () => {
+    startRun(undefined, statesPlan);
+    const stops = () => stepRows().filter((row) => row.tabIndex === 0);
+    expect(stops()).toEqual([stepRow(1)]);
+    expect(
+      stepRows()
+        .slice(1)
+        .every((row) => row.tabIndex === -1),
+    ).toBe(true);
+
+    stepRow(1).focus();
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowDown' });
+    expect(stepRow(2)).toHaveFocus();
+    expect(stops()).toEqual([stepRow(2)]);
+
+    fireEvent.keyDown(stepRow(2), { key: 'End' });
+    const last = statesPlan.steps.length;
+    expect(stepRow(last)).toHaveFocus();
+    fireEvent.keyDown(stepRow(last), { key: 'ArrowDown' });
+    expect(stepRow(1)).toHaveFocus();
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowUp' });
+    expect(stepRow(last)).toHaveFocus();
+    fireEvent.keyDown(stepRow(last), { key: 'Home' });
+    expect(stepRow(1)).toHaveFocus();
+    expect(stops()).toEqual([stepRow(1)]);
+
+    // The chosen stop survives the Run moving on.
+    fireEvent.keyDown(stepRow(1), { key: 'ArrowDown' });
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    finish(1, { outcome: 'done' });
+    expect(stops()).toEqual([stepRow(2)]);
+  });
+
+  it('leaves keys inside a row alone', () => {
+    startRun(undefined, statesPlan);
+    const row = stepRow(1);
+    const inner = document.createElement('button');
+    row.appendChild(inner);
+    inner.focus();
+    fireEvent.keyDown(inner, { key: 'ArrowDown' });
+    expect(inner).toHaveFocus();
+    inner.remove();
+  });
+
+  it('puts the tab stop on the running Step until the user picks a row', () => {
+    startRun(undefined, statesPlan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    finish(1, { outcome: 'done' });
+    act(() => sendEvent({ kind: 'step-started', step: 2 }));
+    expect(stepRows().filter((row) => row.tabIndex === 0)).toEqual([stepRow(2)]);
   });
 
   it('reads Finished after every Step ends done', async () => {
@@ -496,6 +547,7 @@ function waitAtGate(): void {
       step: 8,
       launch: LAUNCH,
       commands: COMMANDS,
+      timeoutSecs: 600,
     }),
   );
 }
@@ -547,7 +599,7 @@ describe('RunView Gate card', () => {
       '→ paccache -ruk1',
     ]);
     expect(card).toHaveTextContent(
-      `${REASSURANCE} Authenticate opens the polkit dialog for com.stvcloud.leteo.helper. Dismissing or denying it skips this Step; it is not a failure.`,
+      `${REASSURANCE} Authenticate opens the polkit dialog for com.stvcloud.leteo.helper. Dismissing or denying it skips this Step; it is not a failure. Left unanswered for 10 minutes, this Step is skipped and nothing runs.`,
     );
     expect(within(card).getByRole('button', { name: 'Skip' })).toHaveClass(
       'button',
@@ -650,6 +702,27 @@ describe('RunView Gate card', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('Waiting on you');
     expect(document.querySelector('[aria-live="polite"]')).not.toHaveTextContent('waiting on you');
   });
+
+  it.each([
+    ['timed-out', 'timed out waiting for your answer; nothing ran'],
+    ['stopped', 'Run stopped while waiting for your answer; nothing ran'],
+  ] as const)(
+    'ends a waiting Gate %s as Skipped, never as an error, and removes its card',
+    (reason, detail) => {
+      startRun(undefined, statesPlan);
+      waitAtGate();
+
+      finish(8, { outcome: 'gate-skipped', reason });
+
+      const row = stepRow(8);
+      expect(within(row).queryByRole('region')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /authenticate|skip/i })).not.toBeInTheDocument();
+      expect(badge(8)).toBe('Skipped');
+      expect(row.querySelector('.run-step__detail')?.textContent).toBe(detail);
+      expect(row).toHaveClass('run-step--tone-inert');
+      expect(screen.getByRole('status')).not.toHaveTextContent('Waiting on you');
+    },
+  );
 
   it('removes the Gate card once the Gate Step starts', () => {
     startRun(undefined, statesPlan);
@@ -1840,5 +1913,93 @@ describe('RunView output well', () => {
     scrollHeight = 1200;
     act(() => sendEvent({ kind: 'line', step: 1, stream: 'stdout', line: 'while reading' }));
     expect(scrollTop).toBe(300);
+  });
+});
+
+describe('RunView Rescan now', () => {
+  const ext4: Volume = {
+    uuid: '6a1d0c3b-2f4e-4b5a-8c7d-9e0f1a2b3c4d',
+    fsType: 'ext4',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/', subvolume: null, options: ['rw'] }],
+    containsHome: true,
+  };
+  const scan: ScanReport = {
+    volume: ext4,
+    categories: [],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+  });
+
+  function scanCalls(): number {
+    return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_scan').length;
+  }
+
+  async function scannedRun(onRescan?: (volumeId: string) => void) {
+    // The first Scan completes and is held; the Rescan stays open, so a Scan is running.
+    let scans = 0;
+    const pending = mockRun(async () => true, {
+      start_scan: () => {
+        scans += 1;
+        return scans === 1
+          ? Promise.resolve({ outcome: 'completed', report: scan })
+          : new Promise(() => {});
+      },
+    });
+    act(() => beginScan(ext4.uuid));
+    await vi.waitFor(() => expect(getScan().report).toBe(scan));
+    act(() => beginRun(selection, [], planFixture));
+    render(<RunView onRescan={onRescan} />);
+    const run = pending[0];
+    if (!run) throw new Error('start_run was not called');
+    return run;
+  }
+
+  it('is not offered while the Run is running', async () => {
+    await scannedRun();
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
+  });
+
+  it("rescans the Run's Volume once the Run is done, and reports it", async () => {
+    const onRescan = vi.fn();
+    const run = await scannedRun(onRescan);
+    await act(async () => run.resolve(report()));
+    const before = scanCalls();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan now' }));
+
+    expect(scanCalls()).toBe(before + 1);
+    expect(invoke).toHaveBeenLastCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: ext4.uuid }),
+    );
+    expect(onRescan).toHaveBeenCalledWith(ext4.uuid);
+    expect(screen.getByRole('button', { name: 'Rescan now' })).toBeDisabled();
+  });
+
+  it('is offered after a Run that failed too', async () => {
+    const run = await scannedRun();
+    await act(async () => run.reject('Run failed'));
+    expect(screen.getByRole('button', { name: 'Rescan now' })).toBeEnabled();
+  });
+
+  it('is not offered when the Run held no Volume', async () => {
+    const run = startRun();
+    await act(async () => run.resolve(report()));
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
   });
 });

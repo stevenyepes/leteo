@@ -317,7 +317,9 @@ crate.
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
 │   ├── components/            Rail, Header, Overview, Settings, History, VolumePicker, icons (+ tests)
-│   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
+│   │   ├── ReviewHost.tsx     ReviewProvider: the one review sheet over any screen, and the Plan tray's figures
+│   │   ├── ReviewHost.test.tsx
+│   │   ├── ReviewSheet.tsx    Plan review, leaving Steps out, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
 │   │   ├── RunView.tsx        Run screen: status pill, Stop run, Step list, Reconciliation, output well
 │   │   ├── RunView.test.tsx
@@ -364,7 +366,7 @@ crate.
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
-│   │   ├── selection.ts       selected Item paths, reseeded on each new report, re-seeded by delta on a threshold change
+│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices, re-seeded by delta on a threshold change; the removed-in-last-Run marks
 │   │   ├── moveQueue.ts       the raw queued-moves store, path → target folder; only selection.ts and moves.ts import it
 │   │   ├── moves.ts           queueMove(), cancelMove(), getMoves(), useMoves(): a queued move unticks that Item's removal
 │   │   ├── moves.test.ts
@@ -374,7 +376,7 @@ crate.
 │   │   ├── overview.ts        pure cards, stats and Capacity values
 │   │   ├── review.ts          pure Plan summary and preflight-result display mapping
 │   │   ├── review.test.ts
-│   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation
+│   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation; closes a Run's selection, rescanAfterRun()
 │   │   ├── run.test.ts
 │   │   ├── runSteps.ts        pure Step state mapping, Reconciliation bar and output scroll helpers
 │   │   ├── runSteps.test.ts
@@ -1360,18 +1362,23 @@ after it, like any failed Step.
    `GateWait` on the Step, beside its stop handle, and sends
    `RunEvent::GateWaiting` with the Step, the `launch`
    `["/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/leteo/leteo-helper"]`
-   from core's `gate_launch()`, and the op's `commands`, so the Gate card shows
-   exactly what root will run (D184). A Gate whose `RunStep` holds
+   from core's `gate_launch()`, the op's `commands`, so the Gate card shows
+   exactly what root will run (D184), and `timeoutSecs`, the wait's limit. A Gate whose `RunStep` holds
    no op is `failed` before it waits.
-2. **The answer.** The engine polls the Stop flag, then the wait, every 25 ms. The
+2. **The answer.** `GateWait::await_answer` polls the Stop flag, then the wait,
+   every 25 ms. The
    webview answers with `answer_gate(step, decision)`, which carries only a Step id
    and `skip` or `authenticate`, never an argv, a path or an op.
    `RunSession::answer_gate` accepts it, returning `true`, only when a Run is
    running, no Stop is pending for it, it waits on exactly that Step, no answer
-   was accepted for that wait yet (D181). Anything else is `false`, never an error. There
-   is no timeout and no default: until the user answers or presses Stop, the Run
-   waits and holds its busy slots (D176). The wait is closed however it ends, so
-   a late answer reaches nothing.
+   was accepted for that wait yet (D181). Anything else is `false`, never an error.
+   Silence never runs anything, but it does not hold the Run forever: after
+   `GATE_WAIT_TIMEOUT` (10 minutes, on the monotonic clock) with no answer the
+   Gate ends `gate-skipped` (`timed-out`) with nothing launched, and the Run goes
+   on to the next Step. The timeout closes the wait under its lock, so an answer
+   accepted before it still counts. A Stop while the Gate waits ends it at once as
+   `gate-skipped` (`stopped`), and the Steps after it `not-run` (`stopped`). The
+   wait is closed however it ends, so a late answer reaches nothing.
 3. **Skip** launches nothing: the Step is `gate-skipped` with reason `by-you`
    (D177).
 4. **Authenticate** spawns `gate_command()`: the core constant `PKEXEC` with the
@@ -1379,7 +1386,7 @@ after it, like any failed Step.
    else, the same argv as `launch` (D184). Without its internal agent `pkexec`
    never asks for a password on a terminal, and with no polkit agent running it
    exits 127 at once. A Stop that lands after the wait took Authenticate but
-   before the spawn is seen there, and the Gate ends `not-run` (`stopped`)
+   before the spawn is seen there, and the Gate ends `gate-skipped` (`stopped`)
    without launching. The launch runs with no shell, in its own process group,
    in `/`, with `PATH=/usr/bin` and the rest of the environment kept, since
    `pkexec` needs the session's to reach the polkit agent. `run_gate` in `gate.rs`

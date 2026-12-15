@@ -1,36 +1,35 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
-import type { MoveRequest } from '../lib/run';
 import type { NavId } from '../nav';
 import { type ItemKeys, itemKey } from '../state/itemKey';
-import { getMoves, useMoves } from '../state/moves';
 import { useNow } from '../state/now';
 import {
   deriveOverview,
+  keptNote,
   type OverviewCard,
   type OverviewData,
   type OverviewStat,
 } from '../state/overview';
-import { beginRun, useRun } from '../state/run';
+import { useRun } from '../state/run';
 import { beginScan, stopScan, useScan } from '../state/scan';
 import {
   refreshProtectedPaths,
   setCategorySelected,
   setItemsSelected,
+  useKeptFromLastPlan,
   useProtectedPaths,
+  useRemovedInLastRun,
   useSelection,
 } from '../state/selection';
 import { Header, ScanActions } from './Header';
 import { CheckIcon, LockIcon, WarningIcon } from './icons';
-import { ReviewSheet } from './ReviewSheet';
+import { useReviewHost } from './ReviewHost';
 import type { VolumeOption } from './VolumePicker';
 
 interface OverviewProps {
   volume?: VolumeOption;
   onNavigate: (id: NavId) => void;
-  onStartRun?: () => void;
-  onReviewOpenChange?: (open: boolean) => void;
   /** Paths to open the review sheet for, such as a Step's Items after an in-use Retry. */
   reviewRequest?: readonly string[];
   /** Called once per request, whether it opened the review sheet or was dropped. */
@@ -239,7 +238,15 @@ function CategoryCards({
                 <span className={`badge badge--${card.tone}`}>
                   {card.tone === 'safe' ? 'Safe · regenerates' : 'Your call'}
                 </span>
-                {card.sudo ? <span className="badge badge--sudo">sudo</span> : null}
+                {card.gated ? (
+                  // Privilege is its own amber mark beside the safety badge, never a recolour of it.
+                  <span className="badge badge--gated">
+                    <LockIcon className="badge__lock" />
+                    <span className="visually-hidden">Some Items are </span>
+                    gated · admin
+                    <span className="visually-hidden">: they need admin rights through polkit</span>
+                  </span>
+                ) : null}
                 {card.protectedCount ? (
                   <span className="category-card__protected">
                     <LockIcon />
@@ -264,47 +271,28 @@ function CategoryCards({
 export function Overview({
   volume,
   onNavigate,
-  onStartRun,
-  onReviewOpenChange,
   reviewRequest,
   onReviewRequestHandled,
 }: OverviewProps) {
   const [version, setVersion] = useState<string>();
-  const [review, setReview] = useState<{
-    volumeId: string;
-    mountPoint: string;
-    paths: string[];
-    moves: MoveRequest[];
-  } | null>(null);
-  const reviewPlanRef = useRef<HTMLButtonElement>(null);
-  const reviewWasOpen = useRef(false);
+  // The review sheet is the host's, over every screen; the header's Plan tray opens it.
+  const host = useReviewHost();
   const handledRequest = useRef<readonly string[]>(undefined);
   const [reviewNotice, setReviewNotice] = useState<ReviewNotice | null>(null);
   const { run, report, staleAfterSecs } = useScan();
   const activeRun = useRun();
   const selection = useSelection();
-  const queuedMoves = useMoves();
   const protectedPaths = useProtectedPaths();
+  const keptChoices = keptNote(useKeptFromLastPlan());
+  const removed = useRemovedInLastRun();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
   const scanReasonId = useId();
-  const activeReview = review?.volumeId === volume?.id ? review : null;
 
+  // Opening a review, from here or the tray, answers any notice about a dropped request.
   useEffect(() => {
-    if (review !== null && review.volumeId !== volume?.id) {
-      setReview(null);
-      onReviewOpenChange?.(false);
-    }
-  }, [review, volume?.id, onReviewOpenChange]);
-
-  useEffect(() => {
-    if (review !== null) {
-      reviewWasOpen.current = true;
-    } else if (reviewWasOpen.current) {
-      reviewWasOpen.current = false;
-      reviewPlanRef.current?.focus();
-    }
-  }, [review]);
+    if (host.open) setReviewNotice(null);
+  }, [host.open]);
 
   // The Scan marked the paths protected when it ran; this applies the ones protected since.
   useEffect(() => {
@@ -334,34 +322,18 @@ export function Overview({
   const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
-  const data = result ? deriveOverview(report, selection, protectedPaths) : null;
+  const data = result
+    ? deriveOverview(
+        report,
+        selection,
+        protectedPaths,
+        removed?.volume === report.volume.uuid ? removed.keys : undefined,
+      )
+    : null;
   const reportItemPaths = result
     ? new Set(report.categories.flatMap((category) => category.items.map((item) => item.path)))
     : null;
-  const reportKeys =
-    data && report
-      ? new Set(
-          report.categories.flatMap((category) =>
-            category.items.map((item) => itemKey(item, data.keys)),
-          ),
-        )
-      : null;
-  const hasSelectedItem = Boolean(reportKeys && [...reportKeys].some((key) => selection.has(key)));
-  // A queued move alone is enough to review: its Step is in the Plan with or without removals.
-  const hasQueuedMove = Boolean(
-    reportItemPaths && [...queuedMoves.keys()].some((path) => reportItemPaths.has(path)),
-  );
   const age = report ? scanAgeSecs(report.scannedAt, now) : null;
-  const canReview = Boolean(
-    volume && data && run.phase !== 'scanning' && activeRun.phase !== 'running',
-  );
-
-  const openReview = (paths: string[], moves: MoveRequest[] = []) => {
-    if (!volume) return;
-    setReview({ volumeId: volume.id, mountPoint: volume.mountPoint, paths, moves });
-    setReviewNotice(null);
-    onReviewOpenChange?.(true);
-  };
 
   // Declared before the request effect, so a request handled in the same commit keeps its notice.
   useEffect(() => {
@@ -374,8 +346,8 @@ export function Overview({
     if (!reviewRequest || handledRequest.current === reviewRequest) return;
     handledRequest.current = reviewRequest;
     const paths = reviewRequest.filter((path) => reportItemPaths?.has(path));
-    if (canReview && paths.length) {
-      openReview(paths);
+    if (host.canReview && paths.length) {
+      host.openPaths(paths);
     } else if (volume && reportItemPaths && !paths.length) {
       setReviewNotice({ kind: 'gone', mountPoint: volume.mountPoint });
     } else {
@@ -395,11 +367,7 @@ export function Overview({
 
   return (
     <div className="overview">
-      <div
-        className="overview__content"
-        inert={activeReview !== null}
-        aria-hidden={activeReview !== null}
-      >
+      <div className="overview__content">
         <Header
           title="Overview"
           version={version}
@@ -407,18 +375,6 @@ export function Overview({
             <ScanActions
               onRescan={volume ? () => beginScan(volume.id) : undefined}
               rescanDisabledReason={disabledReason}
-              reviewPlanDisabledReason={activeRun.phase === 'running' ? RUNNING_REASON : undefined}
-              onReviewPlan={
-                canReview && (hasSelectedItem || hasQueuedMove)
-                  ? () =>
-                      openReview(
-                        Array.from(selection).filter((key) => reportKeys?.has(key)),
-                        getMoves().filter((move) => reportItemPaths?.has(move.path)),
-                      )
-                  : undefined
-              }
-              reviewPlanExpanded={activeReview !== null}
-              reviewPlanRef={reviewPlanRef}
             />
           }
         />
@@ -471,6 +427,7 @@ export function Overview({
           ) : data && volume && report && age !== null ? (
             <>
               <p className="scan-age mono">Scanned {formatScanAge(age)}</p>
+              {keptChoices ? <p className="kept-note">{keptChoices}</p> : null}
               {age > staleAfterSecs ? (
                 <StaleBanner volume={volume} disabledReason={disabledReason} />
               ) : null}
@@ -549,25 +506,6 @@ export function Overview({
           )}
         </div>
       </div>
-      {activeReview !== null && (
-        <ReviewSheet
-          paths={activeReview.paths}
-          moves={activeReview.moves}
-          mountPoint={activeReview.mountPoint}
-          onClose={() => {
-            setReview(null);
-            onReviewOpenChange?.(false);
-          }}
-          onStartRun={(paths, plan, approveGates) => {
-            if (volume?.id !== activeReview.volumeId) return;
-            // The moves the sheet was opened with, so the Run matches the reviewed Plan.
-            beginRun(paths, activeReview.moves, plan, approveGates);
-            setReview(null);
-            onReviewOpenChange?.(false);
-            onStartRun?.();
-          }}
-        />
-      )}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import { formatBytes } from '../lib/format';
-import type { Plan, PreflightResult, StepPreflight } from '../lib/run';
+import type { MoveRequest, Plan, PreflightResult, Step, StepId, StepPreflight } from '../lib/run';
+import type { ScanReport } from '../lib/scan';
+import { itemKey, itemKeysOf, pathOfKey } from './itemKey';
 
 /** The semantic tone a dry-run result is drawn in. */
 export type ResultTone = 'safe' | 'inert' | 'decision' | 'error';
@@ -158,4 +160,106 @@ export function countResults(results: readonly StepPreflight[]): Record<string, 
     counts[label] = (counts[label] ?? 0) + 1;
   }
   return counts;
+}
+
+/** `1 Item` or `N Items`. */
+export function itemCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'Item' : 'Items'}`;
+}
+
+/** `1 Step` or `N Steps`. */
+export function stepCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'Step' : 'Steps'}`;
+}
+
+/**
+ * What a review of `report` would be opened with, and the Plan tray's figures: the selected
+ * keys and the queued moves whose Item is in the report, in the stores' own order. A moved
+ * Item counts as one Item of its scanned size, as a removed one does.
+ */
+export interface PlanRequest {
+  /** The selection keys of the report's selected Items, in selection order. */
+  paths: string[];
+  /** The queued moves of the report's Items, in the order they were queued. */
+  moves: MoveRequest[];
+  itemCount: number;
+  /** The scanned size of every selected and every moved Item. */
+  bytes: number;
+}
+
+export function planRequest(
+  report: ScanReport,
+  selection: ReadonlySet<string>,
+  queuedMoves: ReadonlyMap<string, string>,
+): PlanRequest {
+  const keys = itemKeysOf(report);
+  const sizeByKey = new Map<string, number>();
+  const sizeByPath = new Map<string, number>();
+  for (const result of report.categories) {
+    for (const item of result.items) {
+      sizeByKey.set(itemKey(item, keys), item.sizeBytes);
+      if (!sizeByPath.has(item.path)) sizeByPath.set(item.path, item.sizeBytes);
+    }
+  }
+  let bytes = 0;
+  const paths: string[] = [];
+  for (const key of selection) {
+    const size = sizeByKey.get(key);
+    if (size === undefined) continue;
+    paths.push(key);
+    bytes += size;
+  }
+  const moves: MoveRequest[] = [];
+  for (const [path, targetDir] of queuedMoves) {
+    const size = sizeByPath.get(path);
+    if (size === undefined) continue;
+    moves.push({ path, targetDir });
+    bytes += size;
+  }
+  return { paths, moves, itemCount: paths.length + moves.length, bytes };
+}
+
+/**
+ * The selection keys and queued move paths that make up `steps`, among the ones a review
+ * holds: leaving them out of the selection leaves those Steps out of the rebuilt Plan.
+ *
+ * A Move Step is its source's move. Any other Step is the selected keys of its Item paths.
+ * When several selected Items share a path (qualified keys, see ./itemKey), only those
+ * whose label is one of the Step's own labels are taken, so another Step at that path is
+ * never left out with it; a Step none of them matches stays in the Plan, in plain view.
+ */
+export function leaveOutRequest(
+  steps: readonly Step[],
+  selection: readonly string[],
+  moves: readonly MoveRequest[],
+): { keys: string[]; movePaths: string[] } {
+  const keys = new Set<string>();
+  const movePaths = new Set<string>();
+  for (const step of steps) {
+    if (step.kind.kind === 'move') {
+      const source = step.kind.source;
+      if (moves.some((move) => move.path === source)) movePaths.add(source);
+      continue;
+    }
+    const labels = new Set([step.title, ...step.title.split(', ')]);
+    for (const path of new Set(step.itemPaths)) {
+      const candidates = selection.filter((key) => pathOfKey(key) === path);
+      const named =
+        candidates.length > 1
+          ? candidates.filter((key) => labels.has(key.split('\0')[2] ?? ''))
+          : candidates;
+      for (const key of named) keys.add(key);
+    }
+  }
+  return { keys: [...keys], movePaths: [...movePaths] };
+}
+
+/**
+ * The Steps a dry run found will not start: every result but `ok`, and `gate-asks-polkit`
+ * for a Gate, which are the only ones that let a Step start.
+ */
+export function stepsThatWontRun(results: readonly StepPreflight[]): StepId[] {
+  return results
+    .filter(({ result }) => result.kind !== 'ok' && result.kind !== 'gate-asks-polkit')
+    .map(({ step }) => step);
 }

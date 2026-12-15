@@ -13,10 +13,15 @@ import {
   type TableColumn,
 } from './CategoryTable';
 import { Header } from './Header';
+import { useReviewHost } from './ReviewHost';
 import type { VolumeOption } from './VolumePicker';
 
 type CategoryScreenProps = AgeProps & {
   volume?: VolumeOption;
+  /**
+   * Not used by the shell since Review plan opens the review sheet in place; every screen
+   * still passes it, and dropping it is a change to all of them.
+   */
   onNavigate: (id: NavId) => void;
   /** The rail id whose results this screen shows, never a detector id. */
   category: NavId;
@@ -103,7 +108,6 @@ function StaleBanner({ volume, disabled }: { volume: VolumeOption; disabled: boo
  */
 export function CategoryScreen({
   volume,
-  onNavigate,
   category,
   title,
   emptyTitle,
@@ -130,6 +134,8 @@ export function CategoryScreen({
 }: CategoryScreenProps) {
   const { run, report, staleAfterSecs } = useScan();
   const protectedPaths = useProtectedPaths();
+  // Review plan opens the app's review sheet over this screen.
+  const review = useReviewHost();
   // Ticks while the screen sits idle, so the ages and the stale banner keep up.
   const now = useNow();
   const nowSecs = Math.floor(now / 1000);
@@ -224,7 +230,10 @@ export function CategoryScreen({
                 protectedPaths={protectedPaths}
                 unavailableReasonFor={unavailableReasonFor}
                 itemKeys={keys}
-                onUpdatePlan={() => onNavigate('overview')}
+                onReviewPlan={review.disabledReason === undefined ? review.openPlan : undefined}
+                reviewPlanDisabledReason={review.disabledReason}
+                reviewPlanExpanded={review.open}
+                planTotals={review.totals}
                 showSize={showSize}
                 sizeHeading={sizeHeading}
                 columns={columns}

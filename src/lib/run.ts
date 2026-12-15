@@ -139,10 +139,17 @@ export type NotRunReason =
   | { kind: 'gate-not-available-yet' };
 
 /**
- * Why a Gate did not run: the user chose Skip, dismissed or was denied the polkit dialog, or
- * the helper is not installed.
+ * Why a Gate did not run: the user chose Skip, dismissed or was denied the polkit dialog, the
+ * helper is not installed, no answer came before the wait timed out, or the user stopped the
+ * Run while the Gate waited.
  */
-export type GateSkipReason = 'by-you' | 'polkit-dismissed' | 'polkit-denied' | 'helper-missing';
+export type GateSkipReason =
+  | 'by-you'
+  | 'polkit-dismissed'
+  | 'polkit-denied'
+  | 'helper-missing'
+  | 'timed-out'
+  | 'stopped';
 
 /** How one Step of a Run ended. */
 export type StepOutcome =
@@ -253,12 +260,14 @@ export type RunEvent =
    * A Gate waits on the user's decision. `launch` is the argv that starts the helper as root;
    * `commands` are the argvs the helper runs for the Step's op. Sent only when the helper is
    * installed: without it the Gate finishes `gate-skipped` (`helper-missing`) without waiting.
+   * Unanswered for `timeoutSecs`, the Gate finishes `gate-skipped` (`timed-out`), nothing run.
    */
   | {
       kind: 'gate-waiting';
       step: StepId;
       launch: string[];
       commands: string[][];
+      timeoutSecs: number;
     }
   /**
    * Every Step is over and btrfs is settling: interim figures from the latest good df reading,

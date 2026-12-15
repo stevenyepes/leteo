@@ -14,8 +14,8 @@ Scripts are in `package.json`; run `npm run` to list them.
 **Leteo** (Spanish for Lethe, the river of forgetting) finds what is taking space on a
 Linux machine, shows the user exactly what would be removed, and frees it only after the
 user agrees — reporting what was really reclaimed, not what was merely deleted.
-**Current phase: scaffold** — the shell, design tokens and gates exist; scanning, planning
-and deleting do not yet.
+**Current phase: pre-release** — scanning, planning, Runs through the polkit helper,
+Reconciliation, snapshots and History work; v0.1.0 is not yet published.
 
 Use these exact names in code, comments and UI copy:
 

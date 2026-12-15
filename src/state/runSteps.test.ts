@@ -84,6 +84,7 @@ const waiting: StepState = {
   state: 'waiting',
   launch: ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/lib/leteo/leteo-helper'],
   commands: [['/usr/bin/coredumpctl', '--quiet', 'vacuum']],
+  timeoutSecs: 600,
 };
 
 const gateSkips: [GateSkipReason, string][] = [
@@ -91,6 +92,8 @@ const gateSkips: [GateSkipReason, string][] = [
   ['polkit-dismissed', 'you dismissed the polkit dialog'],
   ['polkit-denied', 'polkit denied or could not ask'],
   ['helper-missing', 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm'],
+  ['timed-out', 'timed out waiting for your answer; nothing ran'],
+  ['stopped', 'Run stopped while waiting for your answer; nothing ran'],
 ];
 
 const cases: { name: string; step: Step; state: StepState; expected: StepView }[] = [

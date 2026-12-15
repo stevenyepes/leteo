@@ -110,6 +110,11 @@ svg {
   overflow: auto;
 }
 
+/* The review host's wrapper adds no box: it only makes the screen inert under the sheet. */
+.review-host {
+  display: contents;
+}
+
 /* Navigation rail */
 .rail {
   display: flex;
@@ -279,8 +284,17 @@ svg {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
   font-size: var(--text-xs);
   color: var(--text-secondary);
+}
+
+/* At 12px a long used/free line can outgrow the rail, so it ends in an ellipsis. */
+.volume-picker__detail > .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* LUKS: a small lock before used/free, in the detail line's grey. */
@@ -430,6 +444,27 @@ svg {
   align-items: center;
   gap: var(--space-4);
   flex-shrink: 0;
+}
+
+/* The Plan tray: the Plan's Items and size, in violet as the selection is, and Review plan. */
+.plan-tray {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.plan-tray__summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  line-height: 1.2;
+}
+
+.plan-tray__figures {
+  color: var(--tone-selected-text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 /* Overview states fill the body under the header. */
@@ -612,6 +647,13 @@ svg {
 
 /* Scan age: when the shown data was measured, and a cyan hint once it is stale. */
 .scan-age {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+/* Quiet: remembered choices are the user's own, nothing to act on. */
+.kept-note {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--tone-subtle);
@@ -808,9 +850,20 @@ svg {
   color: var(--tone-decision-text);
 }
 
-.badge--sudo {
-  background-color: var(--tone-tag-fill);
-  color: var(--tone-tag-text);
+/*
+ * A gated card: some Item's Step needs polkit. Amber is the gated-Step colour; the
+ * safety badge beside it keeps its own tone, so a regenerating cache stays emerald.
+ */
+.badge--gated {
+  gap: var(--space-1);
+  background-color: var(--tone-decision-fill);
+  color: var(--tone-decision-text);
+}
+
+.badge__lock {
+  width: 1.1em;
+  height: 1.1em;
+  flex-shrink: 0;
 }
 
 .scan-progress {
@@ -923,17 +976,49 @@ svg {
 }
 
 /*
- * Hosts a disabled action's tooltip. Inline-flex, not contents, so it keeps a
- * hover box the size of its button. The button lets the pointer through, so the
- * hover lands on the wrapper even where disabled controls swallow mouse events.
+ * Hosts an aria-disabled action and its reason. The button keeps its tab stop, so the
+ * reason shows under it on keyboard focus as well as on hover; otherwise it is clipped
+ * like .visually-hidden and still read out through aria-describedby.
  */
 .action-tooltip {
+  position: relative;
   display: inline-flex;
-  cursor: not-allowed;
 }
 
-.action-tooltip > .button:disabled {
-  pointer-events: none;
+.button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.4;
+  box-shadow: none;
+}
+
+.action-tooltip__reason {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.action-tooltip:hover > .action-tooltip__reason,
+.action-tooltip:focus-within > .action-tooltip__reason {
+  top: calc(100% + var(--space-1-5));
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: 280px;
+  height: auto;
+  padding: var(--space-1-5) var(--space-2-5);
+  overflow: visible;
+  clip: auto;
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  background: var(--tone-surface);
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
 }
 
 /* Text for assistive tech only: a disabled control's reason, or a fallback label. */
@@ -1428,7 +1513,7 @@ svg {
 .review-sheet__result-label {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-item);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 .review-sheet__result-label--safe {
   color: var(--tone-safe-bright);
@@ -1467,7 +1552,7 @@ svg {
   border-radius: var(--radius-item);
   background: var(--tone-decision-fill);
   color: var(--tone-decision-text);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 
 .review-sheet__display,
@@ -1479,6 +1564,64 @@ svg {
 
 .review-sheet__op {
   color: var(--tone-decision-text);
+}
+
+/* A gated Step's raw helper op stays one click away; its display line is what runs. */
+.review-sheet__details {
+  font-size: var(--text-xs);
+}
+
+.review-sheet__details-toggle {
+  width: fit-content;
+  color: var(--tone-subtle);
+  cursor: pointer;
+}
+
+.review-sheet__details[open] > .review-sheet__details-toggle {
+  margin-bottom: var(--space-1);
+}
+
+/* Leaving a Step out is quiet: slate until hovered, never the primary colour. */
+.review-sheet__leave-out {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  background: none;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.review-sheet__leave-out:hover:not(:disabled) {
+  color: var(--tone-text);
+  background: var(--tone-surface-hover);
+}
+
+.review-sheet__leave-out:disabled {
+  color: var(--tone-inert);
+  cursor: default;
+}
+
+/* Steps a dry run says will not run: leaving them out is the user's call, so amber. */
+.review-sheet__wont-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-3) var(--space-8) 0;
+  padding: var(--space-2-5) var(--space-3-5);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-field);
+  background: var(--tone-note-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-xs);
+}
+
+/* What leaving out changed, said in the hint colour. */
+.review-sheet__left-out {
+  margin: var(--space-3) var(--space-8) 0;
+  color: var(--tone-hint);
+  font-size: var(--text-xs);
 }
 
 .review-sheet__size {
@@ -2139,6 +2282,19 @@ svg {
   color: var(--tone-control);
   font-size: var(--text-sm);
   line-height: 1.55;
+}
+
+/* A details element is no reliable flex container in WebKitGTK, so the well takes the gap. */
+.run-gate__details > .run-gate__well {
+  margin-top: var(--space-2);
+}
+
+.run-gate__summary {
+  width: fit-content;
+  border-radius: var(--radius-item);
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
 
 .run-gate__line {
@@ -2930,6 +3086,7 @@ svg {
   font-family: var(--font-mono);
 }
 
+/* An axis tick in the SVG's own units, so it scales with the chart; the desc reads the values. */
 .trend__tick-label {
   font-size: var(--text-2xs);
   fill: var(--tone-muted);
@@ -3565,6 +3722,27 @@ svg {
 .category-view__selected > .button {
   justify-content: center;
   margin-top: var(--space-2);
+}
+
+.category-view__selected > .action-tooltip,
+.category-view__selected > .action-tooltip > .button {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+}
+
+.category-view__selected > .action-tooltip {
+  margin-top: var(--space-2);
+}
+
+/* The whole Plan, beside this screen's subtotal. */
+.category-view__plan-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--tone-selected-text);
+  font-size: var(--text-sm);
 }
 
 /* The recurrence tip: a cyan hint with its snippet, which Copy or a hand selection takes. */

@@ -97,6 +97,8 @@ export const GATE_SKIPPED: Record<GateSkipReason, string> = {
   'polkit-dismissed': 'you dismissed the polkit dialog',
   'polkit-denied': 'polkit denied or could not ask',
   'helper-missing': 'needs the installed package: leteo-bin from the AUR, or the .deb or .rpm',
+  'timed-out': 'timed out waiting for your answer; nothing ran',
+  stopped: 'Run stopped while waiting for your answer; nothing ran',
 };
 
 function describeNotRun(reason: NotRunReason): StepView {

@@ -21,7 +21,7 @@ use leteo_core::domain::{
     OutputStream, PreflightResult, PrivilegedOp, RunEvent, StepId, StepOutcome, StepResult,
 };
 
-use super::gate::{run_gate, GateWait};
+use super::gate::{run_gate, GateWait, WaitEnd};
 use super::preflight::{preflight_step, MountPoints, OnDevice};
 use super::{PreflightContext, RunMove, RunStep};
 
@@ -509,20 +509,23 @@ fn move_refused(stage: MoveStage, why: String, destination: &Path) -> StepOutcom
 /// no [`RunEvent::GateWaiting`] is sent and nothing is launched, so the
 /// Run goes on to the next Step unattended (D187). When the user approved
 /// every Gate of the Run on the Review sheet it launches at once, see
-/// [`run_approved`] (D285). Otherwise it opens the wait on `step` and sends [`RunEvent::GateWaiting`], then polls the wait
-/// and `stop` every [`POLL_INTERVAL`] until one of them answers. Silence is
-/// never taken for an answer: with neither, it waits on. The wait is
+/// [`run_approved`] (D285). Otherwise it opens the wait on `step` and
+/// sends [`RunEvent::GateWaiting`] with the wait's timeout, then waits for
+/// `stop`, an answer or that timeout, see [`GateWait::await_answer`].
+/// Silence is never taken for an answer that runs anything. The wait is
 /// closed however it ends.
 ///
-/// - A stop gives [`NotRunReason::Stopped`], and is seen before an answer
-///   that came in the same poll.
+/// - A stop gives [`GateSkipReason::Stopped`] at once, with nothing
+///   launched, and is seen before an answer that came in the same poll.
+/// - No answer within the timeout gives [`GateSkipReason::TimedOut`] with
+///   nothing launched, never a failure.
 /// - Skip gives [`GateSkipReason::ByYou`]; nothing is launched.
 /// - Authenticate launches the command `gates` builds, see [`run_gate`],
 ///   unless a stop came after the answer was taken; then it is
-///   [`NotRunReason::Stopped`] too. It asks `gates` again first, and a
+///   [`GateSkipReason::Stopped`] too. It asks `gates` again first, and a
 ///   helper gone since the wait began gives
 ///   [`GateSkipReason::HelperMissing`] with nothing launched. A stop that
-///   comes once it runs never signals it.
+///   comes once it runs never signals it (D174).
 ///
 /// A Gate with no operation fails before it waits.
 fn run_gated(
@@ -547,37 +550,33 @@ fn run_gated(
         step: step.id,
         launch: gate_launch(),
         commands: op.commands(),
+        timeout_secs: gates.wait.timeout().as_secs(),
     });
-    let decision = loop {
-        if stop.is_requested() {
-            break None;
-        }
-        if let Some(decision) = gates.wait.take_decision() {
-            break Some(decision);
-        }
-        thread::sleep(POLL_INTERVAL);
+    let stopped = StepOutcome::GateSkipped {
+        reason: GateSkipReason::Stopped,
     };
-    gates.wait.end_wait();
-    match decision {
-        None => StepOutcome::NotRun {
-            reason: NotRunReason::Stopped,
+    match gates.wait.await_answer(&|| stop.is_requested()) {
+        WaitEnd::Stopped => stopped,
+        WaitEnd::TimedOut => StepOutcome::GateSkipped {
+            reason: GateSkipReason::TimedOut,
         },
-        Some(GateDecision::Skip) => StepOutcome::GateSkipped {
+        WaitEnd::Answered(GateDecision::Skip) => StepOutcome::GateSkipped {
             reason: GateSkipReason::ByYou,
         },
         // A Stop that lands after the wait took Authenticate, between that
         // poll and the spawn, is seen here and launches nothing.
-        Some(GateDecision::Authenticate) if stop.is_requested() => StepOutcome::NotRun {
-            reason: NotRunReason::Stopped,
-        },
-        // The wait has no time limit, so the helper may have gone since it
-        // began; pkexec would then exit 127 and read as polkit's answer.
-        Some(GateDecision::Authenticate) if !(gates.helper_installed)() => {
+        WaitEnd::Answered(GateDecision::Authenticate) if stop.is_requested() => stopped,
+        // The wait may have lasted minutes, so the helper may have gone
+        // since it began; pkexec would then exit 127 and read as polkit's
+        // answer.
+        WaitEnd::Answered(GateDecision::Authenticate) if !(gates.helper_installed)() => {
             StepOutcome::GateSkipped {
                 reason: GateSkipReason::HelperMissing,
             }
         }
-        Some(GateDecision::Authenticate) => run_gate(step.id, op, (gates.launch)(), on_event),
+        WaitEnd::Answered(GateDecision::Authenticate) => {
+            run_gate(step.id, op, (gates.launch)(), on_event)
+        }
     }
 }
 

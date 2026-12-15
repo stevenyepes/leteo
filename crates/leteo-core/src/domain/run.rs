@@ -437,6 +437,11 @@ pub enum RunEvent {
         launch: Vec<String>,
         /// Each argv the helper runs for the Step's op.
         commands: Vec<Vec<String>>,
+        /// How long, in seconds, the Run waits for the answer before the
+        /// Gate ends
+        /// [`GateSkipReason::TimedOut`](super::GateSkipReason::TimedOut)
+        /// with nothing launched.
+        timeout_secs: u64,
     },
     /// The Run's steps are over and the Volume (btrfs) is settling: interim
     /// numbers, and when the final df reading will be taken (D275).
@@ -904,6 +909,7 @@ mod tests {
                 "/usr/lib/leteo/leteo-helper".to_string(),
             ],
             commands: vec![vec!["/usr/bin/paccache".to_string(), "-rk2".to_string()]],
+            timeout_secs: 600,
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -916,6 +922,7 @@ mod tests {
                     "/usr/lib/leteo/leteo-helper"
                 ],
                 "commands": [["/usr/bin/paccache", "-rk2"]],
+                "timeoutSecs": 600,
             })
         );
     }

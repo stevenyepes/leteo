@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { Header, ScanActions } from './Header';
+import { Header, ReviewPlanButton, ScanActions } from './Header';
 
 describe('Header', () => {
   it('shows the version in a mono meta line and renders no actions by default', () => {
@@ -58,12 +58,16 @@ describe('ScanActions', () => {
     const button = screen.getByRole('button', { name: 'Rescan' });
     const reasonId = button.getAttribute('aria-describedby');
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(reasonId).toBeTruthy();
     expect(document.getElementById(reasonId ?? '')).toHaveTextContent(reason);
     expect(button).toHaveAccessibleDescription(reason);
     expect(button).not.toHaveAttribute('title');
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
     fireEvent.click(button);
     expect(onRescan).not.toHaveBeenCalled();
   });
@@ -73,80 +77,102 @@ describe('ScanActions', () => {
     render(<Header title="Overview" actions={<ScanActions />} />);
     const button = screen.getByRole('button', { name: 'Rescan' });
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAccessibleDescription(reason);
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
   });
 
-  it('keeps Review plan disabled with its existing reason', () => {
+  it('renders no Review plan of its own', () => {
     render(<ScanActions onRescan={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Review plan' })).not.toBeInTheDocument();
+  });
+});
+
+describe('ReviewPlanButton', () => {
+  it('keeps Review plan disabled with its existing reason', () => {
+    render(<ReviewPlanButton />);
     const button = screen.getByRole('button', { name: 'Review plan' });
     const reason = 'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveAccessibleDescription(reason);
     expect(button).not.toHaveAttribute('title');
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
   });
 
   it('enables Review plan with a handler and opens a dialog', () => {
     const onReviewPlan = vi.fn();
-    const reviewPlanRef = createRef<HTMLButtonElement>();
+    const buttonRef = createRef<HTMLButtonElement>();
     const { rerender } = render(
-      <ScanActions onReviewPlan={onReviewPlan} reviewPlanRef={reviewPlanRef} />,
+      <ReviewPlanButton onReviewPlan={onReviewPlan} buttonRef={buttonRef} />,
     );
     const button = screen.getByRole('button', { name: 'Review plan' });
 
     expect(button).toBeEnabled();
-    expect(button).toHaveAttribute('type', 'button');
     expect(button).toHaveClass('button', 'button--primary');
     expect(button).toHaveAttribute('aria-haspopup', 'dialog');
     expect(button).toHaveAttribute('aria-expanded', 'false');
     expect(button).not.toHaveAttribute('aria-describedby');
     expect(button.closest('.action-tooltip')).toBeNull();
-    expect(reviewPlanRef.current).toBe(button);
+    expect(buttonRef.current).toBe(button);
     fireEvent.click(button);
     expect(onReviewPlan).toHaveBeenCalledOnce();
 
-    rerender(
-      <ScanActions onReviewPlan={onReviewPlan} reviewPlanExpanded reviewPlanRef={reviewPlanRef} />,
-    );
+    rerender(<ReviewPlanButton onReviewPlan={onReviewPlan} expanded buttonRef={buttonRef} />);
     expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
-    expect(reviewPlanRef.current).toBe(screen.getByRole('button', { name: 'Review plan' }));
   });
 
   it('disables Review plan with a passed reason even when a handler is set', () => {
     const onReviewPlan = vi.fn();
-    const reviewPlanRef = createRef<HTMLButtonElement>();
     const reason = 'A Scan is already running.';
-    render(
-      <ScanActions
-        onReviewPlan={onReviewPlan}
-        reviewPlanDisabledReason={reason}
-        reviewPlanRef={reviewPlanRef}
-      />,
-    );
+    render(<ReviewPlanButton onReviewPlan={onReviewPlan} disabledReason={reason} />);
     const button = screen.getByRole('button', { name: 'Review plan' });
-    const reasonId = button.getAttribute('aria-describedby');
 
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('type', 'button');
-    expect(button).toHaveClass('button', 'button--primary');
-    expect(reasonId).toBeTruthy();
-    expect(document.getElementById(reasonId ?? '')).toHaveTextContent(reason);
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
     expect(button).toHaveAccessibleDescription(reason);
-    expect(button.closest('.action-tooltip')).toHaveAttribute('title', reason);
-    expect(reviewPlanRef.current).toBe(button);
+    expect(button.closest('.action-tooltip')).not.toHaveAttribute('title');
+    expect(
+      button.closest('.action-tooltip')?.querySelector('.action-tooltip__reason'),
+    ).toHaveTextContent(reason);
     fireEvent.click(button);
     expect(onReviewPlan).not.toHaveBeenCalled();
   });
 
-  it('gives Review plan no size badge', () => {
-    render(<ScanActions />);
-    expect(screen.getByRole('button', { name: 'Review plan' })).toHaveTextContent(/^Review plan$/);
+  it('keeps an unavailable action on the tab order, its reason a rendered element in its wrapper', () => {
+    render(
+      <>
+        <ScanActions />
+        <ReviewPlanButton />
+      </>,
+    );
+    for (const name of ['Rescan', 'Review plan']) {
+      const button = screen.getByRole('button', { name });
+      button.focus();
+      expect(button).toHaveFocus();
+      const reason = document.getElementById(button.getAttribute('aria-describedby') ?? '');
+      expect(reason).toHaveClass('action-tooltip__reason');
+      expect(reason).not.toHaveClass('visually-hidden');
+      expect(reason?.parentElement).toBe(button.closest('.action-tooltip'));
+    }
+  });
+
+  it('takes the secondary style when asked, and has no size badge', () => {
+    render(<ReviewPlanButton onReviewPlan={vi.fn()} variant="secondary" />);
+    const button = screen.getByRole('button', { name: 'Review plan' });
+    expect(button).toHaveClass('button', 'button--secondary');
+    expect(button).toHaveTextContent(/^Review plan$/);
   });
 });

@@ -1,6 +1,14 @@
 import type { PrivilegedOp } from '../lib/scan';
 import { InfoIcon, LockIcon, ShieldIcon } from './icons';
 
+/** What the Details disclosure holds, counted: `1 op · 2 commands`. */
+function detailsCount(ops: number, commands: number): string {
+  const parts: string[] = [];
+  if (ops > 0) parts.push(`${ops} op${ops === 1 ? '' : 's'}`);
+  if (commands > 0) parts.push(`${commands} command${commands === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
 /**
  * A Gate that waits on the user: exactly what root will run, as the backend sent it, and the
  * user's Skip or Authenticate. Nothing here builds a command; it only joins the argvs it was
@@ -13,6 +21,7 @@ export function GateCard({
   ops,
   commands,
   subject,
+  timeoutSecs = null,
   answered = false,
   error = null,
   onAnswer,
@@ -29,6 +38,8 @@ export function GateCard({
   commands: readonly (readonly string[])[];
   /** What dismissing the dialog skips, as the hint names it: `Step` in a Run. */
   subject: string;
+  /** How long the Gate waits unanswered before it is skipped; null when it never times out. */
+  timeoutSecs?: number | null;
   /** An answer is in flight or accepted, so both buttons are held. */
   answered?: boolean;
   /** Why the last answer failed, shown as an alert. */
@@ -52,25 +63,36 @@ export function GateCard({
         <div className="run-gate__line">
           <span className="run-gate__prompt">$</span> {launch.join(' ')}
         </div>
-        {ops.map((op, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the ops are fixed for the waiting Gate, in launch order
-          <div key={index} className="run-gate__line">
-            <span className="run-gate__mark">op</span> {JSON.stringify(op)}
-          </div>
-        ))}
-        {commands.map((argv, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
-          <div key={index} className="run-gate__line run-gate__line--command">
-            <span className="run-gate__mark">→</span> {argv.join(' ')}
-          </div>
-        ))}
       </div>
+      {/* The pkexec line stays in view; the op JSON and the helper's argvs are one click away. */}
+      {ops.length > 0 || commands.length > 0 ? (
+        <details className="run-gate__details">
+          <summary className="run-gate__summary">
+            Details <span className="mono">· {detailsCount(ops.length, commands.length)}</span>
+          </summary>
+          <div className="run-gate__well mono">
+            {ops.map((op, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: the ops are fixed for the waiting Gate, in launch order
+              <div key={index} className="run-gate__line">
+                <span className="run-gate__mark">op</span> {JSON.stringify(op)}
+              </div>
+            ))}
+            {commands.map((argv, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: the commands are fixed for the waiting Gate, in the helper's order
+              <div key={index} className="run-gate__line run-gate__line--command">
+                <span className="run-gate__mark">→</span> {argv.join(' ')}
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
       <p className="run-gate__hint">
         <InfoIcon size={14} />
         <span>
           The system will ask for your password; Leteo never sees it. Authenticate opens the polkit
           dialog for <code className="mono">com.stvcloud.leteo.helper</code>. Dismissing or denying
           it skips this {subject}; it is not a failure.
+          {timeoutSecs !== null ? ` ${timeoutCopy(timeoutSecs, subject)}` : null}
         </span>
       </p>
       {error !== null ? (
@@ -105,4 +127,14 @@ export function GateCard({
       </div>
     </section>
   );
+}
+
+/** "Left unanswered for 10 minutes, this Step is skipped and nothing runs." */
+function timeoutCopy(timeoutSecs: number, subject: string): string {
+  const minutes = Math.round(timeoutSecs / 60);
+  const span =
+    timeoutSecs >= 60 && timeoutSecs % 60 === 0
+      ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+      : `${timeoutSecs} second${timeoutSecs === 1 ? '' : 's'}`;
+  return `Left unanswered for ${span}, this ${subject} is skipped and nothing runs.`;
 }

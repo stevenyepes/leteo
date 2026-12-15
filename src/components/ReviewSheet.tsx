@@ -1,7 +1,22 @@
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
+import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { formatBytes } from '../lib/format';
-import { buildPlan, type MoveRequest, type Plan, preflight, type StepPreflight } from '../lib/run';
-import { countResults, describeResult, type ResultGlyph, summarizePlan } from '../state/review';
+import {
+  buildPlan,
+  type MoveRequest,
+  type Plan,
+  preflight,
+  type StepId,
+  type StepPreflight,
+} from '../lib/run';
+import {
+  countResults,
+  describeResult,
+  leaveOutRequest,
+  type ResultGlyph,
+  stepCountLabel,
+  stepsThatWontRun,
+  summarizePlan,
+} from '../state/review';
 import {
   ChangedIcon,
   CheckIcon,
@@ -20,10 +35,30 @@ interface ReviewSheetProps {
   mountPoint: string;
   onClose(): void;
   /**
-   * Starts the Run. `approveGates` is whether the user ticked the approval of every gated
-   * Step, so none waits on its Gate card (D285).
+   * The user left Steps out: `keys` are the selection keys and `movePaths` the queued moves
+   * the sheet dropped before rebuilding the Plan, so the shared selection can follow.
    */
-  onStartRun(paths: readonly string[], plan: Plan, approveGates: boolean): void;
+  onLeaveOut?(keys: readonly string[], movePaths: readonly string[]): void;
+  /**
+   * Starts the Run with the selection and moves the reviewed Plan was built from.
+   * `approveGates` is whether the user ticked the approval of every gated Step, so none
+   * waits on its Gate card (D285).
+   */
+  onStartRun(
+    paths: readonly string[],
+    moves: readonly MoveRequest[],
+    plan: Plan,
+    approveGates: boolean,
+  ): void;
+}
+
+/** What the last leave-out did, said in the sheet so nothing leaves the Plan silently. */
+interface LeftOut {
+  titles: string[];
+  /** Whether the approval of the gated Steps was ticked, and so was cleared. */
+  approvalCleared: boolean;
+  /** None of the Steps' Items could be told apart in the selection, so nothing changed. */
+  unmatched: boolean;
 }
 
 type Phase =
@@ -43,53 +78,87 @@ const glyphs = {
   changed: ChangedIcon,
 } satisfies Record<ResultGlyph, typeof CheckIcon>;
 
-export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: ReviewSheetProps) {
+export function ReviewSheet({
+  paths,
+  moves,
+  mountPoint,
+  onClose,
+  onLeaveOut,
+  onStartRun,
+}: ReviewSheetProps) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [approveGates, setApproveGates] = useState(false);
+  const [leftOut, setLeftOut] = useState<LeftOut | null>(null);
   const selection = useRef([...paths]);
   const queuedMoves = useRef(moves.map((move) => ({ ...move })));
   const cancelRef = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
-  const preflightAttempt = useRef(0);
+  // Bumped by every build and preflight, and on unmount: only the latest answer lands.
+  const attempt = useRef(0);
   const titleId = useId();
   const hintId = useId();
 
-  useEffect(() => {
-    let active = true;
+  // Builds the Plan from the sheet's selection and moves; a rebuild gives a new fingerprint.
+  const build = useCallback(() => {
+    const mine = ++attempt.current;
+    setPhase({ kind: 'loading' });
     buildPlan([...selection.current], [...queuedMoves.current]).then(
       (plan) => {
-        if (active) setPhase({ kind: 'review', plan });
+        if (mine === attempt.current) setPhase({ kind: 'review', plan });
       },
       (reason: unknown) => {
-        if (active)
+        if (mine === attempt.current)
           setPhase({
             kind: 'error',
             message: typeof reason === 'string' ? reason : String(reason),
           });
       },
     );
-    return () => {
-      active = false;
-      preflightAttempt.current += 1;
-    };
   }, []);
 
   useEffect(() => {
-    if (phase.kind === 'dry-run') backRef.current?.focus();
+    build();
+    return () => {
+      attempt.current += 1;
+    };
+  }, [build]);
+
+  useEffect(() => {
+    if (phase.kind === 'dry-run' || phase.kind === 'preflight-error') backRef.current?.focus();
     else cancelRef.current?.focus();
   }, [phase.kind]);
+
+  // Leaves Steps out by unticking what makes them up, then rebuilds the Plan the normal way.
+  function leaveOut(stepIds: readonly StepId[]) {
+    if (!canEdit || !('plan' in phase)) return;
+    const steps = phase.plan.steps.filter((step) => stepIds.includes(step.id));
+    if (steps.length === 0) return;
+    const { keys, movePaths } = leaveOutRequest(steps, selection.current, queuedMoves.current);
+    const titles = steps.map((step) => step.title);
+    if (keys.length === 0 && movePaths.length === 0) {
+      setLeftOut({ titles, approvalCleared: false, unmatched: true });
+      return;
+    }
+    selection.current = selection.current.filter((key) => !keys.includes(key));
+    queuedMoves.current = queuedMoves.current.filter((move) => !movePaths.includes(move.path));
+    onLeaveOut?.(keys, movePaths);
+    setLeftOut({ titles, approvalCleared: approveGates, unmatched: false });
+    // The gated Steps may change with the Plan: their approval is asked for again.
+    setApproveGates(false);
+    build();
+  }
 
   function onDryRun() {
     if (phase.kind !== 'review' || phase.plan.steps.length === 0) return;
     const plan = phase.plan;
-    const attempt = ++preflightAttempt.current;
+    const mine = ++attempt.current;
     setPhase({ kind: 'preflighting', plan });
     preflight([...selection.current], [...queuedMoves.current], plan.fingerprint).then(
       (results) => {
-        if (attempt === preflightAttempt.current) setPhase({ kind: 'dry-run', plan, results });
+        if (mine === attempt.current) setPhase({ kind: 'dry-run', plan, results });
       },
       (reason: unknown) => {
-        if (attempt === preflightAttempt.current)
+        if (mine === attempt.current)
           setPhase({
             kind: 'preflight-error',
             plan,
@@ -108,7 +177,7 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
     if (event.key !== 'Tab') return;
     const controls = Array.from(
       event.currentTarget.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        'button:not([disabled]), input:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])',
       ),
     );
     const first = controls[0];
@@ -131,9 +200,11 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
 
   const plan = 'plan' in phase ? phase.plan : null;
   const summary = plan ? summarizePlan(plan) : null;
-  const canStart =
-    (phase.kind === 'review' || phase.kind === 'dry-run' || phase.kind === 'preflight-error') &&
-    phase.plan.steps.length > 0;
+  // A Step can be left out whenever the Plan is shown and nothing is in flight.
+  const canEdit =
+    phase.kind === 'review' || phase.kind === 'dry-run' || phase.kind === 'preflight-error';
+  const canStart = canEdit && phase.plan.steps.length > 0;
+  const wontRun = phase.kind === 'dry-run' ? stepsThatWontRun(phase.results) : [];
   const dryResults =
     phase.kind === 'dry-run' ? new Map(phase.results.map((r) => [r.step, r.result])) : null;
   const counts = phase.kind === 'dry-run' ? countResults(phase.results) : null;
@@ -277,9 +348,14 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
                           </code>
                         )}
                         {step.kind.kind === 'privileged' && (
-                          <code className="mono review-sheet__op">
-                            op {JSON.stringify(step.kind.op)}
-                          </code>
+                          // The helper's raw op, for whoever wants it; the line above is
+                          // what runs, in words the user reads.
+                          <details className="review-sheet__details">
+                            <summary className="review-sheet__details-toggle">Details</summary>
+                            <code className="mono review-sheet__op">
+                              op {JSON.stringify(step.kind.op)}
+                            </code>
+                          </details>
                         )}
                       </div>
                       <div className="review-sheet__step-end">
@@ -293,6 +369,15 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
                         <span className="review-sheet__size mono">
                           {formatBytes(step.expectedBytes)}
                         </span>
+                        <button
+                          type="button"
+                          className="review-sheet__leave-out"
+                          aria-label={`Leave out Step ${index + 1}: ${step.title}`}
+                          disabled={!canEdit}
+                          onClick={() => leaveOut([step.id])}
+                        >
+                          Leave out
+                        </button>
                       </div>
                     </li>
                   );
@@ -307,6 +392,33 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
               A protected Step was found. The backend will refuse the Run.
             </p>
           )}
+        {wontRun.length > 0 && (
+          <div className="review-sheet__wont-run">
+            <span>
+              {wontRun.length === 1
+                ? '1 Step will not run as things stand.'
+                : `${wontRun.length} Steps will not run as things stand.`}
+            </span>
+            <button
+              className="button button--secondary"
+              type="button"
+              onClick={() => leaveOut(wontRun)}
+            >
+              Leave out {stepCountLabel(wontRun.length)} that won't run
+            </button>
+          </div>
+        )}
+        {leftOut && (
+          <p className="review-sheet__left-out" role="status">
+            {leftOut.unmatched ? "Couldn't leave out " : 'Left out '}
+            {leftOut.titles.length === 1 ? '' : `${leftOut.titles.length} Steps: `}
+            <span className="mono">{leftOut.titles.join(', ')}</span>
+            {leftOut.unmatched
+              ? '. Its Items could not be told apart in this review; untick them on their Category screen.'
+              : `. ${leftOut.titles.length === 1 ? 'It is' : 'They are'} out of your selection now, and the Plan was rebuilt.`}
+            {leftOut.approvalCleared ? ' Tick the approval of gated Steps again to keep it.' : ''}
+          </p>
+        )}
         <p className="review-sheet__hint" id={hintId}>
           <InfoIcon size={15} />
           <span>
@@ -348,7 +460,7 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
           >
             Cancel
           </button>
-          {phase.kind === 'dry-run' && (
+          {(phase.kind === 'dry-run' || phase.kind === 'preflight-error') && (
             <button
               className="button button--secondary"
               type="button"
@@ -371,7 +483,8 @@ export function ReviewSheet({ paths, moves, mountPoint, onClose, onStartRun }: R
             type="button"
             disabled={!canStart}
             onClick={() => {
-              if (canStart && 'plan' in phase) onStartRun(selection.current, phase.plan, approved);
+              if (canStart && 'plan' in phase)
+                onStartRun(selection.current, queuedMoves.current, phase.plan, approved);
             }}
           >
             Start run
