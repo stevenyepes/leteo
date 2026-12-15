@@ -63,8 +63,10 @@ const badgeFor = (item: ScanItem): CategoryBadge => ({ label: item.label, tone: 
 function renderTable(
   list: readonly ScanItem[] = items,
   protectedPaths: readonly string[] = [],
-  onUpdatePlan: () => void = () => {},
+  onReviewPlan: (() => void) | undefined = () => {},
   extra: {
+    planTotals?: { itemCount: number; bytes: number } | null;
+    reviewPlanDisabledReason?: string;
     groupLabel?: string;
     ungroupedLabel?: string;
     unavailableReasonFor?: (item: ScanItem) => string | null;
@@ -86,7 +88,7 @@ function renderTable(
       groupKeyOf={projectKeyOf}
       nowSecs={NOW}
       protectedPaths={protectedPaths}
-      onUpdatePlan={onUpdatePlan}
+      onReviewPlan={onReviewPlan}
       {...extra}
     />,
   );
@@ -619,7 +621,7 @@ describe('CategoryTable', () => {
           groupKeyOf={projectKeyOf}
           nowSecs={NOW}
           protectedPaths={[]}
-          onUpdatePlan={() => {}}
+          onReviewPlan={() => {}}
           showSize={false}
         />,
       );
@@ -670,7 +672,7 @@ describe('CategoryTable', () => {
           groupKeyOf={projectKeyOf}
           nowSecs={NOW}
           protectedPaths={[]}
-          onUpdatePlan={() => {}}
+          onReviewPlan={() => {}}
         />,
       );
     }
@@ -708,16 +710,38 @@ describe('CategoryTable', () => {
     expect(panel.querySelector('.category-view__bytes')).toBeNull();
   });
 
-  it('counts and sums the selected Items, and Update plan hands off', () => {
-    const onUpdatePlan = vi.fn();
+  it('counts and sums the selected Items, and Review plan opens the review', () => {
+    const onReviewPlan = vi.fn();
     setItemSelected(items[1], true);
     setItemSelected(items[3], true);
-    renderTable(items, [], onUpdatePlan);
+    renderTable(items, [], onReviewPlan);
     const panel = screen.getByRole('region', { name: 'Selected' });
     expect(panel).toHaveTextContent('500 kB');
     expect(panel).toHaveTextContent('2 of 4 Items');
-    fireEvent.click(within(panel).getByRole('button', { name: 'Update plan' }));
-    expect(onUpdatePlan).toHaveBeenCalledTimes(1);
+    expect(within(panel).queryByRole('button', { name: 'Update plan' })).toBeNull();
+    const review = within(panel).getByRole('button', { name: 'Review plan' });
+    expect(review).toHaveAttribute('aria-haspopup', 'dialog');
+    fireEvent.click(review);
+    expect(onReviewPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the whole Plan total beside this screen subtotal', () => {
+    setItemSelected(items[1], true);
+    renderTable(items, [], () => {}, { planTotals: { itemCount: 7, bytes: 9_000_000 } });
+    const panel = screen.getByRole('region', { name: 'Selected' });
+    expect(panel).toHaveTextContent('1 of 4 Items');
+    const total = within(panel).getByText('Plan total').closest('p');
+    expect(total).toHaveTextContent('Plan total7 Items · 9.0 MB');
+    expect(within(total as HTMLElement).getByText('7 Items · 9.0 MB')).toHaveClass('mono');
+  });
+
+  it('disables Review plan with the reason it is given', () => {
+    renderTable(items, [], undefined, { reviewPlanDisabledReason: 'A Run is already running.' });
+    const panel = screen.getByRole('region', { name: 'Selected' });
+    const review = within(panel).getByRole('button', { name: 'Review plan' });
+    expect(review).toHaveAttribute('aria-disabled', 'true');
+    expect(review).toHaveAccessibleDescription('A Run is already running.');
+    expect(within(panel).queryByText('Plan total')).toBeNull();
   });
 
   describe('recurrence tip', () => {

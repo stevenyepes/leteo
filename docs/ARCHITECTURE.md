@@ -317,7 +317,9 @@ crate.
 │   ├── nav.ts                 NAV_ITEMS
 │   ├── vite-env.d.ts
 │   ├── components/            Rail, Header, Overview, Settings, History, VolumePicker, icons (+ tests)
-│   │   ├── ReviewSheet.tsx    Plan review, dry run and Start run handoff
+│   │   ├── ReviewHost.tsx     ReviewProvider: the one review sheet over any screen, and the Plan tray's figures
+│   │   ├── ReviewHost.test.tsx
+│   │   ├── ReviewSheet.tsx    Plan review, leaving Steps out, dry run and Start run handoff
 │   │   ├── ReviewSheet.test.tsx
 │   │   ├── RunView.tsx        Run screen: status pill, Stop run, Step list, Reconciliation, output well
 │   │   ├── RunView.test.tsx

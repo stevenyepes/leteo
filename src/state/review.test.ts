@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { Plan, PreflightResult, Step, StepPreflight } from '../lib/run';
-import { countResults, describeResult, type ResultView, summarizePlan } from './review';
+import type { ScanItem, ScanReport } from '../lib/scan';
+import {
+  countResults,
+  describeResult,
+  itemCountLabel,
+  leaveOutRequest,
+  planRequest,
+  type ResultView,
+  stepCountLabel,
+  stepsThatWontRun,
+  summarizePlan,
+} from './review';
 
 function step(id: number, expectedBytes: number, needsRoot: boolean): Step {
   return {
@@ -280,5 +291,166 @@ describe('countResults', () => {
       'changed since the Scan': 2,
     });
     expect(countResults([])).toStrictEqual({});
+  });
+});
+
+function scanItem(path: string, sizeBytes: number, changes: Partial<ScanItem> = {}): ScanItem {
+  return {
+    path,
+    category: 'build-artifacts',
+    safety: 'regenerates',
+    clean: { kind: 'remove-tree', path },
+    sizeBytes,
+    staleness: { kind: 'unknown' },
+    orphaned: false,
+    project: null,
+    detector: 'cargo-target',
+    label: 'Cargo target',
+    recurrenceTip: null,
+    note: null,
+    unavailable: null,
+    preselected: false,
+    protected: false,
+    sizeComplete: true,
+    command: `rm -- ${path}`,
+    ...changes,
+  };
+}
+
+function reportOf(items: ScanItem[]): ScanReport {
+  return {
+    volume: {
+      uuid: 'volume-uuid',
+      fsType: 'ext4',
+      encrypted: false,
+      sizeBytes: 1_000_000,
+      usedBytes: 500_000,
+      availBytes: 500_000,
+      mounts: [{ target: '/data', fsroot: '/', subvolume: null, options: ['rw'] }],
+      containsHome: false,
+    },
+    categories: [
+      {
+        id: 'cargo-target',
+        category: 'build-artifacts',
+        label: 'Cargo target',
+        items,
+        readings: [],
+        totalBytes: items.reduce((sum, item) => sum + item.sizeBytes, 0),
+        error: null,
+        denied: null,
+      },
+    ],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+}
+
+const dockerA = scanItem('/var/lib/docker', 300, { detector: 'docker', label: 'Images' });
+const dockerB = scanItem('/var/lib/docker', 400, { detector: 'docker', label: 'Build cache' });
+const keyA = '/var/lib/docker\0docker\0Images';
+const keyB = '/var/lib/docker\0docker\0Build cache';
+
+describe('planRequest', () => {
+  const report = reportOf([scanItem('/data/a', 100), scanItem('/data/b', 200), dockerA, dockerB]);
+
+  it('counts the selected Items and the queued moves of the report, with their sizes', () => {
+    const request = planRequest(
+      report,
+      new Set(['/data/b', '/elsewhere', keyB]),
+      new Map([
+        ['/data/a', '/mnt/archive'],
+        ['/gone', '/mnt/archive'],
+      ]),
+    );
+    expect(request).toStrictEqual({
+      paths: ['/data/b', keyB],
+      moves: [{ path: '/data/a', targetDir: '/mnt/archive' }],
+      itemCount: 3,
+      bytes: 700,
+    });
+  });
+
+  it('is empty with nothing selected or queued', () => {
+    expect(planRequest(report, new Set(), new Map())).toStrictEqual({
+      paths: [],
+      moves: [],
+      itemCount: 0,
+      bytes: 0,
+    });
+  });
+});
+
+describe('leaveOutRequest', () => {
+  it('takes the selected keys of a Step and the move of a Move Step', () => {
+    const move: Step = {
+      ...step(2, 10, false),
+      itemPaths: ['/data/vm.qcow2'],
+      kind: { kind: 'move', source: '/data/vm.qcow2', destination: '/mnt/vm.qcow2', argvs: [] },
+    };
+    expect(
+      leaveOutRequest(
+        [step(1, 10, false), move],
+        ['/home/ana/project-1/target', '/home/ana/project-3/target'],
+        [{ path: '/data/vm.qcow2', targetDir: '/mnt' }],
+      ),
+    ).toStrictEqual({ keys: ['/home/ana/project-1/target'], movePaths: ['/data/vm.qcow2'] });
+  });
+
+  it("takes only the shared-path key whose label is the Step's", () => {
+    const images: Step = { ...step(1, 300, false), title: 'Images', itemPaths: [dockerA.path] };
+    expect(leaveOutRequest([images], [keyA, keyB], [])).toStrictEqual({
+      keys: [keyA],
+      movePaths: [],
+    });
+    const both: Step = {
+      ...images,
+      title: 'Images, Build cache',
+      itemPaths: [dockerA.path, dockerB.path],
+    };
+    expect(leaveOutRequest([both], [keyA, keyB], []).keys).toStrictEqual([keyA, keyB]);
+  });
+
+  it('takes nothing for a Step none of the review holds', () => {
+    expect(leaveOutRequest([step(1, 10, false)], ['/elsewhere'], [])).toStrictEqual({
+      keys: [],
+      movePaths: [],
+    });
+  });
+});
+
+describe('stepsThatWontRun', () => {
+  it('lists every Step whose result does not let it start', () => {
+    expect(
+      stepsThatWontRun([
+        { step: 1, result: { kind: 'ok' } },
+        { step: 2, result: { kind: 'gate-asks-polkit' } },
+        { step: 3, result: { kind: 'missing', path: '/a' } },
+        { step: 4, result: { kind: 'symlink', path: '/b' } },
+        {
+          step: 5,
+          result: {
+            kind: 'protected',
+            path: '/c',
+            resolved: '/c',
+            protected: { kind: 'floor', floor: '/c' },
+          },
+        },
+        { step: 6, result: { kind: 'gate-needs-package' } },
+      ]),
+    ).toStrictEqual([3, 4, 5, 6]);
+  });
+});
+
+describe('count labels', () => {
+  it('pluralise Items and Steps', () => {
+    expect(itemCountLabel(1)).toBe('1 Item');
+    expect(itemCountLabel(0)).toBe('0 Items');
+    expect(stepCountLabel(1)).toBe('1 Step');
+    expect(stepCountLabel(3)).toBe('3 Steps');
   });
 });

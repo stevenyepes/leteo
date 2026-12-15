@@ -4,9 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, Owner, ScanItem, ScanReport } from '../lib/scan';
 import { resetRun } from '../state/run';
 import { beginScan, loadCached, resetScan } from '../state/scan';
-import { resetSelection } from '../state/selection';
+import { resetSelection, setItemSelected } from '../state/selection';
 import { beginSettingsWrite, replaceSettings, resetSettings } from '../state/settings';
 import { BuildArtifacts } from './BuildArtifacts';
+import { ReviewProvider } from './ReviewHost';
 import type { VolumeOption } from './VolumePicker';
 
 const volume: VolumeOption = {
@@ -453,13 +454,25 @@ describe('BuildArtifacts', () => {
     );
   });
 
-  it('takes Update plan to the Overview', async () => {
-    await loadReport(
-      report([category('build', [scanItem('/srv/code/a/target', { preselected: true })])]),
+  it('opens the review sheet in place from Review plan, with the Plan total beside it', async () => {
+    const item = scanItem('/srv/code/a/target');
+    await loadReport(report([category('build', [item])]));
+    act(() => setItemSelected(item, true));
+    render(
+      <ReviewProvider volume={volume}>
+        <BuildArtifacts volume={volume} onNavigate={navigate} />
+      </ReviewProvider>,
     );
-    render(<BuildArtifacts volume={volume} onNavigate={navigate} />);
-    fireEvent.click(screen.getByRole('button', { name: /Update plan/ }));
-    expect(navigate).toHaveBeenCalledWith('overview');
+    const panel = screen.getByRole('region', { name: 'Selected' });
+    expect(panel).toHaveTextContent('Plan total1 Item · 10 MB');
+    expect(screen.getByRole('banner')).toHaveTextContent('Plan1 Item · 10 MB');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Review plan' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith('build_plan', {
+      selection: ['/srv/code/a/target'],
+      moves: [],
+    });
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('refreshes the protected paths on mount', async () => {

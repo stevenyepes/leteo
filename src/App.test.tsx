@@ -594,7 +594,7 @@ describe('App', () => {
     expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
   });
 
-  it('shows Rescan and Review plan disabled on Overview only', async () => {
+  it('shows Rescan on Overview only, and the Plan tray on every screen', async () => {
     render(<App />);
     await screen.findByText(/0\.0\.0-test/);
     await volumesDetected();
@@ -603,10 +603,33 @@ describe('App', () => {
       'aria-disabled',
       'true',
     );
+    expect(screen.getByRole('banner')).toHaveTextContent('Plan0 Items · 0 B');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Build artifacts' }));
-    expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Review plan' })).not.toBeInTheDocument();
+    for (const screenName of ['Build artifacts', 'History']) {
+      fireEvent.click(screen.getByRole('button', { name: screenName }));
+      expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument();
+      expect(
+        within(screen.getByRole('banner')).getByRole('button', { name: 'Review plan' }),
+      ).toHaveAttribute('aria-disabled', 'true');
+    }
+  });
+
+  it('opens the review sheet from the Plan tray on a Category screen, over that screen', async () => {
+    mockCompletedScan();
+    await completeScan();
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Build output' }));
+    const banner = screen.getByRole('banner');
+    expect(banner).toHaveTextContent(/Plan\d+ Items? · /);
+    const trigger = within(banner).getByRole('button', { name: 'Review plan' });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(trigger.closest('.review-host')).toHaveAttribute('inert');
+    expect(screen.getByRole('region', { name: 'Selected', hidden: true })).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('keeps the rail and Volume picker outside the modal boundary and restores focus on close', async () => {
@@ -614,7 +637,7 @@ describe('App', () => {
     const rail = await completeScan();
     fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
     const trigger = screen.getByRole('button', { name: 'Review plan' });
-    const overviewContent = trigger.closest('.overview__content');
+    const overviewContent = trigger.closest('.review-host');
     const railButton = within(rail).getByRole('button', { name: 'History' });
     const picker = within(rail).getByRole('button', { name: /^Volume \/data · btrfs\b/ });
 
@@ -642,7 +665,7 @@ describe('App', () => {
     expect(rail).not.toHaveAttribute('inert');
     expect(rail).not.toHaveAttribute('aria-hidden');
     expect(overviewContent).not.toHaveAttribute('inert');
-    expect(overviewContent).toHaveAttribute('aria-hidden', 'false');
+    expect(overviewContent).not.toHaveAttribute('aria-hidden');
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
     expect(document.activeElement).toBe(trigger);
     act(() => picker.focus());

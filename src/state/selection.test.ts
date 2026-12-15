@@ -5,6 +5,7 @@ import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { itemKeysOf, qualifiedKey } from './itemKey';
 import {
   clearRemovedInLastRun,
+  deselectKeys,
   deselectPath,
   getKeptFromLastPlan,
   getProtectedPaths,
@@ -379,6 +380,37 @@ describe('deselectPath', () => {
     unsubscribe();
     expect(listener).not.toHaveBeenCalled();
     expect(getSelection()).toBe(before);
+  });
+});
+
+describe('deselectKeys', () => {
+  it('unticks only the keys given', () => {
+    seedSelection(report([mixed, other]));
+    setItemSelected(amber, true);
+    deselectKeys([safePre.path, amber.path, '/never/ticked']);
+    expect([...getSelection()]).toEqual([otherSafe.path]);
+  });
+
+  it('publishes nothing when no key given is ticked', () => {
+    seedSelection(report([other]));
+    const before = getSelection();
+    const listener = vi.fn();
+    const unsubscribe = subscribeSelection(listener);
+    deselectKeys([safePre.path]);
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+    expect(getSelection()).toBe(before);
+  });
+
+  it('remembers leaving an emerald Item out of a report, never an amber one', () => {
+    const scanned = report([mixed, other]);
+    seedSelection(scanned);
+    setItemSelected(amber, true);
+    deselectKeys([safePre.path, amber.path], scanned);
+    seedSelection(scanned);
+    expect(getSelection().has(safePre.path)).toBe(false);
+    expect(getSelection().has(amber.path)).toBe(false);
+    expect(getSelection().has(otherSafe.path)).toBe(true);
   });
 });
 

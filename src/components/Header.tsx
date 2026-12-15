@@ -1,5 +1,8 @@
-import { type ReactNode, type Ref, useId } from 'react';
+import { type ReactNode, type Ref, useCallback, useId } from 'react';
+import { formatBytes } from '../lib/format';
+import { itemCountLabel } from '../state/review';
 import { RescanIcon } from './icons';
+import { useReviewHost } from './ReviewHost';
 
 interface HeaderProps {
   title: string;
@@ -9,7 +12,12 @@ interface HeaderProps {
   actions?: ReactNode;
 }
 
+/*
+ * Every screen's header. Under a review host it ends with the Plan tray, so the Plan can be
+ * reviewed from any screen.
+ */
 export function Header({ title, version, meta, actions }: HeaderProps) {
+  const host = useReviewHost();
   return (
     <header className="page-header">
       <div className="page-header__heading">
@@ -25,7 +33,12 @@ export function Header({ title, version, meta, actions }: HeaderProps) {
           </span>
         )}
       </div>
-      {actions ? <div className="page-header__actions">{actions}</div> : null}
+      {actions || host.hosted ? (
+        <div className="page-header__actions">
+          {actions}
+          {host.hosted ? <PlanTray /> : null}
+        </div>
+      ) : null}
     </header>
   );
 }
@@ -37,32 +50,19 @@ const REVIEW_PLAN_REASON =
 interface ScanActionsProps {
   onRescan?: () => void;
   rescanDisabledReason?: string;
-  onReviewPlan?: () => void;
-  reviewPlanDisabledReason?: string;
-  reviewPlanExpanded?: boolean;
-  reviewPlanRef?: Ref<HTMLButtonElement>;
 }
 
 /*
- * A selected Volume can be rescanned while no Scan runs. An unavailable action is
+ * A selected Volume can be rescanned while no Scan runs. An unavailable action, here and
+ * in ReviewPlanButton, is
  * aria-disabled, not disabled, so it keeps its tab stop: its reason is a rendered
  * element, named by aria-describedby and shown under the button on hover and on
  * keyboard focus, never only a title tooltip.
  */
-export function ScanActions({
-  onRescan,
-  rescanDisabledReason,
-  onReviewPlan,
-  reviewPlanDisabledReason,
-  reviewPlanExpanded,
-  reviewPlanRef,
-}: ScanActionsProps) {
+export function ScanActions({ onRescan, rescanDisabledReason }: ScanActionsProps) {
   const rescanReasonId = useId();
-  const reviewPlanReasonId = useId();
   const rescanEnabled = Boolean(onRescan) && !rescanDisabledReason;
   const rescanReason = rescanDisabledReason || RESCAN_REASON;
-  const reviewPlanEnabled = Boolean(onReviewPlan) && !reviewPlanDisabledReason;
-  const reviewPlanReason = reviewPlanDisabledReason || REVIEW_PLAN_REASON;
   const rescanButton = (
     <button
       type="button"
@@ -75,43 +75,94 @@ export function ScanActions({
       Rescan
     </button>
   );
-  const reviewPlanButton = (
+
+  return rescanEnabled ? (
+    rescanButton
+  ) : (
+    <span className="action-tooltip">
+      {rescanButton}
+      <span id={rescanReasonId} className="action-tooltip__reason">
+        {rescanReason}
+      </span>
+    </span>
+  );
+}
+
+interface ReviewPlanButtonProps {
+  onReviewPlan?: () => void;
+  disabledReason?: string;
+  expanded?: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
+  /** `primary` in a header, `secondary` beside it; primary by default. */
+  variant?: 'primary' | 'secondary';
+}
+
+/** Review plan: opens the review sheet, or says why it cannot, as Rescan does. */
+export function ReviewPlanButton({
+  onReviewPlan,
+  disabledReason,
+  expanded,
+  buttonRef,
+  variant = 'primary',
+}: ReviewPlanButtonProps) {
+  const reasonId = useId();
+  const enabled = Boolean(onReviewPlan) && !disabledReason;
+  const reason = disabledReason || REVIEW_PLAN_REASON;
+  const button = (
     <button
-      ref={reviewPlanRef}
+      ref={buttonRef}
       type="button"
-      className="button button--primary"
-      aria-disabled={reviewPlanEnabled ? undefined : true}
-      aria-describedby={reviewPlanEnabled ? undefined : reviewPlanReasonId}
-      aria-haspopup={reviewPlanEnabled ? 'dialog' : undefined}
-      aria-expanded={reviewPlanEnabled ? (reviewPlanExpanded ?? false) : undefined}
-      onClick={reviewPlanEnabled ? onReviewPlan : undefined}
+      className={`button button--${variant}`}
+      aria-disabled={enabled ? undefined : true}
+      aria-describedby={enabled ? undefined : reasonId}
+      aria-haspopup={enabled ? 'dialog' : undefined}
+      aria-expanded={enabled ? (expanded ?? false) : undefined}
+      onClick={enabled ? onReviewPlan : undefined}
     >
       Review plan
     </button>
   );
+  return enabled ? (
+    button
+  ) : (
+    <span className="action-tooltip">
+      {button}
+      <span id={reasonId} className="action-tooltip__reason">
+        {reason}
+      </span>
+    </span>
+  );
+}
 
+/*
+ * The Plan as it stands on the shown Volume, moves included, and Review plan. It sits in
+ * every screen's header, so the review sheet opens from wherever the user is.
+ */
+export function PlanTray() {
+  const host = useReviewHost();
+  const { setReturnFocus } = host;
+  // The sheet hands focus back here when the control that opened it is gone.
+  const trayRef = useCallback(
+    (button: HTMLButtonElement | null) => {
+      if (button) setReturnFocus(button);
+    },
+    [setReturnFocus],
+  );
+  const totals = host.totals ?? { itemCount: 0, bytes: 0 };
   return (
-    <>
-      {rescanEnabled ? (
-        rescanButton
-      ) : (
-        <span className="action-tooltip">
-          {rescanButton}
-          <span id={rescanReasonId} className="action-tooltip__reason">
-            {rescanReason}
-          </span>
+    <div className="plan-tray">
+      <span className="plan-tray__summary">
+        <span className="label">Plan</span>
+        <span className="plan-tray__figures mono">
+          {itemCountLabel(totals.itemCount)} · {formatBytes(totals.bytes)}
         </span>
-      )}
-      {reviewPlanEnabled ? (
-        reviewPlanButton
-      ) : (
-        <span className="action-tooltip">
-          {reviewPlanButton}
-          <span id={reviewPlanReasonId} className="action-tooltip__reason">
-            {reviewPlanReason}
-          </span>
-        </span>
-      )}
-    </>
+      </span>
+      <ReviewPlanButton
+        onReviewPlan={host.disabledReason === undefined ? host.openPlan : undefined}
+        disabledReason={host.disabledReason}
+        expanded={host.open}
+        buttonRef={trayRef}
+      />
+    </div>
   );
 }

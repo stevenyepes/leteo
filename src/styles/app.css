@@ -110,6 +110,11 @@ svg {
   overflow: auto;
 }
 
+/* The review host's wrapper adds no box: it only makes the screen inert under the sheet. */
+.review-host {
+  display: contents;
+}
+
 /* Navigation rail */
 .rail {
   display: flex;
@@ -439,6 +444,27 @@ svg {
   align-items: center;
   gap: var(--space-4);
   flex-shrink: 0;
+}
+
+/* The Plan tray: the Plan's Items and size, in violet as the selection is, and Review plan. */
+.plan-tray {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.plan-tray__summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  line-height: 1.2;
+}
+
+.plan-tray__figures {
+  color: var(--tone-selected-text);
+  font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 /* Overview states fill the body under the header. */
@@ -1538,6 +1564,64 @@ svg {
 
 .review-sheet__op {
   color: var(--tone-decision-text);
+}
+
+/* A gated Step's raw helper op stays one click away; its display line is what runs. */
+.review-sheet__details {
+  font-size: var(--text-xs);
+}
+
+.review-sheet__details-toggle {
+  width: fit-content;
+  color: var(--tone-subtle);
+  cursor: pointer;
+}
+
+.review-sheet__details[open] > .review-sheet__details-toggle {
+  margin-bottom: var(--space-1);
+}
+
+/* Leaving a Step out is quiet: slate until hovered, never the primary colour. */
+.review-sheet__leave-out {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-surface-edge);
+  border-radius: var(--radius-item);
+  background: none;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.review-sheet__leave-out:hover:not(:disabled) {
+  color: var(--tone-text);
+  background: var(--tone-surface-hover);
+}
+
+.review-sheet__leave-out:disabled {
+  color: var(--tone-inert);
+  cursor: default;
+}
+
+/* Steps a dry run says will not run: leaving them out is the user's call, so amber. */
+.review-sheet__wont-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-3) var(--space-8) 0;
+  padding: var(--space-2-5) var(--space-3-5);
+  border: 1px solid var(--tone-note-edge);
+  border-radius: var(--radius-field);
+  background: var(--tone-note-fill);
+  color: var(--tone-decision-text);
+  font-size: var(--text-xs);
+}
+
+/* What leaving out changed, said in the hint colour. */
+.review-sheet__left-out {
+  margin: var(--space-3) var(--space-8) 0;
+  color: var(--tone-hint);
+  font-size: var(--text-xs);
 }
 
 .review-sheet__size {
@@ -3638,6 +3722,27 @@ svg {
 .category-view__selected > .button {
   justify-content: center;
   margin-top: var(--space-2);
+}
+
+.category-view__selected > .action-tooltip,
+.category-view__selected > .action-tooltip > .button {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+}
+
+.category-view__selected > .action-tooltip {
+  margin-top: var(--space-2);
+}
+
+/* The whole Plan, beside this screen's subtotal. */
+.category-view__plan-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--tone-selected-text);
+  font-size: var(--text-sm);
 }
 
 /* The recurrence tip: a cyan hint with its snippet, which Copy or a hand selection takes. */

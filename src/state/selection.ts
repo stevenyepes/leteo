@@ -368,6 +368,25 @@ export function clearRemovedInLastRun(volume: string): void {
 }
 
 /**
+ * Unticks every key of `keys`, as leaving Steps out at review does; publishes only if one
+ * was ticked. Nothing is ever ticked here. Leaving an emerald Item of `report` out is the
+ * user's explicit opt-out, so it is remembered for the next seed as a toggle would be.
+ */
+export function deselectKeys(keys: Iterable<string>, report: ScanReport | null = null): void {
+  const drop = new Set(keys);
+  if (report) {
+    const reportKeys = itemKeysOf(report);
+    for (const result of report.categories) {
+      for (const item of result.items) {
+        if (isEmerald(item) && drop.has(itemKey(item, reportKeys))) remember(item, false);
+      }
+    }
+  }
+  const next = new Set([...selection].filter((key) => !drop.has(key)));
+  if (next.size !== selection.size) publish(next);
+}
+
+/**
  * Test helper: empties the store, the protected paths, remembered choices and removal
  * marks included. It bumps the generation rather than zeroing it, so a fetch still in
  * flight from before is dropped.
