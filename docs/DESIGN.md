@@ -810,7 +810,13 @@ never a rebuilt one (D161):
   Step's row above still shows its `display` verbatim. A cyan hint says
   "The system will ask for your password; Leteo never sees it" (Departure 38),
   names `com.stvcloud.leteo.helper` and says a dismissed or denied dialog skips the
-  Step, which is not a failure. **Skip** (secondary) and **Authenticate** (amber
+  Step, which is not a failure. The hint ends with how long the Gate waits, from the
+  event's `timeoutSecs`: "Left unanswered for 10 minutes, this Step is skipped and
+  nothing runs." A Gate that times out ends Skipped, slate with the skip glyph, its
+  detail "timed out waiting for your answer; nothing ran"; Stop run while it waits
+  ends it the same way with "Run stopped while waiting for your answer; nothing
+  ran". Neither is drawn ruby (D286). The Snapshots listing Gate passes no timeout
+  and shows no such sentence. **Skip** (secondary) and **Authenticate** (amber
   `--tone-decision-strong`, D179) sit at the bottom right. The card does not move
   focus, and both buttons are disabled once an answer is sent. A refused or
   failed answer shows as a ruby `role="alert"` line above them. When the helper
@@ -1218,9 +1224,9 @@ Where the app knowingly differs from the canvas:
     `line-height: normal`, comes to about 92px. The meta line is always reserved
     (a hidden non-breaking space until the version loads), so the header does not
     shift on first load. The 10px difference comes from the line-height (12).
-11. **"Slate" (inert) is drawn in gray-500 `#6b7280`** (`--text-muted`), as the
-    canvas draws "queued", not in Tailwind slate-500. The role keeps its "Slate"
-    name.
+11. **"Slate" (inert) is drawn in `#8b93a1`** (`--text-muted`), lighter than the
+    canvas's gray-500 `#6b7280`, which is under WCAG AA on the dark surfaces
+    (4.12:1 on `--bg-app`, D290). The role keeps its "Slate" name.
 12. **The body line-height is 1.5**, where the canvas uses `normal` (about 1.2 for
     Inter). Every line of text is taller than drawn: a rail entry is about 39px
     (21px line + 18px padding) against the canvas's 35px, and the header is 102px
@@ -1636,6 +1642,28 @@ Where the app knowingly differs from the canvas:
     only once (`auth_admin_keep`, D11). The sheet adds an amber, unticked checkbox
     beside the hint; approved Gates show no card, and their rows go from Queued
     to Running like any Step's (D285).
+70. **Every screen's header ends with a Plan tray.** The canvas draws Review plan
+    only in the Overview header. Here a small "Plan" label over "N Items · size"
+    in mono and violet, then Review plan, sits on every screen, so the Plan can be
+    reviewed from anywhere (D289). The button still has no size badge (5).
+71. **A Category screen's Update plan is Review plan.** It opens the review sheet in
+    place over the Category screen instead of returning to the Overview, and the
+    Selected panel adds a "Plan total" line beside the screen's subtotal (D289).
+72. **A Step can be left out at review.** Each Step row carries a quiet slate Leave
+    out button under its size; after a dry run an amber row offers "Leave out N
+    Steps that won't run", and a cyan note says what was left out. Gated rows keep
+    the backend `display` in view and put the helper op under Details (refines 22).
+73. **Content type is never under 12px.** The canvas draws section labels at 10px
+    and second lines at 11px. `--text-2xs` is 11px, for uppercase mono labels and
+    badges only, and `--text-xs` is 12px (D290).
+74. **The Overview card's privilege tag is an amber lock reading "gated · admin"**,
+    where the canvas draws a slate `sudo` tag (D290).
+75. **The Gate card folds the helper op and commands under Details**, where the
+    canvas shows the whole well open. The `pkexec` line and the hint stay in view.
+76. **The Overview notes remembered choices, and a finished Run offers Rescan now.**
+    A quiet line under "Scanned …" reads "Kept N choices from your last Plan" when
+    the last seed took any (D287); a done or failed Run's header holds a secondary
+    Rescan now where Stop run sat (D288).
 
 ## Fonts
 

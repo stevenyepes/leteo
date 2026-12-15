@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Review and selection
+
+- Add a Plan tray to every screen's header, "Plan · N Items · size" with queued moves included, and Review plan, so the Plan can be reviewed from any screen (D289). A Category screen's Update plan is now Review plan: it opens the review sheet in place, and its Selected panel shows the Plan total beside the screen's subtotal.
+- Leave a Step out of the Plan from the review sheet: its Items are unticked or its move cancelled, the Plan is rebuilt with a new fingerprint, and the sheet says what was left out. After a dry run, "Leave out N Steps that won't run" drops every Step that would not start. A preflight error offers Back to review instead of a dead end.
+- Put a gated Step's raw helper op behind Details in the review sheet; its readable command line stays in view.
+- Keep your choices on emerald Items across a Rescan or cached load, with "Kept N choices from your last Plan" on the Overview. Items that need your call are never re-ticked (D287).
+- Deselect the Items a Run removed and mark them until the next Scan, so Free after plan stops counting them; a finished Run offers Rescan now (D288).
+
+### Accessibility and privilege
+
+- Mark a privileged clean on the Overview card with an amber lock, "gated · admin", instead of a `sudo` tag, matching the review sheet and the Run (D290). The Gate card folds the helper op and commands under Details and keeps the `pkexec` line in view.
+- Brighten muted text to `#8b93a1`, which meets WCAG AA on every panel, and never set content text under 12px.
+- Keep disabled Rescan and Review plan reachable by keyboard, with their reason shown on focus, not only in a tooltip. The Run's Step list is one tab stop; arrow keys, Home and End move between Steps.
+
 ### Scanning
 
 - List each toolchain version installed by nvm, SDKMAN!, pyenv, asdf or mise as its own amber Package caches Item, never pre-selected (D230). nvm and SDKMAN! versions are removed with `rm` of the exact directory; pyenv, asdf and mise show their `uninstall` command, which a Plan refuses until those programs are approved.
@@ -31,6 +45,7 @@
 
 ### Run
 
+- Skip a Gate left waiting for Skip or Authenticate after 10 minutes, with nothing run, so a forgotten Run no longer blocks Scans and Runs; the Gate card says how long it waits. Stop run while a Gate waits now ends that Gate as Skipped instead of Not run (D286).
 - Check for snapper snapshots that may pin the space a btrfs Run deleted but did not get back (D277). When Not yet returned is above 0, the Run screen ends its Steps with a "Check snapper snapshots pinning freed space" row; nothing is listed until you answer its Gate, and Skip launches nothing. The Pinned by snapshots panel lists the snapshots taken before the Run of the subvolumes it deleted from, with each one's exclusive size only when btrfs quotas are already on, and otherwise "may pin this" with the Not yet returned total. Every snapshot is amber and never pre-selected, and Prune selected opens the review sheet for a new Plan.
 
 ### Packaging
@@ -39,6 +54,8 @@
 
 ### Documentation
 
+- Replace the scaffold status in `README.md` and AGENTS.md §1 with the pre-release status: what works, what is not there yet (no CLI, scheduled scans or undo; Arch only; no ZFS or multi-device bcachefs Volumes), and a note on the pending `leteo-bin` AUR recipe.
+- Record D286–D290 and Departures 70–76, and amend Departure 11.
 - Record decisions D10–D24 in `docs/DECISIONS.md`: the polkit `leteo-helper` and its closed op allowlist, audit log, snapshot listing, `leteo-bin` packaging (supersedes D7), selection defaults, Reconciliation in M2 and the 1.0.0 major override.
 - Resolve the snapshot, privileged-helper and AUR questions in `docs/OPEN_QUESTIONS.md`, and add §5 on scheduled scans (post-1.0).
 - Draw six M0 artboards in-repo under `docs/design/` for screens the canvas lacks: review plan, dry run, Run states, Run reconciliation, History and Settings.

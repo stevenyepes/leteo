@@ -10,13 +10,14 @@ differ, for example when btrfs snapshots still hold the data.
 
 **Status: pre-release, version 0.1.0 not yet published.** Leteo scans one Volume at a
 time and sorts what it finds into Build artifacts, Package caches, Containers, System &
-apps, Snapshots, and Large files & games. You pick Items, review the Plan with every
+apps, and Large files & games. You pick Items, review the Plan with every
 command or path it will run, and start a Run. Steps that need root go through the polkit
 `leteo-helper`, which runs only a closed list of operations. Each Run ends with a
 Reconciliation and can check for snapper snapshots that still hold the freed space.
 Leteo can also list and prune snapper snapshots, move a VM image or a large file to
 another disk, and show past Runs and the helper's audit log in History. It does not yet
-have a command-line interface, scheduled scans or undo; a Run's deletions are final.
+have a command-line interface, scheduled scans or undo; a Run's deletions are final
+(a Move deletes its source only after the copy is verified).
 It is built for Arch Linux only. ZFS datasets and multi-device bcachefs have no UUID,
 so Leteo does not list them as Volumes yet.
 
