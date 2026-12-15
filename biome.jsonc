@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": { "enabled": false, "clientKind": "git", "useIgnoreFile": false },
   "files": {
     // `.claude/` is excluded because git worktrees get created under it, each a
@@ -11,7 +11,9 @@
     // scratch folder) are git-ignored output; a stray file there must not fail
     // the gate. `docs/design/` holds the design canvas's artboards, as verbatim
     // copies or drawn in-repo in the same markup; they follow the canvas's format,
-    // not this repo's rules.
+    // not this repo's rules. Markdown is left to its authors: Biome 2.6 began
+    // formatting it, and reflowing the tables of the append-only DECISIONS.md
+    // would rewrite history the file promises to keep.
     "includes": [
       "**",
       "!.claude",
@@ -21,7 +23,8 @@
       "!.release",
       "!artifacts",
       "!docs/design",
-      "!.commitlintrc.json"
+      "!.commitlintrc.json",
+      "!**/*.md"
     ]
   },
   "formatter": {

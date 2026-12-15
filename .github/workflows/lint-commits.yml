@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'package-lock.json'
+      - "package-lock.json"
   pull_request:
     types: [opened, edited, reopened, synchronize]
     branches: [main]
@@ -50,8 +50,15 @@ jobs:
   # needs `pull-requests: read` on top of the workflow's `contents: read`;
   # without it the call is refused with "Resource not accessible by
   # integration".
+  #
+  # Dependabot's PRs are skipped: its commit bodies carry release-note links
+  # longer than body-max-line-length, and the bot cannot be taught the rule.
+  # Nothing of those bodies reaches main's subject line, which is the PR title
+  # the `title` job below still lints. A job skipped by `if` satisfies the
+  # required check. The PR author is tested, not the pusher, so a human pushing
+  # onto a Dependabot branch is not linted either; such a branch is squashed.
   commits:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

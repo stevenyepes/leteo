@@ -18,15 +18,7 @@ export type StepTone = 'live' | 'safe' | 'error' | 'decision' | 'inert';
 
 /** Which glyph sits in the Step row's disc. */
 export type StepGlyph =
-  | 'ring-dashed'
-  | 'ring-spin'
-  | 'check'
-  | 'cross'
-  | 'skip'
-  | 'pause'
-  | 'dash'
-  | 'stop'
-  | 'lock';
+  'ring-dashed' | 'ring-spin' | 'check' | 'cross' | 'skip' | 'pause' | 'dash' | 'stop' | 'lock';
 
 /** One key per distinct label on the Run screen. */
 export type StepStateKey =

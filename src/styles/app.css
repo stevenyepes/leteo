@@ -248,12 +248,12 @@ svg {
   transition: background-color var(--transition-fast);
 }
 
-.volume-picker:not(:disabled):hover {
-  background-color: var(--bg-panel-hover);
-}
-
 .volume-picker:disabled {
   cursor: not-allowed;
+}
+
+.volume-picker:not(:disabled):hover {
+  background-color: var(--bg-panel-hover);
 }
 
 .volume-picker__dot {
@@ -1592,14 +1592,14 @@ svg {
   cursor: pointer;
 }
 
-.review-sheet__leave-out:hover:not(:disabled) {
-  color: var(--tone-text);
-  background: var(--tone-surface-hover);
-}
-
 .review-sheet__leave-out:disabled {
   color: var(--tone-inert);
   cursor: default;
+}
+
+.review-sheet__leave-out:hover:not(:disabled) {
+  color: var(--tone-text);
+  background: var(--tone-surface-hover);
 }
 
 /* Steps a dry run says will not run: leaving them out is the user's call, so amber. */

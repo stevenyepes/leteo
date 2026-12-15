@@ -79,8 +79,7 @@ export type SnapshotsView =
  * is missing, or polkit dismissed or denied the listing's launch.
  */
 export type SnapshotsOutcome =
-  | { state: 'listed'; view: SnapshotsView }
-  | { state: 'skipped'; reason: GateSkipReason };
+  { state: 'listed'; view: SnapshotsView } | { state: 'skipped'; reason: GateSkipReason };
 
 /**
  * Lists the snapshots through the helper, behind polkit, and merges the snapper Category into

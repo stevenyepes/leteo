@@ -134,9 +134,7 @@ export type PreflightResult =
  * that did not end `done`.
  */
 export type NotRunReason =
-  | { kind: 'depends-on'; step: StepId }
-  | { kind: 'stopped' }
-  | { kind: 'gate-not-available-yet' };
+  { kind: 'depends-on'; step: StepId } | { kind: 'stopped' } | { kind: 'gate-not-available-yet' };
 
 /**
  * Why a Gate did not run: the user chose Skip, dismissed or was denied the polkit dialog, the
@@ -144,12 +142,7 @@ export type NotRunReason =
  * Run while the Gate waited.
  */
 export type GateSkipReason =
-  | 'by-you'
-  | 'polkit-dismissed'
-  | 'polkit-denied'
-  | 'helper-missing'
-  | 'timed-out'
-  | 'stopped';
+  'by-you' | 'polkit-dismissed' | 'polkit-denied' | 'helper-missing' | 'timed-out' | 'stopped';
 
 /** How one Step of a Run ended. */
 export type StepOutcome =
