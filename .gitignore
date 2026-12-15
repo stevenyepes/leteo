@@ -14,3 +14,7 @@ src-tauri/gen/schemas
 
 # Release scratch space
 .release/
+
+# Claude Code local state: per-machine settings and agent worktrees
+.claude/settings.local.json
+.claude/worktrees/
