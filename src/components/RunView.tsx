@@ -6,6 +6,7 @@ import { useNow } from '../state/now';
 import {
   answerGateDecision,
   RUN_OUTPUT_LIMIT,
+  rescanAfterRun,
   type Settling,
   type StepState,
   useGateAnswer,
@@ -23,6 +24,7 @@ import {
   settleRemainingSecs,
   signedBytes,
 } from '../state/runSteps';
+import { useScan } from '../state/scan';
 import { GateCard } from './GateCard';
 import { Header } from './Header';
 import {
@@ -560,10 +562,13 @@ export interface RunViewProps {
   onRetry?: (paths: readonly string[]) => void;
   /** Asks to review the chosen snapper snapshots for a new Plan; never starts a Run itself. */
   onPrune?: (paths: readonly string[]) => void;
+  /** Called with the Volume's id once "Rescan now" has started a Scan of it. */
+  onRescan?: (volumeId: string) => void;
 }
 
-export function RunView({ onRetry, onPrune }: RunViewProps = {}) {
+export function RunView({ onRetry, onPrune, onRescan }: RunViewProps = {}) {
   const run = useRun();
+  const scanning = useScan().run.phase === 'scanning';
   const statusRef = useRef<HTMLSpanElement>(null);
   const [stopping, setStopping] = useState(false);
   const [stopMessage, setStopMessage] = useState<string>();
@@ -633,6 +638,19 @@ export function RunView({ onRetry, onPrune }: RunViewProps = {}) {
                 disabled={stopping}
               >
                 Stop run
+              </button>
+            ) : null}
+            {(run.phase === 'done' || run.phase === 'error') && run.volume !== null ? (
+              <button
+                type="button"
+                className="button button--secondary"
+                disabled={scanning}
+                onClick={() => {
+                  const volumeId = rescanAfterRun();
+                  if (volumeId !== null) onRescan?.(volumeId);
+                }}
+              >
+                Rescan now
               </button>
             ) : null}
           </>

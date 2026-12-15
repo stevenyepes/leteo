@@ -935,6 +935,55 @@ describe('App', () => {
     expect(startCalls()).toHaveLength(1);
   });
 
+  it("rescans the Run's Volume from the Run screen and shows it on the Overview", async () => {
+    let finishRun: ((report: RunReport) => void) | undefined;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_volumes') return [scannedVolume];
+      if (cmd === 'load_cached_scan')
+        return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      if (cmd === 'build_plan') return buildPlan;
+      if (cmd === 'start_run')
+        return new Promise<RunReport>((resolve) => {
+          finishRun = resolve;
+        });
+      if (cmd === 'start_scan') return new Promise(() => {});
+      return defaultInvoke?.(cmd, args);
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: 'Open Build output' });
+    fireEvent.click(screen.getByRole('button', { name: 'Include Build output' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review plan' }));
+    await screen.findByRole('list', { name: 'Steps, in Run order' });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start run' }));
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
+
+    await act(async () =>
+      finishRun?.({
+        steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 1_000 }],
+        reconciliation: {
+          deletedBytes: 1_000,
+          movedBytes: 0,
+          availBeforeBytes: 100_000_000,
+          availAfterBytes: 100_001_000,
+          gainedBytes: 1_000,
+          notYetReturnedBytes: 0,
+          measuredAt: 0,
+          mayStillBeSettling: false,
+          mayBeCompressed: false,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan now' }));
+
+    expect(invoke).toHaveBeenCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: scannedVolume.uuid }),
+    );
+    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Scanning /data' })).toBeInTheDocument();
+  });
+
   it('opens review for the snapshots pruned from the Run screen, as one gated snapper Step', async () => {
     // A btrfs root Volume whose `/` mount is snapper config `root`'s subvolume.
     const rootVolume: Volume = {

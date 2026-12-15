@@ -660,9 +660,11 @@ remain:
   When the Run ends, the move of each Move Step that ended `done` leaves the queue, so
   the row offers "Move…" again and a second Review does not re-add it; a move whose
   Step failed, stopped or was skipped stays queued. If the user queues the moved Item
-  again, its preflight fails with `missing`, so it never runs twice. **What is open:** whether the app should offer a
-  rescan once a Run with a `done` move ends, or drop the moved Item from the shown
-  report. Either is left to the user today.
+  again, its preflight fails with `missing`, so it never runs twice. An ended Run offers
+  "Rescan now", which scans the Run's Volume, and Items whose removal Steps ended `done`
+  are marked removed in last Run until then. **What is open:** whether a `done` move's
+  source should be marked the same way, or dropped from the shown report; today only
+  the rescan clears it.
 - **Real-tool behaviour is unverified.** The flags were chosen to work with both
   coreutils 9.7, on the machine that built this, and 8.32, on CI's `ubuntu-22.04`
   runner ([D264](DECISIONS.md)). `npm run checks` runs the real commands, but on one

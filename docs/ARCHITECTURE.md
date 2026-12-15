@@ -364,7 +364,7 @@ crate.
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
-│   │   ├── selection.ts       selected Item paths, reseeded on each new report, re-seeded by delta on a threshold change
+│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices, re-seeded by delta on a threshold change; the removed-in-last-Run marks
 │   │   ├── moveQueue.ts       the raw queued-moves store, path → target folder; only selection.ts and moves.ts import it
 │   │   ├── moves.ts           queueMove(), cancelMove(), getMoves(), useMoves(): a queued move unticks that Item's removal
 │   │   ├── moves.test.ts
@@ -374,7 +374,7 @@ crate.
 │   │   ├── overview.ts        pure cards, stats and Capacity values
 │   │   ├── review.ts          pure Plan summary and preflight-result display mapping
 │   │   ├── review.test.ts
-│   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation
+│   │   ├── run.ts             reviewed Plan, Step states, output window, report and refusal across navigation; closes a Run's selection, rescanAfterRun()
 │   │   ├── run.test.ts
 │   │   ├── runSteps.ts        pure Step state mapping, Reconciliation bar and output scroll helpers
 │   │   ├── runSteps.test.ts

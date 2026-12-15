@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itemKey, itemKeysOf, NO_KEYS, pathOfKey } from './itemKey';
+import { itemKey, itemKeysOf, NO_KEYS, pathOfKey, qualifiedKey } from './itemKey';
 
 function keyed(path: string, detector = 'cargo-target', label = 'Rust target') {
   return { path, detector, label };
@@ -59,5 +59,17 @@ describe('pathOfKey', () => {
   it('gives the path of either form', () => {
     expect(pathOfKey('/w/a')).toBe('/w/a');
     expect(pathOfKey('/var/lib/docker\0docker\0Volumes')).toBe('/var/lib/docker');
+  });
+});
+
+describe('qualifiedKey', () => {
+  it('qualifies every Item, shared path or not, as itemKey does a shared one', () => {
+    const lone = keyed('/w/a');
+    expect(qualifiedKey(lone)).toBe('/w/a\0cargo-target\0Rust target');
+    expect(itemKey(lone, NO_KEYS)).toBe('/w/a');
+    const shared = keyed('/var/lib/docker', 'docker', 'Volumes');
+    const keys = itemKeysOf({ categories: [{ items: [shared, keyed('/var/lib/docker')] }] });
+    expect(itemKey(shared, keys)).toBe(qualifiedKey(shared));
+    expect(pathOfKey(qualifiedKey(lone))).toBe('/w/a');
   });
 });

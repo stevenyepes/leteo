@@ -8,6 +8,7 @@ import { getMoves, useMoves } from '../state/moves';
 import { useNow } from '../state/now';
 import {
   deriveOverview,
+  keptNote,
   type OverviewCard,
   type OverviewData,
   type OverviewStat,
@@ -18,7 +19,9 @@ import {
   refreshProtectedPaths,
   setCategorySelected,
   setItemsSelected,
+  useKeptFromLastPlan,
   useProtectedPaths,
+  useRemovedInLastRun,
   useSelection,
 } from '../state/selection';
 import { Header, ScanActions } from './Header';
@@ -285,6 +288,8 @@ export function Overview({
   const selection = useSelection();
   const queuedMoves = useMoves();
   const protectedPaths = useProtectedPaths();
+  const keptChoices = keptNote(useKeptFromLastPlan());
+  const removed = useRemovedInLastRun();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
   const scanReasonId = useId();
@@ -334,7 +339,14 @@ export function Overview({
   const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
-  const data = result ? deriveOverview(report, selection, protectedPaths) : null;
+  const data = result
+    ? deriveOverview(
+        report,
+        selection,
+        protectedPaths,
+        removed?.volume === report.volume.uuid ? removed.keys : undefined,
+      )
+    : null;
   const reportItemPaths = result
     ? new Set(report.categories.flatMap((category) => category.items.map((item) => item.path)))
     : null;
@@ -471,6 +483,7 @@ export function Overview({
           ) : data && volume && report && age !== null ? (
             <>
               <p className="scan-age mono">Scanned {formatScanAge(age)}</p>
+              {keptChoices ? <p className="kept-note">{keptChoices}</p> : null}
               {age > staleAfterSecs ? (
                 <StaleBanner volume={volume} disabledReason={disabledReason} />
               ) : null}

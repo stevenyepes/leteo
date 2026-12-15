@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { getSettings, protectingEntry } from '../lib/settings';
-import { type ItemKeys, itemKey, itemKeysOf, NO_KEYS, pathOfKey } from './itemKey';
+import { type ItemKeys, itemKey, itemKeysOf, NO_KEYS, pathOfKey, qualifiedKey } from './itemKey';
 import { dropMoves, keepMovesWhere } from './moveQueue';
 
 // The selected Items, by selection key (./itemKey): the Item's path, or a qualified key
@@ -18,15 +18,50 @@ import { dropMoves, keepMovesWhere } from './moveQueue';
 //
 // Ticking an Item's removal cancels any move queued for it in ./moves, which in turn
 // unticks removal when a move is queued: an Item is moved or removed, never both.
+//
+// The store remembers the user's explicit choices about emerald Items, by qualified key
+// (./itemKey), so a Rescan or a cached load seeds them back instead of the pre-selection.
+// Only emerald choices are remembered, opt-ins and opt-outs alike: an amber Item is never
+// pre-selected, so an amber opt-in is never carried into a new Scan (AGENTS.md §2). The
+// memory lives as long as the webview; nothing persists it across a restart yet.
+//
+// After a Run, the Items whose Steps ended `done` are marked removed in last Run until a
+// Scan of their Volume completes: they are deselected, refused by the selection, and not
+// counted by the Overview.
+
+/** The Items a Run removed, by qualified key, and the Volume they were on. */
+export interface RemovedInLastRun {
+  volume: string;
+  keys: ReadonlySet<string>;
+}
 
 let selection: ReadonlySet<string> = new Set();
 let protectedPaths: readonly string[] = [];
 let protectedGeneration = 0;
+// Qualified key → the user's last explicit choice for that emerald Item: true to remove it.
+let remembered = new Map<string, boolean>();
+// How many Items the last seed set from a remembered choice rather than the pre-selection.
+let keptFromLastPlan = 0;
+let removedInLastRun: RemovedInLastRun | null = null;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
 
 function publish(next: ReadonlySet<string>): void {
   selection = next;
-  for (const listener of listeners) listener();
+  notify();
+}
+
+/** Records the user's explicit choice for the emerald `item`. */
+function remember(item: ScanItem, on: boolean): void {
+  remembered.set(qualifiedKey(item), on);
+}
+
+/** Whether `item` is among the Items marked removed in last Run. */
+function isRemoved(item: ScanItem): boolean {
+  return removedInLastRun?.keys.has(qualifiedKey(item)) ?? false;
 }
 
 /** Calls `listener` after every publish; returns the unsubscribe. */
@@ -44,13 +79,14 @@ function isEmerald(item: ScanItem): boolean {
 /**
  * Whether `item` may be selected at all: a protected Item never is, whatever its colour,
  * whether the Scan marked it or a path protected since covers it; nor is an unavailable
- * one, such as an Item whose cleaning tool is not installed.
+ * one, such as an Item whose cleaning tool is not installed, nor one removed in last Run.
  */
 function isSelectable(item: ScanItem): boolean {
   return (
     !item.protected &&
     item.unavailable === null &&
-    protectingEntry(item.path, protectedPaths) === null
+    protectingEntry(item.path, protectedPaths) === null &&
+    !isRemoved(item)
   );
 }
 
@@ -74,6 +110,27 @@ export function getSelection(): ReadonlySet<string> {
 
 export function useSelection(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeSelection, getSelection, getSelection);
+}
+
+/**
+ * How many Items the last Scan or cached load took from the user's remembered choices
+ * rather than from the pre-selection; 0 when none differed.
+ */
+export function getKeptFromLastPlan(): number {
+  return keptFromLastPlan;
+}
+
+export function useKeptFromLastPlan(): number {
+  return useSyncExternalStore(subscribeSelection, getKeptFromLastPlan, getKeptFromLastPlan);
+}
+
+/** The Items the last Run removed, until a Scan of their Volume completes; null when none. */
+export function getRemovedInLastRun(): RemovedInLastRun | null {
+  return removedInLastRun;
+}
+
+export function useRemovedInLastRun(): RemovedInLastRun | null {
+  return useSyncExternalStore(subscribeSelection, getRemovedInLastRun, getRemovedInLastRun);
 }
 
 export function getProtectedPaths(): readonly string[] {
@@ -124,21 +181,26 @@ export async function refreshProtectedPaths(): Promise<void> {
 }
 
 /**
- * Replaces the selection with the Items that are preselected AND emerald AND not protected
- * AND not unavailable, leaving out an Item no key names alone. Every queued move is
- * cancelled and none is queued: moves are never pre-queued.
+ * Replaces the selection with the emerald Items that are not protected, unavailable or
+ * removed in last Run, and that a key names alone, and that are either remembered as
+ * chosen or, with no remembered choice, preselected. A remembered opt-out keeps a
+ * preselected Item out. Amber Items are never selected, whatever was chosen before. Every
+ * queued move is cancelled and none is queued: moves are never pre-queued.
  */
 export function seedSelection(report: ScanReport): void {
   keepMovesWhere(() => false);
   const keys = itemKeysOf(report);
   const next = new Set<string>();
+  let kept = 0;
   for (const result of report.categories) {
     for (const item of result.items) {
-      if (item.preselected && isEmerald(item) && isSelectable(item) && isNamed(item, keys)) {
-        next.add(itemKey(item, keys));
-      }
+      if (!(isEmerald(item) && isSelectable(item) && isNamed(item, keys))) continue;
+      const choice = remembered.get(qualifiedKey(item));
+      if (choice !== undefined && choice !== item.preselected) kept += 1;
+      if (choice ?? item.preselected) next.add(itemKey(item, keys));
     }
   }
+  keptFromLastPlan = kept;
   publish(next);
 }
 
@@ -146,8 +208,9 @@ export function seedSelection(report: ScanReport): void {
  * Applies a re-computed `preselected` to the selection, touching only the Items whose flag
  * flipped from `before` to `after` (matched by result id and key): one flipped on is added
  * under the same filters as `seedSelection`, so never amber, protected, unavailable or
- * unnamed; one flipped off is removed. Every other Item keeps the user's choice. A fresh
- * Scan or a cached load uses `seedSelection` instead.
+ * unnamed; one flipped off is removed. Every other Item keeps the user's choice, and so does
+ * a flipped Item with a remembered choice. A fresh Scan or a cached load uses
+ * `seedSelection` instead.
  */
 export function reseedSelectionDelta(before: ScanReport, after: ScanReport): void {
   const was = new Map<string, boolean>();
@@ -164,6 +227,7 @@ export function reseedSelectionDelta(before: ScanReport, after: ScanReport): voi
       const key = itemKey(item, keys);
       const prior = was.get(`${result.id}\0${key}`);
       if (prior === undefined || prior === item.preselected) continue;
+      if (remembered.has(qualifiedKey(item))) continue;
       if (!item.preselected) next.delete(key);
       else if (isEmerald(item) && isSelectable(item) && isNamed(item, keys)) next.add(key);
     }
@@ -218,7 +282,8 @@ export function setCategorySelected(
  * Selects (on) or clears (off) the emerald Items among `items`, which may span several
  * results; amber Items are untouched, and protected, unavailable or unnamed ones are
  * cleared but never selected. `keys` are the report's (see ./itemKey). Selecting an Item
- * cancels its queued move.
+ * cancels its queued move. Each emerald Item selected or cleared is remembered for the
+ * next seed.
  */
 export function setItemsSelected(
   items: readonly ScanItem[],
@@ -230,10 +295,13 @@ export function setItemsSelected(
   for (const item of items) {
     if (!isEmerald(item)) continue;
     const key = itemKey(item, keys);
-    if (!on) clear(next, item, key);
-    else if (isSelectable(item) && isNamed(item, keys)) {
+    if (!on) {
+      clear(next, item, key);
+      remember(item, false);
+    } else if (isSelectable(item) && isNamed(item, keys)) {
       next.add(key);
       selected.push(item.path);
+      remember(item, true);
     }
   }
   dropMoves(selected);
@@ -244,7 +312,8 @@ export function setItemsSelected(
  * The per-Item opt-in later screens use; the only way an amber Item is selected. Opting a
  * protected, unavailable or unnamed Item in leaves the selection as it is; clearing one
  * still removes it. `keys` are the report's (see ./itemKey). Opting an Item in cancels its
- * queued move.
+ * queued move. The choice is remembered for the next seed only for an emerald Item: an
+ * amber opt-in is never carried into a new Scan.
  */
 export function setItemSelected(item: ScanItem, on: boolean, keys: ItemKeys = NO_KEYS): void {
   if (on && !(isSelectable(item) && isNamed(item, keys))) return;
@@ -254,6 +323,7 @@ export function setItemSelected(item: ScanItem, on: boolean, keys: ItemKeys = NO
     next.add(key);
     dropMoves([item.path]);
   } else clear(next, item, key);
+  if (isEmerald(item)) remember(item, on);
   publish(next);
 }
 
@@ -267,11 +337,46 @@ export function deselectPath(path: string): void {
 }
 
 /**
- * Test helper: empties the store, the protected paths included. It bumps the generation
- * rather than zeroing it, so a fetch still in flight from before is dropped.
+ * Closes a Run: deselects every Item of `report` whose selection key is in `keys`, the
+ * Items whose Steps ended `done`, and marks them removed in last Run until a Scan of the
+ * report's Volume completes. Marks from an earlier Run on the same Volume are kept; marks
+ * on another Volume are replaced. Remembered choices are left as they are.
+ */
+export function markRemovedInLastRun(report: ScanReport, keys: readonly string[]): void {
+  const volume = report.volume.uuid;
+  const reportKeys = itemKeysOf(report);
+  const wanted = new Set(keys);
+  const marked = new Set(removedInLastRun?.volume === volume ? removedInLastRun.keys : []);
+  const next = new Set(selection);
+  for (const result of report.categories) {
+    for (const item of result.items) {
+      const key = itemKey(item, reportKeys);
+      if (!wanted.has(key)) continue;
+      marked.add(qualifiedKey(item));
+      clear(next, item, key);
+    }
+  }
+  removedInLastRun = { volume, keys: marked };
+  publish(next);
+}
+
+/** Drops the removed-in-last-Run marks once a Scan of `volume`, their Volume, completes. */
+export function clearRemovedInLastRun(volume: string): void {
+  if (removedInLastRun?.volume !== volume) return;
+  removedInLastRun = null;
+  notify();
+}
+
+/**
+ * Test helper: empties the store, the protected paths, remembered choices and removal
+ * marks included. It bumps the generation rather than zeroing it, so a fetch still in
+ * flight from before is dropped.
  */
 export function resetSelection(): void {
   protectedGeneration += 1;
   protectedPaths = [];
+  remembered = new Map();
+  keptFromLastPlan = 0;
+  removedInLastRun = null;
   publish(new Set());
 }

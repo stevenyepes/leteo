@@ -10,7 +10,12 @@ import {
   type ScanReport,
   startScan,
 } from '../lib/scan';
-import { keepSelectionWithin, reseedSelectionDelta, seedSelection } from './selection';
+import {
+  clearRemovedInLastRun,
+  keepSelectionWithin,
+  reseedSelectionDelta,
+  seedSelection,
+} from './selection';
 
 // The Scan session. It lives above Overview, so it survives rail navigation. Every change
 // publishes a new snapshot, so `useSyncExternalStore` sees it by identity; a published
@@ -123,7 +128,9 @@ export function useScan(): ScanSnapshot {
 
 /**
  * No-op while a Scan runs. Starts `startScan(volumeId, …)` from ../lib/scan. Only a completed
- * Scan runs the onReportReplaced hooks; one that is cancelled or fails leaves them unrun.
+ * Scan runs the onReportReplaced hooks; one that is cancelled or fails leaves them unrun. A
+ * completed Scan ends the removed-in-last-Run marks of its Volume, then seeds the selection,
+ * the user's remembered choices included.
  */
 export function beginScan(volumeId: string): void {
   if (snapshot.run.phase === 'scanning') return;
@@ -143,6 +150,8 @@ export function beginScan(volumeId: string): void {
         const done = days === null ? outcome.report : withPreselection(outcome.report, days);
         reportReplaced();
         publish({ ...snapshot, run: { phase: 'idle' }, report: done, fromCache: false });
+        // The fresh Scan measures what the last Run left, so its removal marks end here.
+        clearRemovedInLastRun(done.volume.uuid);
         seedSelection(done);
       } else {
         publish({ ...snapshot, run: { phase: 'idle' } });

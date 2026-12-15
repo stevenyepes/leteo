@@ -33,9 +33,17 @@ interface ItemsByCategory {
 
 /** The key of `item` within the report `keys` came from. */
 export function itemKey(item: Keyed, keys: ItemKeys): string {
-  return keys.shared.has(item.path)
-    ? [item.path, item.detector, item.label].join(SEPARATOR)
-    : item.path;
+  return keys.shared.has(item.path) ? qualifiedKey(item) : item.path;
+}
+
+/**
+ * The qualified key of `item`, `path\0detector\0label`, whatever report it is in. Unlike
+ * `itemKey` it does not change when another Item comes to share the path, so it names the
+ * same Item across Scans: what remembered choices and the "removed in last Run" marks are
+ * keyed by. Never sent in a Plan request; `itemKey` is.
+ */
+export function qualifiedKey(item: Keyed): string {
+  return [item.path, item.detector, item.label].join(SEPARATOR);
 }
 
 /** The path a key names: the key itself, or a qualified key's first part. */

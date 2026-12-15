@@ -8,7 +8,12 @@ import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } 
 import { queueMove, resetMoves } from '../state/moves';
 import { beginRun, resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
-import { getSelection, resetSelection, setItemSelected } from '../state/selection';
+import {
+  getSelection,
+  markRemovedInLastRun,
+  resetSelection,
+  setItemSelected,
+} from '../state/selection';
 import { Overview } from './Overview';
 import overviewTsx from './Overview.tsx?raw';
 import type { VolumeOption } from './VolumePicker';
@@ -594,6 +599,49 @@ describe('Overview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Include Mixed cache' }));
     expect(getSelection().has('/data/mixed/safe')).toBe(true);
     expect(getSelection().has('/data/mixed/choice')).toBe(false);
+  });
+
+  it('keeps emerald choices across a Rescan with a quiet note, never an amber opt-in', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+    expect(screen.queryByText(/from your last Plan/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include all of Build output' }));
+    const game = scanReport.categories[2]?.items[0];
+    if (!game) throw new Error('fixture has no game');
+    act(() => setItemSelected(game, true));
+
+    const [rescan] = screen.getAllByRole('button', { name: 'Rescan' });
+    if (!rescan) throw new Error('no Rescan button');
+    fireEvent.click(rescan);
+    await act(async () => pending[1]?.resolve({ outcome: 'completed', report: scanReport }));
+
+    expect(screen.getByText('Kept 1 choice from your last Plan')).toHaveClass('kept-note');
+    expect(getSelection().has('/data/build/second')).toBe(true);
+    expect(getSelection().has('/data/game')).toBe(false);
+  });
+
+  it('stops counting the Items removed in the last Run in Free after plan', async () => {
+    const pending = mockScan();
+    render(<Overview volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: scanReport }));
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(400_000_000));
+
+    act(() => markRemovedInLastRun(scanReport, ['/data/build/first']));
+
+    expect(
+      screen.getByText('Free after plan', { selector: '.stat__label' }).closest('.stat'),
+    ).toHaveTextContent(formatBytes(300_000_000));
+    expect(getSelection().has('/data/build/first')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Include Build output' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
   });
 
   describe('a path several Items share', () => {

@@ -67,6 +67,12 @@ function App() {
     setReviewRequest([...paths]);
   }, []);
   const clearReviewRequest = useCallback(() => setReviewRequest(undefined), []);
+  // "Rescan now" on an ended Run: back to the Overview of the Run's Volume, where the Scan shows.
+  const rescan = useCallback((volumeId: string) => {
+    setShowRun(false);
+    setActive('overview');
+    setChosenVolumeId(volumeId);
+  }, []);
 
   // Bumped by every detection attempt and on unmount; only the latest attempt may land.
   const attempt = useRef(0);
@@ -182,7 +188,7 @@ function App() {
           </div>
         ) : null}
         {showRun ? (
-          <RunView onRetry={retry} onPrune={retry} />
+          <RunView onRetry={retry} onPrune={retry} onRescan={rescan} />
         ) : active === 'overview' ? (
           <Overview
             volume={volumes.find((v) => v.id === selectedVolumeId)}

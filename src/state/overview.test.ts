@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
-import { deriveOverview } from './overview';
+import { qualifiedKey } from './itemKey';
+import { deriveOverview, keptNote } from './overview';
 
 function item(
   path: string,
@@ -349,5 +350,46 @@ describe('deriveOverview totals and copy', () => {
     expect(deriveOverview(scan, new Set()).deniedHeading).toBe("1 path couldn't be read");
     scan.denied.push({ path: '/two', reason: 'permission-denied', uid: null, mode: null });
     expect(deriveOverview(scan, new Set()).deniedHeading).toBe("2 paths couldn't be read");
+  });
+});
+
+describe('deriveOverview after a Run', () => {
+  it("counts no removed Item as selected, toggleable or the user's call", () => {
+    const gone = item('/gone', 'regenerates', 200);
+    const kept = item('/kept', 'regenerates', 100);
+    const goneAmber = item('/gone-amber', 'your-call', 50);
+    const overview = deriveOverview(
+      report([result('mixed', [gone, kept, goneAmber])]),
+      new Set(['/gone', '/kept']),
+      [],
+      new Set([qualifiedKey(gone), qualifiedKey(goneAmber)]),
+    );
+
+    expect(overview.selectedBytes).toBe(100);
+    expect(overview.stats.freeAfterPlan.value).toBe(
+      deriveOverview(report([result('mixed', [kept])]), new Set(['/kept'])).stats.freeAfterPlan
+        .value,
+    );
+    expect(overview.cards[0]).toMatchObject({ emeraldKeys: ['/kept'], pressed: 'true' });
+    expect(overview.stats.needsYourCall.hint).toBe('0 items');
+  });
+
+  it('keeps a card of removed emerald Items safe, with nothing to toggle', () => {
+    const gone = item('/gone', 'regenerates', 200);
+    const overview = deriveOverview(
+      report([result('safe', [gone])]),
+      new Set(),
+      [],
+      new Set([qualifiedKey(gone)]),
+    );
+    expect(overview.cards[0]).toMatchObject({ tone: 'safe', emeraldKeys: [], pressed: 'false' });
+  });
+});
+
+describe('keptNote', () => {
+  it('says nothing when no choice was kept, and counts the kept ones otherwise', () => {
+    expect(keptNote(0)).toBeNull();
+    expect(keptNote(1)).toBe('Kept 1 choice from your last Plan');
+    expect(keptNote(3)).toBe('Kept 3 choices from your last Plan');
   });
 });

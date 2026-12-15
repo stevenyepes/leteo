@@ -617,6 +617,13 @@ svg {
   color: var(--tone-subtle);
 }
 
+/* Quiet: remembered choices are the user's own, nothing to act on. */
+.kept-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
 .stale-banner {
   display: flex;
   align-items: center;

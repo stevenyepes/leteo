@@ -1864,3 +1864,91 @@ describe('RunView output well', () => {
     expect(scrollTop).toBe(300);
   });
 });
+
+describe('RunView Rescan now', () => {
+  const ext4: Volume = {
+    uuid: '6a1d0c3b-2f4e-4b5a-8c7d-9e0f1a2b3c4d',
+    fsType: 'ext4',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/', subvolume: null, options: ['rw'] }],
+    containsHome: true,
+  };
+  const scan: ScanReport = {
+    volume: ext4,
+    categories: [],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: false,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+    });
+  });
+
+  function scanCalls(): number {
+    return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_scan').length;
+  }
+
+  async function scannedRun(onRescan?: (volumeId: string) => void) {
+    // The first Scan completes and is held; the Rescan stays open, so a Scan is running.
+    let scans = 0;
+    const pending = mockRun(async () => true, {
+      start_scan: () => {
+        scans += 1;
+        return scans === 1
+          ? Promise.resolve({ outcome: 'completed', report: scan })
+          : new Promise(() => {});
+      },
+    });
+    act(() => beginScan(ext4.uuid));
+    await vi.waitFor(() => expect(getScan().report).toBe(scan));
+    act(() => beginRun(selection, [], planFixture));
+    render(<RunView onRescan={onRescan} />);
+    const run = pending[0];
+    if (!run) throw new Error('start_run was not called');
+    return run;
+  }
+
+  it('is not offered while the Run is running', async () => {
+    await scannedRun();
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
+  });
+
+  it("rescans the Run's Volume once the Run is done, and reports it", async () => {
+    const onRescan = vi.fn();
+    const run = await scannedRun(onRescan);
+    await act(async () => run.resolve(report()));
+    const before = scanCalls();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan now' }));
+
+    expect(scanCalls()).toBe(before + 1);
+    expect(invoke).toHaveBeenLastCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: ext4.uuid }),
+    );
+    expect(onRescan).toHaveBeenCalledWith(ext4.uuid);
+    expect(screen.getByRole('button', { name: 'Rescan now' })).toBeDisabled();
+  });
+
+  it('is offered after a Run that failed too', async () => {
+    const run = await scannedRun();
+    await act(async () => run.reject('Run failed'));
+    expect(screen.getByRole('button', { name: 'Rescan now' })).toBeEnabled();
+  });
+
+  it('is not offered when the Run held no Volume', async () => {
+    const run = startRun();
+    await act(async () => run.resolve(report()));
+    expect(screen.queryByRole('button', { name: 'Rescan now' })).not.toBeInTheDocument();
+  });
+});

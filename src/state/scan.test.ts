@@ -22,7 +22,15 @@ import {
   stopScan,
   useScan,
 } from './scan';
-import { getSelection, resetSelection, seedSelection, setItemSelected } from './selection';
+import {
+  getKeptFromLastPlan,
+  getRemovedInLastRun,
+  getSelection,
+  markRemovedInLastRun,
+  resetSelection,
+  seedSelection,
+  setItemSelected,
+} from './selection';
 
 // Wrap seedSelection so one test can make it throw; the rest fall through to the real one.
 vi.mock('./selection', async (importOriginal) => {
@@ -916,5 +924,65 @@ describe('snapshots', () => {
       beginScan(VOLUME);
     });
     expect(result.current.run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: null });
+  });
+});
+
+describe('remembered choices and the last Run', () => {
+  it('keeps an emerald opt-out across a Rescan and a cached load', async () => {
+    const pending = mockScan();
+    beginScan(VOLUME);
+    pending[0]?.resolve({ outcome: 'completed', report: report(1) });
+    await flush();
+    setItemSelected(safe, false);
+
+    beginScan(VOLUME);
+    pending[1]?.resolve({ outcome: 'completed', report: report(2, 1_700_000_100) });
+    await flush();
+    expect(getSelection().size).toBe(0);
+    expect(getKeptFromLastPlan()).toBe(1);
+
+    const loads = mockLoad();
+    loadCached(VOLUME);
+    loads[0]?.resolve({
+      report: report(3, 1_700_000_200),
+      staleAfterSecs: 3600,
+      staleAfterDays: 14,
+    });
+    await flush();
+    expect(getScan().fromCache).toBe(true);
+    expect(getSelection().size).toBe(0);
+  });
+
+  it('ends the marks of the scanned Volume on a completed Scan, not on a cached load', async () => {
+    const held = report(1);
+    markRemovedInLastRun(held, [safe.path]);
+
+    const loads = mockLoad();
+    loadCached(VOLUME);
+    loads[0]?.resolve({ report: held, staleAfterSecs: 3600, staleAfterDays: 14 });
+    await flush();
+    expect(getRemovedInLastRun()?.volume).toBe(VOLUME);
+    expect(getSelection().size).toBe(0);
+
+    const pending = mockScan();
+    beginScan('other-volume');
+    pending[0]?.resolve({ outcome: 'completed', report: report(2, 1_700_000_100, 'other-volume') });
+    await flush();
+    expect(getRemovedInLastRun()?.volume).toBe(VOLUME);
+
+    beginScan(VOLUME);
+    pending[1]?.resolve({ outcome: 'completed', report: report(3, 1_700_000_200) });
+    await flush();
+    expect(getRemovedInLastRun()).toBeNull();
+    expect([...getSelection()]).toEqual([safe.path]);
+  });
+
+  it('keeps the marks when a Scan is cancelled', async () => {
+    markRemovedInLastRun(report(1), [safe.path]);
+    const pending = mockScan();
+    beginScan(VOLUME);
+    pending[0]?.resolve({ outcome: 'cancelled' });
+    await flush();
+    expect(getRemovedInLastRun()).not.toBeNull();
   });
 });
