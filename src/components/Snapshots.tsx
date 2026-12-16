@@ -257,14 +257,15 @@ function CachedRest({
   );
 }
 
-/* The Run whose space not yet returned the listed snapshots may pin, and how much it is. */
+/* The Run whose space not yet returned the listed snapshots may pin, and how much it was when
+   that Run ended: a History figure can be days old. */
 function PinNote({ subject }: { subject: PinSubject }) {
   return (
     <p className="snapshots__note snapshots__pin-note">
-      The Run on {formatDate(Math.floor(subject.startedAtMs / 1000))} has{' '}
+      The Run on {formatDate(Math.floor(subject.startedAtMs / 1000))} had{' '}
       <span className="mono">{formatBytes(subject.notYetReturnedBytes)}</span> not yet returned on
-      this Volume. Snapshots marked {MAY_PIN} were taken before it, of the subvolumes it deleted
-      from.
+      this Volume when it ended; some may have come back since. Snapshots marked {MAY_PIN} were
+      taken before it, of the subvolumes it deleted from.
     </p>
   );
 }

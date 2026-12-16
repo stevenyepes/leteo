@@ -1667,7 +1667,10 @@ too, from **Check pinned snapshots** on a recorded Run, with the same card and
 panel, judged by the record's `deletedPaths`, `mounts` and `startedAt`; it is
 offered only while the Run's Volume is the one shown, so the listing never
 replaces the shown Volume's Scan. Prune, from either, opens the review sheet in
-place through the review host.
+place through the review host. This changes two bullets of D277: the check is no
+longer "Not in History", and a decision in `src/state/pinCheck.ts` is keyed by the
+finished Run's `startedAt` or by the History record's `id`, never by `startedAt`
+alone.
 
 - **Busy slots.** `RunSession::begin_listing` holds the Run's and the Scan's busy
   slots for the whole listing, so a Run, a Scan and a listing never overlap. While

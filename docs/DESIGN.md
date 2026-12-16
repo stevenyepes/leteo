@@ -598,8 +598,9 @@ button and **Review N snapshots**, which reviews the selected snapshots alone. A
 listing placed on another Volume brings the Gate back. When a Run on this Volume,
 the last one or one in History, has space not yet returned and its record holds
 what the check needs, the snapshots that may pin it gain a "Pins" column with the
-amber "may pin this" badge, and a cyan note names that Run's date and its Not yet
-returned total. Sizes still show only with quotas on (D18). Once listed, each snapshot is an amber row under the badge heading "Kind",
+amber "may pin this" badge, and a cyan note names that Run's date and the Not yet
+returned total it had when it ended, in the past tense, since space may have come
+back since. Sizes still show only with quotas on (D18). Once listed, each snapshot is an amber row under the badge heading "Kind",
 grouped by Config, with mono Config, Number, Type, Date and Cleanup columns and a
 Description column (Departures 57, 58). The size column, headed "Exclusive", shows
 only when quotas are on; a cyan note says when quotas are off, could not be read,

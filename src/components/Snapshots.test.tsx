@@ -422,8 +422,9 @@ describe('Snapshots', () => {
     expect(within(row('snapper:root/412')).getByText('may pin this')).toBeInTheDocument();
     expect(within(row('snapper:root/416')).queryByText('may pin this')).toBeNull();
     expect(within(row('snapper:home/7')).queryByText('may pin this')).toBeNull();
-    const note = screen.getByText(/not yet returned on this Volume/);
+    const note = screen.getByText(/not yet returned on this Volume when it ended/);
     expect(note).toHaveTextContent(formatBytes(3_000_000_000));
+    expect(note).toHaveTextContent('had');
     expect(note).toHaveTextContent('Snapshots marked may pin this were taken before it');
   });
 
