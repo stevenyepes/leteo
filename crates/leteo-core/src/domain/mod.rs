@@ -6,6 +6,7 @@ mod category;
 mod clean_method;
 mod evidence;
 mod fingerprint;
+mod gap;
 mod gate;
 mod history;
 mod item;
@@ -39,6 +40,10 @@ pub use evidence::{
     PNPM_STORE, POETRY_CACHE, PUB_CACHE, UV_CACHE, YARN_CACHE,
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
+pub use gap::{
+    attribute_gap, deleted_target, held_open, GapCause, GapCauseKind, GapEvidence, HeldOpen,
+    OpenFd, OpenFdScan, OpenFiles,
+};
 pub use gate::{
     gate_launch, gate_outcome, GateDecision, GateSkipReason, AUDIT_LOG, AUDIT_LOG_ROTATED, HELPER,
     PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
@@ -60,8 +65,8 @@ pub use privileged_op::{is_valid_config_name, OpError, PrivilegedOp, MIN_JOURNAL
 pub use project_group::ProjectGroup;
 pub use reconciliation::{
     commit_interval_secs, compresses, may_be_compressed, moved_bytes, reconcile,
-    settle_deadline_secs, settle_window, settled, touched_mounts, Reconciliation, SettleReading,
-    SettleWindow, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
+    settle_deadline_secs, settle_window, settled, touched_mounts, DfReading, Reconciliation,
+    SettleReading, SettleWindow, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
 };
 pub use run::{
     blocking_dependency, protected_reason, MoveStage, NotRunReason, OutputStream, PreflightResult,

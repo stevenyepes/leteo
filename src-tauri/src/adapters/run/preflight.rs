@@ -669,7 +669,7 @@ impl ProcCwds {
 
 /// The name of the process whose `/proc` entry is `dir`, or empty when it
 /// cannot be read.
-fn comm(dir: &Path) -> String {
+pub(super) fn comm(dir: &Path) -> String {
     fs::read_to_string(dir.join("comm"))
         .unwrap_or_default()
         .trim_end()
