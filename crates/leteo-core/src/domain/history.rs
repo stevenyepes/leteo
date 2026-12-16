@@ -1,4 +1,6 @@
-use super::{Fingerprint, Plan, Reconciliation, RunReport, StepId, StepKind, StepResult, Volume};
+use super::{
+    Fingerprint, Plan, Reconciliation, RunReport, StepId, StepKind, StepOutcome, StepResult, Volume,
+};
 
 /// The version of one line of the Run history; a line with any other
 /// version is skipped on read.
@@ -28,6 +30,11 @@ pub struct RunRecord {
     /// Space deleted against space freed, as in
     /// [`RunReport::reconciliation`].
     pub reconciliation: Reconciliation,
+    /// Whether the Scan the Run was planned from reported snapper
+    /// configured, which a later pin check needs. Absent from records
+    /// written before History could offer that check, which read as `None`.
+    #[serde(default)]
+    pub snapper_configured: Option<bool>,
 }
 
 /// The Volume a Run ran on, as it was at Run time.
@@ -40,6 +47,22 @@ pub struct RunVolume {
     pub fs_type: String,
     /// The Volume's first mount target, if it had one; the UI shows it with `fsType`.
     pub mount_point: Option<String>,
+    /// Every mount of the Volume, in findmnt order, with its btrfs
+    /// subvolume: which mount owns a deleted path, for a later pin check.
+    /// Absent from records written before that check, which read as `None`.
+    #[serde(default)]
+    pub mounts: Option<Vec<RunMount>>,
+}
+
+/// One place the Run's Volume was mounted, as it was at Run time.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMount {
+    /// The mount point; see [`VolumeMount::target`](super::VolumeMount::target).
+    pub target: String,
+    /// Its btrfs subvolume; see
+    /// [`VolumeMount::subvolume`](super::VolumeMount::subvolume).
+    pub subvolume: Option<String>,
 }
 
 /// One Step of the Plan, as shown to the user before the Run.
@@ -63,12 +86,20 @@ pub struct PlannedStep {
     /// Absent from records written before Moves, which read as `None`.
     #[serde(default)]
     pub destination: Option<String>,
+    /// The Step's Item paths when its result is [`StepOutcome::Done`], as
+    /// [`Step::item_paths`](super::Step::item_paths) holds them, `snapper:`
+    /// identifiers included; empty for any other outcome. Absent from records
+    /// written before History could offer the pin check, which read as
+    /// `None`.
+    #[serde(default)]
+    pub deleted_paths: Option<Vec<String>>,
 }
 
 impl RunRecord {
     /// The record of the Run of `plan` on `volume` that ended with `report`:
-    /// every Plan Step in Plan order, and the report's Step results and
-    /// Reconciliation unchanged.
+    /// every Plan Step in Plan order, each with the paths it deleted when it
+    /// ended done, the report's Step results and Reconciliation unchanged,
+    /// the Volume's mounts and whether its Scan had `snapper_configured`.
     pub fn new(
         id: String,
         started_at: i64,
@@ -76,7 +107,14 @@ impl RunRecord {
         volume: &Volume,
         plan: &Plan,
         report: &RunReport,
+        snapper_configured: bool,
     ) -> Self {
+        let done = |id: StepId| {
+            report
+                .steps
+                .iter()
+                .any(|result| result.step == id && matches!(result.outcome, StepOutcome::Done))
+        };
         Self {
             schema_version: RUN_HISTORY_SCHEMA_VERSION,
             id,
@@ -86,6 +124,16 @@ impl RunRecord {
                 uuid: volume.uuid.clone(),
                 fs_type: volume.fs_type.clone(),
                 mount_point: volume.mounts.first().map(|mount| mount.target.clone()),
+                mounts: Some(
+                    volume
+                        .mounts
+                        .iter()
+                        .map(|mount| RunMount {
+                            target: mount.target.clone(),
+                            subvolume: mount.subvolume.clone(),
+                        })
+                        .collect(),
+                ),
             },
             fingerprint: plan.fingerprint(),
             planned_steps: plan
@@ -105,10 +153,19 @@ impl RunRecord {
                         | StepKind::UserCommands { .. }
                         | StepKind::Privileged { .. } => None,
                     },
+                    deleted_paths: Some(if done(step.id()) {
+                        step.item_paths()
+                            .iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }),
                 })
                 .collect(),
             steps: report.steps.clone(),
             reconciliation: report.reconciliation.clone(),
+            snapper_configured: Some(snapper_configured),
         }
     }
 }
@@ -246,7 +303,7 @@ mod tests {
     fn new_copies_the_reports_steps_and_reconciliation() {
         let plan = plan();
         let report = report(&plan);
-        let record = RunRecord::new("1-2-0".into(), 1, 2, &volume(&["/"]), &plan, &report);
+        let record = RunRecord::new("1-2-0".into(), 1, 2, &volume(&["/"]), &plan, &report, true);
         assert_eq!(record.schema_version, RUN_HISTORY_SCHEMA_VERSION);
         assert_eq!(record.id, "1-2-0");
         assert_eq!((record.started_at, record.ended_at), (1, 2));
@@ -258,7 +315,15 @@ mod tests {
     #[test]
     fn new_lists_every_planned_step_in_plan_order() {
         let plan = plan();
-        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report(&plan));
+        let record = RunRecord::new(
+            "r".into(),
+            1,
+            2,
+            &volume(&["/"]),
+            &plan,
+            &report(&plan),
+            true,
+        );
         let ids: Vec<StepId> = plan.steps().iter().map(|step| step.id()).collect();
         assert_eq!(
             record.planned_steps,
@@ -270,6 +335,7 @@ mod tests {
                     expected_bytes: 3072,
                     gated: false,
                     destination: None,
+                    deleted_paths: Some(vec!["/home/ana/.cache/uv".into()]),
                 },
                 PlannedStep {
                     step: ids[1],
@@ -278,6 +344,7 @@ mod tests {
                     expected_bytes: 300,
                     gated: true,
                     destination: None,
+                    deleted_paths: Some(Vec::new()),
                 },
             ]
         );
@@ -327,7 +394,7 @@ mod tests {
             ],
             reconciliation: reconciliation(),
         };
-        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report);
+        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report, true);
         let destinations: Vec<Option<&str>> = record
             .planned_steps
             .iter()
@@ -354,23 +421,115 @@ mod tests {
     fn new_takes_the_mount_point_from_the_first_mount() {
         let plan = plan();
         let report = report(&plan);
-        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/home", "/"]), &plan, &report);
+        let record = RunRecord::new(
+            "r".into(),
+            1,
+            2,
+            &volume(&["/home", "/"]),
+            &plan,
+            &report,
+            true,
+        );
         assert_eq!(
             record.volume,
             RunVolume {
                 uuid: "3f1c".into(),
                 fs_type: "btrfs".into(),
                 mount_point: Some("/home".into()),
+                mounts: Some(vec![
+                    RunMount {
+                        target: "/home".into(),
+                        subvolume: None,
+                    },
+                    RunMount {
+                        target: "/".into(),
+                        subvolume: None,
+                    },
+                ]),
             }
         );
-        let unmounted = RunRecord::new("r".into(), 1, 2, &volume(&[]), &plan, &report);
+        let unmounted = RunRecord::new("r".into(), 1, 2, &volume(&[]), &plan, &report, true);
         assert_eq!(unmounted.volume.mount_point, None);
+        assert_eq!(unmounted.volume.mounts, Some(Vec::new()));
+    }
+
+    #[test]
+    fn new_records_the_mounts_subvolumes_and_snapper_configured() {
+        let plan = plan();
+        let report = report(&plan);
+        let mut on = volume(&["/", "/home"]);
+        on.mounts[0].subvolume = Some("/@".into());
+        on.mounts[1].subvolume = Some("/@home".into());
+        let record = RunRecord::new("r".into(), 1, 2, &on, &plan, &report, true);
+        assert_eq!(
+            record.volume.mounts,
+            Some(vec![
+                RunMount {
+                    target: "/".into(),
+                    subvolume: Some("/@".into()),
+                },
+                RunMount {
+                    target: "/home".into(),
+                    subvolume: Some("/@home".into()),
+                },
+            ])
+        );
+        assert_eq!(record.snapper_configured, Some(true));
+        let without = RunRecord::new("r".into(), 1, 2, &on, &plan, &report, false);
+        assert_eq!(without.snapper_configured, Some(false));
+    }
+
+    #[test]
+    fn only_a_done_step_records_its_deleted_paths() {
+        let plan = plan();
+        let ids: Vec<StepId> = plan.steps().iter().map(|step| step.id()).collect();
+        // The uv Step failed and the coredump Gate ran: only the Gate's path counts.
+        let report = RunReport {
+            steps: vec![
+                result(
+                    &ids[0],
+                    StepOutcome::Failed {
+                        exit_code: Some(1),
+                        signal: None,
+                        stderr_tail: vec![],
+                    },
+                    0,
+                ),
+                result(&ids[1], StepOutcome::Done, 300),
+            ],
+            reconciliation: reconciliation(),
+        };
+        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report, true);
+        let deleted: Vec<Option<Vec<String>>> = record
+            .planned_steps
+            .iter()
+            .map(|planned| planned.deleted_paths.clone())
+            .collect();
+        assert_eq!(
+            deleted,
+            [Some(vec![]), Some(vec!["/var/lib/systemd/coredump".into()])]
+        );
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            value["plannedSteps"][1]["deletedPaths"],
+            serde_json::json!(["/var/lib/systemd/coredump"])
+        );
+        assert_eq!(value["snapperConfigured"], true);
+        assert_eq!(value["volume"]["mounts"][0]["target"], "/");
     }
 
     #[test]
     fn a_record_with_every_outcome_round_trips_through_json() {
         let plan = plan();
-        let mut record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report(&plan));
+        let mut record = RunRecord::new(
+            "r".into(),
+            1,
+            2,
+            &volume(&["/"]),
+            &plan,
+            &report(&plan),
+            true,
+        );
         let step = record.planned_steps[0].step;
         record.steps = vec![
             result(&step, StepOutcome::Done, 10),
@@ -532,6 +691,11 @@ mod tests {
         assert_eq!(record.reconciliation.moved_bytes, 0);
         assert_eq!(record.planned_steps[0].destination, None);
         assert_eq!(record.planned_steps[0].expected_bytes, 5);
+        // Written before History's pin check: no `deletedPaths`, `mounts` or
+        // `snapperConfigured`, which read as None, so it offers no check.
+        assert_eq!(record.planned_steps[0].deleted_paths, None);
+        assert_eq!(record.volume.mounts, None);
+        assert_eq!(record.snapper_configured, None);
         assert_eq!(
             record.steps[0].outcome,
             StepOutcome::NotRun {
@@ -549,7 +713,15 @@ mod tests {
     #[test]
     fn a_record_serialises_to_the_camel_case_shape() {
         let plan = plan();
-        let record = RunRecord::new("r".into(), 1, 2, &volume(&["/"]), &plan, &report(&plan));
+        let record = RunRecord::new(
+            "r".into(),
+            1,
+            2,
+            &volume(&["/"]),
+            &plan,
+            &report(&plan),
+            true,
+        );
         let value = serde_json::to_value(&record).unwrap();
         assert_eq!(value["schemaVersion"], 1);
         assert_eq!(value["startedAt"], 1);

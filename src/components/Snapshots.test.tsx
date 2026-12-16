@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatBytes } from '../lib/format';
+import type { RunRecord } from '../lib/history';
 import type { Plan } from '../lib/run';
 import type { CategoryResult, ScanItem, ScanReport, SnapshotMeta } from '../lib/scan';
 import type { ListingGate, QuotaState, SnapshotsOutcome } from '../lib/snapshots';
@@ -9,8 +11,9 @@ import { beginScan, getScan, loadCached, mergeCategory, resetScan } from '../sta
 import { getSelection, resetSelection } from '../state/selection';
 import { authenticateListing, resetSnapshots } from '../state/snapshots';
 import appCss from '../styles/app.css?raw';
+import { ReviewProvider } from './ReviewHost';
 import { ReviewSheet } from './ReviewSheet';
-import { Snapshots } from './Snapshots';
+import { CACHED_REST, Snapshots } from './Snapshots';
 import type { VolumeOption } from './VolumePicker';
 
 const volume: VolumeOption = {
@@ -29,8 +32,6 @@ const QUOTAS_OFF_NOTE = 'Sizes need btrfs quotas, which Leteo does not enable.';
 const QUOTAS_UNREAD_NOTE = 'Leteo could not read the btrfs quotas, so sizes are not shown.';
 const QUOTAS_INCONSISTENT_NOTE =
   'btrfs marks its quota numbers inconsistent, so sizes may be stale.';
-const SCAN_FIRST_NOTE =
-  'Leteo lists snapshots into a Scan it ran since it started. Scan this Volume from the Overview, then list them here.';
 
 function snapshotItem(meta: Omit<SnapshotMeta, 'preNumber'>, sizeBytes: number | null): ScanItem {
   const path = `snapper:${meta.config}/${meta.number}`;
@@ -156,14 +157,71 @@ async function completeScan(
   await act(async () => beginScan(volume.id));
 }
 
-/** Serves the cached Scan of the Volume and loads it; no Scan runs. */
-async function loadCachedScan(): Promise<void> {
+/**
+ * Serves the cached Scan of the Volume and loads it; no Scan runs. `listing` answers
+ * `list_snapshots`, which Rust places on a Volume it reads fresh, not on the cache.
+ */
+async function loadCachedScan(
+  listing: () => Promise<SnapshotsOutcome> = async () => snapperOutcome({ state: 'off' }),
+): Promise<void> {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
     if (cmd === 'load_cached_scan')
       return { report: scan, staleAfterSecs: 24 * HOUR_SECS, staleAfterDays: 14 };
+    if (cmd === 'list_snapshots') return listing();
     return defaultInvoke?.(cmd, args);
   });
   await act(async () => loadCached(volume.id));
+}
+
+/** A recorded Run on the Volume, started `startedAt` (local time), that left space not yet returned. */
+function pinningRecord(startedAt: Date, overrides: Partial<RunRecord> = {}): RunRecord {
+  const secs = Math.floor(startedAt.getTime() / 1000);
+  return {
+    schemaVersion: 1,
+    id: `${secs}-1-0`,
+    startedAt: secs,
+    endedAt: secs + 40,
+    volume: {
+      uuid: volume.id,
+      fsType: 'btrfs',
+      mountPoint: '/',
+      mounts: [{ target: '/', subvolume: '@' }],
+    },
+    fingerprint: '00000000000000ff',
+    plannedSteps: [
+      {
+        step: 1,
+        title: 'Journal',
+        display: 'rm -rf -- /var/log/journal/x',
+        expectedBytes: 1024,
+        gated: false,
+        destination: null,
+        deletedPaths: ['/var/log/journal/x'],
+      },
+    ],
+    steps: [{ step: 1, outcome: { outcome: 'done' }, deletedBytes: 1024 }],
+    reconciliation: {
+      deletedBytes: 3_000_000_000,
+      movedBytes: 0,
+      availBeforeBytes: 1000,
+      availAfterBytes: 1000,
+      gainedBytes: 0,
+      notYetReturnedBytes: 3_000_000_000,
+      measuredAt: secs + 40,
+      mayStillBeSettling: false,
+      mayBeCompressed: false,
+    },
+    snapperConfigured: true,
+    ...overrides,
+  };
+}
+
+/** Serves `records` for `list_runs` on top of whatever is served now. */
+function serveRuns(records: RunRecord[]): void {
+  const serve = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+    cmd === 'list_runs' ? records : serve?.(cmd, args),
+  );
 }
 
 function listCalls(): number {
@@ -302,24 +360,82 @@ describe('Snapshots', () => {
     expect(listCalls()).toBe(0);
   });
 
-  it('offers no Authenticate on a cached report, only the way to scan first', async () => {
+  it('offers the Gate on a cached report and lists onto the Volume shown', async () => {
     await loadCachedScan();
     render(<Snapshots volume={volume} onNavigate={navigate} />);
-    expect(screen.queryByRole('region', { name: 'Gate: List snapshots' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Authenticate' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
-    expect(screen.getByText(SCAN_FIRST_NOTE)).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'No snapshots found' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Overview' }));
-    expect(navigate).toHaveBeenCalledWith('overview');
     expect(listCalls()).toBe(0);
-
-    // Once a Scan of the Volume completes, the Gate is offered.
-    await completeScan(async () => snapperOutcome({ state: 'off' }));
-    expect(screen.queryByText(SCAN_FIRST_NOTE)).toBeNull();
     await authenticate();
-    expect(listCalls()).toBe(1);
+    expect(invoke).toHaveBeenCalledWith('list_snapshots', { volumeId: volume.id });
     expect(screen.getAllByRole('button', { name: /^Include / })).toHaveLength(3);
+    // Only the snapshots just listed may enter a Plan: one line says so, with a Scan beside it.
+    expect(screen.getByText(CACHED_REST)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go to Overview' })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Scan' }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      'start_scan',
+      expect.objectContaining({ volumeId: volume.id }),
+    );
+  });
+
+  it('reviews only the selected snapshots after a listing on a cached report', async () => {
+    await loadCachedScan();
+    render(
+      <ReviewProvider volume={volume}>
+        <Snapshots volume={volume} onNavigate={navigate} />
+      </ReviewProvider>,
+    );
+    await authenticate();
+    const review = screen.getByRole('button', { name: 'Review 0 snapshots' });
+    expect(review).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Include snapper:root/412' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Review 1 snapshot' }));
+    });
+    const builds = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'build_plan');
+    expect(builds).toEqual([['build_plan', { selection: ['snapper:root/412'], moves: [] }]]);
+  });
+
+  it('draws no cached-Scan line after a Scan run this session', async () => {
+    await completeScan(async () => snapperOutcome({ state: 'off' }));
+    render(<Snapshots volume={volume} onNavigate={navigate} />);
+    await authenticate();
+    expect(screen.queryByText(CACHED_REST)).toBeNull();
+  });
+
+  it('offers the Gate again for a listing placed on another Volume', async () => {
+    await completeScan(async () => snapperOutcome({ state: 'off' }));
+    await act(async () => authenticateListing('another-volume'));
+    render(<Snapshots volume={volume} onNavigate={navigate} />);
+    expect(await gateCard()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Include / })).toBeNull();
+  });
+
+  it("marks the snapshots that may pin a recorded Run's space and shows its total", async () => {
+    await completeScan(async () => snapperOutcome({ state: 'off' }));
+    serveRuns([pinningRecord(new Date(2026, 8, 20, 10, 0, 0))]);
+    render(<Snapshots volume={volume} onNavigate={navigate} />);
+    await authenticate();
+    expect(head()).toContain('Pins');
+    // root/412 was taken before the Run, of `/`; root/416 after it; home/7 covers no deleted path.
+    expect(within(row('snapper:root/412')).getByText('may pin this')).toBeInTheDocument();
+    expect(within(row('snapper:root/416')).queryByText('may pin this')).toBeNull();
+    expect(within(row('snapper:home/7')).queryByText('may pin this')).toBeNull();
+    const note = screen.getByText(/not yet returned on this Volume when it ended/);
+    expect(note).toHaveTextContent(formatBytes(3_000_000_000));
+    expect(note).toHaveTextContent('had');
+    expect(note).toHaveTextContent('Snapshots marked may pin this were taken before it');
+  });
+
+  it('marks nothing for a Run recorded before History kept what the check needs', async () => {
+    await completeScan(async () => snapperOutcome({ state: 'off' }));
+    const record = pinningRecord(new Date(2026, 8, 20, 10, 0, 0), { snapperConfigured: undefined });
+    serveRuns([record]);
+    render(<Snapshots volume={volume} onNavigate={navigate} />);
+    await authenticate();
+    expect(head()).not.toContain('Pins');
+    expect(screen.queryByText('may pin this')).toBeNull();
   });
 
   it('lists one row per snapshot, with its config, number, type, date, description and cleanup', async () => {
@@ -610,7 +726,7 @@ describe('Snapshots', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Include snapper:root/412' }));
     expect([...getSelection()]).toEqual(['snapper:root/412']);
     answer = relist;
-    await act(async () => authenticateListing());
+    await act(async () => authenticateListing(volume.id));
     expect(listCalls()).toBe(2);
     expect(screen.queryByRole('button', { name: /^(Include|Exclude) / })).toBeNull();
     expect(getSelection().size).toBe(0);

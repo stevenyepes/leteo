@@ -49,7 +49,7 @@ pub use gate::{
     gate_launch, gate_outcome, GateDecision, GateSkipReason, AUDIT_LOG, AUDIT_LOG_ROTATED, HELPER,
     PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
 };
-pub use history::{PlannedStep, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
+pub use history::{PlannedStep, RunMount, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
 pub use item::{Item, RecurrenceTip, SnapshotMeta, SteamGame};
 pub use move_target::{
     fits, move_targets, too_large_for_fs, MoveFit, MoveTarget, MOVE_HEADROOM_BYTES,

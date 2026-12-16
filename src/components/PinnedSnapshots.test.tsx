@@ -2,11 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBytes } from '../lib/format';
-import type { Plan, RunReport, Step } from '../lib/run';
-import type { CategoryResult, ScanItem, SnapshotMeta } from '../lib/scan';
+import type { CategoryResult, ScanItem, ScanReport, SnapshotMeta } from '../lib/scan';
 import type { QuotaState, SnapshotsOutcome } from '../lib/snapshots';
-import type { Volume } from '../lib/volumes';
-import { PINNED_NEEDS_QUOTAS } from '../state/pinned';
+import { toVolumeOption, type Volume } from '../lib/volumes';
+import { PINNED_NEEDS_QUOTAS, type PinSubject } from '../state/pinned';
+import { loadCached, resetScan } from '../state/scan';
 import { getSelection, resetSelection } from '../state/selection';
 import {
   authenticateListing,
@@ -15,6 +15,7 @@ import {
   resetSnapshots,
 } from '../state/snapshots';
 import { PinnedSnapshots } from './PinnedSnapshots';
+import { ReviewProvider } from './ReviewHost';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 
@@ -36,45 +37,41 @@ const volume: Volume = {
   containsHome: true,
 };
 
-function step(id: number, paths: string[]): Step {
+// The Run deleted one path under `/` and one under `/home`.
+function subjectOf(notYetReturnedBytes: number = NOT_YET_RETURNED): PinSubject {
   return {
-    id,
-    title: paths.join(', '),
-    category: 'system-apps',
-    itemIds: [id],
-    itemPaths: paths,
-    display: `rm -rf -- ${paths.join(' ')}`,
-    kind: { kind: 'user-command', argv: ['rm', '-rf', '--', ...paths] },
-    needsRoot: false,
-    expectedBytes: 1024,
-    dependsOn: [],
+    key: startedAt,
+    volumeId: volume.uuid,
+    mountPoint: '/',
+    mounts: volume.mounts,
+    startedAtMs: startedAt,
+    deleted: ['/var/log/journal/x', '/home/ana/.cache/uv'],
+    notYetReturnedBytes,
   };
 }
 
-const plan: Plan = {
-  fingerprint: 'a1b2c3d4e5f60718',
-  steps: [step(1, ['/var/log/journal/x']), step(2, ['/home/ana/.cache/uv'])],
+const held: ScanReport = {
+  volume,
+  categories: [],
+  denied: [],
+  unclaimedBytes: 0,
+  durationMs: 1,
+  scannedAt: 1_700_000_000,
+  snapperConfigured: true,
+  pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
 };
 
-function runReport(notYetReturnedBytes: number | null): RunReport {
-  return {
-    steps: plan.steps.map((s) => ({
-      step: s.id,
-      outcome: { outcome: 'done' },
-      deletedBytes: 1024,
-    })),
-    reconciliation: {
-      deletedBytes: 2048,
-      movedBytes: 0,
-      availBeforeBytes: 1000,
-      availAfterBytes: null,
-      gainedBytes: null,
-      notYetReturnedBytes,
-      measuredAt: Math.floor(startedAt / 1000) + 5,
-      mayStillBeSettling: false,
-      mayBeCompressed: false,
-    },
-  };
+/** Holds a cached report of `report.volume`, so the Volume shown is that one. */
+async function showVolume(report: ScanReport = held): Promise<void> {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+    cmd === 'load_cached_scan'
+      ? { report, staleAfterSecs: 86_400, staleAfterDays: 30 }
+      : defaultInvoke?.(cmd, args),
+  );
+  await act(async () => {
+    loadCached(report.volume.uuid);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 function snapshotItem(
@@ -168,25 +165,29 @@ function snapperOutcome(items: ScanItem[], quotas: QuotaState): SnapshotsOutcome
   };
 }
 
-/** Serves `outcome` for `list_snapshots` and lists the snapshots through the store. */
-async function listed(outcome: SnapshotsOutcome): Promise<void> {
+/**
+ * Shows the Run's Volume, then serves `outcome` for `list_snapshots` and lists the snapshots of
+ * `volumeId` through the store.
+ */
+async function listed(outcome: SnapshotsOutcome, volumeId: string = volume.uuid): Promise<void> {
+  await showVolume();
   vi.mocked(invoke).mockImplementation(async (cmd, args) =>
     cmd === 'list_snapshots' ? outcome : defaultInvoke?.(cmd, args),
   );
-  await act(async () => authenticateListing());
+  await act(async () => authenticateListing(volumeId));
 }
 
 const onPrune = vi.fn();
 
-function renderPanel(notYetReturnedBytes: number | null = NOT_YET_RETURNED) {
+/** The panel under a review host whose Volume shown is `shown`, the Run's by default. */
+function renderPanel(
+  notYetReturnedBytes: number = NOT_YET_RETURNED,
+  shown: Volume = volume,
+): HTMLElement {
   render(
-    <PinnedSnapshots
-      plan={plan}
-      report={runReport(notYetReturnedBytes)}
-      startedAt={startedAt}
-      volume={volume}
-      onPrune={onPrune}
-    />,
+    <ReviewProvider volume={toVolumeOption(shown)}>
+      <PinnedSnapshots subject={subjectOf(notYetReturnedBytes)} onPrune={onPrune} />
+    </ReviewProvider>,
   );
   return screen.getByRole('region', { name: 'Pinned by snapshots' });
 }
@@ -204,6 +205,7 @@ describe('PinnedSnapshots', () => {
     act(() => {
       resetSnapshots();
       resetSelection();
+      resetScan();
     });
     if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
     vi.mocked(invoke).mockClear();
@@ -211,16 +213,25 @@ describe('PinnedSnapshots', () => {
   });
 
   it('shows nothing before the snapshots are listed', () => {
-    render(
-      <PinnedSnapshots
-        plan={plan}
-        report={runReport(NOT_YET_RETURNED)}
-        startedAt={startedAt}
-        volume={volume}
-        onPrune={onPrune}
-      />,
-    );
+    render(<PinnedSnapshots subject={subjectOf()} onPrune={onPrune} />);
     expect(screen.queryByRole('region', { name: 'Pinned by snapshots' })).toBeNull();
+  });
+
+  it("shows nothing for a listing placed on another Volume than the Run's", async () => {
+    await listed(snapperOutcome([snapshotItem(ROOT_412, null)], { state: 'off' }), 'elsewhere');
+    render(<PinnedSnapshots subject={subjectOf()} onPrune={onPrune} />);
+    expect(screen.queryByRole('region', { name: 'Pinned by snapshots' })).toBeNull();
+  });
+
+  it("holds Prune and says why while another Volume than the Run's is shown", async () => {
+    await listed(snapperOutcome([snapshotItem(ROOT_412, null)], { state: 'off' }));
+    // Another Volume is picked, with no cached Scan to replace the held report.
+    const panel = renderPanel(NOT_YET_RETURNED, { ...volume, uuid: 'other-uuid' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Include snapper:root/412' }));
+    expect(panel).toHaveTextContent(
+      'Choose / in the Volume picker to prune these snapshots: Leteo reviews the Volume it shows.',
+    );
+    expect(within(panel).getByRole('button', { name: 'Prune selected' })).toBeDisabled();
   });
 
   it('lists the covering snapshots taken before the Run, by config then number', async () => {
@@ -290,13 +301,6 @@ describe('PinnedSnapshots', () => {
     expect(panel).toHaveTextContent(formatBytes(NOT_YET_RETURNED));
     expect(panel).toHaveTextContent(QUOTAS_UNREAD);
     expect(panel).not.toHaveTextContent(PINNED_NEEDS_QUOTAS);
-  });
-
-  it('reads a missing total as not measured, never 0', async () => {
-    await listed(snapperOutcome([snapshotItem(ROOT_412, null)], { state: 'off' }));
-    const panel = renderPanel(null);
-    expect(panel).toHaveTextContent('not measured');
-    expect(panel).not.toHaveTextContent(formatBytes(0));
   });
 
   it('pre-selects nothing and keeps Prune selected disabled', async () => {

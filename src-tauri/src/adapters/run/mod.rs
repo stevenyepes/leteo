@@ -677,8 +677,19 @@ fn start_reading(
     let id = run_history::run_id(started_at);
     // Recorded while the Run still holds its slots, so no other Run's line
     // can come between it and its report.
+    // No Scan or listing can replace it while the Run holds the slots, so
+    // this is what the Scan the Run was planned from reported.
+    let snapper_configured = scans
+        .read_last(|last| last.report.snapper_configured)
+        .unwrap_or(false);
     if let Err(e) = record(&RunRecord::new(
-        id, started_at, ended_at, &volume, &plan, &report,
+        id,
+        started_at,
+        ended_at,
+        &volume,
+        &plan,
+        &report,
+        snapper_configured,
     )) {
         eprintln!("[leteo] run history not written: {e}");
     }

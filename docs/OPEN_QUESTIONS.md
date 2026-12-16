@@ -571,6 +571,16 @@ that is settled goes into DECISIONS.md and leaves this list.
   measures the right filesystem. A `home` config on another Volume, every
   config when the scanned Volume is not btrfs, and a config whose Volume is not
   known are listed but unavailable.
+- **Listing after a cached Scan.** **Settled** (maintainer default, Milestone 2).
+  The Gate is offered on a cached report too. The listing's Volume is read fresh
+  through findmnt, as `list_volumes` reads it, never from the cached report, and a
+  snapper listing is stored as a stand-in Scan holding the listed snapshots alone,
+  so they may enter a Plan while no cached Item does ([D128](DECISIONS.md)). What
+  still needs a full Scan is planning the rest of the Volume: the screen says so in
+  one line beside a **Scan** button, and **Review N snapshots** reviews the
+  selected snapshots alone. **What is open:** the Plan tray's **Review plan** on a
+  cached report still sends the cached selection, which `build_plan` refuses as
+  not in the Scan; leaving cached Items out of it is the review host's call.
 - **Real-tool behaviour is unverified.** No Arch machine with snapper and
   btrfs-progs was at hand. Untested: snapper's CSV, `btrfs subvolume
   get-default` output, the snapper D-Bus path inside the helper's cleared

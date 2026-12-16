@@ -37,7 +37,7 @@ use super::preflight::{
 use super::*;
 use crate::adapters::run_history;
 use crate::adapters::scan::{item_devs, LastScan, ScanError};
-use crate::adapters::snapshots::{list_snapshots_with, listing_gate};
+use crate::adapters::snapshots::{list_snapshots_for, list_snapshots_with, listing_gate};
 
 /// A new, empty directory under the temp dir.
 fn fixture() -> PathBuf {
@@ -147,6 +147,7 @@ fn last_scan(root: &Path, categories: Vec<CategoryResult>) -> LastScan {
         skip: BTreeSet::from([PathBuf::from("/"), root.to_path_buf()]),
         home: root.join("home"),
         item_devs,
+        walked: true,
     }
 }
 
@@ -5377,6 +5378,25 @@ fn a_finished_run_appends_one_history_line() {
     assert_eq!(record.started_at, 100);
     assert_eq!(record.ended_at, 200);
     assert_eq!(record.reconciliation.measured_at, 200);
+    // What a later pin check from History needs: the stored Scan's snapper
+    // flag, the Volume's mounts and each done Step's Item paths.
+    assert_eq!(record.snapper_configured, Some(false));
+    assert_eq!(
+        record.volume.mounts.as_ref().map(Vec::len),
+        Some(volume(&[&root]).mounts.len())
+    );
+    let deleted: Vec<String> = plan
+        .steps()
+        .iter()
+        .flat_map(|s| s.item_paths())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let recorded: Vec<String> = record
+        .planned_steps
+        .iter()
+        .flat_map(|s| s.deleted_paths.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(recorded, deleted);
 }
 
 #[test]
@@ -7366,6 +7386,187 @@ fn a_listing_with_no_stored_scan_is_refused_without_a_launch() {
     assert!(outcome.is_err(), "{outcome:?}");
     assert!(launched.is_empty());
     assert!(runs.begin(&scans).is_ok(), "the listing freed its slots");
+}
+
+/// A btrfs Volume with UUID `uuid`, mounted at `/` and at `root`.
+fn btrfs_volume(uuid: &str, root: &Path) -> Volume {
+    Volume {
+        uuid: uuid.into(),
+        fs_type: "btrfs".into(),
+        ..volume(&[Path::new("/"), root])
+    }
+}
+
+/// Lists the snapshots of the Volume `volume_id` into `scans`, with
+/// `detected` as the fresh Volume reading and each launch answered by the
+/// next of `answers`; returns the outcome, the ops launched and how many
+/// times the Volumes were read.
+fn list_for(
+    scans: &ScanSession,
+    volume_id: &str,
+    detected: Result<Vec<Volume>, String>,
+    answers: Vec<Result<gate::Captured, String>>,
+    table: String,
+) -> (Result<SnapshotsOutcome, String>, Vec<PrivilegedOp>, usize) {
+    let runs = RunSession::default();
+    let mut answers = answers.into_iter();
+    let mut launched = Vec::new();
+    let mut reads = 0;
+    let outcome = list_snapshots_for(
+        &runs,
+        scans,
+        volume_id,
+        &mut || {
+            reads += 1;
+            detected.clone()
+        },
+        &mut || true,
+        &mut || Ok(table.clone()),
+        &mut |op| {
+            launched.push(op.clone());
+            answers
+                .next()
+                .unwrap_or_else(|| Err("no answer left".to_owned()))
+        },
+    );
+    assert!(runs.begin(scans).is_ok(), "the listing freed its slots");
+    (outcome, launched, reads)
+}
+
+/// A snapper listing of a `root` config on `root`, then an empty qgroup reading.
+fn snapper_answers(root: &Path) -> Vec<Result<gate::Captured, String>> {
+    let qgroups = serde_json::to_string(&QgroupReading {
+        filesystems: Vec::new(),
+    })
+    .unwrap();
+    vec![
+        Ok(gate::Captured::Document(snapper_document_of(Some(
+            &root.display().to_string(),
+        )))),
+        Ok(gate::Captured::Document(qgroups)),
+    ]
+}
+
+#[test]
+fn a_listing_with_no_stored_scan_reads_the_volume_fresh_and_stores_the_snapshots_alone() {
+    let root = fixture();
+    let scans = ScanSession::default();
+    let fresh = btrfs_volume("fresh-uuid", &root);
+
+    let (outcome, launched, reads) = list_for(
+        &scans,
+        "fresh-uuid",
+        Ok(vec![volume(&[Path::new("/x")]), fresh.clone()]),
+        snapper_answers(&root),
+        mount_table(&[&root]),
+    );
+
+    assert!(
+        matches!(outcome, Ok(SnapshotsOutcome::Listed { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(launched.len(), 2);
+    assert_eq!(reads, 1);
+    let last = scans.last_scan().unwrap();
+    assert!(!last.walked, "a stand-in, not a Scan");
+    assert_eq!(last.volume, fresh);
+    assert!(last.roots.is_empty());
+    assert!(last.report.snapper_configured);
+    assert_eq!(category_ids(&scans), ["snapper"]);
+    // The listed snapshots are Plan input; they are on the fresh Volume.
+    let selection = [PathBuf::from("snapper:root/412")];
+    assert!(plan_for_selection(&scans, &selection, &[]).is_ok());
+    // No rescan builds on a stand-in that walked nothing.
+    let rescan = crate::adapters::scan::run_rescan(
+        &scans,
+        scans.begin().unwrap(),
+        "snapper",
+        &leteo_core::domain::Settings::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(rescan, Err(ScanError::NoPreviousScan)),
+        "{rescan:?}"
+    );
+}
+
+#[test]
+fn a_listing_of_the_stored_scans_volume_never_reads_the_volumes() {
+    let (scans, root) = stored_btrfs_scans();
+    let uuid = scans.read_last(|last| last.volume.uuid.clone()).unwrap();
+
+    let (outcome, _, reads) = list_for(
+        &scans,
+        &uuid,
+        Err("not read".into()),
+        snapper_answers(&root),
+        mount_table(&[&root]),
+    );
+
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(reads, 0);
+    assert!(scans.last_scan().unwrap().walked, "still the Scan");
+    assert_eq!(category_ids(&scans), ["snapper"]);
+}
+
+#[test]
+fn a_listing_of_another_volume_keeps_the_stored_scan_until_snapper_lists() {
+    let (scans, root) = stored_btrfs_scans();
+    let before = scans.last_scan().unwrap().report;
+    let other = btrfs_volume("other-uuid", &root);
+
+    // Dismissed: nothing is stored, the Scan of the first Volume stays.
+    let (outcome, _, _) = list_for(
+        &scans,
+        "other-uuid",
+        Ok(vec![other.clone()]),
+        vec![Ok(gate::Captured::Skipped(GateSkipReason::PolkitDismissed))],
+        mount_table(&[&root]),
+    );
+    assert!(
+        matches!(outcome, Ok(SnapshotsOutcome::Skipped { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(scans.last_scan().unwrap().report, before);
+
+    // Listed: the stand-in for the shown Volume replaces it.
+    let (outcome, _, _) = list_for(
+        &scans,
+        "other-uuid",
+        Ok(vec![other]),
+        snapper_answers(&root),
+        mount_table(&[&root]),
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let last = scans.last_scan().unwrap();
+    assert_eq!(last.volume.uuid, "other-uuid");
+    assert!(!last.walked);
+}
+
+#[test]
+fn a_listing_of_a_volume_no_longer_mounted_is_refused_without_a_launch() {
+    let scans = ScanSession::default();
+
+    let (outcome, launched, _) = list_for(
+        &scans,
+        "gone-uuid",
+        Ok(Vec::new()),
+        Vec::new(),
+        mount_table(&[]),
+    );
+    assert!(outcome.unwrap_err().contains("gone-uuid"));
+    assert!(launched.is_empty());
+
+    let (outcome, launched, _) = list_for(
+        &scans,
+        "gone-uuid",
+        Err("findmnt failed".into()),
+        Vec::new(),
+        mount_table(&[]),
+    );
+    assert_eq!(outcome.unwrap_err(), "findmnt failed");
+    assert!(launched.is_empty());
+    assert!(scans.last_scan().is_none());
 }
 
 /// A directory at the relative path `path`, so under the working

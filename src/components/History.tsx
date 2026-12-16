@@ -17,6 +17,7 @@ import {
   SkipIcon,
   StopIcon,
 } from './icons';
+import { HistoryPinCheck } from './PinnedSnapshots';
 import { PrivilegedActions } from './PrivilegedActions';
 import { TrendChart } from './TrendChart';
 
@@ -126,6 +127,7 @@ function RunSteps({ run, id, date }: { run: RunRecord; id: string; date: string 
           </p>
         )}
         {run.reconciliation.mayBeCompressed && <p className="history__hint">{COMPRESSED_HINT}</p>}
+        <HistoryPinCheck record={run} />
       </td>
     </tr>
   );

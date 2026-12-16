@@ -1135,6 +1135,18 @@ svg {
   gap: var(--space-2);
 }
 
+/* After a listing on a cached Scan: the line on what needs a Scan, then its two actions. */
+.snapshots__cached {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.snapshots__cached-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
 .snapshots__intro,
 .snapshots__note {
   font-size: var(--text-sm);
@@ -3160,6 +3172,15 @@ svg {
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   color: var(--tone-hint);
+}
+
+/* A recorded Run's pin check: its button, Gate card, status and panel, stacked. */
+.history__pin-check,
+.history__pin-status {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  margin-top: var(--space-2);
 }
 
 @media (prefers-reduced-motion: reduce) {
