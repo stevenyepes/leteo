@@ -148,6 +148,54 @@ pub struct ScanProgress {
     pub bytes: u64,
     /// The last directory listed, decoded lossily.
     pub current_path: String,
+    /// Milliseconds since the Scan started, by the engine's clock.
+    pub elapsed_ms: u64,
+    /// The scanned Volume's used bytes, as detected when the Scan started:
+    /// what `bytes` is shown against. Counted bytes can differ from used, so
+    /// the share is only ever "about".
+    pub used_bytes: u64,
+    /// Early findings that arrived since the last progress message, each a
+    /// whole known location sized while the walk goes on. Display only: a
+    /// Plan is built from a completed Scan, never from these.
+    pub found: Vec<FoundSoFar>,
+}
+
+/// One Category's early total, measured at its known locations while the
+/// full walk is still running (the emergency fast path). It is display data:
+/// the completed Scan replaces it, and no Plan is ever built from it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSoFar {
+    /// The detector's id, or `cache-remainder`, as in [`CategoryResult::id`].
+    pub id: &'static str,
+    /// The rail screen its Items are listed under.
+    pub category: Category,
+    /// The detector's label.
+    pub label: &'static str,
+    /// Its Items and readings, as [`CategoryResult::total_bytes`] sums them.
+    pub total_bytes: u64,
+    /// False when something inside could not be read or its probe failed,
+    /// so `total_bytes` is a lower bound.
+    pub size_complete: bool,
+}
+
+impl FoundSoFar {
+    /// The early total of `result`, or `None` when it found nothing to show:
+    /// no bytes, and no Item or reading either.
+    pub fn of(result: &CategoryResult) -> Option<Self> {
+        if result.total_bytes == 0 && result.items.is_empty() && result.readings.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: result.id,
+            category: result.category,
+            label: result.label,
+            total_bytes: result.total_bytes,
+            size_complete: result.error.is_none()
+                && result.denied.is_none()
+                && result.items.iter().all(|i| i.size_complete),
+        })
+    }
 }
 
 /// One measurement parsed from a probe's output.
@@ -455,11 +503,71 @@ mod tests {
             files: 12,
             bytes: 4096,
             current_path: "/home/u".into(),
+            elapsed_ms: 250,
+            used_bytes: 1 << 20,
+            found: vec![FoundSoFar::of(&category_result()).unwrap()],
         };
         assert_eq!(
             serde_json::to_string(&progress).unwrap(),
-            r#"{"files":12,"bytes":4096,"currentPath":"/home/u"}"#
+            concat!(
+                r#"{"files":12,"bytes":4096,"currentPath":"/home/u","elapsedMs":250,"#,
+                r#""usedBytes":1048576,"found":[{"id":"cargo-target","#,
+                r#""category":"build-artifacts","label":"Cargo target","#,
+                r#""totalBytes":2055,"sizeComplete":false}]}"#
+            )
         );
+    }
+
+    #[test]
+    fn found_so_far_carries_the_total_and_whether_it_is_complete() {
+        let complete = CategoryResult {
+            items: vec![ScanItem {
+                size_complete: true,
+                ..scan_item()
+            }],
+            ..category_result()
+        };
+        assert_eq!(
+            FoundSoFar::of(&complete),
+            Some(FoundSoFar {
+                id: "cargo-target",
+                category: Category::BuildArtifacts,
+                label: "Cargo target",
+                total_bytes: 2055,
+                size_complete: true,
+            })
+        );
+        // An unreadable inside makes the total a lower bound.
+        assert!(!FoundSoFar::of(&category_result()).unwrap().size_complete);
+        // So does a probe that failed or could not look.
+        let failed = CategoryResult {
+            error: Some("timed out".into()),
+            ..complete.clone()
+        };
+        assert!(!FoundSoFar::of(&failed).unwrap().size_complete);
+        let denied = CategoryResult {
+            denied: Some(DeniedReason::PermissionDenied),
+            ..complete
+        };
+        assert!(!FoundSoFar::of(&denied).unwrap().size_complete);
+    }
+
+    #[test]
+    fn found_so_far_skips_a_category_that_found_nothing() {
+        let empty = CategoryResult {
+            items: Vec::new(),
+            readings: Vec::new(),
+            total_bytes: 0,
+            ..category_result()
+        };
+        assert_eq!(FoundSoFar::of(&empty), None);
+        // An empty Item still shows: the location exists, at zero bytes.
+        let zero = CategoryResult {
+            readings: Vec::new(),
+            total_bytes: 0,
+            ..category_result()
+        };
+        assert_eq!(FoundSoFar::of(&zero).unwrap().total_bytes, 0);
     }
 
     #[test]

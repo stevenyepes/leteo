@@ -840,11 +840,30 @@ and `ReportInput::toolchain_defaults` (D230). The engine passes
 `ToolchainDefaults::default()`, since it reads no default file yet, so a real Scan
 flags no version unpinned.
 
-**Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
-the coordinator after a directory is listed, at most once per 100 ms
-(`ProgressThrottle`). The cancel flag is checked before each directory is taken,
+**Progress and cancel.** Progress (`files`, `bytes`, `currentPath`, `elapsedMs`,
+`usedBytes` and `found`) is sent from the coordinator after a directory is listed,
+at most once per 100 ms (`ProgressThrottle`). `usedBytes` is the Volume's used space
+as detected at the start; the webview shows `bytes` as *about* a share of it, held
+below 100% until the walk ends, and the elapsed time, with no estimate of what is
+left. The cancel flag is checked before each directory is taken,
 after the walk, before and during each probe and before assembly. A cancelled
-Scan returns `cancelled` with no partial report.
+Scan returns `cancelled` with no partial report; the webview keeps the last
+progress and early findings it was sent as an incomplete, display-only result
+(`ScanRun` phase `cancelled`), which replaces no report, seeds no selection and is
+never cached.
+
+**Early findings** (the emergency fast path). Beside the walk, `run_scan` starts
+`early_findings` on its own thread with at most two workers. It sizes each enabled
+detector's `known_roots` (patterns expanded one level), every directory directly in
+`~/.cache` for `cache-remainder`, then each probe, under the rescan's rules:
+`walk_root_of` (under a walked root, on its device, no symlink on the way, outside
+the skip set and excluded paths), `accept` (the Category still wins it), nested
+locations dropped, then `size_whole`, the same `-xdev`, no-symlink walk a claimed
+Item gets. Each Category is emitted whole as a `FoundSoFar` once measured, and the
+coordinator attaches what arrived to the next throttled progress message, so the
+walk pays one channel drain per emission. The pass stops when the walk ends or the
+Scan is cancelled; what it had not sent is dropped. It never touches the report:
+the Plan is still built only from a completed Scan.
 
 **One Scan at a time.** `ScanSession`, managed by the Tauri `Builder`, holds one
 busy slot that a Scan and a rescan share, with a fresh cancel flag per run. A

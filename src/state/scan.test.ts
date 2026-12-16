@@ -5,6 +5,7 @@ import {
   type CachedScan,
   type CategoryResult,
   DEFAULT_SCAN_STALE_AFTER_SECS,
+  type FoundSoFar,
   type ScanItem,
   type ScanOutcome,
   type ScanProgress,
@@ -139,7 +140,22 @@ function idleWith(held: ScanReport | null) {
 
 const firstRun = idleWith(null);
 
-const progress: ScanProgress = { files: 12, bytes: 4096, currentPath: '/home/u' };
+const pacman: FoundSoFar = {
+  id: 'pacman-cache',
+  category: 'package-caches',
+  label: 'Pacman cache',
+  totalBytes: 4096,
+  sizeComplete: true,
+};
+
+const progress: ScanProgress = {
+  files: 12,
+  bytes: 4096,
+  currentPath: '/home/u',
+  elapsedMs: 300,
+  usedBytes: 1 << 20,
+  found: [],
+};
 
 interface Pending {
   resolve: (outcome: ScanOutcome) => void;
@@ -229,7 +245,12 @@ describe('beginScan', () => {
   it('enters scanning with no progress yet', () => {
     mockScan();
     beginScan(VOLUME);
-    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: null });
+    expect(getScan().run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
     expect(invoke).toHaveBeenCalledWith('start_scan', {
       volumeId: VOLUME,
       onProgress: expect.any(Channel),
@@ -240,10 +261,26 @@ describe('beginScan', () => {
     mockScan();
     beginScan(VOLUME);
     sentChannel().onmessage(progress);
-    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress });
-    const later = { files: 30, bytes: 8192, currentPath: '/home/u/p' };
+    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress, found: [] });
+    const later = { ...progress, files: 30, bytes: 8192, currentPath: '/home/u/p' };
     sentChannel().onmessage(later);
-    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: later });
+    expect(getScan().run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: later,
+      found: [],
+    });
+  });
+
+  it('merges the early findings each message brings, by id', () => {
+    mockScan();
+    beginScan(VOLUME);
+    const journal = { ...pacman, id: 'journal', label: 'Journal', totalBytes: 10 };
+    sentChannel().onmessage({ ...progress, found: [journal] });
+    sentChannel().onmessage({ ...progress, found: [] });
+    const grown = { ...journal, totalBytes: 20 };
+    sentChannel().onmessage({ ...progress, found: [pacman, grown] });
+    expect(getScan().run).toMatchObject({ phase: 'scanning', found: [pacman, grown] });
   });
 
   it('is a no-op while a Scan runs', () => {
@@ -278,17 +315,39 @@ describe('settlement', () => {
     expect(getScan()).toEqual(idleWith(done));
   });
 
-  it('cancelled goes idle and keeps the prior report', async () => {
+  it('cancelled keeps what was found so far as incomplete, beside the prior report', async () => {
     const pending = mockScan();
     const prior = report(1);
     beginScan(VOLUME);
     pending[0]?.resolve({ outcome: 'completed', report: prior });
     await flush();
+    const selected = [...getSelection()];
 
     beginScan(VOLUME);
+    const early = { ...progress, found: [pacman] };
+    sentChannel().onmessage(early);
     pending[1]?.resolve({ outcome: 'cancelled' });
     await flush();
-    expect(getScan()).toEqual(idleWith(prior));
+    expect(getScan()).toEqual({
+      ...idleWith(prior),
+      run: { phase: 'cancelled', volumeId: VOLUME, progress: early, found: [pacman] },
+    });
+    // Never Plan input: the report and the selection are the completed Scan's.
+    expect([...getSelection()]).toEqual(selected);
+  });
+
+  it('a new Scan replaces the cancelled partial', async () => {
+    const pending = mockScan();
+    beginScan(VOLUME);
+    pending[0]?.resolve({ outcome: 'cancelled' });
+    await flush();
+    beginScan(VOLUME);
+    expect(getScan().run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
   });
 
   it('a rejection gives error with the message and keeps the prior report', async () => {
@@ -324,7 +383,12 @@ describe('settlement', () => {
     await flush();
     beginScan(VOLUME);
     expect(startScanCalls()).toBe(2);
-    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: null });
+    expect(getScan().run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
   });
 });
 
@@ -462,7 +526,7 @@ describe('loadCached', () => {
     loads[0]?.resolve(cached(other));
     await flush();
     expect(getScan()).toEqual({
-      run: { phase: 'scanning', volumeId: VOLUME, progress: null },
+      run: { phase: 'scanning', volumeId: VOLUME, progress: null, found: [] },
       report: other,
       staleAfterSecs: CACHED_STALE_AFTER,
       fromCache: true,
@@ -485,7 +549,7 @@ describe('loadCached', () => {
     loads[0]?.resolve(cached(report(1)));
     await flush();
     expect(getScan()).toEqual({
-      run: { phase: 'scanning', volumeId: VOLUME, progress: null },
+      run: { phase: 'scanning', volumeId: VOLUME, progress: null, found: [] },
       report: null,
       staleAfterSecs: DEFAULT_SCAN_STALE_AFTER_SECS,
       fromCache: false,
@@ -570,7 +634,7 @@ describe('loadCached', () => {
     scans[0]?.resolve({ outcome: 'cancelled' });
     await flush();
     expect(getScan()).toEqual({
-      run: { phase: 'idle' },
+      run: { phase: 'cancelled', volumeId: VOLUME, progress: null, found: [] },
       report: held,
       staleAfterSecs: CACHED_STALE_AFTER,
       fromCache: true,
@@ -896,10 +960,20 @@ describe('stopScan', () => {
     beginScan(VOLUME);
     stopScan();
     await flush();
-    expect(getScan().run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: null });
+    expect(getScan().run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
     pending[0]?.resolve({ outcome: 'cancelled' });
     await flush();
-    expect(getScan().run).toEqual({ phase: 'idle' });
+    expect(getScan().run).toEqual({
+      phase: 'cancelled',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
   });
 });
 
@@ -924,7 +998,12 @@ describe('snapshots', () => {
     act(() => {
       beginScan(VOLUME);
     });
-    expect(result.current.run).toEqual({ phase: 'scanning', volumeId: VOLUME, progress: null });
+    expect(result.current.run).toEqual({
+      phase: 'scanning',
+      volumeId: VOLUME,
+      progress: null,
+      found: [],
+    });
   });
 });
 

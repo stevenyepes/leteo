@@ -3,6 +3,7 @@ import {
   type CategoryResult,
   cancelScan,
   DEFAULT_SCAN_STALE_AFTER_SECS,
+  type FoundSoFar,
   isCachedScan,
   loadCachedScan,
   preselectedAt,
@@ -10,6 +11,7 @@ import {
   type ScanReport,
   startScan,
 } from '../lib/scan';
+import { mergeFound } from './scanProgress';
 import {
   clearRemovedInLastRun,
   keepSelectionWithin,
@@ -24,7 +26,24 @@ import {
 
 export type ScanRun =
   | { phase: 'idle' }
-  | { phase: 'scanning'; volumeId: string; progress: ScanProgress | null }
+  | {
+      phase: 'scanning';
+      volumeId: string;
+      progress: ScanProgress | null;
+      /** Every early finding so far, merged by id: display only, never Plan input. */
+      found: readonly FoundSoFar[];
+    }
+  | {
+      /**
+       * The Scan was cancelled. What its progress showed is kept here, marked incomplete: never
+       * Plan input, never cached, and it replaces no report. A completed report held from before
+       * stays as it was.
+       */
+      phase: 'cancelled';
+      volumeId: string;
+      progress: ScanProgress | null;
+      found: readonly FoundSoFar[];
+    }
   | { phase: 'error'; volumeId: string; message: string };
 
 export interface ScanSnapshot {
@@ -131,19 +150,22 @@ export function useScan(): ScanSnapshot {
  * No-op while a Scan runs. Starts `startScan(volumeId, …)` from ../lib/scan. Only a completed
  * Scan runs the onReportReplaced hooks; one that is cancelled or fails leaves them unrun. A
  * completed Scan ends the removed-in-last-Run marks of its Volume, then seeds the selection,
- * the user's remembered choices included, once they have loaded.
+ * the user's remembered choices included, once they have loaded. A cancelled one keeps its
+ * last progress and early findings as the `cancelled` phase; they never reach the report or
+ * the selection.
  */
 export function beginScan(volumeId: string): void {
   if (snapshot.run.phase === 'scanning') return;
   attempt += 1;
   const mine = attempt;
   const daysAtStart = daysApplied;
-  publish({ ...snapshot, run: { phase: 'scanning', volumeId, progress: null } });
+  publish({ ...snapshot, run: { phase: 'scanning', volumeId, progress: null, found: [] } });
   // The seed waits for the remembered choices, loaded once at startup.
   Promise.all([
     startScan(volumeId, (progress) => {
       if (mine !== attempt || snapshot.run.phase !== 'scanning') return;
-      publish({ ...snapshot, run: { phase: 'scanning', volumeId, progress } });
+      const found = mergeFound(snapshot.run.found, progress.found);
+      publish({ ...snapshot, run: { phase: 'scanning', volumeId, progress, found } });
     }),
     rememberedChoicesReady(),
   ]).then(
@@ -158,6 +180,9 @@ export function beginScan(volumeId: string): void {
         // The fresh Scan measures what the last Run left, so its removal marks end here.
         clearRemovedInLastRun(done.volume.uuid);
         seedSelection(done);
+      } else if (snapshot.run.phase === 'scanning') {
+        const { progress, found } = snapshot.run;
+        publish({ ...snapshot, run: { phase: 'cancelled', volumeId, progress, found } });
       } else {
         publish({ ...snapshot, run: { phase: 'idle' } });
       }

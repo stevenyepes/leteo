@@ -13,6 +13,7 @@ import { cancelMove, useMoves } from '../state/moves';
 import { planRequest } from '../state/review';
 import { beginRun, useRun } from '../state/run';
 import { useScan } from '../state/scan';
+import { FINISH_SCAN_REASON } from '../state/scanProgress';
 import { deselectKeys, useSelection } from '../state/selection';
 import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
@@ -107,9 +108,11 @@ export function ReviewProvider({
       ? RUNNING_REASON
       : shown && run.phase === 'scanning'
         ? SCANNING_REASON
-        : !canReview || !request?.itemCount
-          ? NOTHING_SELECTED_REASON
-          : undefined;
+        : !shown && run.phase === 'cancelled' && run.volumeId === volume?.id
+          ? FINISH_SCAN_REASON
+          : !canReview || !request?.itemCount
+            ? NOTHING_SELECTED_REASON
+            : undefined;
 
   const close = useCallback(() => {
     setReview(null);

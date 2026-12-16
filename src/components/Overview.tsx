@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
+import type { FoundSoFar, ScanProgress } from '../lib/scan';
 import type { Volume } from '../lib/volumes';
 import type { NavId } from '../nav';
 import { type ItemKeys, itemKey } from '../state/itemKey';
@@ -15,6 +16,12 @@ import {
 } from '../state/overview';
 import { useRun } from '../state/run';
 import { beginScan, stopScan, useScan } from '../state/scan';
+import {
+  CANCEL_KEEPS_COPY,
+  FINISH_SCAN_REASON,
+  formatElapsed,
+  walkMeterView,
+} from '../state/scanProgress';
 import {
   refreshProtectedPaths,
   setCategorySelected,
@@ -141,6 +148,136 @@ function SnapshotNote({ onNavigate }: { onNavigate: OverviewProps['onNavigate'] 
         Inspect snapshots
       </button>
     </div>
+  );
+}
+
+/**
+ * The early findings: whole known locations sized beside the walk. Display only, so no toggle
+ * and no link to a Category: a Plan is built from a completed Scan alone.
+ */
+function FoundSoFarList({ found, heading }: { found: readonly FoundSoFar[]; heading: string }) {
+  const headingId = useId();
+  if (!found.length) return null;
+  return (
+    <section className="found-so-far" aria-labelledby={headingId}>
+      <h3 id={headingId} className="found-so-far__heading label">
+        {heading}
+      </h3>
+      <ul className="found-so-far__list">
+        {found.map((item) => (
+          <li key={item.id} className="found-so-far__row">
+            <span className="found-so-far__label">{item.label}</span>
+            <span className="found-so-far__size mono">
+              {item.sizeComplete ? '' : '≥ '}
+              {formatBytes(item.totalBytes)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** About how far the walk has got against the Volume's used space, and for how long. */
+function WalkMeter({ progress }: { progress: ScanProgress | null }) {
+  const fillRef = useRef<HTMLSpanElement>(null);
+  const view = progress ? walkMeterView(progress.bytes, progress.usedBytes) : null;
+  const share = view?.share;
+  useLayoutEffect(() => {
+    if (share !== undefined) fillRef.current?.style.setProperty('--share', String(share));
+  }, [share]);
+  if (view === null) return null;
+  return (
+    <div className="scan-progress__meter">
+      <div
+        className="scan-progress__bar"
+        role="progressbar"
+        aria-label="Walked so far"
+        aria-valuemin={view.min}
+        aria-valuemax={view.max}
+        aria-valuenow={view.percent}
+        aria-valuetext={view.text}
+      >
+        <span ref={fillRef} className="scan-progress__fill" />
+      </div>
+      <span className="scan-progress__share mono">{view.text}</span>
+    </div>
+  );
+}
+
+function ScanFigures({ progress }: { progress: ScanProgress | null }) {
+  return (
+    <dl>
+      <dt>Elapsed</dt>
+      <dd className="mono">{progress ? formatElapsed(progress.elapsedMs) : '—'}</dd>
+      <dt>Files</dt>
+      <dd className="mono">{progress?.files.toLocaleString('en-US') ?? '—'}</dd>
+      <dt>Bytes</dt>
+      <dd className="mono">{progress ? formatBytes(progress.bytes) : '—'}</dd>
+      <dt>Current path</dt>
+      <dd className="mono scan-progress__path" title={progress?.currentPath}>
+        {progress?.currentPath ?? '—'}
+      </dd>
+    </dl>
+  );
+}
+
+/**
+ * A cancelled Scan's figures, kept and marked incomplete. They are never Plan input and never
+ * cached; a completed report held from before is still shown below, as it was.
+ */
+function CancelledScan({
+  volume,
+  progress,
+  found,
+  hasReport,
+  disabledReason,
+}: {
+  volume: VolumeOption;
+  progress: ScanProgress | null;
+  found: readonly FoundSoFar[];
+  hasReport: boolean;
+  disabledReason?: string;
+}) {
+  const headingId = useId();
+  const reasonId = useId();
+  const view = progress ? walkMeterView(progress.bytes, progress.usedBytes) : null;
+  return (
+    <section
+      className="overview__panel glass-panel scan-progress scan-progress--cancelled"
+      aria-labelledby={headingId}
+    >
+      <div role="status">
+        <h2 id={headingId}>Incomplete — Scan cancelled</h2>
+      </div>
+      <p>
+        The Scan of <span className="mono">{volume.mountPoint}</span> stopped
+        {view ? ` at ${view.text}` : ''}. These figures are what it had found by then, so they are
+        lower bounds.
+      </p>
+      <ScanFigures progress={progress} />
+      <FoundSoFarList found={found} heading="Found before the cancel" />
+      <p className="scan-progress__reason">
+        {FINISH_SCAN_REASON}
+        {hasReport ? ' Below is the last completed Scan, which you can still plan from.' : ''}
+      </p>
+      <div>
+        <button
+          type="button"
+          className="button button--primary"
+          disabled={Boolean(disabledReason)}
+          aria-describedby={disabledReason ? reasonId : undefined}
+          onClick={() => beginScan(volume.id)}
+        >
+          Scan {volume.mountPoint}
+        </button>
+        {disabledReason ? (
+          <span id={reasonId} className="visually-hidden">
+            {disabledReason}
+          </span>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -348,6 +485,7 @@ export function Overview({
       ? SCANNING_REASON
       : undefined;
   const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
+  const cancelled = volume && run.phase === 'cancelled' && run.volumeId === volume.id;
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id;
   const data = result
@@ -421,25 +559,33 @@ export function Overview({
               )}
             </section>
           ) : null}
+          {cancelled ? (
+            <CancelledScan
+              volume={volume}
+              progress={run.progress}
+              found={run.found}
+              hasReport={Boolean(data)}
+              disabledReason={disabledReason}
+            />
+          ) : null}
           {scanning ? (
             <section className="overview__panel glass-panel scan-progress">
               <div role="status">
                 <h2>Scanning {volume.mountPoint}</h2>
               </div>
-              <dl>
-                <dt>Files</dt>
-                <dd className="mono">{run.progress?.files.toLocaleString('en-US') ?? '—'}</dd>
-                <dt>Bytes</dt>
-                <dd className="mono">{run.progress ? formatBytes(run.progress.bytes) : '—'}</dd>
-                <dt>Current path</dt>
-                <dd className="mono scan-progress__path" title={run.progress?.currentPath}>
-                  {run.progress?.currentPath ?? '—'}
-                </dd>
-              </dl>
+              <WalkMeter progress={run.progress} />
+              <ScanFigures progress={run.progress} />
+              <FoundSoFarList found={run.found} heading="Found so far" />
+              {run.found.length ? (
+                <p className="scan-progress__note">
+                  Measured at the known locations while the walk goes on. The finished Scan replaces
+                  these figures.
+                </p>
+              ) : null}
               <button type="button" className="button button--secondary" onClick={stopScan}>
                 Cancel
               </button>
-              <p>Nothing found so far is kept.</p>
+              <p>{CANCEL_KEEPS_COPY}</p>
             </section>
           ) : error ? (
             <section className="overview__panel glass-panel" role="alert">
@@ -506,7 +652,7 @@ export function Overview({
                 </section>
               ) : null}
             </>
-          ) : (
+          ) : cancelled ? null : (
             <section className="overview__panel glass-panel">
               <div className="empty-state">
                 <h2 className="empty-state__title">No Scan yet</h2>

@@ -79,8 +79,8 @@ pub use run::{
 };
 pub use safety::Safety;
 pub use scan::{
-    remove_category, upsert_category, CategoryResult, DeniedPath, DeniedReason, ProbeReading,
-    ProgressThrottle, RescanOutcome, ScanItem, ScanOutcome, ScanProgress, ScanReport,
+    remove_category, upsert_category, CategoryResult, DeniedPath, DeniedReason, FoundSoFar,
+    ProbeReading, ProgressThrottle, RescanOutcome, ScanItem, ScanOutcome, ScanProgress, ScanReport,
     SCAN_CACHE_SCHEMA_VERSION,
 };
 pub use scan_result::{ItemId, ScanResult, SelectionError};

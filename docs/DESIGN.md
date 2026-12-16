@@ -364,8 +364,18 @@ The screen also handles these states:
 
 - **First run:** "No Scan yet" with a **Scan <mount point>** action, or a
   disabled action when no Volume is available. No sample sizes or paths appear.
-- **Scanning:** live files, bytes and current path in mono, plus **Cancel**.
-  Cancelling restores the previous completed report, if there was one.
+- **Scanning:** a thin cyan bar of the bytes walked as *about* a share of the
+  Volume's used space ("about 42% of used space"), held at 99% until the walk
+  ends, since counted bytes can differ from used; then elapsed time, files, bytes
+  and current path in mono, plus **Cancel**. There is no time estimate. "Found so
+  far" lists the early Category totals measured at known locations while the walk
+  goes on, largest first, a lower bound marked `≥`; they have no toggle and no
+  link, since a Plan is built only from a finished Scan.
+- **Cancelled:** "Incomplete — Scan cancelled" keeps the figures the Scan had
+  reached and what it had found, as lower bounds, with "Finish a Scan to plan."
+  and a **Scan <mount point>** action. Review plan is disabled with that reason
+  unless a completed report of the Volume is held; that report stays below,
+  unchanged, and remains plannable.
 - **Error:** the Scan error appears in an alert with **Try again**.
 - **Empty result:** the Capacity panel remains, followed by "Nothing to reclaim
   here" when no Category contains Items. Category errors with no Items appear
