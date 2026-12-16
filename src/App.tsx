@@ -199,6 +199,7 @@ function App() {
           ) : active === 'overview' ? (
             <Overview
               volume={volumes.find((v) => v.id === selectedVolumeId)}
+              volumes={detected}
               onNavigate={navigate}
               reviewRequest={reviewRequest}
               onReviewRequestHandled={clearReviewRequest}

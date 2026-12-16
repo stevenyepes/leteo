@@ -417,16 +417,19 @@ describe('Overview', () => {
     );
     const amberBytes = amberItems.reduce((sum, item) => sum + item.sizeBytes, 0);
     const reclaim = Math.min(selectedBytes, used);
+    // The fixture is btrfs with snapper, so the reclaim is a most.
+    const caveat = 'snapshots may hold some of it until they are deleted';
     const bar = screen.getByRole('img', {
-      name: `Kept ${formatBytes(used - reclaim)}, reclaim ${formatBytes(reclaim)}, free ${formatBytes(free)}`,
+      name: `Kept ${formatBytes(used - reclaim)}, reclaim up to ${formatBytes(reclaim)} (${caveat}), free ${formatBytes(free)}`,
     });
     const segments = [...bar.children];
     expect(segments).toHaveLength(3);
     expect(segments.map((segment) => [...segment.classList])).toEqual([
       ['capacity__segment', 'capacity__segment--kept'],
-      ['capacity__segment', 'capacity__segment--reclaim'],
+      ['capacity__segment', 'capacity__segment--reclaim', 'capacity__segment--caveat'],
       ['capacity__segment', 'capacity__segment--free'],
     ]);
+    expect(segments[1]).toHaveAttribute('title', `up to ${formatBytes(reclaim)} (${caveat})`);
     expect(
       segments.map((segment) => (segment as HTMLElement).style.getPropertyValue('--share')),
     ).toEqual([
@@ -448,7 +451,7 @@ describe('Overview', () => {
       ],
       [
         'Free after plan',
-        formatBytes(free + reclaim),
+        `up to ${formatBytes(free + reclaim)}`,
         `${Math.round(((free + reclaim) / size) * 100)}% of ${formatBytes(size)}`,
       ],
       ['Needs your call', formatBytes(amberBytes), `${amberItems.length} items`],
@@ -468,8 +471,62 @@ describe('Overview', () => {
     expect(screen.getByText('Kept', { selector: '.capacity__legend-item' })).toBeInTheDocument();
     expect(
       screen.getByText('Selected to reclaim', { selector: '.capacity__legend-item' }),
-    ).toBeInTheDocument();
+    ).toHaveTextContent('Selected to reclaimup to');
+    expect(screen.getByText('up to', { selector: '.capacity__legend-caveat' })).toBeInTheDocument();
     expect(screen.getByText('Free', { selector: '.capacity__legend-item' })).toBeInTheDocument();
+    expect(screen.getByText('up to', { selector: '.stat__qualifier' })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Up to ${formatBytes(reclaim)} comes back: snapshots may hold some of it until they are deleted.`,
+      ),
+    ).toHaveClass('capacity__note', 'capacity__note--decision');
+  });
+
+  it('draws an exact reclaim without a caveat off btrfs', async () => {
+    const pending = mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    const ext4 = { ...scanReport, volume: { ...scanReport.volume, fsType: 'ext4' } };
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: ext4 }));
+
+    const bar = screen.getByRole('img', { name: /^Kept / });
+    expect(bar.getAttribute('aria-label')).not.toContain('up to');
+    expect(bar.children[1]).not.toHaveClass('capacity__segment--caveat');
+    expect(bar.children[1]).not.toHaveAttribute('title');
+    expect(document.querySelector('.stat__qualifier')).toBeNull();
+    expect(document.querySelector('.capacity__legend-caveat')).toBeNull();
+    expect(document.querySelector('.capacity__notes')).toBeNull();
+  });
+
+  it('counts a Move to another Volume as reclaim and names one that stays', async () => {
+    const pending = mockScan();
+    const other = {
+      ...scanReport.volume,
+      uuid: 'other-uuid',
+      mounts: [{ target: '/mnt/backup', fsroot: '/', subvolume: null, options: [] }],
+    };
+    const ext4 = { ...scanReport, volume: { ...scanReport.volume, fsType: 'ext4' } };
+    render(<Hosted volume={volume} volumes={[ext4.volume, other]} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: ext4 }));
+
+    act(() => queueMove('/data/game', '/mnt/backup/games'));
+    const selected = () =>
+      screen.getByText('Selected to reclaim', { selector: '.stat__label' }).closest('.stat');
+    expect(selected()).toHaveTextContent(formatBytes(130_000_000));
+    expect(selected()).toHaveTextContent('1 move');
+    // The Plan tray counts the same Items and Moves.
+    expect(document.querySelector('.plan-tray__figures')).toHaveTextContent(
+      formatBytes(130_000_000),
+    );
+
+    act(() => queueMove('/data/game', '/data/elsewhere'));
+    expect(selected()).toHaveTextContent(formatBytes(100_000_000));
+    expect(
+      screen.getByText(
+        `1 queued move stays on this Volume, so ${formatBytes(30_000_000)} frees nothing here; the Plan tray still counts it.`,
+      ),
+    ).toHaveClass('capacity__note--hint');
   });
 
   it('shows the snapshot note after Capacity for btrfs with Snapper and opens Snapshots', async () => {
