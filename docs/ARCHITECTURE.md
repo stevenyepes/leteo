@@ -163,7 +163,8 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts (D137), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
+│           │   ├── reconciliation.rs  Reconciliation, DfReading, reconcile, touched_mounts (D146, D147), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
+│           │   ├── gap.rs             attribute_gap, GapCause, GapCauseKind, GapEvidence, held_open, deleted_target, OpenFd, OpenFdScan, OpenFiles, HeldOpen: why Not yet returned has not come back
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
 │           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
@@ -250,7 +251,7 @@ crate.
 │               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
 │               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
-│               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
+│               ├── df.rs              parse_avail(), parse_avail_used(): df -B1 --output=avail and --output=avail,used output, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
 │               ├── toolchain_defaults.rs  rustup_settings(), sdkman_current(): the managers' global defaults into Pins (D230)
 │               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
@@ -279,7 +280,7 @@ crate.
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
-│       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
+│       │   ├── df.rs          readings(): one df -B1 --output=avail,used per touched mount point; avail(): one --output=avail for a Move's target; None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
 │       │   ├── steam.rs       installed(): read-only probe for an executable steam on an absolute PATH entry or the com.valvesoftware.Steam Flatpak app directory; runs no process
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
@@ -298,6 +299,7 @@ crate.
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
 │       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use; a Move's destination, open handles and fit
 │       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait, a Move's four argvs
+│       │       ├── open_files.rs  read(): /proc/*/fd links ending " (deleted)", stat'ed through the link, as the user and within 2 s; unreadable processes counted
 │       │       ├── gate.rs    gate_command(), run_gate(), capture_gate(), helper_installed(), GateWait: the pkexec launch and its capture mode (D244)
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
@@ -1467,9 +1469,9 @@ panic too.
 **The report.** `RunReport` holds one `StepResult` per Step, in Plan order: its
 outcome and its deleted bytes. A Step's deleted bytes are its `expected_bytes`, the
 scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
-included (D135). It also holds the Run's Reconciliation (D20, D137, D138). Before
+included (D135). It also holds the Run's Reconciliation (D20, D146, D147). Before
 the first Step and again after the last, Stop included, the Run reads the available
-bytes with `df -B1 --output=avail` (`src-tauri/src/adapters/df.rs`) on each mount
+and used bytes with `df -B1 --output=avail,used` (`src-tauri/src/adapters/df.rs`) on each mount
 point of the scanned Volume that the Plan's Steps touch, Gates included, since a
 `done` Gate frees space too (D172): the deepest mount owning each of their Items and
 removed operands, compared component by component. When they touch none, the
@@ -1481,10 +1483,12 @@ so the Reconciliation measures only the source Volume, which a `done` Move frees
 like any removal (D267). It carries `deletedBytes`, the sum of the Steps' deleted
 bytes, a `done` Move's included; `movedBytes`, the expected bytes of the Move Steps
 that ended `done` (`moved_bytes`), already counted in `deletedBytes` and outside the
-arithmetic, and `0` in records written before Moves; `gainedBytes`, after
-minus before of those two readings, negative when something else wrote meanwhile;
-`notYetReturnedBytes`, deleted minus gained and never below 0; the two readings
-themselves; and `measuredAt`, in Unix seconds, read once just after the last
+arithmetic, and `0` in records written before Moves; `gainedBytes`, used before
+minus used after of those two readings, negative when something else wrote more
+than the Run freed (used, unlike avail, is never clamped by ext4's reserved blocks);
+`notYetReturnedBytes`, deleted minus gained, clamped between 0 and deleted;
+`otherWritesBytes`, minus gained when gained is negative, else 0; the two readings'
+avail and used; and `measuredAt`, in Unix seconds, read once just after the last
 reading. A reading that fails is `null` and never fails the Run, and so is one
 whose mount point's `st_dev` is no longer one the Scan recorded for an Item, so an
 unmounted mount point never measures the filesystem beneath it (D138). Gained and
@@ -1510,6 +1514,15 @@ whose read mount points carry `compress` or `compress-force` is also flagged
 (D219). Neither flag changes the arithmetic. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
+When the final figures leave space not yet returned, the shell reads `/proc` once,
+after settling (`adapters/run/open_files.rs`): each `fd` link ending ` (deleted)`,
+stat'ed through the link, as the user, within 2 s. A process whose `fd` cannot be
+read is counted, never guessed at; a kernel thread is not counted. Core's
+`held_open` keeps the files the Run's done Steps deleted, each file once by device
+and inode, and `attribute_gap` (`domain/gap.rs`) fills `gapCauses`: settling,
+held-open files (the only cause with a measured size), snapshots on a btrfs Volume
+with snapper configured, compression, other writers, and the unexplained rest.
+Interim `settling` events carry none.
 
 **The history** (D148–D153). Every finished Run, a stopped one included, appends
 exactly one JSON line to `<app_data_dir>/history/runs.jsonl`
