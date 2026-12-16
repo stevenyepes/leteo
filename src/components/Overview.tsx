@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes, formatScanAge, scanAgeSecs } from '../lib/format';
+import type { Volume } from '../lib/volumes';
 import type { NavId } from '../nav';
 import { type ItemKeys, itemKey } from '../state/itemKey';
+import { useMoves } from '../state/moves';
 import { useNow } from '../state/now';
 import {
   deriveOverview,
@@ -29,6 +31,8 @@ import type { VolumeOption } from './VolumePicker';
 
 interface OverviewProps {
   volume?: VolumeOption;
+  /** Every detected Volume, to tell whether a queued Move leaves the scanned one. */
+  volumes?: readonly Volume[];
   onNavigate: (id: NavId) => void;
   /** Paths to open the review sheet for, such as a Step's Items after an in-use Retry. */
   reviewRequest?: readonly string[];
@@ -40,6 +44,7 @@ const NO_VOLUME_REASON = 'No Volume detected yet, so there is nothing to scan.';
 const SCANNING_REASON = 'A Scan is already running.';
 const RUNNING_REASON = 'A Run is already running.';
 const NO_SCAN_REASON = 'There is no Scan of this Volume yet.';
+const NO_VOLUMES: readonly Volume[] = [];
 
 /** Why a review request was consumed without opening the review sheet. */
 type ReviewNotice = { kind: 'gone'; mountPoint: string } | { kind: 'unavailable'; reason: string };
@@ -48,7 +53,10 @@ function Stat({ stat, tone }: { stat: OverviewStat; tone?: string }) {
   return (
     <div className={`stat${tone ? ` stat--${tone}` : ''}`}>
       <div className="stat__label label">{stat.label}</div>
-      <div className="stat__value mono">{stat.value}</div>
+      <div className="stat__value mono">
+        {stat.qualifier ? <span className="stat__qualifier">{stat.qualifier} </span> : null}
+        {stat.value}
+      </div>
       <div className="stat__hint">{stat.hint}</div>
     </div>
   );
@@ -58,7 +66,11 @@ function CapacityPanel({ data }: { data: OverviewData }) {
   const keptRef = useRef<HTMLSpanElement>(null);
   const reclaimRef = useRef<HTMLSpanElement>(null);
   const freeRef = useRef<HTMLSpanElement>(null);
-  const { capacity, stats } = data;
+  const { capacity, stats, notes } = data;
+  const caveat = capacity.reclaimCaveat;
+  const qualifier = capacity.reclaimQualifier;
+  // The bar's reclaim reads as a most when snapshots or compression may keep some of it.
+  const reclaim = `${qualifier ? `${qualifier} ` : ''}${formatBytes(capacity.reclaimBytes)}${caveat ? ` (${caveat})` : ''}`;
 
   useLayoutEffect(() => {
     keptRef.current?.style.setProperty('--share', String(capacity.keptShare));
@@ -78,20 +90,34 @@ function CapacityPanel({ data }: { data: OverviewData }) {
         <div
           className="capacity__bar"
           role="img"
-          aria-label={`Kept ${formatBytes(capacity.keptBytes)}, reclaim ${formatBytes(capacity.reclaimBytes)}, free ${formatBytes(capacity.freeBytes)}`}
+          aria-label={`Kept ${formatBytes(capacity.keptBytes)}, reclaim ${reclaim}, free ${formatBytes(capacity.freeBytes)}`}
         >
           <span ref={keptRef} className="capacity__segment capacity__segment--kept" />
-          <span ref={reclaimRef} className="capacity__segment capacity__segment--reclaim" />
+          <span
+            ref={reclaimRef}
+            className={`capacity__segment capacity__segment--reclaim${caveat ? ' capacity__segment--caveat' : ''}`}
+            title={caveat || qualifier ? reclaim : undefined}
+          />
           <span ref={freeRef} className="capacity__segment capacity__segment--free" />
         </div>
         <div className="capacity__legend" aria-hidden="true">
           <span className="capacity__legend-item capacity__legend-item--kept">Kept</span>
           <span className="capacity__legend-item capacity__legend-item--reclaim">
             Selected to reclaim
+            {qualifier ? <span className="capacity__legend-caveat">{qualifier}</span> : null}
           </span>
           <span className="capacity__legend-item capacity__legend-item--free">Free</span>
         </div>
       </div>
+      {notes.length ? (
+        <ul className="capacity__notes">
+          {notes.map((note) => (
+            <li key={note.id} className={`capacity__note capacity__note--${note.tone}`}>
+              {note.text}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }
@@ -270,6 +296,7 @@ function CategoryCards({
 
 export function Overview({
   volume,
+  volumes = NO_VOLUMES,
   onNavigate,
   reviewRequest,
   onReviewRequestHandled,
@@ -285,6 +312,7 @@ export function Overview({
   const protectedPaths = useProtectedPaths();
   const keptChoices = keptNote(useKeptFromLastPlan());
   const removed = useRemovedInLastRun();
+  const moves = useMoves();
   // Ticks while the Overview sits idle, so the age and the stale banner keep up.
   const now = useNow();
   const scanReasonId = useId();
@@ -328,6 +356,7 @@ export function Overview({
         selection,
         protectedPaths,
         removed?.volume === report.volume.uuid ? removed.keys : undefined,
+        { moves, volumes },
       )
     : null;
   const reportItemPaths = result

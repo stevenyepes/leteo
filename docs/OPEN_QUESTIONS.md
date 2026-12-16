@@ -572,13 +572,14 @@ that is settled goes into DECISIONS.md and leaves this list.
   `auth_admin_keep` it should not, but this is unverified (see below). A
   read-only action with its own, softer polkit default would need a policy
   change, an AGENTS.md §6 Gate.
-- **The Overview's Snapshots card.** Once snapshots are listed, the report
-  holds a Snapshots Category, so the Overview draws an all-amber Snapshots card,
-  and selected exclusive sizes count toward "Selected to reclaim". Exclusive
-  sizes over-state what deleting several snapshots frees, since they can share
-  extents, and with quotas off the card reads `≥ 0 B`. Nothing is special-cased
-  today: the Reconciliation reports what was actually freed. Should the
-  Overview leave Snapshots out, or caveat them?
+- **The Overview's Snapshots card.** **Settled: caveat, not leave out.** Selected
+  snapshots still count toward "Selected to reclaim" at their exclusive size.
+  A selected snapshot with no known size counts as 0 B, marks the plan figures
+  `≥` and is named in an amber line under the Capacity bar; on btrfs with
+  snapper, Free after plan reads "up to" with a line saying snapshots may hold
+  some of the space until they are deleted (DESIGN.md, Capacity). How the
+  exclusive sizes of several snapshots add up is still not modelled: the
+  Reconciliation reports what was actually freed.
 - **The Reconciliation mount for a snapshot Step.** **Settled**
   ([D251](DECISIONS.md)). A snapshot Item's path, `snapper:<config>/<n>`
   ([D247](DECISIONS.md)), names no mount, so `touched_mounts` falls back to the

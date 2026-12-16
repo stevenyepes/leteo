@@ -534,6 +534,11 @@ svg {
   background-color: var(--tone-free-fill);
 }
 
+/* A most, not a promise: snapshots or compression may keep some of it (amber caveat). */
+.capacity__segment--caveat {
+  box-shadow: inset 0 0 0 1px var(--tone-decision);
+}
+
 .capacity__legend {
   display: flex;
   flex-wrap: wrap;
@@ -565,6 +570,30 @@ svg {
 
 .capacity__legend-item--free::before {
   background-color: var(--tone-free-legend);
+}
+
+.capacity__legend-caveat {
+  font-family: var(--font-mono);
+  color: var(--tone-decision-text);
+}
+
+/* How to read the figures: amber when one may be wrong, cyan for a hint. */
+.capacity__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.capacity__note--decision {
+  color: var(--tone-decision-text);
+}
+
+.capacity__note--hint {
+  color: var(--tone-hint);
 }
 
 .stat {
@@ -599,6 +628,12 @@ svg {
 }
 
 .stat--decision .stat__value {
+  color: var(--tone-decision-text);
+}
+
+.stat__qualifier {
+  font-size: var(--text-md);
+  font-weight: 400;
   color: var(--tone-decision-text);
 }
 

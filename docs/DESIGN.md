@@ -322,6 +322,28 @@ matching legend. It uses the Scan Volume's used and available bytes; selected
 reclaim is capped at used bytes for the bar and the free-after-plan figure.
 Toggling a Category updates the figures and bar immediately.
 
+Selected to reclaim counts the selected Items and every queued Move whose
+folder is on another Volume, so it matches the Plan tray; its hint adds the
+Move count. A Move whose folder is on the scanned Volume frees nothing there
+and is not counted; a cyan line under the bar names it and says the Plan tray
+still counts it. Which Volume a folder is on goes by the deepest mount target
+of any detected Volume that holds it, so another subvolume of the scanned
+btrfs filesystem is the same Volume. A selected size that is a lower bound
+marks both plan figures with `≥`.
+
+On btrfs the figures say how far they can be trusted, and never guess a
+number. With snapper configured, or a mount that compresses (the
+Reconciliation's `compress`/`compress-force` rule), Free after plan reads
+**up to** X: the qualifier sits before the value in amber, the reclaim segment
+gets an amber inset edge, the legend's Selected to reclaim adds an amber
+`up to`, and the bar's name and the segment's title carry the reason. Under
+the bar, an amber line says snapshots may hold some of it until they are
+deleted, and a cyan line says freed space may be smaller than the sizes shown
+because the Volume compresses. A selected snapshot with no known size counts
+as 0 B, makes the figures a least, and gets its own amber line. When a figure
+is both a most and a least it carries neither sign, and the lines say why.
+Nothing is said while nothing is selected.
+
 On a btrfs Volume, when snapper is configured on the machine, an amber note
 explains that snapshots can keep deleted data on disk until they are pruned, so
 less space may be freed than deleted. **Inspect snapshots** opens the Snapshots
