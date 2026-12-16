@@ -2430,6 +2430,24 @@ svg {
   color: var(--tone-hint);
 }
 
+/* The remembered-choices count, its number in mono, and the forget button beside it. */
+.remembered-choices__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2-5);
+}
+
+.remembered-choices__count {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.remembered-choices__number {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
 /* One row per path: the path in mono, a slate lock, and a quiet remove button. */
 .path-list__item {
   display: flex;

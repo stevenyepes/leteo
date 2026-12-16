@@ -1053,6 +1053,8 @@ Drawn in [settings.dc.html](design/settings.dc.html), and reached from the
 - **Scan**: Scan cache age (default 24 h) and the staleness threshold for
   pre-selection (default 14 days, D16, D23), as number fields with their unit and
   default beside them.
+- **Remembered choices** (not on the canvas): the count of remembered emerald choices
+  and **Forget remembered choices**.
 
 Paths are typed into a text field and validated as the user types: "exists"
 (emerald), "not found · kept" (amber, allowed), and ruby errors that disable
@@ -1061,10 +1063,10 @@ no folder picker.** A native picker needs `tauri-plugin-dialog`, which is a new
 dependency and a change to `src-tauri/capabilities/` (AGENTS.md §6).
 
 **Built: the whole screen** (`src/components/Settings.tsx`): the rail footer entry and
-all six panels. The shared header reads "Settings", and its meta line, in cyan, reads
+all seven panels. The shared header reads "Settings", and its meta line, in cyan, reads
 "Applies from the next Scan" in place of the version (Departure 41). The left column
 holds Protected paths, Excluded paths and Agent checkout roots; the right column
-Volumes to ignore, Detectors and Scan. Each setting is saved as it is changed: there is
+Volumes to ignore, Detectors, Scan and Remembered choices. Each setting is saved as it is changed: there is
 no Save button, and each write replaces the shared Settings store with the Settings the
 backend returns. There is no scheduled-scan or notification setting; that is post-1.0
 (OPEN_QUESTIONS §5).
@@ -1134,6 +1136,15 @@ rescanning: a new cache age re-judges whether it reads as stale, and a new stale
 re-computes which Items start ticked, as of the time of that Scan, changing only the
 ticks whose pre-selection flipped (D199, D200). Cache age never reuses a Scan in place of
 walking (Departure 44).
+
+**Built: the Remembered choices panel**, under Scan in the right column, beyond the
+canvas. Its hint: "Safe Items you tick or untick start that way in the next Scan, even
+after a restart. A choice goes once its Item has not been seen for 90 days. Your call
+Items are never remembered." One row holds the count, its number in mono ("2 choices
+remembered"), and a secondary **Forget remembered choices** button, disabled while the
+count is 0 or a forget is in flight. A forget clears only the remembered choices (the
+selection on screen stays) and shows the cyan line "Forgotten. The next Scan starts
+from the pre-selection."; a failure shows on a ruby line instead. No amber is drawn.
 
 ### Literals the in-repo artboards add
 

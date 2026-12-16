@@ -67,6 +67,10 @@ call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 takes no arguments and calls `src-tauri/src/adapters/audit_log.rs` on the fixed
 `AUDIT_LOG` and `AUDIT_LOG_ROTATED` paths from `leteo-core`, which reads the
 helper's audit log back into the pure `domain::AuditEntry` (see [Runs](#runs)).
+`load_remembered_choices`, `save_remembered_choices` and `forget_remembered_choices`
+call `src-tauri/src/adapters/remembered_choices.rs`, which keeps the user's remembered
+emerald choices in `<app_data_dir>/remembered-choices.json`, bounded by the pure
+`domain::prune_choices` (see [Remembered choices](#remembered-choices)).
 These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
 a port only when a domain rule needs one.
@@ -165,7 +169,8 @@ crate.
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
 │           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts (D137), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
-│           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
+│           │   ├── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
+│           │   └── remembered.rs      RememberedChoice, RememberedChoices, prune_choices, is_choice_key: the remembered emerald choices and their bound
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify, classify_enabled, DetectorInfo, detector_infos
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -286,6 +291,7 @@ crate.
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
 │       │   ├── run_history.rs append(), list(): one JSON line per finished Run, appended and synced (D149)
+│       │   ├── remembered_choices.rs  load(), store(): the remembered emerald choices; a file that cannot be read is none
 │       │   ├── audit_log.rs   list(): the helper's audit log and its rotated copy, read-only, bad lines skipped (D208, D209)
 │       │   ├── snapshots.rs   list_snapshots(): the last listing's Category dropped, the query Gate's two launches, each config placed against the scanned Volume, then the Snapshots Category upserted into the last Scan (D243, D246, D251)
 │       │   ├── scan/          the Scan engine
@@ -304,6 +310,7 @@ crate.
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
 │           ├── history.rs     list_runs, list_privileged_actions
+│           ├── remembered.rs  load_remembered_choices, save_remembered_choices, forget_remembered_choices
 │           ├── run.rs         build_plan, preflight, start_run, stop_run, answer_gate
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
@@ -354,6 +361,8 @@ crate.
 │   │   ├── run.test.ts
 │   │   ├── settings.ts        Settings, DetectorInfo, the validate*() mirrors and the typed wrappers for every settings command
 │   │   ├── settings.test.ts
+│   │   ├── remembered.ts      RememberedChoice and the typed wrappers for load_, save_ and forget_remembered_choices
+│   │   ├── remembered.test.ts
 │   │   ├── history.ts         RunRecord types, stepsRan() and the typed wrapper for list_runs
 │   │   ├── history.test.ts
 │   │   ├── audit.ts           AuditEntry types, the typed wrapper for list_privileged_actions and runOf() (D207)
@@ -366,7 +375,7 @@ crate.
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
-│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices, re-seeded by delta on a threshold change; the removed-in-last-Run marks
+│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices (loaded once at startup, written debounced), re-seeded by delta on a threshold change; the removed-in-last-Run marks
 │   │   ├── moveQueue.ts       the raw queued-moves store, path → target folder; only selection.ts and moves.ts import it
 │   │   ├── moves.ts           queueMove(), cancelMove(), getMoves(), useMoves(): a queued move unticks that Item's removal
 │   │   ├── moves.test.ts
@@ -1850,6 +1859,31 @@ display only. The guard is the Run's preflight, which reads the list fresh and
 refuses with `Protected::User`, for a Gate's paths too (D180; see [Runs](#runs)).
 This feature only refuses: it adds no delete path and nothing that runs as root.
 
+## Remembered choices
+
+The selection store (`src/state/selection.ts`) remembers each explicit tick or untick of
+an emerald Item by its qualified key (D287). Rust keeps those choices in
+`<app_data_dir>/remembered-choices.json`, so they outlast a restart: a versioned
+`RememberedChoices` envelope of `{ key, chosen, seenAt }`, written through
+`atomic_file::replace` (0700 directory, 0600 file). A missing, unreadable, corrupt or
+other-version file is no choices, logged as one line and never an error; the next write
+replaces it.
+
+**Bounded.** `leteo_core::domain::prune_choices` runs on every load and store: it drops a
+key that is not `path\0detector\0label`, a choice whose Item was last chosen or seen in a
+seeded Scan more than 90 days ago (`REMEMBERED_CHOICE_MAX_AGE_SECS`), and all but the
+5000 most recently seen (`MAX_REMEMBERED_CHOICES`). A `seenAt` in the future counts as now.
+
+**Webview.** `rememberedChoicesReady()` loads the file once; `beginScan` and `loadCached`
+(`src/state/scan.ts`) wait for it before they seed, so the first seed after a restart
+already has the choices. Every change is written after one second of quiet, one write at
+a time, and never before the load landed, so a write cannot drop what the file held; a
+failed load turns writing off for the session. The file holds no Safety: a seed applies
+a choice only to an Item that is emerald in that Scan, and drops the choice of an Item
+that is not (AGENTS.md §2). Settings → Remembered choices shows the count and
+**Forget remembered choices**, which writes an empty list (no file is deleted) and
+leaves the selection on screen as it is.
+
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
@@ -1861,7 +1895,8 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/history.ts`,
 exporting `listRuns()`, `src/lib/audit.ts`, exporting `listPrivilegedActions()`, and
 `src/lib/steam.ts`, exporting `openSteamStorage()`, `uninstallInSteam()` and
-`isSteamInstalled()`), and the UI imports that. A command that streams, as the Scan's progress
+`isSteamInstalled()`, and `src/lib/remembered.ts`, exporting `loadRememberedChoices()`,
+`saveRememberedChoices()` and `forgetRememberedChoices()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 
