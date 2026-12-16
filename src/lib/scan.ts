@@ -269,12 +269,30 @@ export interface CachedScan {
 /** Mirrors leteo-core's `Settings::default().scan_stale_after_secs()` until Settings has IPC. */
 export const DEFAULT_SCAN_STALE_AFTER_SECS = 24 * 3600;
 
-/** How a Scan ended. A cancelled Scan reports nothing. */
+/**
+ * How a Scan ended. A cancelled Scan reports nothing here; what its progress showed is kept
+ * by the store as incomplete, display-only figures, never Plan input.
+ */
 export type ScanOutcome = { outcome: 'completed'; report: ScanReport } | { outcome: 'cancelled' };
 
 /** How a rescan ended. A cancelled rescan leaves the earlier result standing. */
 export type RescanOutcome =
   { outcome: 'completed'; category: CategoryResult } | { outcome: 'cancelled' };
+
+/**
+ * One Category's early total, measured whole at its known locations (pacman cache, journal,
+ * `~/.cache`, a probe such as `docker system df`) while the full walk still runs. Display only:
+ * a Plan is built from a completed Scan, never from these.
+ */
+export interface FoundSoFar {
+  /** The detector's id, or `cache-remainder`, as in {@link CategoryResult.id}. */
+  id: string;
+  category: Category;
+  label: string;
+  totalBytes: number;
+  /** False when something inside could not be read or its probe failed: a lower bound. */
+  sizeComplete: boolean;
+}
 
 /** How far a running Scan has got. */
 export interface ScanProgress {
@@ -284,6 +302,12 @@ export interface ScanProgress {
   bytes: number;
   /** The last directory listed. */
   currentPath: string;
+  /** Milliseconds since the Scan started. */
+  elapsedMs: number;
+  /** The Volume's used bytes when the Scan started; `bytes` is shown as about a share of it. */
+  usedBytes: number;
+  /** Early findings that arrived since the previous message; usually empty. */
+  found: FoundSoFar[];
 }
 
 function progressChannel(onProgress: (p: ScanProgress) => void): Channel<ScanProgress> {

@@ -75,7 +75,14 @@ const report: ScanReport = {
 
 const completed: ScanOutcome = { outcome: 'completed', report };
 
-const progress: ScanProgress = { files: 12, bytes: 4096, currentPath: '/home/u' };
+const progress: ScanProgress = {
+  files: 12,
+  bytes: 4096,
+  currentPath: '/home/u',
+  elapsedMs: 300,
+  usedBytes: 1 << 20,
+  found: [],
+};
 
 /** The Channel the last `invoke` call was given as `onProgress`. */
 function sentChannel(): Channel<ScanProgress> {

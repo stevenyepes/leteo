@@ -882,6 +882,74 @@ svg {
   color: var(--tone-subtle);
 }
 
+/* The walk against the Volume's used space: cyan live output, never shown done early. */
+.scan-progress__meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.scan-progress__bar {
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-hint-fill);
+}
+
+/* Width comes from `--share`, set by the component, as `.capacity__segment`'s does. */
+.scan-progress__fill {
+  display: block;
+  width: calc(var(--share, 0) * 100%);
+  height: 100%;
+  background-color: var(--tone-hint);
+  transition: width var(--transition-smooth);
+}
+
+.scan-progress__share {
+  font-size: var(--text-sm);
+}
+
+.scan-progress__note {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+/* A cancelled Scan is inert, not an error: slate, with the reason planning is off. */
+.scan-progress--cancelled {
+  color: var(--tone-subtle);
+}
+
+.scan-progress__reason {
+  color: var(--tone-inert);
+}
+
+/* Early findings: display-only totals, so no toggle and no selection colour. */
+.found-so-far {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.found-so-far__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.found-so-far__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--tone-subtle);
+}
+
+.found-so-far__size {
+  color: var(--tone-hint);
+}
+
 .denied-list,
 .category-errors {
   display: flex;
@@ -926,6 +994,9 @@ svg {
 
 @media (prefers-reduced-motion: reduce) {
   .capacity__segment {
+    transition: none;
+  }
+  .scan-progress__fill {
     transition: none;
   }
 }

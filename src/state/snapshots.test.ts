@@ -286,7 +286,7 @@ describe('reset', () => {
     beginScan(VOLUME);
     commands.scans[1]?.({ outcome: 'cancelled' });
     await flush();
-    expect(getScan().run).toEqual({ phase: 'idle' });
+    expect(getScan().run).toMatchObject({ phase: 'cancelled' });
     expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
     expect(getScan().report?.categories).toEqual([category]);
   });

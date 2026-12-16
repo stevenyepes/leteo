@@ -25,6 +25,8 @@ const NOTHING_SELECTED_REASON =
   'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
 const RUNNING_REASON = 'A Run is already running.';
 const SCANNING_REASON = 'A Scan is already running.';
+/** A cancelled Scan's partial figures are never Plan input. */
+const FINISH_SCAN_REASON = 'Finish a Scan to plan.';
 const NO_HOST_REASON = 'Review is not available here.';
 
 export interface ReviewHostValue {
@@ -105,9 +107,11 @@ export function ReviewProvider({
       ? RUNNING_REASON
       : shown && run.phase === 'scanning'
         ? SCANNING_REASON
-        : !canReview || !request?.itemCount
-          ? NOTHING_SELECTED_REASON
-          : undefined;
+        : !shown && run.phase === 'cancelled' && run.volumeId === volume?.id
+          ? FINISH_SCAN_REASON
+          : !canReview || !request?.itemCount
+            ? NOTHING_SELECTED_REASON
+            : undefined;
 
   const close = useCallback(() => {
     setReview(null);
