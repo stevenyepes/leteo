@@ -62,15 +62,15 @@ const listed: SnapshotsOutcome = {
 };
 
 describe('listSnapshots', () => {
-  it('calls list_snapshots with no arguments', async () => {
+  it('calls list_snapshots with the Volume to place the snapshots on', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(listed);
-    await listSnapshots();
-    expect(invoke).toHaveBeenLastCalledWith('list_snapshots');
+    await listSnapshots('8c5e2f41');
+    expect(invoke).toHaveBeenLastCalledWith('list_snapshots', { volumeId: '8c5e2f41' });
   });
 
   it('returns a listed outcome unchanged', async () => {
     vi.mocked(invoke).mockResolvedValueOnce(listed);
-    await expect(listSnapshots()).resolves.toEqual(listed);
+    await expect(listSnapshots('8c5e2f41')).resolves.toEqual(listed);
   });
 
   it('returns a btrfs view unchanged', async () => {
@@ -93,18 +93,18 @@ describe('listSnapshots', () => {
       },
     };
     vi.mocked(invoke).mockResolvedValueOnce(btrfs);
-    await expect(listSnapshots()).resolves.toEqual(btrfs);
+    await expect(listSnapshots('8c5e2f41')).resolves.toEqual(btrfs);
   });
 
   it('returns a skipped outcome unchanged', async () => {
     const skipped: SnapshotsOutcome = { state: 'skipped', reason: 'polkit-dismissed' };
     vi.mocked(invoke).mockResolvedValueOnce(skipped);
-    await expect(listSnapshots()).resolves.toEqual(skipped);
+    await expect(listSnapshots('8c5e2f41')).resolves.toEqual(skipped);
   });
 
   it('propagates a rejection from the command', async () => {
     vi.mocked(invoke).mockRejectedValueOnce('no Scan to add the snapshots to');
-    await expect(listSnapshots()).rejects.toBe('no Scan to add the snapshots to');
+    await expect(listSnapshots('8c5e2f41')).rejects.toBe('no Scan to add the snapshots to');
   });
 });
 

@@ -1,25 +1,28 @@
 import { type JSX, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatBytes, messageOf } from '../lib/format';
-import type { Plan, RunReport } from '../lib/run';
+import type { RunRecord } from '../lib/history';
 import type { ScanItem } from '../lib/scan';
 import { type ListingGate, type QuotaState, snapshotListingGate } from '../lib/snapshots';
-import type { Volume } from '../lib/volumes';
 import {
   authenticatePinCheck,
+  clearPinCheck,
   type PinCheckDecision,
   pinCheckFor,
   skipPinCheck,
   usePinCheck,
 } from '../state/pinCheck';
 import {
-  deletedPaths,
-  needsPinCheck,
   PIN_CHECK_TITLE,
+  PIN_CHECK_UNRECORDED,
   PINNED_NEEDS_QUOTAS,
+  type PinSubject,
   pinningSnapshots,
+  pinSubjectOfRun,
+  recordPinCheck,
 } from '../state/pinned';
 import type { RunState } from '../state/run';
 import { GATE_SKIPPED, type StepGlyph, type StepView } from '../state/runSteps';
+import { useScan } from '../state/scan';
 import {
   QUOTAS_INCONSISTENT,
   QUOTAS_UNREAD,
@@ -28,25 +31,44 @@ import {
 } from '../state/snapshots';
 import { GateCard } from './GateCard';
 import { CheckIcon, CrossIcon, type IconProps, LockIcon, SkipIcon } from './icons';
+import { useReviewHost } from './ReviewHost';
 
 interface PinnedSnapshotsProps {
-  plan: Plan;
-  report: RunReport;
-  /** When the Run started, in epoch ms. */
-  startedAt: number;
-  /** The Run's Volume. */
-  volume: Volume;
+  /** The Run whose space not yet returned the snapshots may pin. */
+  subject: PinSubject;
   /** Asks for a new Plan that removes exactly these `snapper:<config>/<n>` paths. */
   onPrune: (paths: readonly string[]) => void;
 }
 
-const MAY_PIN = 'may pin this';
+/** The amber mark of a snapshot that may pin a Run's space not yet returned. */
+export const MAY_PIN = 'may pin this';
 const INTRO =
   'Snapper snapshots taken before this Run, of the subvolumes it deleted from, may pin the space not yet returned. Prune opens a new Plan to review.';
 const NOT_LISTED =
   'Snapper did not list these snapshots, so Leteo cannot tell which may pin this space or prune them.';
 const NONE_COVERING =
   'No snapper snapshot was taken before this Run of the subvolumes it deleted from.';
+
+/** Why a check or a prune waits: its review and listing are of the Volume shown. */
+export function chooseVolumeHint(subject: PinSubject, what: string): string {
+  const name = subject.mountPoint ?? subject.volumeId.slice(0, 8);
+  return `Choose ${name} in the Volume picker to ${what}: Leteo reviews the Volume it shows.`;
+}
+
+/**
+ * Whether the Volume `volumeId` is the one shown, with its Scan held: a review, and so a prune,
+ * is of the Volume shown, and a check lists into its Scan.
+ */
+function useShowsVolume(volumeId: string): boolean {
+  const host = useReviewHost();
+  const held = useScan().report?.volume.uuid;
+  return host.volumeId === volumeId && held === volumeId;
+}
+
+/** The listing's snapper view when it was placed on `volumeId`; otherwise `null`. */
+function listedOn(state: SnapshotsState, volumeId: string) {
+  return state.phase === 'listed' && state.volumeId === volumeId ? state.view : null;
+}
 
 // Why the sizes are hidden, or may be stale; nothing when they are shown as read.
 function QuotasNote({ quotas }: { quotas: QuotaState }) {
@@ -89,29 +111,24 @@ function Holds({ item, quotas }: { item: ScanItem; quotas: QuotaState }) {
 /**
  * The snapper snapshots that may pin the space a finished Run deleted, from the listing the
  * user authenticated. Each row is amber and starts unselected (D18); the selection is the
- * panel's own, and Prune selected hands exactly those paths, in row order, to a new Plan.
- * Shows nothing until the snapshots are listed.
+ * panel's own, and Prune selected hands exactly those paths, in row order, to a new Plan, only
+ * while the Volume shown is the Run's. Shows nothing until the Run's Volume is listed.
  */
-export function PinnedSnapshots({
-  plan,
-  report,
-  startedAt,
-  volume,
-  onPrune,
-}: PinnedSnapshotsProps) {
-  const state = useSnapshots();
-  const view = state.phase === 'listed' ? state.view : null;
+export function PinnedSnapshots({ subject, onPrune }: PinnedSnapshotsProps) {
+  const view = listedOn(useSnapshots(), subject.volumeId);
+  const shown = useShowsVolume(subject.volumeId);
   const rows = useMemo(
     () =>
-      view === null ? [] : pinningSnapshots(view, deletedPaths(plan, report), volume, startedAt),
-    [view, plan, report, volume, startedAt],
+      view === null ? [] : pinningSnapshots(view, subject.deleted, subject, subject.startedAtMs),
+    [view, subject],
   );
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const idPrefix = useId();
 
   if (view === null) return null;
 
-  const notYetReturned = report.reconciliation.notYetReturnedBytes;
+  const notYetReturned = subject.notYetReturnedBytes;
+  const elsewhere = !shown;
   // Only rows still listed and available count, so a stale choice is never pruned.
   const chosen = rows
     .filter((item) => item.unavailable === null && selected.has(item.path))
@@ -140,9 +157,7 @@ export function PinnedSnapshots({
           <p className="pinned-snapshots__intro">{INTRO}</p>
           <dl className="pinned-snapshots__total">
             <dt>Not yet returned</dt>
-            <dd className="mono">
-              {notYetReturned === null ? 'not measured' : formatBytes(notYetReturned)}
-            </dd>
+            <dd className="mono">{formatBytes(notYetReturned)}</dd>
           </dl>
           <QuotasNote quotas={view.quotas} />
           <ul className="pinned-snapshots__list">
@@ -179,12 +194,17 @@ export function PinnedSnapshots({
               );
             })}
           </ul>
+          {elsewhere ? (
+            <p className="pinned-snapshots__note">
+              {chooseVolumeHint(subject, 'prune these snapshots')}
+            </p>
+          ) : null}
           <div className="pinned-snapshots__actions">
             <span className="pinned-snapshots__count mono">{chosen.length} selected</span>
             <button
               type="button"
               className="button pinned-snapshots__prune"
-              disabled={chosen.length === 0}
+              disabled={chosen.length === 0 || elsewhere}
               onClick={() => onPrune(chosen)}
             >
               Prune selected
@@ -268,8 +288,16 @@ type GateDescription =
   | { state: 'ready'; gate: ListingGate }
   | { state: 'failed'; message: string };
 
-/** The listing's Gate for this Run, with the launch and ops read from `snapshot_listing_gate`. */
-function CheckGateCard({ startedAt, onAnswer }: { startedAt: number; onAnswer: () => void }) {
+/** The listing's Gate for a Run, with the launch and ops read from `snapshot_listing_gate`. */
+function CheckGateCard({
+  onAnswer,
+  onSkip,
+  onAuthenticate,
+}: {
+  onAnswer?: () => void;
+  onSkip: () => void;
+  onAuthenticate: () => void;
+}) {
   const [description, setDescription] = useState<GateDescription>({ state: 'loading' });
   useEffect(() => {
     let live = true;
@@ -307,8 +335,8 @@ function CheckGateCard({ startedAt, onAnswer }: { startedAt: number; onAnswer: (
           commands={NO_COMMANDS}
           subject="check"
           onAnswer={onAnswer}
-          onSkip={() => skipPinCheck(startedAt)}
-          onAuthenticate={() => authenticatePinCheck(startedAt)}
+          onSkip={onSkip}
+          onAuthenticate={onAuthenticate}
         />
       );
     default: {
@@ -318,8 +346,8 @@ function CheckGateCard({ startedAt, onAnswer }: { startedAt: number; onAnswer: (
   }
 }
 
-function CheckRow({ startedAt }: { startedAt: number }) {
-  const decision = pinCheckFor(usePinCheck(), startedAt);
+function CheckRow({ subject }: { subject: PinSubject }) {
+  const decision = pinCheckFor(usePinCheck(), subject.key);
   const listing = useSnapshots();
   const rowRef = useRef<HTMLLIElement>(null);
   const detailId = useId();
@@ -356,7 +384,11 @@ function CheckRow({ startedAt }: { startedAt: number }) {
         ) : null}
         {view.key === 'waiting' ? (
           // Focus moves to the row, so it never falls to the body when the card goes.
-          <CheckGateCard startedAt={startedAt} onAnswer={() => rowRef.current?.focus()} />
+          <CheckGateCard
+            onAnswer={() => rowRef.current?.focus()}
+            onSkip={() => skipPinCheck(subject.key)}
+            onAuthenticate={() => authenticatePinCheck(subject.key, subject.volumeId)}
+          />
         ) : null}
       </div>
       <span className="run-step__badge mono">{view.label}</span>
@@ -371,8 +403,9 @@ function CheckRow({ startedAt }: { startedAt: number }) {
  * the user presses Authenticate, and it renders nothing unless `needsPinCheck(run)`.
  */
 export function PinCheckRow({ run }: { run: RunState }) {
-  if (run.phase !== 'done' || !needsPinCheck(run)) return null;
-  return <CheckRow startedAt={run.startedAt} />;
+  const subject = pinSubjectOfRun(run);
+  if (subject === null) return null;
+  return <CheckRow subject={subject} />;
 }
 
 /**
@@ -387,15 +420,105 @@ export function PinCheckPanel({
   onPrune: (paths: readonly string[]) => void;
 }) {
   const decision = usePinCheck();
-  if (run.phase !== 'done' || run.volume === null || !needsPinCheck(run)) return null;
-  if (pinCheckFor(decision, run.startedAt) !== 'authenticated') return null;
+  const subject = pinSubjectOfRun(run);
+  if (subject === null) return null;
+  if (pinCheckFor(decision, subject.key) !== 'authenticated') return null;
+  return <PinnedSnapshots subject={subject} onPrune={onPrune} />;
+}
+
+/** A History Run's check, offered once it is of the Volume shown. */
+function HistoryCheck({ subject }: { subject: PinSubject }) {
+  const decision = pinCheckFor(usePinCheck(), subject.key);
+  const listing = useSnapshots();
+  const host = useReviewHost();
+  const shown = useShowsVolume(subject.volumeId);
+  const [asking, setAsking] = useState(false);
+  const detailId = useId();
+
+  // Back to the Gate, never straight to polkit: the user sees what root runs again (D243).
+  const askAgain = () => {
+    clearPinCheck(subject.key);
+    setAsking(true);
+  };
+
+  if (decision === null && !shown) {
+    return (
+      <p className="history__hint">{chooseVolumeHint(subject, "check this Run's snapshots")}</p>
+    );
+  }
+  if (decision === null && !asking) {
+    return (
+      <button type="button" className="button button--secondary" onClick={() => setAsking(true)}>
+        Check pinned snapshots
+      </button>
+    );
+  }
+  if (decision === null) {
+    return (
+      <CheckGateCard
+        onSkip={() => {
+          setAsking(false);
+          skipPinCheck(subject.key);
+        }}
+        onAuthenticate={() => {
+          setAsking(false);
+          authenticatePinCheck(subject.key, subject.volumeId);
+        }}
+      />
+    );
+  }
+  const view = describeCheck(decision, listing);
+  const message = view.key === 'failed' && listing.phase === 'failed' ? listing.message : null;
   return (
-    <PinnedSnapshots
-      plan={run.plan}
-      report={run.report}
-      startedAt={run.startedAt}
-      volume={run.volume}
-      onPrune={onPrune}
-    />
+    <>
+      {view.key === 'done' ? null : (
+        <div
+          className="history__pin-status"
+          role="status"
+          aria-describedby={view.detail ? detailId : undefined}
+        >
+          <span className={`history__pin-label history__pin-label--${view.tone} mono`}>
+            {view.label}
+          </span>
+          {view.detail ? <span id={detailId}>{view.detail}</span> : null}
+          {message !== null ? <pre className="run-step__stderr mono">{message}</pre> : null}
+          {view.key === 'skipped' || view.key === 'failed' || view.key === 'waiting' ? (
+            <button type="button" className="button button--secondary" onClick={askAgain}>
+              Check pinned snapshots
+            </button>
+          ) : null}
+        </div>
+      )}
+      {decision === 'authenticated' ? (
+        <PinnedSnapshots subject={subject} onPrune={host.openPaths} />
+      ) : null}
+    </>
   );
+}
+
+/**
+ * The pin check offered on a History Run (D277, extended to History): a Run on btrfs with
+ * snapper configured and space not yet returned gets **Check pinned snapshots**, which opens the
+ * same listing Gate as the Run screen's row and, once listed, the same Pinned by snapshots
+ * panel. A Run recorded before its record kept what the check needs says so in a visible line.
+ * Prune opens the review sheet in place, over History.
+ */
+export function HistoryPinCheck({ record }: { record: RunRecord }) {
+  const check = recordPinCheck(record);
+  switch (check.state) {
+    case 'none':
+      return null;
+    case 'unrecorded':
+      return <p className="history__hint">{PIN_CHECK_UNRECORDED}</p>;
+    case 'offered':
+      return (
+        <section className="history__pin-check" aria-label={PIN_CHECK_TITLE}>
+          <HistoryCheck subject={check.subject} />
+        </section>
+      );
+    default: {
+      const exhaustive: never = check;
+      return exhaustive;
+    }
+  }
 }

@@ -1010,7 +1010,7 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Scanning /data' })).toBeInTheDocument();
   });
 
-  it('opens review for the snapshots pruned from the Run screen, as one gated snapper Step', async () => {
+  it('opens review in place for the snapshots pruned from the Run screen, as one gated snapper Step', async () => {
     // A btrfs root Volume whose `/` mount is snapper config `root`'s subvolume.
     const rootVolume: Volume = {
       ...scannedVolume,
@@ -1131,7 +1131,7 @@ describe('App', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Include snapper:root/420' }));
     fireEvent.click(within(panel).getByRole('button', { name: 'Prune selected' }));
 
-    expect(screen.queryByRole('heading', { name: 'Cleaning run' })).not.toBeInTheDocument();
+    // The sheet opens over the finished Run, never on a stale Overview.
     const dialog = await screen.findByRole('dialog', { name: /Steps on \// });
     expect(
       await within(dialog).findByText('/usr/bin/snapper --config root delete 412 420'),
@@ -1143,6 +1143,8 @@ describe('App', () => {
     });
     const steps = within(dialog).getByRole('list', { name: 'Steps, in Run order' });
     expect(within(steps).getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Cleaning run', hidden: true })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Overview', hidden: true })).toBeNull();
     expect(calls('start_run')).toHaveLength(1);
   });
 
@@ -1483,25 +1485,25 @@ describe('App', () => {
     expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
   });
 
-  it('opens Snapshots on a cached report at the scan-first note, with no Gate', async () => {
+  it('opens Snapshots on a cached report at the List snapshots Gate, for the Volume shown', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'list_volumes') return [scannedVolume];
       if (cmd === 'load_cached_scan')
         return { report: scanReport, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      if (cmd === 'list_snapshots') return { state: 'skipped', reason: 'polkit-dismissed' };
       return defaultInvoke?.(cmd, args);
     });
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Inspect snapshots' }));
 
     expect(screen.getByRole('heading', { name: 'Snapshots' })).toBeInTheDocument();
-    expect(
-      screen.getByText(/Leteo lists snapshots into a Scan it ran since it started/),
-    ).toBeVisible();
-    expect(screen.queryByRole('region', { name: 'Gate: List snapshots' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Authenticate' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Overview' }));
-    expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
+    const gate = await screen.findByRole('region', { name: 'Gate: List snapshots' });
+    expect(screen.queryByRole('button', { name: 'Go to Overview' })).toBeNull();
     expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).not.toContain('list_snapshots');
+    await act(async () =>
+      fireEvent.click(within(gate).getByRole('button', { name: 'Authenticate' })),
+    );
+    expect(invoke).toHaveBeenCalledWith('list_snapshots', { volumeId: scannedVolume.uuid });
   });
 
   it('opens Snapshots from the rail with a stored Scan at the List snapshots Gate', async () => {

@@ -1,5 +1,6 @@
-import { type ReactNode, useEffect, useState } from 'react';
-import { messageOf } from '../lib/format';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { formatBytes, formatDate, messageOf } from '../lib/format';
+import { listRuns, type RunRecord } from '../lib/history';
 import type { CategoryResult, ScanItem } from '../lib/scan';
 import {
   type FailedTarget,
@@ -9,8 +10,16 @@ import {
   snapshotListingGate,
 } from '../lib/snapshots';
 import type { NavId } from '../nav';
+import {
+  latestPinSubject,
+  type PinSubject,
+  pinningSnapshots,
+  pinSubjectOfRun,
+} from '../state/pinned';
+import { useRun } from '../state/run';
 import { GATE_SKIPPED } from '../state/runSteps';
-import { useScan } from '../state/scan';
+import { beginScan, useScan } from '../state/scan';
+import { useSelection } from '../state/selection';
 import {
   authenticateListing,
   QUOTAS_INCONSISTENT,
@@ -25,6 +34,8 @@ import { CategoryScreen } from './CategoryScreen';
 import type { CategoryBadge, TableColumn } from './CategoryTable';
 import { GateCard } from './GateCard';
 import { LockIcon, SnapshotsIcon } from './icons';
+import { MAY_PIN } from './PinnedSnapshots';
+import { useReviewHost } from './ReviewHost';
 import type { VolumeOption } from './VolumePicker';
 
 interface SnapshotsProps {
@@ -35,8 +46,9 @@ interface SnapshotsProps {
 const NO_COMMANDS: readonly (readonly string[])[] = [];
 
 const RAW_HINT = 'Without snapper, Leteo lists these subvolumes but cannot delete them.';
-const SCAN_FIRST =
-  'Leteo lists snapshots into a Scan it ran since it started. Scan this Volume from the Overview, then list them here.';
+/** Beside a listing on a cached Scan: only the snapshots just listed may enter a Plan (D128). */
+export const CACHED_REST =
+  'The rest of this Volume is from its last Scan, so a Plan here holds only the snapshots just listed. Scan to plan the rest.';
 
 // Every snapshot is the user's call, opted into one by one (D18).
 function badgeFor(item: ScanItem): CategoryBadge {
@@ -156,7 +168,7 @@ type GateDescription =
  * The List snapshots Gate, showing the launch and every op one Authenticate runs as root, as
  * Rust describes them. Authenticate is offered only once that description has arrived.
  */
-function ListingGateCard() {
+function ListingGateCard({ volumeId }: { volumeId: string }) {
   const [description, setDescription] = useState<GateDescription>({ state: 'loading' });
   useEffect(() => {
     let live = true;
@@ -192,7 +204,7 @@ function ListingGateCard() {
           commands={NO_COMMANDS}
           subject="listing"
           onSkip={skipListing}
-          onAuthenticate={authenticateListing}
+          onAuthenticate={() => authenticateListing(volumeId)}
         />
       );
     default: {
@@ -202,40 +214,77 @@ function ListingGateCard() {
   }
 }
 
+/*
+ * After a listing on a cached Scan: the one line on what still needs a Scan, a one-click Scan,
+ * and a review of the selected snapshots alone, since the cached Items are not Plan input.
+ */
+function CachedRest({
+  volumeId,
+  results,
+}: {
+  volumeId: string;
+  results: readonly CategoryResult[];
+}) {
+  const selection = useSelection();
+  const review = useReviewHost();
+  const scanning = useScan().run.phase === 'scanning';
+  const chosen = results
+    .flatMap((result) => result.items)
+    .filter((item) => item.unavailable === null && selection.has(item.path))
+    .map((item) => item.path);
+  return (
+    <div className="snapshots__cached" role="note">
+      <p className="snapshots__note">{CACHED_REST}</p>
+      <div className="snapshots__cached-actions">
+        <button
+          type="button"
+          className="button button--secondary"
+          disabled={scanning}
+          onClick={() => beginScan(volumeId)}
+        >
+          Scan
+        </button>
+        <button
+          type="button"
+          className="button button--primary"
+          disabled={chosen.length === 0 || !review.canReview}
+          onClick={() => review.openPaths(chosen)}
+        >
+          {`Review ${chosen.length} ${chosen.length === 1 ? 'snapshot' : 'snapshots'}`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* The Run whose space not yet returned the listed snapshots may pin, and how much it is. */
+function PinNote({ subject }: { subject: PinSubject }) {
+  return (
+    <p className="snapshots__note snapshots__pin-note">
+      The Run on {formatDate(Math.floor(subject.startedAtMs / 1000))} has{' '}
+      <span className="mono">{formatBytes(subject.notYetReturnedBytes)}</span> not yet returned on
+      this Volume. Snapshots marked {MAY_PIN} were taken before it, of the subvolumes it deleted
+      from.
+    </p>
+  );
+}
+
 // The listing in each phase before the table, or beside it once listed.
 function listingPanel(
   state: SnapshotsState,
   results: readonly CategoryResult[],
+  volumeId: string,
   fromCache: boolean,
-  onNavigate: (id: NavId) => void,
+  pinned: PinSubject | null,
 ): ReactNode {
   switch (state.phase) {
     case 'idle':
-      // Rust holds no Scan for a cached report to list into, so the Gate could only fail.
-      if (fromCache) {
-        return (
-          <section className="category-screen__panel glass-panel snapshots-cached">
-            <h2 className="snapshots-cached__title">
-              <SnapshotsIcon size={14} />
-              List snapshots
-            </h2>
-            <p className="snapshots__note">{SCAN_FIRST}</p>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => onNavigate('overview')}
-            >
-              Go to Overview
-            </button>
-          </section>
-        );
-      }
       return (
         <div className="snapshots__gate">
           <p className="snapshots__intro">
             Snapshots are listed by Leteo's helper, as root. Nothing is read until you authenticate.
           </p>
-          <ListingGateCard />
+          <ListingGateCard volumeId={volumeId} />
         </div>
       );
     case 'listing':
@@ -288,6 +337,8 @@ function listingPanel(
         <>
           <FailedConfigs failed={view.failed} />
           {rows ? <QuotasNote quotas={view.quotas} /> : null}
+          {rows && pinned !== null ? <PinNote subject={pinned} /> : null}
+          {rows && fromCache ? <CachedRest volumeId={volumeId} results={results} /> : null}
         </>
       );
     }
@@ -299,17 +350,81 @@ function listingPanel(
 }
 
 /*
+ * The newest Run on `volumeId` whose space not yet returned snapshots may pin: the finished Run,
+ * or one History records. History is read once per Volume; a read that fails marks nothing.
+ */
+function usePinSubject(volumeId: string | undefined): PinSubject | null {
+  const run = useRun();
+  const live = useMemo(() => pinSubjectOfRun(run), [run]);
+  const [records, setRecords] = useState<readonly RunRecord[]>([]);
+  useEffect(() => {
+    if (volumeId === undefined) return;
+    let current = true;
+    listRuns().then(
+      (found) => {
+        if (current) setRecords(Array.isArray(found) ? found : []);
+      },
+      (reason: unknown) => {
+        console.error('[leteo] History not read for the Snapshots screen:', messageOf(reason));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [volumeId]);
+  return useMemo(
+    () => (volumeId === undefined ? null : latestPinSubject(live, records, volumeId)),
+    [live, records, volumeId],
+  );
+}
+
+/*
  * The Snapshots instance of the Category table. Nothing is listed until the user answers the
- * List snapshots Gate, which is offered only on a Scan run since Leteo started; then the snapper snapshots are amber rows, grouped by config, each
- * with its exclusive size only when btrfs quotas are already on. Leteo never turns them on.
- * Without snapper, each btrfs filesystem's snapshot subvolumes are listed read-only.
+ * List snapshots Gate, offered on a Scan run this session or on a cached one: the listing is
+ * placed on the Volume shown, read fresh, never on the cached report. Then the snapper snapshots
+ * are amber rows, grouped by config, each with its exclusive size only when btrfs quotas are
+ * already on; Leteo never turns them on. When a Run on this Volume has space not yet returned,
+ * the snapshots that may pin it are marked "may pin this". Without snapper, each btrfs
+ * filesystem's snapshot subvolumes are listed read-only.
  */
 export function Snapshots({ volume, onNavigate }: SnapshotsProps) {
-  const state = useSnapshots();
+  const listing = useSnapshots();
   const { fromCache } = useScan();
+  // A listing placed on another Volume is not this one's: its Gate is offered again.
+  const state: SnapshotsState =
+    listing.phase === 'listed' && listing.volumeId !== volume?.id ? { phase: 'idle' } : listing;
   // Rows are toggleable, so only a snapper listing shows them; never under the Gate.
   const snapper = state.phase === 'listed' && state.view.source === 'snapper' ? state.view : null;
   const showSize = snapper?.quotas.state === 'on';
+  const subject = usePinSubject(volume?.id);
+  const mayPin = useMemo(
+    () =>
+      snapper === null || subject === null
+        ? null
+        : new Set(
+            pinningSnapshots(snapper, subject.deleted, subject, subject.startedAtMs).map(
+              (item) => item.path,
+            ),
+          ),
+    [snapper, subject],
+  );
+  const pinned = mayPin !== null && mayPin.size > 0 ? subject : null;
+  const columns = useMemo<readonly TableColumn[]>(
+    () =>
+      mayPin === null || mayPin.size === 0
+        ? COLUMNS
+        : [
+            ...COLUMNS,
+            {
+              heading: 'Pins',
+              cell: (item) =>
+                mayPin.has(item.path) ? (
+                  <span className="pinned-snapshots__badge">{MAY_PIN}</span>
+                ) : null,
+            },
+          ],
+    [mayPin],
+  );
 
   return (
     <CategoryScreen
@@ -329,8 +444,10 @@ export function Snapshots({ volume, onNavigate }: SnapshotsProps) {
       showRows={snapper !== null}
       showSize={showSize}
       sizeHeading="Exclusive"
-      columns={COLUMNS}
-      renderExtra={(results) => listingPanel(state, results, fromCache, onNavigate)}
+      columns={columns}
+      renderExtra={(results) =>
+        volume === undefined ? null : listingPanel(state, results, volume.id, fromCache, pinned)
+      }
     />
   );
 }

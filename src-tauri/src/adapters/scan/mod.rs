@@ -373,6 +373,10 @@ pub struct LastScan {
     /// preflight's live mount check (`MountRoot` / `HoldsMountPoint`)
     /// refuses that path instead.
     pub item_devs: BTreeMap<PathBuf, u64>,
+    /// `false` for the stand-in a snapshot listing stores when no Scan of
+    /// its Volume ran this session ([`for_listing`](Self::for_listing)): it
+    /// walked nothing, so no rescan builds on it.
+    pub walked: bool,
 }
 
 impl LastScan {
@@ -385,6 +389,35 @@ impl LastScan {
             home: input.home.to_path_buf(),
             item_devs: item_devs(report.categories.iter().flat_map(|c| &c.items)),
             report,
+            walked: true,
+        }
+    }
+
+    /// The stand-in a snapshot listing stores for `volume` when no Scan of
+    /// it ran this session: a report holding the listed `snapshots`
+    /// Category alone, freshly read, so a cached report's Items never become
+    /// Plan input (D128). It walked no root and skipped nothing; its Plan
+    /// takes the Volume's mounts as mount points and `home` for `~`.
+    /// `snapper_configured` is set, since snapper listed.
+    pub fn for_listing(volume: Volume, home: PathBuf, snapshots: CategoryResult, now: i64) -> Self {
+        let report = ScanReport {
+            volume: volume.clone(),
+            categories: vec![snapshots],
+            denied: Vec::new(),
+            unclaimed_bytes: 0,
+            duration_ms: 0,
+            scanned_at: now,
+            snapper_configured: true,
+            pins: PinIndex::default(),
+        };
+        Self {
+            item_devs: item_devs(report.categories.iter().flat_map(|c| &c.items)),
+            report,
+            volume,
+            roots: Vec::new(),
+            skip: BTreeSet::new(),
+            home,
+            walked: false,
         }
     }
 
@@ -546,6 +579,7 @@ pub fn run_rescan(
     settings: &Settings,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<RescanOutcome, ScanError> {
+    // A listing's stand-in walked nothing, so there is no Scan to build on.
     let LastScan {
         report,
         volume,
@@ -553,7 +587,10 @@ pub fn run_rescan(
         skip,
         home,
         ..
-    } = session.last_scan().ok_or(ScanError::NoPreviousScan)?;
+    } = session
+        .last_scan()
+        .filter(|last| last.walked)
+        .ok_or(ScanError::NoPreviousScan)?;
     let host = host_context(
         env::var_os("PATH").as_deref(),
         env::var_os("HF_HOME").as_deref().map(Path::new),
@@ -628,7 +665,7 @@ fn scan_target(
 
 /// `$HOME`, resolved as Volume detection resolves it. With `$HOME` unset
 /// it is empty, so no `~` path matches anything under an absolute root.
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     volumes::home_path(env::var_os("HOME")).unwrap_or_default()
 }
 
@@ -666,7 +703,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 }
 
 /// The current time in Unix seconds; 0 if the clock is before 1970.
-pub(super) fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

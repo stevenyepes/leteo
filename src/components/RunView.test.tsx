@@ -5,7 +5,7 @@ import { formatBytes } from '../lib/format';
 import type { GateSkipReason, Plan, RunEvent, RunReport, Step, StepOutcome } from '../lib/run';
 import type { ScanReport } from '../lib/scan';
 import type { SnapshotsOutcome } from '../lib/snapshots';
-import type { Volume } from '../lib/volumes';
+import { toVolumeOption, type Volume } from '../lib/volumes';
 import { resetPinCheck } from '../state/pinCheck';
 import { PIN_CHECK_TITLE } from '../state/pinned';
 import { beginRun, RUN_OUTPUT_LIMIT, resetRun } from '../state/run';
@@ -13,6 +13,7 @@ import { RUN_ANNOUNCE_INTERVAL_MS } from '../state/runSteps';
 import { beginScan, getScan, resetScan } from '../state/scan';
 import { resetSelection } from '../state/selection';
 import { authenticateListing, resetSnapshots } from '../state/snapshots';
+import { ReviewProvider } from './ReviewHost';
 import { RunView } from './RunView';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
@@ -1365,9 +1366,13 @@ describe('RunView snapshot check', () => {
     });
     act(() => beginScan(scan.volume.uuid));
     await vi.waitFor(() => expect(getScan().report).toBe(scan));
-    if (listBefore) await act(async () => authenticateListing());
+    if (listBefore) await act(async () => authenticateListing(scan.volume.uuid));
     act(() => beginRun(selection, [], planFixture));
-    render(<RunView onPrune={onPrune} />);
+    render(
+      <ReviewProvider volume={toVolumeOption(scan.volume)}>
+        <RunView onPrune={onPrune} />
+      </ReviewProvider>,
+    );
     const run = pending[0];
     if (!run) throw new Error('start_run was not called');
     return run;

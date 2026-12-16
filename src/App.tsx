@@ -6,8 +6,8 @@ import { LargeFiles } from './components/LargeFiles';
 import { Overview } from './components/Overview';
 import { PackageCaches } from './components/PackageCaches';
 import { Rail } from './components/Rail';
-import { ReviewProvider } from './components/ReviewHost';
-import { RunView } from './components/RunView';
+import { ReviewProvider, useReviewHost } from './components/ReviewHost';
+import { RunView, type RunViewProps } from './components/RunView';
 import { Settings } from './components/Settings';
 import { Snapshots } from './components/Snapshots';
 import { SystemApps } from './components/SystemApps';
@@ -25,6 +25,16 @@ import { getSettingsState, refreshSettings, useSettings } from './state/settings
 function pickVolume(offered: readonly Volume[], chosen: string | undefined): string | undefined {
   if (offered.some((v) => v.uuid === chosen)) return chosen;
   return (offered.find((v) => v.containsHome) ?? offered[0])?.uuid;
+}
+
+/**
+ * The Run view, whose Prune selected opens the review sheet in place, over the finished Run,
+ * rather than on an Overview that may be stale: the listed snapshots are Items of the held Scan
+ * (D246), so the review needs no other screen. Nothing runs until Start run.
+ */
+function PrunableRunView(props: Omit<RunViewProps, 'onPrune'>) {
+  const { openPaths } = useReviewHost();
+  return <RunView {...props} onPrune={openPaths} />;
 }
 
 function App() {
@@ -61,7 +71,6 @@ function App() {
 
   // Retry never starts a Run: it goes back to the Overview and re-opens review (D136). A fresh
   // array each time, since the Overview handles a request once per identity. Stable for StepRow.
-  // Prune selected reuses it: the listed snapshots are Items of the held Scan (D246).
   const retry = useCallback((paths: readonly string[]) => {
     setShowRun(false);
     setActive('overview');
@@ -195,7 +204,7 @@ function App() {
             </div>
           ) : null}
           {showRun ? (
-            <RunView onRetry={retry} onPrune={retry} onRescan={rescan} />
+            <PrunableRunView onRetry={retry} onRescan={rescan} />
           ) : active === 'overview' ? (
             <Overview
               volume={volumes.find((v) => v.id === selectedVolumeId)}

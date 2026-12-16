@@ -590,7 +590,16 @@ dismissing the dialog "skips this listing", not "this Step". Skip shows "Skipped
 snapshots** button that brings the card back; Authenticate shows "Listing
 snapshots" while polkit asks, and a failed listing is a ruby alert with **Try
 again**. Without a Scan of the Volume, the screen shows the no-Scan state and no
-Gate. Once listed, each snapshot is an amber row under the badge heading "Kind",
+Gate. A cached Scan is enough: the Gate is offered on it, and the listing is placed
+on the Volume shown, read fresh, never on the cached report (D128). Below the rows a
+cyan line then reads "The rest of this Volume is from its last Scan, so a Plan here
+holds only the snapshots just listed. Scan to plan the rest.", beside a **Scan**
+button and **Review N snapshots**, which reviews the selected snapshots alone. A
+listing placed on another Volume brings the Gate back. When a Run on this Volume,
+the last one or one in History, has space not yet returned and its record holds
+what the check needs, the snapshots that may pin it gain a "Pins" column with the
+amber "may pin this" badge, and a cyan note names that Run's date and its Not yet
+returned total. Sizes still show only with quotas on (D18). Once listed, each snapshot is an amber row under the badge heading "Kind",
 grouped by Config, with mono Config, Number, Type, Date and Cleanup columns and a
 Description column (Departures 57, 58). The size column, headed "Exclusive", shows
 only when quotas are on; a cyan note says when quotas are off, could not be read,
@@ -945,9 +954,11 @@ Reconciliation after a Run:
   pre-selected (Departure 67). Snapshots `snapper-delete` refuses (0, the running
   snapshot and the default) have a disabled toggle with the reason read out.
   **Prune selected** (violet) stays disabled until a row is chosen. It deletes
-  nothing: it returns to the Overview and opens the review sheet for a new Plan
-  holding exactly the chosen snapshots, one gated `snapper-delete` Step per
-  config, and the user still presses Start run (D246). When the listing came
+  nothing: it opens the review sheet in place, over the finished Run, for a new
+  Plan holding exactly the chosen snapshots, one gated `snapper-delete` Step per
+  config, and the user still presses Start run (D246). While another Volume
+  than the Run's is shown, Prune stays disabled under a line asking to choose the
+  Run's Volume in the picker, since a review is of the Volume shown. When the listing came
   from btrfs without snapper, the panel says snapper did not list the snapshots
   and offers no Prune; when no snapshot qualifies, it says none was taken before
   this Run.
@@ -1003,6 +1014,16 @@ for the Runs:
   flagged `mayBeCompressed` adds another (D219): "Deleted is the uncompressed size
   on this compressed btrfs Volume, so part of Not yet returned may be compression,
   not space still to come." Its row's figures are unchanged.
+- **Check pinned snapshots.** An expanded Run on btrfs with snapper configured,
+  space not yet returned and a done Step that deleted a path that is not a
+  snapshot offers a secondary **Check pinned snapshots** button. It opens the
+  Run screen's check Gate card; Skip lists nothing and reads Skipped with the
+  button again; Authenticate lists, and the Run screen's Pinned by snapshots
+  panel follows, judged by the Run's recorded deleted paths, mounts and start.
+  **Prune selected** opens the review sheet in place, over History. While another
+  Volume is shown, the button gives way to a line asking to choose the Run's
+  Volume in the picker. A btrfs Run with space not yet returned, recorded before
+  History kept what the check needs, says so in a visible line instead.
 - **Loading, empty and error.** "Loading Runs…" while the history is read. With
   no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
   it finishes." When the history cannot be read, a ruby heading, the backend's

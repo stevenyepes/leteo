@@ -11,6 +11,19 @@ export interface RunVolume {
   fsType: string;
   /** The Volume's first mount target, if it had one; shown with `fsType`. */
   mountPoint: string | null;
+  /**
+   * Every mount of the Volume, in findmnt order, with its btrfs subvolume. Absent or null in
+   * records written before History could offer the pin check.
+   */
+  mounts?: RunMount[] | null;
+}
+
+/** One place the Run's Volume was mounted, as it was at Run time. */
+export interface RunMount {
+  /** The mount point. */
+  target: string;
+  /** Its btrfs subvolume; null on other filesystems. */
+  subvolume: string | null;
 }
 
 /** One Step of the Plan, as shown to the user before the Run. */
@@ -29,6 +42,11 @@ export interface PlannedStep {
    * written before moves.
    */
   destination?: string | null;
+  /**
+   * The Step's Item paths when it ended `done`, `snapper:` identifiers included; empty for any
+   * other outcome. Absent or null in records written before History could offer the pin check.
+   */
+  deletedPaths?: string[] | null;
 }
 
 /** One finished Run as the history records it. */
@@ -51,6 +69,11 @@ export interface RunRecord {
   steps: StepResult[];
   /** Space deleted against space freed, measured around the Run. */
   reconciliation: Reconciliation;
+  /**
+   * Whether the Scan the Run was planned from reported snapper configured. Absent or null in
+   * records written before History could offer the pin check.
+   */
+  snapperConfigured?: boolean | null;
 }
 
 /** Lists the recorded Runs, newest first; unreadable records are skipped. */

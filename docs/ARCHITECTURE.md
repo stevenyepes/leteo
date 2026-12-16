@@ -165,7 +165,7 @@ crate.
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
 │           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts (D137), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
-│           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
+│           │   └── history.rs         RunRecord, RunVolume, RunMount, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify, classify_enabled, DetectorInfo, detector_infos
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -1151,10 +1151,10 @@ the review changes the Plan, so its fingerprint catches it.
 - `move_targets(path)`, in `src-tauri/src/commands/volumes.rs`, lists the Volumes
   the Item at `path` in the stored Scan could be moved to, each with its fit (see
   the Move preflight below). Nothing is moved.
-- `list_snapshots()`, in `src-tauri/src/commands/snapshots.rs`, takes no arguments,
-  launches the helper's read-only query ops and puts snapper's snapshots into the
-  stored Scan (see [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing
-  is deleted.
+- `list_snapshots(volumeId)`, in `src-tauri/src/commands/snapshots.rs`, launches
+  the helper's read-only query ops and puts snapper's snapshots into the stored
+  Scan of the Volume shown, or a stand-in for it (see
+  [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing is deleted.
 
 **The user's protected paths are read fresh** (D138). `preflight` and `start_run`
 load `settings.json` with `settings_store::load` on every call, on the blocking
@@ -1518,12 +1518,16 @@ returned an error before any Step, writes nothing and still reads no clock. The
 line is the pure `leteo_core::domain::RunRecord`, built by `RunRecord::new`: schema
 version 1, an id `{startedAt}-{pid}-{n}`, `startedAt` (the clock read just after
 the whole-Run check, before the first `df` reading), `endedAt` (the
-Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type and
-first mount target), the reviewed Plan's fingerprint, every Plan Step in Plan order
-with its title, exact `display`, expected bytes, whether it is a Gate and, for a Move
-Step, its `destination` (`null` for any other Step; older records lack the key and
-read as `null`), and the
-report's Step results and Reconciliation unchanged. It is camelCase JSON, the same
+Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type, first
+mount target and every mount with its btrfs subvolume, `mounts`), the reviewed
+Plan's fingerprint, every Plan Step in Plan order with its title, exact `display`,
+expected bytes, whether it is a Gate, for a Move Step its `destination` (`null` for
+any other Step; older records lack the key and read as `null`) and its
+`deletedPaths` (its Item paths when it ended `done`, else empty), the report's Step
+results and Reconciliation unchanged, and `snapperConfigured` from the Scan the Run
+was planned from. `mounts`, `deletedPaths` and `snapperConfigured` are what
+History's pin check needs; records written before them lack the keys, read as
+`null` under the same schema version, and offer no check. It is camelCase JSON, the same
 shape the IPC sends. A non-UTF-8 path in a Step result is written with U+FFFD in
 place of each invalid sequence (D155); it is for display only and never read back
 as a path.
@@ -1555,7 +1559,9 @@ as a path.
   unresolved data dir or a file that cannot be opened or read is the command's
   error.
 - **Display only.** A `RunRecord`, or any type read back from the file, is never
-  fed into a Plan, a preflight or a Run.
+  fed into a Plan, a preflight or a Run. History's pin check reads a record only
+  to judge which freshly listed snapshots may pin its space; what it prunes is
+  those listed snapshots, through `build_plan`.
 
 **The audit log, read back** (D207–D210). History also lists the helper's
 privileged actions. `list_privileged_actions` takes **no arguments**: it passes
@@ -1644,8 +1650,8 @@ The card is the Run's Gate card. Its launch line and op lines come from
 `{"op":"qgroup-show"}`). Until that description arrives, Authenticate is not
 offered. If it fails, the screen shows an alert and still offers no
 Authenticate. **Skip** lists nothing. **Authenticate** invokes
-`list_snapshots()`, which takes no arguments: the ops are fixed in Rust and the
-webview chooses none of them. There is no `GateWaiting` and no `answer_gate`
+`list_snapshots(volumeId)`: the ops are fixed in Rust and the webview chooses none
+of them, only the Volume the snapshots are placed on, the one it shows. There is no `GateWaiting` and no `answer_gate`
 round trip. The command runs `adapters/snapshots.rs::list_snapshots` on a blocking
 thread.
 
@@ -1656,7 +1662,12 @@ holds its ops. Its card is the same Gate card, from `snapshot_listing_gate()`;
 it is answered in the webview, through the same `authenticateListing()` in
 `src/state/snapshots.ts`, and never sent automatically: only the row's
 **Authenticate** sends it. Which listed snapshots may pin, and pruning them as a
-new Plan, are decided in the webview (`src/state/pinned.ts`).
+new Plan, are decided in the webview (`src/state/pinned.ts`). History sends it
+too, from **Check pinned snapshots** on a recorded Run, with the same card and
+panel, judged by the record's `deletedPaths`, `mounts` and `startedAt`; it is
+offered only while the Run's Volume is the one shown, so the listing never
+replaces the shown Volume's Scan. Prune, from either, opens the review sheet in
+place through the review host.
 
 - **Busy slots.** `RunSession::begin_listing` holds the Run's and the Scan's busy
   slots for the whole listing, so a Run, a Scan and a listing never overlap. While
@@ -1664,8 +1675,20 @@ new Plan, are decided in the webview (`src/state/pinned.ts`).
   accepted. A Scan, rescan or Run refused meanwhile reads "Snapshots are being
   listed; answer or dismiss the polkit dialog first." (`ScanError::Listing`,
   `RunError::Listing`), and the listing panel says no Scan or Run can start until
-  the dialog is answered or dismissed. With no stored Scan, the listing is refused
-  before anything launches.
+  the dialog is answered or dismissed.
+- **The Volume shown, read fresh when needed.** `list_snapshots_for` takes the
+  Volume the webview shows. When the stored Scan is of it, the listing goes into
+  that Scan. Otherwise, such as right after launch with a cached report on screen,
+  the Volume is read fresh through `volumes::detect` (findmnt, as `list_volumes`
+  reads it), never from the cached report, after the busy slots are taken and
+  before anything launches; a Volume no longer mounted refuses the listing. Only
+  a snapper listing then stores anything: `LastScan::for_listing`, a stand-in
+  whose report holds the listed Snapshots Category alone, no walked root and
+  `walked: false`, replacing the stored Scan. Its snapshots are freshly listed
+  (never cached, D246), so they may enter a Plan; no cached Item can, since Rust
+  never holds one (D128). `run_rescan` refuses a stand-in as `NoPreviousScan`. A
+  listing that is skipped, fails or is btrfs leaves the stored Scan as it was. The
+  webview merges the Category only into a held report of the listed Volume.
 - **The helper first.** `helper_installed()` is read first, as for a gated Step.
   Without the helper nothing launches, and the outcome is `skipped`
   (`helper-missing`) (D187).
