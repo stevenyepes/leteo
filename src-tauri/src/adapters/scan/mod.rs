@@ -34,7 +34,8 @@ use std::num::NonZeroUsize;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::adapters::pins::{indexes_pins_at, pins_of};
@@ -47,9 +48,10 @@ use leteo_core::detectors::{
 };
 use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
-    CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, HostContext, Item, Pin, PinIndex,
-    ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome, ScanProgress,
-    ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume, HF_HUB,
+    CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, FoundSoFar, HostContext, Item,
+    Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
+    ScanProgress, ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume,
+    HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -88,6 +90,10 @@ pub struct ScanInput<'a> {
     pub threads: NonZeroUsize,
     /// How long each probe may run.
     pub probe_timeout: Duration,
+    /// Whether a Scan also sizes the detectors' known locations alongside
+    /// the walk and sends them as early findings ([`early_findings`]). A
+    /// rescan ignores it.
+    pub early_findings: bool,
 }
 
 /// Why a Scan or a rescan could not run or finish.
@@ -516,6 +522,7 @@ pub fn run_scan(
         registry: REGISTRY,
         threads: threads(),
         probe_timeout: PROBE_TIMEOUT,
+        early_findings: true,
     };
     let mut outcome = scan(&input, run.cancel_flag(), progress)?;
     if let ScanOutcome::Completed { report } = &mut outcome {
@@ -569,6 +576,7 @@ pub fn run_rescan(
         registry: REGISTRY,
         threads: threads(),
         probe_timeout: PROBE_TIMEOUT,
+        early_findings: false,
     };
     let outcome = rescan(&input, &report, id, run.cancel_flag(), progress)?;
     if let RescanOutcome::Completed { category } = &outcome {
@@ -758,6 +766,12 @@ enum Found {
 /// `progress` receives what the walk has counted so far, on the calling
 /// thread after a directory is listed, at most once per
 /// [`ProgressThrottle::INTERVAL_MS`]. The first directory is always reported.
+/// Each message also carries the time since the Scan started, the Volume's
+/// used bytes, and, with `input.early_findings`, the [`early_findings`]
+/// totals that arrived since the last message. The early pass runs on its
+/// own thread beside the walk and is stopped once the walk ends or is
+/// cancelled; what it had not sent by then is dropped, since the completed
+/// report supersedes it. It never changes the report.
 ///
 /// # Errors
 ///
@@ -828,28 +842,69 @@ fn scan_with_clock(
     let mut denied = Vec::new();
     let mut pins = PinIndex::default();
     let mut throttle = ProgressThrottle::new();
-    let walked = walk(roots, &options, visit, |listed| {
-        if throttle.should_emit(clock()) {
-            progress(ScanProgress {
-                files: listed.totals.files,
-                bytes: listed.totals.bytes,
-                current_path: listed.path.to_string_lossy().into_owned(),
-            });
-        }
-        let Some(reported) = listed.report else {
-            return;
+    let (found_tx, found_rx) = mpsc::channel::<FoundSoFar>();
+    // Ends the early pass: set once the walk is over, or as soon as the
+    // coordinator sees the Scan's cancel flag.
+    let early_stop = AtomicBool::new(false);
+    let walked = thread::scope(|scope| {
+        let early = if input.early_findings {
+            let stop = &early_stop;
+            thread::Builder::new()
+                .name("leteo-scan-early".to_owned())
+                .spawn_scoped(scope, move || {
+                    early_findings(input, stop, &mut |found| {
+                        // The receiver outlives this thread; a failed send
+                        // only loses a display figure.
+                        let _ = found_tx.send(found);
+                    });
+                })
+                // Without the thread the Scan only loses its early figures.
+                .inspect_err(|e| eprintln!("[leteo] no early findings: {e}"))
+                .ok()
+        } else {
+            drop(found_tx);
+            None
         };
-        pins.insert(listed.path, reported.pins);
-        match reported.found {
-            Some(Found::Item(n, item)) => {
-                items.insert(n, *item);
+        let walked = walk(roots, &options, visit, |listed| {
+            if cancel.load(Ordering::Relaxed) {
+                early_stop.store(true, Ordering::Relaxed);
             }
-            Some(Found::CacheEntry(m, path)) => {
-                entries.insert(m, path);
+            let now = clock();
+            if throttle.should_emit(now) {
+                progress(ScanProgress {
+                    files: listed.totals.files,
+                    bytes: listed.totals.bytes,
+                    current_path: listed.path.to_string_lossy().into_owned(),
+                    elapsed_ms: now,
+                    used_bytes: input.volume.used_bytes,
+                    // Only on an emission, so the throttle bounds them too.
+                    found: found_rx.try_iter().collect(),
+                });
             }
-            Some(Found::Denied(path)) => denied.push(path),
-            None => {}
+            let Some(reported) = listed.report else {
+                return;
+            };
+            pins.insert(listed.path, reported.pins);
+            match reported.found {
+                Some(Found::Item(n, item)) => {
+                    items.insert(n, *item);
+                }
+                Some(Found::CacheEntry(m, path)) => {
+                    entries.insert(m, path);
+                }
+                Some(Found::Denied(path)) => denied.push(path),
+                None => {}
+            }
+        });
+        // The walk's own figures supersede the early ones from here on.
+        early_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = early {
+            // A panic there loses only display figures; the Scan goes on.
+            if handle.join().is_err() {
+                eprintln!("[leteo] the early findings pass panicked");
+            }
         }
+        walked
     });
     let walked = match walked {
         Ok(walked) => walked,
@@ -1083,37 +1138,28 @@ fn rescan_with_clock(
         }
     }
 
-    let mut units = Vec::with_capacity(kept.len());
-    for (n, (path, _)) in kept.iter().enumerate() {
-        // Gone since it was classified: it is simply not walked.
-        let Ok(mut unit) = Unit::root(path.clone(), None, Arc::default()) else {
-            continue;
-        };
-        // Owned by an Item from the start, so it is sized whole and nothing
-        // inside it is offered to the visitor.
-        unit.owner = Owner::Item(n);
-        units.push(unit);
-    }
-    let exclude: BTreeSet<PathBuf> = input.settings.excluded_paths.iter().cloned().collect();
-    let options = WalkOptions {
-        threads: input.threads,
-        cancel: Some(cancel),
-        skip: &input.skip,
-        exclude: &exclude,
-        wanted: &wanted,
-        // A rescan lists one Category, never a file pass's.
-        files: FileFloors::NONE,
-    };
+    let paths: Vec<&Path> = kept.iter().map(|(path, _)| path.as_path()).collect();
     let mut throttle = ProgressThrottle::new();
-    let walked = walk(units, &options, keep_owner, |listed: Listed<'_, ()>| {
-        if throttle.should_emit(clock()) {
-            progress(ScanProgress {
-                files: listed.totals.files,
-                bytes: listed.totals.bytes,
-                current_path: listed.path.to_string_lossy().into_owned(),
-            });
-        }
-    });
+    let walked = size_whole(
+        &paths,
+        input,
+        input.threads,
+        cancel,
+        &wanted,
+        |listed: Listed<'_, ()>| {
+            let now = clock();
+            if throttle.should_emit(now) {
+                progress(ScanProgress {
+                    files: listed.totals.files,
+                    bytes: listed.totals.bytes,
+                    current_path: listed.path.to_string_lossy().into_owned(),
+                    elapsed_ms: now,
+                    used_bytes: input.volume.used_bytes,
+                    found: Vec::new(),
+                });
+            }
+        },
+    );
     let walked = match walked {
         Ok(walked) => walked,
         Err(_) if cancel.load(Ordering::Relaxed) => return Ok(RescanOutcome::Cancelled),
@@ -1175,6 +1221,226 @@ fn rescan_with_clock(
     let category =
         core_scan::category_result(id, category, label, findings, input.now, input.settings);
     Ok(RescanOutcome::Completed { category })
+}
+
+/// Walks each of `paths` whole, as the Scan sizes a claimed Item: the `n`th
+/// path's bytes count towards [`Owner::Item`]`(n)`, nothing inside is offered
+/// to the registry, and the walk keeps the Scan's rules: never off the
+/// path's own device, never through a symlink, never into `input.skip` or an
+/// excluded path, one `(dev, ino)` set across them all. A path gone since it
+/// was chosen is simply not walked. `on_dir` is called after each directory
+/// is listed, on the calling thread.
+///
+/// # Errors
+///
+/// Those of [`walk`]: no worker could start, one panicked, or `cancel` was
+/// set.
+fn size_whole(
+    paths: &[&Path],
+    input: &ScanInput<'_>,
+    threads: NonZeroUsize,
+    cancel: &AtomicBool,
+    wanted: &Wanted,
+    on_dir: impl FnMut(Listed<'_, ()>),
+) -> io::Result<walker::Walked> {
+    let mut units = Vec::with_capacity(paths.len());
+    for (n, path) in paths.iter().enumerate() {
+        // Gone since it was classified: it is simply not walked.
+        let Ok(mut unit) = Unit::root(path.to_path_buf(), None, Arc::default()) else {
+            continue;
+        };
+        // Owned by an Item from the start, so it is sized whole and nothing
+        // inside it is offered to the visitor.
+        unit.owner = Owner::Item(n);
+        units.push(unit);
+    }
+    let exclude: BTreeSet<PathBuf> = input.settings.excluded_paths.iter().cloned().collect();
+    let options = WalkOptions {
+        threads,
+        cancel: Some(cancel),
+        skip: &input.skip,
+        exclude: &exclude,
+        wanted,
+        // One Category at a time, never a file pass's.
+        files: FileFloors::NONE,
+    };
+    walk(units, &options, keep_owner, on_dir)
+}
+
+/// The most worker threads the early pass walks with, beside the Scan's own.
+const EARLY_THREADS: usize = 2;
+
+/// The emergency fast path: sizes each enabled detector's known locations
+/// while the full walk runs, and hands each Category's total to `emit` as
+/// soon as it is measured, so a full disk shows where its space went within
+/// seconds.
+///
+/// The locations are those a rescan starts from, less the last Scan's Items:
+/// each detector's [`known_roots`](core_scan::known_roots), a pattern's `*`
+/// expanded one level, and for `cache-remainder` every directory directly
+/// inside `home/.cache`. Each must pass the rescan's checks
+/// ([`walk_root_of`]: a directory under a walked root, on its device, with no
+/// symlink on the way, outside `input.skip` and every excluded path) and be
+/// won by its own Category ([`accept`]). A location inside another kept one
+/// is dropped, so nothing is counted twice. Each Category's locations are
+/// then sized by [`size_whole`], on at most [`EARLY_THREADS`] workers, in
+/// registry order with `cache-remainder` after them; the remainder rule
+/// treats every other early Item as claimed. Probe detectors run last, each
+/// through [`run_probe`], since a probe may take seconds.
+///
+/// A Category that found nothing is not emitted. These figures are display
+/// data: the completed Scan replaces them, and a Plan is never built from
+/// them. A figure is only emitted whole: `stop` ends the pass between
+/// directories or kills a running probe, and what was being measured is
+/// dropped.
+fn early_findings(input: &ScanInput<'_>, stop: &AtomicBool, emit: &mut dyn FnMut(FoundSoFar)) {
+    let excluded = &input.settings.excluded_paths;
+    let enabled = |id| input.settings.detector_enabled(id);
+    let walk_roots: Vec<(&Path, u64)> = input
+        .roots
+        .iter()
+        .filter_map(|root| {
+            let meta = fs::symlink_metadata(root).ok()?;
+            meta.is_dir().then_some((root.as_path(), meta.dev()))
+        })
+        .collect();
+    let wanted = Wanted::from_registry(input.registry);
+
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    for detector in input.registry.iter().filter(|d| enabled(d.id)) {
+        let known = core_scan::known_roots(detector, input.home, input.host);
+        let expanded = known.patterns.iter().flat_map(|p| expand_pattern(p));
+        candidates.extend(
+            known
+                .exact
+                .into_iter()
+                .chain(expanded)
+                .map(|p| (p, detector.id)),
+        );
+    }
+    if enabled(cache_remainder::ID) {
+        let entries = child_dirs(&input.home.join(".cache"));
+        candidates.extend(entries.into_iter().map(|p| (p, cache_remainder::ID)));
+    }
+    candidates.retain(|(path, _)| !is_excluded(path, excluded));
+
+    let mut accepted: Vec<(PathBuf, &'static str, Accepted)> = Vec::new();
+    for (path, id) in candidates {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some((walk_root, dev)) = walk_root_of(&path, &walk_roots, &input.skip, excluded) else {
+            continue;
+        };
+        if let Some(found) = accept(&path, walk_root, dev, id, input, &wanted) {
+            accepted.push((path, id, found));
+        }
+    }
+    // Ancestors sort before their descendants; an equal path is a duplicate.
+    accepted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut kept: Vec<(PathBuf, &'static str, Accepted)> = Vec::with_capacity(accepted.len());
+    for found in accepted {
+        if !kept.iter().any(|(k, _, _)| found.0.starts_with(k)) {
+            kept.push(found);
+        }
+    }
+
+    let threads = NonZeroUsize::new(EARLY_THREADS).map_or(input.threads, |n| n.min(input.threads));
+    let mut claimed: Vec<Item> = Vec::new();
+    let mut probes: Vec<(&Detector, Findings)> = Vec::new();
+    let mut entries: Vec<CacheEntry> = Vec::new();
+    let mut incomplete_entries: Vec<PathBuf> = Vec::new();
+    let ids = input
+        .registry
+        .iter()
+        .map(|d| d.id)
+        .chain([cache_remainder::ID]);
+    for id in ids {
+        let group: Vec<&(PathBuf, &'static str, Accepted)> =
+            kept.iter().filter(|(_, owner, _)| *owner == id).collect();
+        let detector = detector_in(input.registry, id);
+        let probe = detector.filter(|d| matches!(d.signature, Signature::Probe { .. }));
+        if group.is_empty() && probe.is_none() {
+            continue;
+        }
+        let paths: Vec<&Path> = group.iter().map(|(path, _, _)| path.as_path()).collect();
+        let Ok(walked) = size_whole(&paths, input, threads, stop, &wanted, |_| {}) else {
+            return;
+        };
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut findings = Findings::default();
+        for (n, (_, _, found)) in group.into_iter().enumerate() {
+            let size = walked.sizes.get(&Owner::Item(n)).copied().unwrap_or(0);
+            let complete = !walked.incomplete.contains(&Owner::Item(n));
+            match found {
+                Accepted::Item(item) => {
+                    let item = Item {
+                        size_bytes: size,
+                        ..Item::clone(item)
+                    };
+                    claimed.push(item.clone());
+                    findings.items.push((item, complete));
+                }
+                Accepted::CacheEntry(path) => {
+                    if !complete {
+                        incomplete_entries.push(path.clone());
+                    }
+                    entries.push(CacheEntry {
+                        size_bytes: size,
+                        path: path.clone(),
+                    });
+                }
+            }
+        }
+        match detector {
+            Some(d) if probe.is_some() => probes.push((d, findings)),
+            Some(d) => emit_found(d.id, d.category, d.label, findings, input, emit),
+            None => {
+                findings.items =
+                    remainder_items(input.home, &entries, &incomplete_entries, &claimed);
+                emit_found(
+                    cache_remainder::ID,
+                    cache_remainder::CATEGORY,
+                    cache_remainder::LABEL,
+                    findings,
+                    input,
+                    emit,
+                );
+            }
+        }
+    }
+    for (detector, mut findings) in probes {
+        if run_probe(detector, input, stop, &mut findings).is_err() {
+            return;
+        }
+        emit_found(
+            detector.id,
+            detector.category,
+            detector.label,
+            findings,
+            input,
+            emit,
+        );
+    }
+}
+
+/// Assembles `findings` as the Scan would, and emits its early total unless
+/// it found nothing.
+fn emit_found(
+    id: &'static str,
+    category: leteo_core::domain::Category,
+    label: &'static str,
+    findings: Findings,
+    input: &ScanInput<'_>,
+    emit: &mut dyn FnMut(FoundSoFar),
+) {
+    let result =
+        core_scan::category_result(id, category, label, findings, input.now, input.settings);
+    if let Some(found) = FoundSoFar::of(&result) {
+        emit(found);
+    }
 }
 
 /// The visitor of a rescan's walk, which never runs: every root is owned by

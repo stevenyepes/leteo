@@ -6,7 +6,8 @@ use crate::adapters::scan::{self, ScanSession};
 use crate::adapters::{scan_cache, settings_store};
 
 /// Scans the Volume whose UUID is `volume_id` with the settings in
-/// `app_config_dir()`, sending its progress on `on_progress`. Settings that
+/// `app_config_dir()`, sending its progress, early findings included, on
+/// `on_progress`. Settings that
 /// cannot be read fail the Scan, never fall back to the defaults, so a
 /// protected path is never lost. A completed report is kept for `rescan_category` and
 /// written to the scan cache under `app_cache_dir()`. A cache that cannot be
