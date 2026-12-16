@@ -22,8 +22,15 @@ jobs:
   # `Initial commit` is already on main, so it is never in that range and needs
   # no `from` SHA or grandfathering (OQ7). fetch-depth 50 is enough to resolve
   # any realistic push range.
+  #
+  # Dependabot's squash commits are skipped for the same reason its PRs skip
+  # the `commits` job below: a squash takes the PR body as the commit body, and
+  # Dependabot's bodies carry release-note links longer than
+  # body-max-line-length. Their subject is the PR title, already linted by the
+  # `title` job before the merge. main takes squash merges only, so a push
+  # carries one commit and its head commit's author is that commit's author.
   lint:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.event.head_commit.author.name != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
