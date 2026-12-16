@@ -1287,6 +1287,73 @@ describe('RunView Reconciliation', () => {
   });
 });
 
+describe('RunView gap causes', () => {
+  function region(): HTMLElement {
+    return screen.getByRole('region', { name: 'Reconciliation' });
+  }
+
+  it('lists each cause under a folded summary, only returning causes amber', async () => {
+    const run = startRun();
+    await act(async () =>
+      run.resolve(
+        reconciled({
+          gainedBytes: 10_000_000,
+          notYetReturnedBytes: 30_000_000,
+          mayBeCompressed: true,
+          gapCauses: [
+            {
+              cause: 'open-files',
+              processes: [{ pid: 41, process: 'firefox', bytes: 20_000_000 }],
+              uninspectedProcesses: 3,
+              bytes: 20_000_000,
+              returnsOnItsOwn: true,
+            },
+            { cause: 'compression', bytes: null, returnsOnItsOwn: false },
+            { cause: 'unexplained', bytes: 10_000_000, returnsOnItsOwn: false },
+          ],
+        }),
+      ),
+    );
+
+    const summary = within(region()).getByText('Why hasn’t all of it come back?');
+    expect(summary.tagName).toBe('SUMMARY');
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    const rows = within(region()).getAllByRole('listitem');
+    expect(rows.map((row) => row.querySelector('.run-gap__title')?.textContent)).toEqual([
+      'Held open by running programs',
+      'Compression',
+      'Not accounted for',
+    ]);
+    const sizes = rows.map((row) => row.querySelector('.run-gap__bytes'));
+    expect(sizes.map((size) => size?.textContent)).toEqual([
+      formatBytes(20_000_000),
+      'unknown',
+      formatBytes(10_000_000),
+    ]);
+    expect(sizes[0]).toHaveClass('mono', 'run-gap__bytes--pending');
+    expect(sizes[1]).not.toHaveClass('run-gap__bytes--pending');
+    expect(sizes[2]).not.toHaveClass('run-gap__bytes--pending');
+    expect(
+      within(rows[0] as HTMLElement).getByText(
+        `Closing firefox (pid 41) frees about ${formatBytes(20_000_000)}.`,
+      ),
+    ).toHaveClass('run-gap__action');
+    expect(rows[0]).toHaveTextContent('3 processes could not be inspected, e.g. system services.');
+    // The listed compression cause replaces the older one-line note.
+    expect(within(region()).queryByText(/Free space gained is what the disk got back/)).toBeNull();
+    expect(region().querySelector('.run-gap [style]')).toBeNull();
+  });
+
+  it('shows no panel for a Reconciliation without causes, as older records have', async () => {
+    const run = startRun();
+    await act(async () =>
+      run.resolve(reconciled({ gainedBytes: 10_000_000, notYetReturnedBytes: 30_000_000 })),
+    );
+
+    expect(within(region()).queryByText('Why hasn’t all of it come back?')).toBeNull();
+  });
+});
+
 describe('RunView snapshot check', () => {
   const btrfs: Volume = {
     uuid: '0f3c2a1e-7b4d-4e8a-9c21-5d6e7f809a1b',

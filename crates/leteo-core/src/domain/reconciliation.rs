@@ -2,6 +2,16 @@ use std::path::Path;
 
 use super::{Plan, StepKind, StepOutcome, StepResult, Volume};
 
+/// One `df` reading of a mount point: the bytes available to an
+/// unprivileged user and the bytes in use, read together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DfReading {
+    /// `df --output=avail`: free blocks less the reserved ones, clamped at 0.
+    pub avail_bytes: u64,
+    /// `df --output=used`: total blocks less free blocks, never clamped.
+    pub used_bytes: u64,
+}
+
 /// The Reconciliation of one Run: the space it deleted against the space the
 /// Volume actually gained, measured with df around the Run.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,18 +26,36 @@ pub struct Reconciliation {
     /// written before Moves, which read as `0`.
     #[serde(default)]
     pub moved_bytes: u64,
-    /// The Volume's available bytes before the first Step, if read.
+    /// The Volume's available bytes before the first Step, if read. Shown,
+    /// never used for gained: on a full ext4 it is clamped at 0 by the
+    /// reserved blocks.
     pub avail_before_bytes: Option<u64>,
     /// The Volume's available bytes after the last Step, if read.
     pub avail_after_bytes: Option<u64>,
-    /// `avail_after − avail_before`, clamped to the `i64` range; negative when
-    /// something else wrote to the Volume during the Run. Computed from the
-    /// two reported readings; `None` when either is `None`.
+    /// The Volume's used bytes before the first Step, read with the same
+    /// `df` as `avail_before_bytes`. Absent from records written before
+    /// gained was measured from used, which read as `None`.
+    #[serde(default)]
+    pub used_before_bytes: Option<u64>,
+    /// The Volume's used bytes after the last Step, as `used_before_bytes`.
+    #[serde(default)]
+    pub used_after_bytes: Option<u64>,
+    /// `used_before − used_after`, clamped to the `i64` range; negative when
+    /// something else wrote more to the Volume during the Run than it freed.
+    /// `None` when either used reading is `None`. Records written before
+    /// used was read hold `avail_after − avail_before` here.
     pub gained_bytes: Option<i64>,
-    /// `max(0, deleted − gained)`, from the unclamped gained and clamped to the
-    /// `u64` range. Exceeds `deleted_bytes` when gained is negative (deleted
-    /// 100, gained −10 → 110). `None` when gained is `None`.
+    /// `deleted − gained`, clamped to `0..=deleted_bytes`: never more than
+    /// the Run deleted, so a negative gained does not inflate it. `None` when
+    /// gained is `None`. Records written before the clamp may exceed
+    /// `deleted_bytes` (deleted 100, gained −10 → 110).
     pub not_yet_returned_bytes: Option<u64>,
+    /// What other writers added to the Volume during the Run beyond what it
+    /// freed: `−gained` when gained is negative, else 0. It is the part of
+    /// `deleted − gained` past `deleted_bytes` that the clamp leaves out of
+    /// `not_yet_returned_bytes`. Absent from older records, which read as 0.
+    #[serde(default)]
+    pub other_writes_bytes: u64,
     /// When the after reading was taken, in Unix seconds.
     pub measured_at: i64,
     /// True when the numbers were published before btrfs settled: on a btrfs
@@ -44,48 +72,66 @@ pub struct Reconciliation {
     /// Absent from records written before it, which read as `false`.
     #[serde(default)]
     pub may_be_compressed: bool,
+    /// Why `not_yet_returned_bytes` has not come back, cause by cause, from
+    /// [`super::attribute_gap`]. Empty when nothing is missing, in interim
+    /// [`super::RunEvent::Settling`] events, and in records written before
+    /// the attribution.
+    #[serde(default)]
+    pub gap_causes: Vec<super::GapCause>,
 }
 
-/// Reconciles `deleted_bytes` against the availability readings taken before
-/// and after a Run, one per touched mount point in the same order (D137).
+/// Reconciles `deleted_bytes` against the `df` readings taken before and
+/// after a Run, one per touched mount point in the same order (D146, D147).
 /// A Volume is one filesystem, so every mount point reports the same space and
 /// the readings are never summed: the before reading is the first `Some` in
 /// `before`, the after reading the first `Some` in `after`, whatever their
-/// index, and gained and not-yet come from exactly those two. They are `None`
-/// only when either side has no reading. `moved_bytes`, from [`moved_bytes`],
-/// is copied through and leaves the arithmetic alone.
+/// index. Gained is measured from their used bytes, which ext4's reserved
+/// blocks never clamp, and their available bytes are copied through for
+/// display. Gained and not-yet are `None` only when either side has no
+/// reading. `moved_bytes`, from [`moved_bytes`], is copied through and leaves
+/// the arithmetic alone. [`Reconciliation::gap_causes`] is left empty.
 pub fn reconcile(
     deleted_bytes: u64,
     moved_bytes: u64,
-    before: &[Option<u64>],
-    after: &[Option<u64>],
+    before: &[Option<DfReading>],
+    after: &[Option<DfReading>],
     measured_at: i64,
     may_still_be_settling: bool,
     may_be_compressed: bool,
 ) -> Reconciliation {
-    let avail_before_bytes = before.iter().find_map(|reading| *reading);
-    let avail_after_bytes = after.iter().find_map(|reading| *reading);
-    let (gained_bytes, not_yet_returned_bytes) = match avail_before_bytes.zip(avail_after_bytes) {
-        Some((before, after)) => {
-            let gained = i128::from(after) - i128::from(before);
-            let not_yet = (i128::from(deleted_bytes) - gained).max(0);
-            let gained_clamped =
-                i64::try_from(gained).unwrap_or(if gained < 0 { i64::MIN } else { i64::MAX });
-            let not_yet_clamped = u64::try_from(not_yet).unwrap_or(u64::MAX);
-            (Some(gained_clamped), Some(not_yet_clamped))
-        }
-        None => (None, None),
-    };
+    let first_before = before.iter().find_map(|reading| *reading);
+    let first_after = after.iter().find_map(|reading| *reading);
+    let (gained_bytes, not_yet_returned_bytes, other_writes_bytes) =
+        match first_before.zip(first_after) {
+            Some((before, after)) => {
+                let gained = i128::from(before.used_bytes) - i128::from(after.used_bytes);
+                let missing = i128::from(deleted_bytes) - gained;
+                let not_yet = missing.clamp(0, i128::from(deleted_bytes));
+                let other = (-gained).max(0);
+                let gained_clamped =
+                    i64::try_from(gained).unwrap_or(if gained < 0 { i64::MIN } else { i64::MAX });
+                (
+                    Some(gained_clamped),
+                    Some(u64::try_from(not_yet).unwrap_or(u64::MAX)),
+                    u64::try_from(other).unwrap_or(u64::MAX),
+                )
+            }
+            None => (None, None, 0),
+        };
     Reconciliation {
         deleted_bytes,
         moved_bytes,
-        avail_before_bytes,
-        avail_after_bytes,
+        avail_before_bytes: first_before.map(|r| r.avail_bytes),
+        avail_after_bytes: first_after.map(|r| r.avail_bytes),
+        used_before_bytes: first_before.map(|r| r.used_bytes),
+        used_after_bytes: first_after.map(|r| r.used_bytes),
         gained_bytes,
         not_yet_returned_bytes,
+        other_writes_bytes,
         measured_at,
         may_still_be_settling,
         may_be_compressed,
+        gap_causes: Vec::new(),
     }
 }
 
@@ -238,13 +284,14 @@ pub fn settle_window(volume: &Volume, targets: &[String]) -> Option<SettleWindow
 pub struct SettleReading {
     /// Seconds since the first after reading, from a monotonic clock.
     pub elapsed_secs: u64,
-    /// The first `Some` available-bytes reading of that re-reading, if any.
-    pub avail: Option<u64>,
+    /// The used bytes of the first `Some` reading of that re-reading, if
+    /// any: what gained is measured from.
+    pub used: Option<u64>,
 }
 
 /// Whether the settle wait ends with `current` (D275): its deadline has
 /// passed, or `previous` and `current` were both taken at least one commit
-/// interval in and read the same `Some` available bytes. A `None` reading
+/// interval in and read the same `Some` used bytes. A `None` reading
 /// never agrees, so without readings the wait runs to the deadline.
 pub fn settled(
     window: SettleWindow,
@@ -257,8 +304,8 @@ pub fn settled(
     previous.is_some_and(|previous| {
         previous.elapsed_secs >= window.commit_secs
             && current.elapsed_secs >= window.commit_secs
-            && previous.avail.is_some()
-            && previous.avail == current.avail
+            && previous.used.is_some()
+            && previous.used == current.used
     })
 }
 
@@ -297,27 +344,84 @@ mod tests {
         touched_mounts(volume, paths.iter().map(Path::new))
     }
 
+    /// A reading of `avail` available and `used` used bytes.
+    fn df(avail_bytes: u64, used_bytes: u64) -> Option<DfReading> {
+        Some(DfReading {
+            avail_bytes,
+            used_bytes,
+        })
+    }
+
     #[test]
     fn gained_less_than_deleted_leaves_the_rest_not_yet_returned() {
-        let r = reconcile(100, 0, &[Some(1000)], &[Some(1060)], 0, false, false);
+        let r = reconcile(
+            100,
+            0,
+            &[df(1000, 5000)],
+            &[df(1060, 4940)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.avail_before_bytes, Some(1000));
         assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.used_before_bytes, Some(5000));
+        assert_eq!(r.used_after_bytes, Some(4940));
         assert_eq!(r.gained_bytes, Some(60));
         assert_eq!(r.not_yet_returned_bytes, Some(40));
+        assert_eq!(r.other_writes_bytes, 0);
+        assert!(r.gap_causes.is_empty());
     }
 
     #[test]
     fn gained_more_than_deleted_leaves_nothing_not_yet_returned() {
-        let r = reconcile(100, 0, &[Some(1000)], &[Some(1250)], 0, false, false);
+        let r = reconcile(
+            100,
+            0,
+            &[df(1000, 5000)],
+            &[df(1250, 4750)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.gained_bytes, Some(250));
         assert_eq!(r.not_yet_returned_bytes, Some(0));
+        assert_eq!(r.other_writes_bytes, 0);
     }
 
     #[test]
-    fn negative_gained_makes_not_yet_returned_exceed_deleted() {
-        let r = reconcile(100, 0, &[Some(1000)], &[Some(990)], 0, false, false);
+    fn negative_gained_clamps_not_yet_returned_to_deleted_and_counts_other_writes() {
+        let r = reconcile(100, 0, &[df(1000, 5000)], &[df(990, 5010)], 0, false, false);
         assert_eq!(r.gained_bytes, Some(-10));
-        assert_eq!(r.not_yet_returned_bytes, Some(110));
+        assert_eq!(r.not_yet_returned_bytes, Some(100));
+        assert_eq!(r.other_writes_bytes, 10);
+    }
+
+    #[test]
+    fn zero_gained_leaves_all_of_deleted_not_yet_returned_and_no_other_writes() {
+        let r = reconcile(
+            100,
+            0,
+            &[df(1000, 5000)],
+            &[df(1000, 5000)],
+            0,
+            false,
+            false,
+        );
+        assert_eq!(r.gained_bytes, Some(0));
+        assert_eq!(r.not_yet_returned_bytes, Some(100));
+        assert_eq!(r.other_writes_bytes, 0);
+    }
+
+    /// On a full ext4, avail is clamped at 0 by the reserved blocks before and
+    /// after; used still moves by what was freed.
+    #[test]
+    fn gained_comes_from_used_so_a_full_ext4_does_not_hide_what_was_freed() {
+        let r = reconcile(100, 0, &[df(0, 5000)], &[df(0, 4900)], 0, false, false);
+        assert_eq!(r.avail_before_bytes, Some(0));
+        assert_eq!(r.avail_after_bytes, Some(0));
+        assert_eq!(r.gained_bytes, Some(100));
+        assert_eq!(r.not_yet_returned_bytes, Some(0));
     }
 
     #[test]
@@ -325,23 +429,27 @@ mod tests {
         let r = reconcile(
             100,
             0,
-            &[Some(1000), Some(2000)],
+            &[df(1000, 5000), df(2000, 4000)],
             &[None, None],
             0,
             false,
             false,
         );
         assert_eq!(r.avail_before_bytes, Some(1000));
+        assert_eq!(r.used_before_bytes, Some(5000));
         assert_eq!(r.avail_after_bytes, None);
+        assert_eq!(r.used_after_bytes, None);
         assert_eq!(r.gained_bytes, None);
         assert_eq!(r.not_yet_returned_bytes, None);
+        assert_eq!(r.other_writes_bytes, 0);
     }
 
     #[test]
     fn a_missing_before_reading_reports_the_after_reading_and_no_gained() {
-        let r = reconcile(100, 0, &[None], &[Some(1060)], 0, false, false);
+        let r = reconcile(100, 0, &[None], &[df(1060, 4940)], 0, false, false);
         assert_eq!(r.avail_before_bytes, None);
         assert_eq!(r.avail_after_bytes, Some(1060));
+        assert_eq!(r.used_after_bytes, Some(4940));
         assert_eq!(r.gained_bytes, None);
         assert_eq!(r.not_yet_returned_bytes, None);
     }
@@ -351,6 +459,8 @@ mod tests {
         let r = reconcile(100, 0, &[], &[], 0, false, false);
         assert_eq!(r.avail_before_bytes, None);
         assert_eq!(r.avail_after_bytes, None);
+        assert_eq!(r.used_before_bytes, None);
+        assert_eq!(r.used_after_bytes, None);
         assert_eq!(r.gained_bytes, None);
         assert_eq!(r.not_yet_returned_bytes, None);
     }
@@ -360,8 +470,8 @@ mod tests {
         let r = reconcile(
             100,
             0,
-            &[Some(1000), Some(1000)],
-            &[Some(1060), Some(1060)],
+            &[df(1000, 5000), df(1000, 5000)],
+            &[df(1060, 4940), df(1060, 4940)],
             0,
             false,
             false,
@@ -377,8 +487,8 @@ mod tests {
         let r = reconcile(
             100,
             0,
-            &[Some(1000), None],
-            &[None, Some(1060)],
+            &[df(1000, 5000), None],
+            &[None, df(1060, 4940)],
             0,
             false,
             false,
@@ -394,8 +504,8 @@ mod tests {
         let r = reconcile(
             100,
             0,
-            &[None, Some(1000)],
-            &[Some(1090), Some(1060)],
+            &[None, df(1000, 5000)],
+            &[df(1090, 4910), df(1060, 4940)],
             0,
             false,
             false,
@@ -408,16 +518,34 @@ mod tests {
 
     #[test]
     fn a_gain_beyond_i64_clamps_to_i64_max_without_panicking() {
-        let r = reconcile(100, 0, &[Some(0)], &[Some(u64::MAX)], 0, false, false);
+        let r = reconcile(
+            100,
+            0,
+            &[df(0, u64::MAX)],
+            &[df(u64::MAX, 0)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.gained_bytes, Some(i64::MAX));
         assert_eq!(r.not_yet_returned_bytes, Some(0));
+        assert_eq!(r.other_writes_bytes, 0);
     }
 
     #[test]
-    fn a_loss_beyond_i64_clamps_to_i64_min_and_not_yet_to_u64_max() {
-        let r = reconcile(u64::MAX, 0, &[Some(u64::MAX)], &[Some(0)], 0, false, false);
+    fn a_loss_beyond_i64_clamps_to_i64_min_and_not_yet_to_deleted() {
+        let r = reconcile(
+            u64::MAX,
+            0,
+            &[df(u64::MAX, 0)],
+            &[df(0, u64::MAX)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(r.gained_bytes, Some(i64::MIN));
         assert_eq!(r.not_yet_returned_bytes, Some(u64::MAX));
+        assert_eq!(r.other_writes_bytes, u64::MAX);
     }
 
     #[test]
@@ -427,7 +555,7 @@ mod tests {
         assert_eq!(r.measured_at, 1_760_000_000);
         assert!(r.may_still_be_settling);
         assert!(!r.may_be_compressed);
-        let r = reconcile(7, 0, &[Some(1)], &[Some(2)], -1, false, true);
+        let r = reconcile(7, 0, &[df(1, 2)], &[df(2, 1)], -1, false, true);
         assert_eq!(r.measured_at, -1);
         assert!(!r.may_still_be_settling);
         assert!(r.may_be_compressed);
@@ -435,8 +563,8 @@ mod tests {
 
     #[test]
     fn the_compression_flag_leaves_the_arithmetic_alone() {
-        let plain = reconcile(162, 0, &[Some(1000)], &[Some(1046)], 0, true, false);
-        let compressed = reconcile(162, 0, &[Some(1000)], &[Some(1046)], 0, true, true);
+        let plain = reconcile(162, 0, &[df(1000, 5000)], &[df(1046, 4954)], 0, true, false);
+        let compressed = reconcile(162, 0, &[df(1000, 5000)], &[df(1046, 4954)], 0, true, true);
         assert_eq!(compressed.gained_bytes, plain.gained_bytes);
         assert_eq!(compressed.not_yet_returned_bytes, Some(116));
     }
@@ -681,11 +809,8 @@ mod tests {
         assert_eq!(settle_window(&v, &targets(&["/home"])), window(30, 40));
     }
 
-    fn reading(elapsed_secs: u64, avail: Option<u64>) -> SettleReading {
-        SettleReading {
-            elapsed_secs,
-            avail,
-        }
+    fn reading(elapsed_secs: u64, used: Option<u64>) -> SettleReading {
+        SettleReading { elapsed_secs, used }
     }
 
     #[test]
@@ -723,6 +848,13 @@ mod tests {
             "mayStillBeSettling": true,
         });
         let r: Reconciliation = serde_json::from_value(json).unwrap();
+        // Written before gained was measured from used: no used readings,
+        // the stored unclamped not-yet kept as written, nothing attributed.
+        assert_eq!(r.used_before_bytes, None);
+        assert_eq!(r.used_after_bytes, None);
+        assert_eq!(r.not_yet_returned_bytes, Some(110));
+        assert_eq!(r.other_writes_bytes, 0);
+        assert!(r.gap_causes.is_empty());
         assert!(!r.may_be_compressed);
         assert!(r.may_still_be_settling);
         // Written before Moves: no `movedBytes`, which reads as 0.
@@ -870,8 +1002,24 @@ mod tests {
 
     #[test]
     fn moved_bytes_is_copied_through_and_leaves_the_arithmetic_alone() {
-        let plain = reconcile(100, 0, &[Some(1000)], &[Some(1060)], 0, false, false);
-        let moved = reconcile(100, 40, &[Some(1000)], &[Some(1060)], 0, false, false);
+        let plain = reconcile(
+            100,
+            0,
+            &[df(1000, 5000)],
+            &[df(1060, 4940)],
+            0,
+            false,
+            false,
+        );
+        let moved = reconcile(
+            100,
+            40,
+            &[df(1000, 5000)],
+            &[df(1060, 4940)],
+            0,
+            false,
+            false,
+        );
         assert_eq!(moved.moved_bytes, 40);
         assert_eq!(moved.deleted_bytes, 100);
         assert_eq!(moved.gained_bytes, plain.gained_bytes);
@@ -883,8 +1031,8 @@ mod tests {
         let r = reconcile(
             100,
             40,
-            &[Some(1000)],
-            &[Some(990)],
+            &[df(1000, 5000)],
+            &[df(990, 5010)],
             1_760_000_000,
             true,
             true,
@@ -896,11 +1044,15 @@ mod tests {
                 "movedBytes": 40,
                 "availBeforeBytes": 1000,
                 "availAfterBytes": 990,
+                "usedBeforeBytes": 5000,
+                "usedAfterBytes": 5010,
                 "gainedBytes": -10,
-                "notYetReturnedBytes": 110,
+                "notYetReturnedBytes": 100,
+                "otherWritesBytes": 10,
                 "measuredAt": 1_760_000_000,
                 "mayStillBeSettling": true,
                 "mayBeCompressed": true,
+                "gapCauses": [],
             })
         );
         let r = reconcile(0, 0, &[None], &[None], 0, false, false);
@@ -911,11 +1063,15 @@ mod tests {
                 "movedBytes": 0,
                 "availBeforeBytes": null,
                 "availAfterBytes": null,
+                "usedBeforeBytes": null,
+                "usedAfterBytes": null,
                 "gainedBytes": null,
                 "notYetReturnedBytes": null,
+                "otherWritesBytes": 0,
                 "measuredAt": 0,
                 "mayStillBeSettling": false,
                 "mayBeCompressed": false,
+                "gapCauses": [],
             })
         );
     }

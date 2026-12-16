@@ -1996,6 +1996,59 @@ svg {
 }
 
 /*
+ * Why Not yet returned has not come back: one row per cause, folded under a summary. Only a cause
+ * that comes back on its own is amber, as the pending figure is; every other size is slate, and
+ * what the user can do about one is a cyan hint. Nothing here is ruby: a gap is not an error.
+ */
+.run-gap__summary {
+  width: fit-content;
+  border-radius: var(--radius-item);
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.run-gap__list {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-gap__cause {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+}
+
+.run-gap__title {
+  font-weight: 500;
+}
+
+.run-gap__bytes {
+  color: var(--tone-inert);
+  text-align: right;
+}
+.run-gap__bytes--pending {
+  color: var(--tone-decision);
+}
+
+.run-gap__line,
+.run-gap__action {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.run-gap__line {
+  color: var(--tone-subtle);
+}
+.run-gap__action {
+  color: var(--tone-hint);
+}
+
+/*
  * Pinned by snapshots (D277): the snapper snapshots that may pin the space not yet returned.
  * Every snapshot is the user's call, so its toggle and badge are amber; Prune is violet.
  */

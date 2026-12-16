@@ -18,9 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use leteo_core::detectors::python_pycache;
 use leteo_core::domain::{
-    gate_launch, Category, CategoryResult, CleanMethod, ConfigListing, FilesystemListing,
-    GateDecision, GateSkipReason, Item, Listing, MovePath, MoveRequest, MoveStage, NotRunReason,
-    OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
+    gate_launch, Category, CategoryResult, CleanMethod, ConfigListing, FilesystemListing, GapCause,
+    GapCauseKind, GateDecision, GateSkipReason, Item, Listing, MovePath, MoveRequest, MoveStage,
+    NotRunReason, OutputStream, PinIndex, PlanError, PreflightResult, PrivilegedOp, Protected,
     ProtectedSnapshots, QgroupReading, QuotaState, Reconciliation, Safety, ScanItem, ScanReport,
     ScanResult, SelectionError, SnapperConfig, SnapshotListing, SnapshotsOutcome, SnapshotsView,
     Staleness, StepId, StepOutcome, StepResult, UnsafePath, Volume, VolumeMount,
@@ -29,6 +29,7 @@ use leteo_core::domain::{
 
 use super::exec::{execute, run_move, step_command, StopHandle, LINE_BYTES, STEP_LINE_LIMIT};
 use super::gate::helper_installed_in;
+use super::open_files;
 use super::preflight::{
     in_use, preflight_step, read_mountinfo, same_device, target_avail, MountPoints, OnDevice,
     MOUNTINFO,
@@ -688,7 +689,7 @@ fn a_gate_whose_item_path_is_user_protected_refuses_the_preflight_and_the_run() 
             &[],
             plan.fingerprint(),
             &protected_paths,
-            &mut |targets| vec![Some(100); targets.len()],
+            &mut |targets| vec![Some(df_of(100)); targets.len()],
             &mut || 0,
             &mut || Ok(table.clone()),
             &mut || true,
@@ -813,7 +814,7 @@ fn a_gate_whose_item_path_only_a_user_step_would_refuse_still_asks_polkit_and_ru
         &[],
         fingerprint,
         &protected_paths,
-        &mut |targets| vec![Some(100); targets.len()],
+        &mut |targets| vec![Some(df_of(100)); targets.len()],
         &mut || 0,
         &mut || Ok(table.clone()),
         &mut || true,
@@ -3384,7 +3385,26 @@ fn no_settle() -> Settle<'static> {
         sleep: Box::leak(Box::new(|_| {
             panic!("a Run that does not settle never sleeps")
         })),
+        open_files: Box::leak(Box::new(OpenFdScan::default)),
     }
+}
+
+/// The fake Volume's size: a fake reading of `avail` bytes uses the rest.
+const FAKE_SIZE: u64 = 1 << 40;
+
+/// A fake `df` reading of `avail` available bytes on a Volume of
+/// [`FAKE_SIZE`] with no reserved blocks, so gained from used is the change
+/// in `avail`.
+fn df_of(avail: u64) -> DfReading {
+    DfReading {
+        avail_bytes: avail,
+        used_bytes: FAKE_SIZE - avail,
+    }
+}
+
+/// `readings` of available bytes as fake `df` readings; see [`df_of`].
+fn df_all(readings: Vec<Option<u64>>) -> Vec<Option<DfReading>> {
+    readings.into_iter().map(|r| r.map(df_of)).collect()
 }
 
 /// Runs the reviewed Plan for `selection` in `session`, reading the
@@ -3446,7 +3466,7 @@ fn start_faked(
         &[],
         &mut |targets| {
             reads += 1;
-            read_avail(targets)
+            df_all(read_avail(targets))
         },
         &mut || NOW + i64::try_from(clock.get().as_secs()).unwrap(),
         &mut read_mountinfo,
@@ -3465,6 +3485,7 @@ fn start_faked(
                     runs.stop();
                 }
             },
+            open_files: &mut OpenFdScan::default,
         },
         &mut |event| events.push(event),
     )
@@ -3851,7 +3872,7 @@ fn with_no_target_on_a_recorded_device_the_reader_is_never_called() {
     let readings = read_on_volume(
         &targets,
         &BTreeSet::from([dev.wrapping_add(1)]),
-        &mut |_| panic!("read a target the Scan never recorded"),
+        &mut |_| -> Vec<Option<u64>> { panic!("read a target the Scan never recorded") },
     );
 
     assert_eq!(readings, [None]);
@@ -5186,7 +5207,7 @@ fn a_stopped_run_still_takes_the_after_reading_once_its_steps_return() {
         &[],
         &mut |targets| {
             readings.push((targets.to_vec(), big.exists(), small.exists()));
-            vec![avail.next()]
+            vec![avail.next().map(df_of)]
         },
         &mut || NOW,
         &mut read_mountinfo,
@@ -5280,7 +5301,7 @@ fn start_recording(
         &[],
         fingerprint,
         &[],
-        &mut |_| vec![Some(1000)],
+        &mut |_| vec![Some(df_of(1000))],
         &mut || clock.next().unwrap(),
         &mut read_mountinfo,
         &mut || true,
@@ -5309,7 +5330,7 @@ fn a_finished_run_appends_one_history_line() {
         &[],
         plan.fingerprint(),
         &[],
-        &mut |_| vec![avail.next()],
+        &mut |_| vec![avail.next().map(df_of)],
         &mut || clock.next().unwrap(),
         &mut read_mountinfo,
         &mut || true,
@@ -5913,7 +5934,7 @@ fn start_authenticating(
             &[],
             &mut |targets| {
                 readings.push(targets.to_vec());
-                vec![Some(1000); targets.len()]
+                vec![Some(df_of(1000)); targets.len()]
             },
             &mut || NOW,
             &mut read_mountinfo,
@@ -7431,4 +7452,170 @@ fn preflight_never_reads_a_snapshot_identifier_from_the_working_directory() {
         preflight_paths(&gated, &ctx, &homes, &mounts, &mut || false),
         PreflightResult::GateNeedsPackage
     );
+}
+
+/// Runs the reviewed Plan for `selection` in `session` on an ext4-like
+/// Volume that never settles, `df` reading `before` then `after` available
+/// bytes, and `/proc` through `open_files`; returns the report and how often
+/// `/proc` was read.
+fn start_explaining(
+    session: &ScanSession,
+    selection: &[PathBuf],
+    before: u64,
+    after: u64,
+    open_files: &mut dyn FnMut() -> OpenFdScan,
+) -> (RunReport, u32) {
+    let fingerprint = reviewed(session, selection);
+    let runs = RunSession::default();
+    let mut avail = [before, after].into_iter();
+    let mut reads = 0;
+    let report = start_reading(
+        runs.begin(session).unwrap(),
+        session,
+        selection,
+        &[],
+        fingerprint,
+        &[],
+        &mut |_| vec![avail.next().map(df_of)],
+        &mut || NOW,
+        &mut read_mountinfo,
+        &mut || true,
+        &mut no_launch,
+        &mut |_| Ok(()),
+        Settle {
+            elapsed: &mut || Duration::ZERO,
+            sleep: &mut |_| panic!("an ext4 Run never settles"),
+            open_files: &mut || {
+                reads += 1;
+                open_files()
+            },
+        },
+        &mut |_| {},
+    )
+    .unwrap();
+    (report, reads)
+}
+
+#[test]
+fn a_file_the_run_deleted_but_a_process_holds_open_is_named_as_a_cause() {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let held_path = a.join("held.bin");
+    fs::write(&held_path, vec![7u8; 64 * 1024]).unwrap();
+    let held = fs::File::open(&held_path).unwrap();
+    let session = ScanSession::default();
+    session.store(last_scan(
+        &root,
+        vec![category("test", vec![item(&a, 100 * 1024)])],
+    ));
+
+    // Nothing comes back: the held file pins its bytes, the rest is not
+    // explained. The real `/proc`, this process included.
+    let (report, reads) =
+        start_explaining(&session, std::slice::from_ref(&a), 1000, 1000, &mut || {
+            open_files::read_from(
+                Path::new("/proc"),
+                0,
+                Instant::now() + Duration::from_secs(10),
+            )
+        });
+
+    assert_eq!(reads, 1);
+    let r = &report.reconciliation;
+    assert_eq!(r.not_yet_returned_bytes, Some(100 * 1024));
+    let open = r
+        .gap_causes
+        .iter()
+        .find_map(|cause| match &cause.kind {
+            GapCauseKind::OpenFiles { processes, .. } => Some((cause, processes)),
+            _ => None,
+        })
+        .expect("the held file is a cause");
+    assert!(open.0.returns_on_its_own);
+    assert!(
+        open.0.bytes.is_some_and(|bytes| bytes >= 64 * 1024),
+        "{open:?}"
+    );
+    assert_eq!(open.1.len(), 1, "{open:?}");
+    assert_eq!(open.1[0].pid, std::process::id());
+    assert!(matches!(
+        r.gap_causes.last(),
+        Some(GapCause {
+            kind: GapCauseKind::Unexplained,
+            ..
+        })
+    ));
+    drop(held);
+}
+
+#[test]
+fn proc_is_not_read_when_all_of_it_came_back() {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let session = ScanSession::default();
+    session.store(last_scan(&root, vec![category("test", vec![item(&a, 30)])]));
+
+    let (report, reads) = start_explaining(&session, &[a], 1000, 1030, &mut || {
+        panic!("nothing to explain, so /proc is not read")
+    });
+
+    assert_eq!(reads, 0);
+    assert_eq!(report.reconciliation.not_yet_returned_bytes, Some(0));
+    assert!(report.reconciliation.gap_causes.is_empty());
+}
+
+#[test]
+fn other_writes_during_the_run_clamp_not_yet_and_are_named() {
+    let root = fixture();
+    let a = root.join("home/a/target");
+    tree(&a);
+    let session = ScanSession::default();
+    session.store(last_scan(&root, vec![category("test", vec![item(&a, 30)])]));
+
+    let (report, _) = start_explaining(&session, &[a], 1000, 990, &mut OpenFdScan::default);
+
+    let r = &report.reconciliation;
+    assert_eq!(r.gained_bytes, Some(-10));
+    assert_eq!(r.not_yet_returned_bytes, Some(30));
+    assert_eq!(r.other_writes_bytes, 10);
+    let kinds: Vec<&GapCauseKind> = r.gap_causes.iter().map(|cause| &cause.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &GapCauseKind::OtherWriters { written_bytes: 10 },
+            &GapCauseKind::Unexplained
+        ]
+    );
+}
+
+#[test]
+fn a_btrfs_volume_with_snapper_names_snapshots_and_one_without_does_not() {
+    for snapper in [true, false] {
+        let (session, a) = session_on("btrfs", &[]);
+        let mut last = session.last_scan().unwrap();
+        last.report.snapper_configured = snapper;
+        session.store(last);
+
+        let run = start_settling(&session, &[a], vec![Some(1000), Some(1000)], None);
+
+        let kinds: Vec<GapCauseKind> = run
+            .report
+            .reconciliation
+            .gap_causes
+            .iter()
+            .map(|cause| cause.kind.clone())
+            .collect();
+        let expected = if snapper {
+            vec![GapCauseKind::Snapshots, GapCauseKind::Unexplained]
+        } else {
+            vec![GapCauseKind::Unexplained]
+        };
+        assert_eq!(kinds, expected, "snapper configured: {snapper}");
+        // Interim figures are never attributed.
+        assert!(settling(&run.events)
+            .iter()
+            .all(|(r, ..)| r.gap_causes.is_empty()));
+    }
 }

@@ -1,5 +1,6 @@
 import { formatBytes } from '../lib/format';
 import type {
+  GapCause,
   GateSkipReason,
   MoveStage,
   NotRunReason,
@@ -7,6 +8,7 @@ import type {
   Step,
   StepOutcome,
 } from '../lib/run';
+import { PIN_CHECK_TITLE } from './pinned';
 import { describeResult } from './review';
 import type { RunState, StepState } from './run';
 
@@ -289,6 +291,109 @@ export const COMPRESSED_NOTE =
 /** History's hint under a Run's Steps when its Volume compressed (D219). */
 export const COMPRESSED_HINT =
   'Deleted is the uncompressed size on this compressed btrfs Volume, so part of Not yet returned may be compression, not space still to come.';
+
+/** The summary of the expandable panel under Not yet returned that names its causes. */
+export const GAP_SUMMARY = 'Why hasn’t all of it come back?';
+
+/** One cause of Not yet returned as the Run screen lists it. */
+export interface GapCauseView {
+  /** The cause, unique within one Reconciliation. */
+  key: GapCause['cause'];
+  title: string;
+  /** Its bytes, or `unknown` when they cannot be measured; never `0` for unknown. */
+  bytes: string;
+  /** Whether `bytes` is a measurement. */
+  measured: boolean;
+  /** Whether it comes back on its own: only then is it drawn as pending (amber). */
+  returns: boolean;
+  /** One line of copy. */
+  line: string;
+  /** What the user can do about it, one hint per line; empty when nothing. */
+  actions: string[];
+}
+
+function processName(process: string): string {
+  return process === '' ? 'a process' : process;
+}
+
+function uninspectedLine(count: number): string {
+  return count === 1
+    ? '1 process could not be inspected, such as a system service.'
+    : `${count} processes could not be inspected, e.g. system services.`;
+}
+
+/**
+ * How the Run screen lists `cause`, one of `all`, the Reconciliation's causes. `pinCheck` is
+ * whether the Run offers the snapper pin check row, which the snapshots cause points to.
+ */
+export function gapCauseView(
+  cause: GapCause,
+  all: readonly GapCause[],
+  pinCheck: boolean,
+): GapCauseView {
+  const base = {
+    key: cause.cause,
+    bytes: cause.bytes === null ? 'unknown' : formatBytes(cause.bytes),
+    measured: cause.bytes !== null,
+    returns: cause.returnsOnItsOwn,
+    actions: [] as string[],
+  };
+  switch (cause.cause) {
+    case 'settling':
+      return {
+        ...base,
+        title: 'btrfs still settling',
+        line: 'The Run was stopped before btrfs committed what it freed. Its next transaction commit may still return this, with nothing for you to do.',
+      };
+    case 'open-files': {
+      const actions = cause.processes.map(
+        (held) =>
+          `Closing ${processName(held.process)} (pid ${held.pid}) frees about ${formatBytes(held.bytes)}.`,
+      );
+      if (cause.uninspectedProcesses > 0) actions.push(uninspectedLine(cause.uninspectedProcesses));
+      return {
+        ...base,
+        title: 'Held open by running programs',
+        line:
+          cause.processes.length > 0
+            ? 'Files this Run deleted are still open in a running program. Their space returns when it closes them or exits.'
+            : 'None of your programs holds a file this Run deleted. Programs Leteo can’t inspect might.',
+        actions,
+      };
+    }
+    case 'snapshots':
+      return {
+        ...base,
+        title: 'Snapshots may pin it',
+        line: 'Snapper snapshots taken before this Run may still hold what it deleted. Leteo can’t tell how much from here, and it stays until those snapshots are pruned.',
+        actions: pinCheck ? [`“${PIN_CHECK_TITLE}” lists them.`] : [],
+      };
+    case 'compression':
+      return {
+        ...base,
+        title: 'Compression',
+        line: 'This btrfs Volume compresses what it writes. Deleted is the uncompressed size, so part of this was never on disk and will not come back.',
+      };
+    case 'other-writers':
+      return {
+        ...base,
+        title: 'Other writers on this Volume',
+        line: `Other programs wrote at least ${formatBytes(cause.writtenBytes)} more to this Volume during the Run than it freed, which hides what it freed.`,
+      };
+    case 'unexplained':
+      return {
+        ...base,
+        title: 'Not accounted for',
+        line: all.some((other) => other.cause !== 'unexplained' && other.bytes === null)
+          ? 'Part or all of this may be the causes above, whose size Leteo can’t measure.'
+          : 'Leteo found no cause for this part.',
+      };
+    default: {
+      const exhaustive: never = cause;
+      return exhaustive;
+    }
+  }
+}
 
 /** The Run screen's status pill text. */
 export type RunOutcome =

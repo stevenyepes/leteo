@@ -205,11 +205,15 @@ mod tests {
             moved_bytes: 40,
             avail_before_bytes: Some(1000),
             avail_after_bytes: Some(990),
+            used_before_bytes: None,
+            used_after_bytes: None,
             gained_bytes: Some(-10),
             not_yet_returned_bytes: Some(110),
+            other_writes_bytes: 0,
             measured_at: 1_791_470_430,
             may_still_be_settling: true,
             may_be_compressed: true,
+            gap_causes: Vec::new(),
         }
     }
 

@@ -10,9 +10,10 @@ import {
   useState,
 } from 'react';
 import { formatBytes } from '../lib/format';
-import { type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
+import { type GapCause, type Reconciliation, type RunEvent, type Step, stopRun } from '../lib/run';
 import type { PrivilegedOp } from '../lib/scan';
 import { useNow } from '../state/now';
+import { needsPinCheck } from '../state/pinned';
 import {
   answerGateDecision,
   RUN_OUTPUT_LIMIT,
@@ -25,6 +26,8 @@ import {
 import {
   COMPRESSED_NOTE,
   describeStep,
+  GAP_SUMMARY,
+  gapCauseView,
   isNearBottom,
   RUN_ANNOUNCE_INTERVAL_MS,
   reconciliationLabel,
@@ -492,8 +495,51 @@ const StepRow = memo(function StepRow({
   );
 });
 
-/** The finished Run's three readings and the bar that splits Deleted into gained and pending. */
-function ReconciliationFigures({ reconciliation }: { reconciliation: Reconciliation }) {
+/**
+ * Why Not yet returned has not come back, one row per cause, folded away until asked for. Only a
+ * cause that comes back on its own is amber, as pending space is; the rest are slate, and a size
+ * Leteo cannot measure reads `unknown`. What the user can do is a cyan hint.
+ */
+function GapCauses({ causes, pinCheck }: { causes: readonly GapCause[]; pinCheck: boolean }) {
+  return (
+    <details className="run-gap">
+      <summary className="run-gap__summary">{GAP_SUMMARY}</summary>
+      <ul className="run-gap__list">
+        {causes.map((cause) => {
+          const view = gapCauseView(cause, causes, pinCheck);
+          return (
+            <li key={view.key} className="run-gap__cause">
+              <span className="run-gap__title">{view.title}</span>
+              <span
+                className={`mono run-gap__bytes${view.returns ? ' run-gap__bytes--pending' : ''}`}
+              >
+                {view.bytes}
+              </span>
+              <p className="run-gap__line">{view.line}</p>
+              {view.actions.map((action) => (
+                <p key={action} className="run-gap__action">
+                  {action}
+                </p>
+              ))}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+/**
+ * The finished Run's three readings, the bar that splits Deleted into gained and pending, and the
+ * causes of what is pending. `pinCheck` is whether the Run offers the snapper pin check row.
+ */
+function ReconciliationFigures({
+  reconciliation,
+  pinCheck,
+}: {
+  reconciliation: Reconciliation;
+  pinCheck: boolean;
+}) {
   const gainedRef = useRef<HTMLSpanElement>(null);
   const pendingRef = useRef<HTMLSpanElement>(null);
   const shares = reconciliationShares(reconciliation);
@@ -504,6 +550,9 @@ function ReconciliationFigures({ reconciliation }: { reconciliation: Reconciliat
   }, [shares.gained, shares.pending]);
 
   const { gainedBytes, notYetReturnedBytes } = reconciliation;
+  const causes = reconciliation.gapCauses ?? [];
+  // A listed cause says what the older one-line notes said, so they give way to it.
+  const listed = (cause: GapCause['cause']) => causes.some((c) => c.cause === cause);
   return (
     <>
       <dl className="run-reconciliation__figures">
@@ -542,14 +591,15 @@ function ReconciliationFigures({ reconciliation }: { reconciliation: Reconciliat
           className="run-reconciliation__segment run-reconciliation__segment--pending"
         />
       </div>
-      {reconciliation.mayStillBeSettling ? (
+      {reconciliation.mayStillBeSettling && !listed('settling') ? (
         <p className="run-reconciliation__note">
           The Run was stopped before btrfs settled; free space may still change.
         </p>
       ) : null}
-      {reconciliation.mayBeCompressed ? (
+      {reconciliation.mayBeCompressed && !listed('compression') ? (
         <p className="run-reconciliation__note run-reconciliation__note--hint">{COMPRESSED_NOTE}</p>
       ) : null}
+      {causes.length > 0 ? <GapCauses causes={causes} pinCheck={pinCheck} /> : null}
     </>
   );
 }
@@ -777,7 +827,10 @@ export function RunView({ onRetry, onPrune, onRescan }: RunViewProps = {}) {
             <section className="glass-panel run-view__panel" aria-label="Reconciliation">
               <h2>Reconciliation</h2>
               {reconciliation ? (
-                <ReconciliationFigures reconciliation={reconciliation} />
+                <ReconciliationFigures
+                  reconciliation={reconciliation}
+                  pinCheck={needsPinCheck(run)}
+                />
               ) : settling ? (
                 <SettlingFigures settling={settling} />
               ) : (
