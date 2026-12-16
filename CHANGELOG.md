@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Reconciliation
+
+- Measure Free space gained from the Volume's used bytes, not its available bytes, so a full ext4 no longer hides what a Run freed behind its reserved blocks (D291).
+- Never show more Not yet returned than a Run deleted. When other programs wrote more than the Run freed, the Run screen says so instead (D292).
+- Explain Not yet returned: a "Why hasn't all of it come back?" panel lists each cause (btrfs still settling, files still open in a running program with what closing it frees, snapshots that may pin the space, compression, other writers, and what nothing accounts for), each with its size or "unknown" (D293, D294).
+
+### Snapshots and History
+
+- Check a past Run from History for snapper snapshots pinning its space not yet returned, with the same listing Gate and panel as the Run screen. Runs recorded before this release say they can't be checked (D295).
+- Prune selected opens the review sheet in place, over the finished Run or History, instead of returning to the Overview (D296).
+- Mark snapshots that may pin the last Run's space not yet returned with "may pin this" on the Snapshots screen, with that total (D297).
+- List snapshots right after launch on a cached Scan: the Volume is read fresh, and only the snapshots just listed can enter a Plan (D298).
+
+### Scanning
+
+- Show "Found so far" totals for known locations (package caches, the journal, `~/.cache`, Docker and others) within seconds, while the full walk is still running. They are display only; you plan from the finished Scan (D299).
+- Show how far a Scan has got as about a share of the Volume's used space, with the elapsed time and no time estimate (D300).
+- Keep what a cancelled Scan found, marked "Incomplete — Scan cancelled", instead of discarding it. It is never planned from or cached (D301).
+
+### Overview
+
+- Count queued Moves to another Volume in Selected to reclaim and Free after plan, matching the Plan tray, and name a Move that stays on the scanned Volume (D302).
+- Read Free after plan as "up to" on btrfs with snapper or a compressing mount, with a line saying why (D303).
+- Name selected snapshots of unknown size under the Capacity bar instead of counting them silently as 0 B (D304).
+
+### Settings
+
+- Remember your choices about safe Items across a restart, until their Item has not been seen for 90 days, with "Forget remembered choices" in a new Settings panel. Items that need your call are still never remembered (D305).
+
 ## [0.1.0] - 2026-12-16
 
 ### Review and selection

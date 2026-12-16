@@ -7572,3 +7572,265 @@ AA's 4.5:1); the new value is 6.43:1 on `--bg-app` and 5.91:1 on `--bg-panel`, a
 `--text-xs` is 12px and `--text-2xs`, 11px, is only for uppercase mono labels and
 badges. Unavailable header actions use `aria-disabled` with a rendered reason, so
 the reason reaches keyboard users.
+
+## 2026-12-16 — D291: the Reconciliation measures gained from used, not avail
+
+Each touched mount is still read once per side (D146), now with
+`df -B1 --output=avail,used`, and Free space gained is used before minus used after.
+ext4 reports avail as free blocks minus the reserved ones, clamped at 0, so on a full
+Volume deleting X raised avail by less than X, or not at all, and the difference was
+shown as Not yet returned and blamed on settling or snapshots. Used, `f_blocks −
+f_bfree`, is never clamped. A full disk is exactly when a disk cleaner is run.
+
+The avail readings stay in the Reconciliation for display. Freed is still the `df`
+delta, never a sum of Items (D20). The new `usedBeforeBytes` and `usedAfterBytes`
+default to null, so older History records load with their avail-based gained and the
+schema version is unchanged. The btrfs settle wait (D275) now compares used bytes.
+Settles OPEN_QUESTIONS §11 Question 1.
+
+Rejected: keeping avail and explaining a before reading of 0 in copy. It leaves the
+figure wrong and only apologises for it.
+
+## 2026-12-16 — D292: Not yet returned never exceeds what a Run deleted
+
+Not yet returned is clamped to `0..deleted`. When other programs wrote more during
+the Run than it freed, gained is negative; `otherWritesBytes` holds the excess
+(−gained), and the Run screen names "other writers on this Volume during the Run"
+as a cause, without claiming any share of the gap for them. Before, deleted 100 and
+gained −10 read as 110 not yet returned. Records written before keep their stored
+figure. Settles OPEN_QUESTIONS §11 Question 3.
+
+## 2026-12-16 — D293: Not yet returned is attributed by cause, in core
+
+The pure `attribute_gap` (`leteo-core`, `domain/gap.rs`) lists why Not yet returned
+has not come back, in this order: btrfs still settling (a Stop cut the wait short,
+D275), files the Run deleted that a running program still holds open (D294),
+snapshots that may pin it (btrfs with snapper configured and a deleted path that is
+not a snapshot, D277), compression (D219), other writers (D292), and what nothing
+accounts for.
+
+Only held-open files have a measured size. Every other cause carries no bytes rather
+than an estimate, and the unexplained remainder is what the measured causes leave.
+A snapshot's exclusive size from the pin check is not used, because it also holds
+data deleted before this Run. A cause is drawn as pending, amber, only when it comes
+back on its own: settling, and files that return when their program closes them. The
+causes are stored in the Reconciliation (`gapCauses`, defaulting to empty), so a
+History record keeps them.
+
+Rejected: estimating snapshot or compression shares. A wrong number in the one panel
+meant to explain the numbers is worse than "unknown".
+
+## 2026-12-16 — D294: deleted-but-open files are found by reading /proc as the user
+
+Once after settling, and only when space is not yet returned, the shell reads each
+`/proc/<pid>/fd/<n>` link and stats the file through the link only when it ends
+" (deleted)". It runs as the user, read-only, within 2 s, with no dependency and no
+root. Core keeps only fds whose file has no name left and whose path is inside a path
+one of the Run's done Steps deleted, counting each file once by device and inode, and
+totals them per program. The Run screen then says "Closing <program> (pid N) frees
+about X".
+
+A process whose fd directory cannot be read, another user's or root's or one past
+the budget, is counted and shown as "N processes could not be inspected", never
+measured or guessed. Kernel threads and processes that exited are not counted. An
+Item reached through a symlinked ancestor is not matched, so its held file lands in
+"not accounted for": the result stays honest, if incomplete.
+
+The record in `runs.jsonl` now holds the name and pid of each program that held a
+deleted file. It stays on the machine, in the user's data dir, beside paths the file
+already holds.
+
+Rejected: `lsof` or a root query op. The first is a dependency, the second a new root
+path (AGENTS.md §6), and the user's own programs are the ones they can close.
+
+## 2026-12-16 — D295: History offers the pin check on a recorded Run (amends D277)
+
+A Run's History record keeps what a later pin check needs, so the check D277 put on
+the finished Run is also offered from History. `RunRecord` gains, additively and under
+the same schema version, `volume.mounts` (each mount target with its btrfs
+subvolume), `plannedSteps[].deletedPaths` (the Step's Item paths when it ended
+`done`, `snapper:` identifiers included, else empty) and `snapperConfigured` (from the
+Scan the Run was planned from). Older records read them as null and still load.
+
+A record is checkable when its Volume is btrfs, snapper was configured, Not yet
+returned is measured and above 0, and a done Step deleted a path that is not a
+snapshot, the rule `needsPinCheck` applies to a finished Run. **Check pinned
+snapshots**, in the record's expanded detail, opens the same listing Gate card
+(`snapshot-list` then `qgroup-show`, no retry, D243) and the same Pinned by snapshots
+panel. It is offered only while the record's Volume is the one shown, so the listing
+never replaces another Volume's Scan. A btrfs record with space not yet returned that
+predates the new fields says in a visible line that it can't be checked.
+
+A decision is keyed by the finished Run's `startedAt` or the record's `id`, which
+replaces D277's key. D277's "Not in History" no longer holds: the check is still not
+a Plan Step and the record does not mention it, but History offers it. A record is
+still display data; it only judges which freshly listed snapshots may pin.
+
+Rejected: a schema bump, which would drop every older line; re-deriving the paths
+from the fingerprint, which keeps no paths; offering the check for any Volume from
+History, which would replace the shown Volume's Scan.
+
+## 2026-12-16 — D296: Prune selected opens the review sheet in place
+
+The review host works from any screen (D289), so **Prune selected**, on the Run
+screen or in History, hands the chosen `snapper:` paths to the host over the current
+screen instead of App's Retry route, which left the user on a possibly stale
+Overview. A review is of the Volume shown, so Prune is disabled with a one-line
+reason while another Volume is shown.
+
+## 2026-12-16 — D297: the Snapshots screen marks snapshots that may pin a Run's space
+
+The Snapshots screen takes the newest Run on the shown Volume that the pin check can
+judge, the finished Run or a History record (D295), and marks the snapshots in that
+Run's pinning set with the amber "may pin this" badge in a Pins column. A cyan note
+names the Run's date and the Not yet returned it had when it ended, "some may have
+come back since", because a History figure can be days old. Exclusive sizes still
+show only with quotas already on (D18). History is read once per Volume; a failed
+read marks nothing. Retires Departure 59.
+
+## 2026-12-16 — D298: snapshots are listed after a cached Scan on a fresh Volume read
+
+The Snapshots screen refused after a cached Scan, because listing needed a stored
+Scan. It now lists right after launch, without making any cached Item Plan input
+(keeps D127 and D128).
+
+`list_snapshots(volumeId)` takes the Volume the webview shows. When the stored Scan
+is of it, the listing goes into that Scan as before. Otherwise the Volume is read
+fresh through `volumes::detect` (findmnt, as `list_volumes` reads it), never from the
+cached report, after the busy slots are taken and before anything launches; a Volume
+no longer mounted refuses the listing. Only a snapper listing then stores anything:
+`LastScan::for_listing`, a stand-in whose report holds the listed Snapshots Category
+alone, with no walked root and `walked: false`. `run_rescan` refuses a stand-in as
+`NoPreviousScan`. A skipped or failed listing stores nothing.
+
+Snapshot Items are freshly listed and never cached (D246), so they may enter a Plan;
+no cached Item can, because Rust never holds one. After a listing on a cached report
+the screen says in one line that only the snapshots just listed can be planned, beside
+a one-click **Scan** and **Review N snapshots**, which reviews the selected snapshots
+alone.
+
+Accepted cost: listing on another Volume than the stored Scan's replaces that Scan,
+so back on the first Volume its report is display only until a new Scan, and the
+Plan tray's Review plan is refused as not in the Scan (open in OPEN_QUESTIONS §17).
+
+Rejected: seeding the stored Scan from the cached report (D128); keeping the refusal,
+when the listing needs only the Volume's mounts, which findmnt reads in milliseconds.
+
+## 2026-12-16 — D299: early findings while the Scan walks
+
+While the `-xdev` walk runs, `run_scan` sizes each enabled detector's known locations
+on a separate thread with at most two workers: each detector's `known_roots` with
+patterns expanded one level, every directory directly in `~/.cache` for the cache
+remainder, then each probe. A location must pass the rescan's checks (`walk_root_of`:
+a directory under a walked root, on its device, no symlink on the way, outside the
+skip set and excluded paths; and `accept`), a location inside another is dropped, and
+each is sized whole. Each Category is sent as a `FoundSoFar` total once measured. The
+coordinator drains them only when the 100 ms progress throttle emits, so the walk
+keeps its pace; the pass stops when the walk ends or the Scan is cancelled, and a
+running probe is killed.
+
+Early figures are display data. They never enter the report, the selection, a Plan
+or the scan cache, and the completed Scan supersedes them; they can differ from it,
+since a known location may sit inside a tree the walk claims by another signature.
+Each probe, `docker system df` for one, now runs twice per Scan; a real-machine
+timing is owed beside D78's.
+
+Rejected: sizing known locations before the walk, which delays the walk on exactly
+the full, cold disk this is for; planning from early results, which weakens D128 and
+D129; reusing the early probe reading in the report.
+
+## 2026-12-16 — D300: Scan progress is shown against the Volume's used space
+
+`ScanProgress` gains `elapsedMs` and `usedBytes`, the Volume's used bytes when the
+Scan starts. The Overview shows the walked bytes as "about N% of used space", rounded
+down and held at 99% until the walk ends, because counted bytes differ from used
+(hard links counted once, subvolumes and other mounts not walked, files changing),
+and the elapsed time. It shows no ETA: the walk's rate is too uneven to promise one.
+The share and the elapsed format are display rules in `src/state/scanProgress.ts`.
+
+## 2026-12-16 — D301: a cancelled Scan keeps what it found, display only
+
+Supersedes the promise "Nothing found so far is kept" and ARCHITECTURE's "a cancelled
+Scan has no partial result". On cancel the webview keeps the last progress and the
+early findings as the `cancelled` phase, shown on the Overview as "Incomplete — Scan
+cancelled" with lower-bound figures; a Category screen says they are on the Overview.
+
+They are never Plan input: they replace no report, seed no selection and are never
+written to the scan cache, and the backend's `ScanOutcome::Cancelled` stays empty, so
+D127's "only Completed writes" holds. Review plan stays disabled with the visible
+reason "Finish a Scan to plan.", unless a completed report of that Volume is already
+held, which stays shown and plannable as D80 and D127 keep it. A new Scan replaces the
+partial.
+
+Why: on a nearly full disk the user may cancel a long walk, and throwing away what
+they have seen hides where the space went. Display only keeps D128 and D129: a Plan
+is built only from a completed Scan.
+
+Rejected: carrying the partial in `ScanOutcome::Cancelled`, which changes its wire
+shape and the cache's input; hiding the last completed report on cancel.
+
+## 2026-12-16 — D302: the Overview counts a Move by the Volume its folder is on (amends D98)
+
+Selected to reclaim, the bar's reclaim and Free after plan include a queued Move's
+scanned size only when its folder is on another Volume: the Volume whose deepest mount
+target holds the folder, among every detected Volume and the scanned one. A tie goes
+to the scanned Volume, so another subvolume of the scanned btrfs filesystem is the
+same Volume (as in D271). A folder no known mount holds is counted as leaving, since
+the Run's preflight refuses a Move within one filesystem (D271), so a Move that runs
+leaves. A Move that stays is left out of the figures and named in a cyan line; the
+Plan tray, which counts every queued Move, is unchanged. Display only: the path is not
+resolved, and preflight stays the guard.
+
+Rejected: storing the target Volume in the move queue, which changes its shape and
+every consumer for a figure that is display only.
+
+## 2026-12-16 — D303: Free after plan is an upper bound on btrfs with snapper or compression
+
+When something is selected and the Volume is btrfs with snapper configured, or a
+mount compresses (the `compress`/`compress-force` rule of D219), Free after plan
+reads "up to": an amber qualifier on the stat, an amber edge and title on the bar's
+reclaim segment, "up to" in its legend, and a line under the bar saying why
+(snapshots may hold some of the space until they are deleted, amber; compression may
+make it smaller, cyan). A selected or moved size that is a lower bound makes the
+figures `≥`; when both hold, the figure carries no sign and the lines say why. No
+number is estimated.
+
+The compression test is a TypeScript port of core's `compresses` over
+`Volume.mounts[].options`, tested with core's cases, because no flag crosses IPC.
+Rejected: a `ScanReport` field computed in core, which would bump the scan cache's
+schema for a flag the mount options already carry.
+
+## 2026-12-16 — D304: a selected snapshot of unknown size is named, not silent
+
+Snapshot Items stay in Selected to reclaim at their exclusive size. One whose size is
+unknown (quotas off, D246) counts as 0 B, marks the plan figures `≥`, and gets an
+amber line under the Capacity bar saying how many have no known size and that
+deleting them may free more. How the exclusive sizes of several snapshots add up is
+still not modelled; the Reconciliation reports what was freed. Settles the Overview
+part of OPEN_QUESTIONS §17.
+
+Rejected: leaving Snapshots out of the Overview totals, which would hide a selected
+Step's effect from the figures.
+
+## 2026-12-16 — D305: remembered choices survive a restart, in a file Rust writes
+
+Supersedes D287's "persisting it across a restart is left open". The user's emerald
+choices are kept in `<app_data_dir>/remembered-choices.json`, written by Rust through
+`atomic_file::replace` like the Scan cache and Settings: a versioned envelope of
+`{ key, chosen, seenAt }` by qualified key. A missing, unreadable, corrupt or
+other-version file is no choices, logged in one line, never an error.
+
+The file holds no safety class. A seed applies a choice only to an Item that is
+emerald in the Scan being seeded and drops the choice of one that is not, so an
+edited or stale file can never tick an amber Item (AGENTS.md §2). The pure
+`prune_choices` bounds the list on every load and store: a choice whose Item was not
+seen for 90 days goes, at most 5000 are kept (the most recently seen), and malformed
+keys are dropped. The webview loads the file once, before the first seed, and writes
+one second after the last change, never before the load lands. Settings → Remembered
+choices shows the count and **Forget remembered choices**, which writes an empty list.
+
+Rejected: webview `localStorage`, when every other piece of state is written by Rust;
+"not seen in the last N Scans", which ages one Volume's choices out while another is
+scanned; trusting a stored safety class; deleting the file to forget, which would add
+a deletion code path (AGENTS.md §6). A choice made in the last second before the app
+closes may be lost; a close-requested flush is left for later.

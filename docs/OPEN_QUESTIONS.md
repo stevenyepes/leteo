@@ -262,7 +262,7 @@ and the gap is reported as "not yet returned".** `df --output=avail` is
 at 0, so deleting X bytes on a full Volume raised avail by less than X, or not at
 all, and the difference landed in `notYetReturnedBytes`.
 
-**Answered**, along the first option: gained is measured from used, which is not
+**Answered by [D291](DECISIONS.md)**, along the first option: gained is measured from used, which is not
 clamped. Each touched mount is read with one `df -B1 --output=avail,used`, gained
 is used before minus used after, and avail is kept in the Reconciliation for
 display. Freed is still the df delta, never a sum of Items. Records written before
@@ -278,7 +278,7 @@ something. Records written before D275 keep their stored true.
 something else wrote during the Run, deleted minus the unclamped gained exceeded
 deleted: deleted 100 and gained −10 gave 110.
 
-**Answered**: not-yet-returned is clamped to `0..deleted`, and the rest, minus
+**Answered by [D292](DECISIONS.md)**: not-yet-returned is clamped to `0..deleted`, and the rest, minus
 gained, is `otherWritesBytes`, named on screen as other writers on this Volume
 during the Run. Records written before keep their stored figure.
 
@@ -554,7 +554,7 @@ that is settled goes into DECISIONS.md and leaves this list.
   `auth_admin_keep` it should not, but this is unverified (see below). A
   read-only action with its own, softer polkit default would need a policy
   change, an AGENTS.md §6 Gate.
-- **The Overview's Snapshots card.** **Settled: caveat, not leave out.** Selected
+- **The Overview's Snapshots card.** **Settled by [D304](DECISIONS.md): caveat, not leave out.** Selected
   snapshots still count toward "Selected to reclaim" at their exclusive size.
   A selected snapshot with no known size counts as 0 B, marks the plan figures
   `≥` and is named in an amber line under the Capacity bar; on btrfs with
@@ -571,7 +571,7 @@ that is settled goes into DECISIONS.md and leaves this list.
   measures the right filesystem. A `home` config on another Volume, every
   config when the scanned Volume is not btrfs, and a config whose Volume is not
   known are listed but unavailable.
-- **Listing after a cached Scan.** **Settled** (maintainer default, Milestone 2).
+- **Listing after a cached Scan.** **Settled by [D298](DECISIONS.md).**
   The Gate is offered on a cached report too. The listing's Volume is read fresh
   through findmnt, as `list_volumes` reads it, never from the cached report, and a
   snapper listing is stored as a stand-in Scan holding the listed snapshots alone,

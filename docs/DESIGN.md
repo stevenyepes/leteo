@@ -894,6 +894,11 @@ never a rebuilt one (D161):
   be compression, not space still to come." The bar's label gains "Deleted is the
   uncompressed size, so part of not yet returned may be compression". The three
   figures keep their labels, numbers and colours.
+  When Not yet returned is above 0, a folded panel, "Why hasn't all of it come
+  back?", names each cause the Run found (btrfs still settling, files still open in
+  a running program, snapshots that may pin it, compression, other writers on this
+  Volume during the Run, and what nothing accounts for), each with its size or
+  "unknown"; only causes that come back on their own are amber (Departure 77).
 - **Output.** A cyan mono well beside the Steps holds the Run's latest 200 output
   events (D162). Each Step opens with `$ <display>`, stderr lines are marked for
   screen readers, and omitted lines leave a note with their count. The well
@@ -1613,6 +1618,9 @@ Where the app knowingly differs from the canvas:
     deleted but not yet returned (D18). Both need the last Run's Reconciliation,
     which the screen does not read, so neither is built; the screen says only
     that sizes need quotas, which Leteo does not enable.
+    *Retired by D297:* the screen now marks the newest checkable Run's pinning
+    set "may pin this" in an amber Pins column and names that Run's Not yet
+    returned total in a cyan note.
 60. **No Snapshots keyboard hints.** The Snapshots artboard's key legend offers
     `Shift ↑ ↓` to extend a range and `C` to copy the command. Neither is built,
     and the screen draws no key legend.
@@ -1702,6 +1710,10 @@ Where the app knowingly differs from the canvas:
     Gate and `list_snapshots`. It never lists without the user's Authenticate and
     is not recorded in History. **Prune selected** opens the review sheet for a
     new Plan, and the prune is a Run of its own.
+    *Amended by D295 and D296:* History offers the same Gate and panel on a
+    recorded Run, under **Check pinned snapshots** in its expanded row, and
+    **Prune selected** opens the review sheet in place instead of returning to
+    the Overview. The check is still not a recorded Step.
 69. **The review sheet can approve every gated Step at once.** The board has no
     such control: each Gate waits on its own card in the Run. A Plan of a dozen
     orphan packages meant a dozen Authenticate clicks, though polkit itself asked
@@ -1730,6 +1742,43 @@ Where the app knowingly differs from the canvas:
     A quiet line under "Scanned …" reads "Kept N choices from your last Plan" when
     the last seed took any (D287); a done or failed Run's header holds a secondary
     Rescan now where Stop run sat (D288).
+77. **The Reconciliation explains its gap.** The canvas has no such panel. When a
+    finished Run has gap causes, a folded `<details>`, "Why hasn't all of it come
+    back?", sits under the split bar. Each cause is a row: a title, its size in
+    mono on the right ("unknown", never 0), one line in `--tone-subtle`, and cyan
+    hints, e.g. "Closing `firefox` (pid `41`) frees about `20 MB`." with each
+    machine value in mono, or "N processes could not be inspected". Only a cause
+    that comes back on its own (settling, files held open) draws its size amber;
+    the rest are slate; nothing is ruby. When the panel lists settling or
+    compression, the older one-line notes are not repeated (D293, D294).
+78. **Scanning shows a meter.** The canvas draws none. A thin cyan bar on
+    `--tone-hint-fill`, filled through `--share`, labelled in mono "about N% of
+    used space", held at 99% until the walk ends, with the elapsed time and no
+    ETA; its fill animation is off under reduced motion (D300).
+79. **"Found so far" while Scanning.** The canvas has no early-findings state. The
+    early Category totals are listed largest first, labels in the subtle tone and
+    sizes in cyan mono with `≥` for a lower bound, with no toggle, link or
+    selection colour, because they are never Plan input (D299).
+80. **A cancelled Scan is an inert panel.** "Incomplete — Scan cancelled" in slate,
+    not ruby (a cancel is not an error), holding the counted figures, "Found before
+    the cancel", "Finish a Scan to plan." and a primary **Scan <mount point>**. A
+    held completed report stays below it (D301).
+81. **Free after plan can read "up to".** The canvas draws a bare number. On btrfs
+    with snapper or a compressing mount an amber "up to" in `--text-md` precedes the
+    value; the reclaim segment gets a 1px amber inset edge and its legend an amber
+    mono "up to". With unknown sizes the values carry an inline `≥` (D303).
+82. **Capacity notes.** The canvas has nothing under the Capacity legend. Leteo adds
+    `--text-sm` lines there: amber when a figure may be wrong (snapshots may hold
+    space, snapshots of unknown size), cyan for hints (compression, a Move that
+    stays on the Volume) (D302, D303, D304).
+83. **Snapshots on a cached report.** Replacing the Scan-first refusal, a listing on
+    a cached report adds "The rest of this Volume is from its last Scan, so a Plan
+    here holds only the snapshots just listed. Scan to plan the rest." with a
+    secondary **Scan** and a primary **Review N snapshots** (D298).
+84. **Settings has a Remembered choices panel**, last in the right column: a hint,
+    the count with its number in mono, and a secondary **Forget remembered
+    choices**, disabled at 0 or while a forget runs. Success reads in cyan,
+    failure in ruby; no amber (D305).
 
 ## Fonts
 
