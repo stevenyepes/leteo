@@ -516,6 +516,13 @@ function GapCauses({ causes, pinCheck }: { causes: readonly GapCause[]; pinCheck
                 {view.bytes}
               </span>
               <p className="run-gap__line">{view.line}</p>
+              {view.holders.map((holder) => (
+                <p key={`${holder.name}-${holder.pid}`} className="run-gap__action">
+                  Closing <span className="mono">{holder.name}</span> (pid{' '}
+                  <span className="mono">{holder.pid}</span>) frees about{' '}
+                  <span className="mono">{holder.bytes}</span>.
+                </p>
+              ))}
               {view.actions.map((action) => (
                 <p key={action} className="run-gap__action">
                   {action}

@@ -310,6 +310,18 @@ export interface GapCauseView {
   line: string;
   /** What the user can do about it, one hint per line; empty when nothing. */
   actions: string[];
+  /**
+   * The programs holding deleted files open, each a "Closing <name> (pid N) frees about X"
+   * hint whose machine values the Run screen sets in mono; empty for every other cause.
+   */
+  holders: GapHolder[];
+}
+
+/** One program still holding files a Run deleted, as the Run screen names it. */
+export interface GapHolder {
+  name: string;
+  pid: string;
+  bytes: string;
 }
 
 function processName(process: string): string {
@@ -337,6 +349,7 @@ export function gapCauseView(
     measured: cause.bytes !== null,
     returns: cause.returnsOnItsOwn,
     actions: [] as string[],
+    holders: [] as GapHolder[],
   };
   switch (cause.cause) {
     case 'settling':
@@ -346,11 +359,13 @@ export function gapCauseView(
         line: 'The Run was stopped before btrfs committed what it freed. Its next transaction commit may still return this, with nothing for you to do.',
       };
     case 'open-files': {
-      const actions = cause.processes.map(
-        (held) =>
-          `Closing ${processName(held.process)} (pid ${held.pid}) frees about ${formatBytes(held.bytes)}.`,
-      );
-      if (cause.uninspectedProcesses > 0) actions.push(uninspectedLine(cause.uninspectedProcesses));
+      const holders = cause.processes.map((held) => ({
+        name: processName(held.process),
+        pid: String(held.pid),
+        bytes: formatBytes(held.bytes),
+      }));
+      const actions =
+        cause.uninspectedProcesses > 0 ? [uninspectedLine(cause.uninspectedProcesses)] : [];
       return {
         ...base,
         title: 'Held open by running programs',
@@ -359,6 +374,7 @@ export function gapCauseView(
             ? 'Files this Run deleted are still open in a running program. Their space returns when it closes them or exits.'
             : 'None of your programs holds a file this Run deleted. Programs Leteo can’t inspect might.',
         actions,
+        holders,
       };
     }
     case 'snapshots':

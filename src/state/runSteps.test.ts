@@ -760,11 +760,11 @@ describe('gapCauseView', () => {
     expect(view.bytes).toBe(formatBytes(4106));
     expect(view.measured).toBe(true);
     expect(view.returns).toBe(true);
-    expect(view.actions).toEqual([
-      `Closing firefox (pid 41) frees about ${formatBytes(4096)}.`,
-      `Closing a process (pid 7) frees about ${formatBytes(10)}.`,
-      '1 process could not be inspected, such as a system service.',
+    expect(view.holders).toEqual([
+      { name: 'firefox', pid: '41', bytes: formatBytes(4096) },
+      { name: 'a process', pid: '7', bytes: formatBytes(10) },
     ]);
+    expect(view.actions).toEqual(['1 process could not be inspected, such as a system service.']);
   });
 
   it('says only that some processes could not be inspected when none of the user’s holds any', () => {

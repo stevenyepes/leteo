@@ -1334,11 +1334,14 @@ describe('RunView gap causes', () => {
     expect(sizes[0]).toHaveClass('mono', 'run-gap__bytes--pending');
     expect(sizes[1]).not.toHaveClass('run-gap__bytes--pending');
     expect(sizes[2]).not.toHaveClass('run-gap__bytes--pending');
+    const holder = (rows[0] as HTMLElement).querySelector('.run-gap__action');
+    expect(holder).toHaveTextContent(
+      `Closing firefox (pid 41) frees about ${formatBytes(20_000_000)}.`,
+    );
+    // Machine values are set in mono (DESIGN.md: paths, sizes, statuses).
     expect(
-      within(rows[0] as HTMLElement).getByText(
-        `Closing firefox (pid 41) frees about ${formatBytes(20_000_000)}.`,
-      ),
-    ).toHaveClass('run-gap__action');
+      Array.from(holder?.querySelectorAll('.mono') ?? []).map((node) => node.textContent),
+    ).toEqual(['firefox', '41', formatBytes(20_000_000)]);
     expect(rows[0]).toHaveTextContent('3 processes could not be inspected, e.g. system services.');
     // The listed compression cause replaces the older one-line note.
     expect(within(region()).queryByText(/Free space gained is what the disk got back/)).toBeNull();
