@@ -14,7 +14,12 @@ import {
 } from '../state/overview';
 import { useRun } from '../state/run';
 import { beginScan, stopScan, useScan } from '../state/scan';
-import { formatElapsed, walkMeterView } from '../state/scanProgress';
+import {
+  CANCEL_KEEPS_COPY,
+  FINISH_SCAN_REASON,
+  formatElapsed,
+  walkMeterView,
+} from '../state/scanProgress';
 import {
   refreshProtectedPaths,
   setCategorySelected,
@@ -119,8 +124,6 @@ function SnapshotNote({ onNavigate }: { onNavigate: OverviewProps['onNavigate'] 
     </div>
   );
 }
-
-const FINISH_SCAN_REASON = 'Finish a Scan to plan.';
 
 /**
  * The early findings: whole known locations sized beside the walk. Display only, so no toggle
@@ -553,10 +556,7 @@ export function Overview({
               <button type="button" className="button button--secondary" onClick={stopScan}>
                 Cancel
               </button>
-              <p>
-                If you cancel, what was found so far stays on screen, marked incomplete. Only a
-                finished Scan can be planned.
-              </p>
+              <p>{CANCEL_KEEPS_COPY}</p>
             </section>
           ) : error ? (
             <section className="overview__panel glass-panel" role="alert">

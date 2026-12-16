@@ -1275,8 +1275,9 @@ const EARLY_THREADS: usize = 2;
 /// soon as it is measured, so a full disk shows where its space went within
 /// seconds.
 ///
-/// The locations are those a rescan starts from, less the last Scan's Items:
-/// each detector's [`known_roots`](core_scan::known_roots), a pattern's `*`
+/// The locations are the ones a rescan would start from, with nothing
+/// subtracted (there is no last report here): each detector's
+/// [`known_roots`](core_scan::known_roots), a pattern's `*`
 /// expanded one level, and for `cache-remainder` every directory directly
 /// inside `home/.cache`. Each must pass the rescan's checks
 /// ([`walk_root_of`]: a directory under a walked root, on its device, with no

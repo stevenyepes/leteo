@@ -2,6 +2,17 @@ import type { FoundSoFar } from '../lib/scan';
 
 // Display rules for a running or cancelled Scan's progress. None of this is Plan input.
 
+/** Why Review plan is off while a cancelled Scan's partial figures are shown: never Plan input. */
+export const FINISH_SCAN_REASON = 'Finish a Scan to plan.';
+
+/** What a running Scan promises about Cancel, on the Overview, where the kept figures show. */
+export const CANCEL_KEEPS_COPY =
+  'If you cancel, what was found so far stays on screen, marked incomplete. Only a finished Scan can be planned.';
+
+/** The same promise from a Category screen, which names where the kept figures show. */
+export const CANCEL_KEEPS_ELSEWHERE_COPY =
+  'If you cancel, what was found so far stays on the Overview, marked incomplete. Only a finished Scan can be planned.';
+
 /** The highest share a walk still running is shown at: it is never shown done until it is. */
 export const MAX_RUNNING_SHARE = 0.99;
 

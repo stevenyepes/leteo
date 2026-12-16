@@ -13,6 +13,7 @@ import { cancelMove, useMoves } from '../state/moves';
 import { planRequest } from '../state/review';
 import { beginRun, useRun } from '../state/run';
 import { useScan } from '../state/scan';
+import { FINISH_SCAN_REASON } from '../state/scanProgress';
 import { deselectKeys, useSelection } from '../state/selection';
 import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
@@ -25,8 +26,6 @@ const NOTHING_SELECTED_REASON =
   'Nothing is selected yet. Scan a Volume and choose Items to build a Plan.';
 const RUNNING_REASON = 'A Run is already running.';
 const SCANNING_REASON = 'A Scan is already running.';
-/** A cancelled Scan's partial figures are never Plan input. */
-const FINISH_SCAN_REASON = 'Finish a Scan to plan.';
 const NO_HOST_REASON = 'Review is not available here.';
 
 export interface ReviewHostValue {

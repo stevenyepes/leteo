@@ -141,6 +141,48 @@ describe('CategoryScreen', () => {
     expect(calls('cancel_scan')).toHaveLength(1);
   });
 
+  it('promises on the running Scan that a cancel keeps its figures on the Overview', () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'start_scan') return new Promise(() => {});
+      return defaultInvoke?.(cmd, args);
+    });
+    renderScreen();
+    act(() => beginScan(volume.id));
+    expect(
+      screen.getByText(/what was found so far stays on the Overview, marked incomplete/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing found so far is kept/)).not.toBeInTheDocument();
+  });
+
+  it('marks a cancelled Scan with no completed report as incomplete, with no Plan', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'start_scan') return { outcome: 'cancelled' };
+      return defaultInvoke?.(cmd, args);
+    });
+    renderScreen();
+    await act(async () => beginScan(volume.id));
+    expect(screen.getByRole('status')).toHaveTextContent('Incomplete — Scan cancelled');
+    expect(screen.getByText('Finish a Scan to plan.')).toBeInTheDocument();
+    expect(screen.queryByText('No Scan yet')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Scan again' }));
+    expect(calls('start_scan')).toHaveLength(2);
+  });
+
+  it('marks a cancelled Scan above the last completed report, which still shows', async () => {
+    await loadReport(report([category('npm', [scanItem('/srv/.npm')])]));
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'start_scan') return { outcome: 'cancelled' };
+      return defaultInvoke?.(cmd, args);
+    });
+    renderScreen();
+    await act(async () => beginScan(volume.id));
+    expect(screen.getByText('Incomplete — Scan cancelled')).toBeInTheDocument();
+    expect(
+      screen.getByText(/last completed Scan, which you can still plan from/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('/srv/.npm')).toBeInTheDocument();
+  });
+
   it('shows a Scan error of this Volume as an alert and retries', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === 'start_scan') throw 'access denied';
