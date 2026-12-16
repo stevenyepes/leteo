@@ -5,6 +5,7 @@
 
 pub mod app_info;
 pub mod history;
+pub mod remembered;
 pub mod run;
 pub mod scan;
 pub mod settings;

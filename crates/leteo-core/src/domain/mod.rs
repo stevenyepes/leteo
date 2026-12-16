@@ -17,6 +17,7 @@ mod preselect;
 mod privileged_op;
 mod project_group;
 mod reconciliation;
+mod remembered;
 mod run;
 mod safety;
 mod scan;
@@ -62,6 +63,10 @@ pub use reconciliation::{
     commit_interval_secs, compresses, may_be_compressed, moved_bytes, reconcile,
     settle_deadline_secs, settle_window, settled, touched_mounts, Reconciliation, SettleReading,
     SettleWindow, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS,
+};
+pub use remembered::{
+    is_choice_key, prune_choices, RememberedChoice, RememberedChoices, MAX_CHOICE_KEY_LEN,
+    MAX_REMEMBERED_CHOICES, REMEMBERED_CHOICES_SCHEMA_VERSION, REMEMBERED_CHOICE_MAX_AGE_SECS,
 };
 pub use run::{
     blocking_dependency, protected_reason, MoveStage, NotRunReason, OutputStream, PreflightResult,

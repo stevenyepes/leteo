@@ -1232,3 +1232,78 @@ describe('Settings', () => {
     expect(settingsTsx).not.toMatch(/@tauri-apps/);
   });
 });
+
+describe('Remembered choices', () => {
+  const choices = [
+    { key: '/home/u/a/target\0cargo-target\0Cargo target', chosen: false, seenAt: 1_700_000_000 },
+    { key: '/home/u/b/target\0cargo-target\0Cargo target', chosen: true, seenAt: 1_700_000_000 },
+  ];
+
+  function remembered(forget: () => Promise<unknown> = async () => null): void {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'load_remembered_choices') return choices;
+      if (cmd === 'forget_remembered_choices') return forget();
+      return defaultInvoke?.(cmd, args);
+    });
+  }
+
+  function rememberedPanel() {
+    return screen.getByRole('region', { name: 'Remembered choices' });
+  }
+
+  function forgetButton() {
+    return within(rememberedPanel()).getByRole('button', { name: 'Forget remembered choices' });
+  }
+
+  afterEach(() => {
+    act(() => resetScan());
+    resetSelection();
+    resetSettings();
+    if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
+    vi.mocked(invoke).mockClear();
+  });
+
+  it('counts the remembered choices loaded from disk', async () => {
+    remembered();
+    render(<Settings />);
+    await waitFor(() => expect(rememberedPanel()).toHaveTextContent('2 choices remembered'));
+    expect(within(rememberedPanel()).getByText('2').className).toBe('remembered-choices__number');
+    expect(forgetButton()).toBeEnabled();
+  });
+
+  it('disables Forget when nothing is remembered', async () => {
+    render(<Settings />);
+    await waitFor(() => expect(rememberedPanel()).toHaveTextContent('0 choices remembered'));
+    expect(forgetButton()).toBeDisabled();
+  });
+
+  it('forgets every choice and says the next Scan starts from the pre-selection', async () => {
+    remembered();
+    render(<Settings />);
+    await waitFor(() => expect(forgetButton()).toBeEnabled());
+    fireEvent.click(forgetButton());
+    expect(
+      await within(rememberedPanel()).findByText(
+        'Forgotten. The next Scan starts from the pre-selection.',
+      ),
+    ).toBeInTheDocument();
+    expect(rememberedPanel()).toHaveTextContent('0 choices remembered');
+    expect(calls('forget_remembered_choices')).toHaveLength(1);
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+  });
+
+  it('shows a failure to forget on the ruby message line', async () => {
+    remembered(async () => {
+      throw 'read-only file system';
+    });
+    render(<Settings />);
+    await waitFor(() => expect(forgetButton()).toBeEnabled());
+    fireEvent.click(forgetButton());
+    expect(await within(rememberedPanel()).findByText('Read-only file system')).toBeInTheDocument();
+    expect(
+      within(rememberedPanel()).queryByText(
+        'Forgotten. The next Scan starts from the pre-selection.',
+      ),
+    ).not.toBeInTheDocument();
+  });
+});

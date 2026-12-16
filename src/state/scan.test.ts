@@ -10,6 +10,7 @@ import {
   type ScanProgress,
   type ScanReport,
 } from '../lib/scan';
+import { qualifiedKey } from './itemKey';
 import {
   applyStaleAfterDays,
   applyStaleAfterSecs,
@@ -984,5 +985,60 @@ describe('remembered choices and the last Run', () => {
     pending[0]?.resolve({ outcome: 'cancelled' });
     await flush();
     expect(getRemovedInLastRun()).not.toBeNull();
+  });
+});
+
+describe('remembered choices across a restart', () => {
+  /** Holds `load_remembered_choices` open until the test settles it. */
+  function holdChoices(): (choices: unknown) => void {
+    let land: (choices: unknown) => void = () => {};
+    const previous = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'load_remembered_choices') return new Promise((resolve) => (land = resolve));
+      return previous?.(cmd, args);
+    });
+    return (choices) => land(choices);
+  }
+
+  const optedOut = [{ key: qualifiedKey(safe), chosen: false, seenAt: 1_650_000_000 }];
+
+  it('seeds a cached load only once the remembered choices have loaded', async () => {
+    const loads = mockLoad();
+    const land = holdChoices();
+    loadCached(VOLUME);
+    loads[0]?.resolve({ report: report(1), staleAfterSecs: 3600, staleAfterDays: 14 });
+    await flush();
+    expect(getScan().report).toBeNull();
+    land(optedOut);
+    await flush();
+    expect(getScan().report).not.toBeNull();
+    expect(getSelection().size).toBe(0);
+    expect(getKeptFromLastPlan()).toBe(1);
+  });
+
+  it('seeds a completed Scan only once the remembered choices have loaded', async () => {
+    const pending = mockScan();
+    const land = holdChoices();
+    beginScan(VOLUME);
+    pending[0]?.resolve({ outcome: 'completed', report: report(1) });
+    await flush();
+    expect(getScan().run.phase).toBe('scanning');
+    land(optedOut);
+    await flush();
+    expect(getScan().run.phase).toBe('idle');
+    expect(getSelection().size).toBe(0);
+    expect(getKeptFromLastPlan()).toBe(1);
+  });
+
+  it('loads the remembered choices once for every Scan and load', async () => {
+    const pending = mockScan();
+    const loads = mockLoad();
+    loadCached(VOLUME);
+    beginScan(VOLUME);
+    loads[0]?.resolve(null);
+    pending[0]?.resolve({ outcome: 'cancelled' });
+    await flush();
+    const calls = vi.mocked(invoke).mock.calls.filter(([c]) => c === 'load_remembered_choices');
+    expect(calls).toHaveLength(1);
   });
 });
