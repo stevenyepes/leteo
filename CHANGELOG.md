@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-16
+
 ### Review and selection
 
 - Add a Plan tray to every screen's header, "Plan · N Items · size" with queued moves included, and Review plan, so the Plan can be reviewed from any screen (D289). A Category screen's Update plan is now Review plan: it opens the review sheet in place, and its Selected panel shows the Plan total beside the screen's subtotal.
@@ -66,3 +68,93 @@
 - Record the Snapshots decisions D242–D250 in `docs/DECISIONS.md`, and what the screen leaves open in `docs/OPEN_QUESTIONS.md` §17.
 - Describe `list_snapshots` and the capture-mode query Gate in `docs/ARCHITECTURE.md`. Mark Snapshots built in `docs/DESIGN.md`, with Departures 57–60: one table grouped by config, `snapper:<config>/<n>` paths, no "may pin this" marks or not-yet-returned total, and no keyboard hints.
 
+### Features
+
+- feat: close the loop on plan review and selection (#60) (7bbf813)
+- feat: approve every gated step of a run from the review sheet (631f2cf)
+- feat: select items that share a path by a qualified key (0089023)
+- feat(core): add zig, haskell and elixir detectors (102ae22)
+- feat(core): add dotnet, cmake and ccache detectors (d9862fd)
+- feat(core): add ruby gems, composer and dart/flutter detectors (e4ba667)
+- feat(core): add go build cache and module cache detectors (4920814)
+- feat(core): add gradle and maven detectors (f5c2fa6)
+- feat(core): add poetry cache and conda detectors (e7834fc)
+- feat: check snapper snapshots that may pin a btrfs run's freed space (036461a)
+- feat: open steam's uninstall and storage manager from game rows (2964e91)
+- feat: wait for btrfs to settle before the final reconciliation (39a5764)
+- feat: move vm images and large files to another volume (eef1f9e)
+- feat(core): add steam game, proton prefix and shader cache detectors (95816f5)
+- feat: build the large files screen and list unclaimed files (16e93a8)
+- feat(core): add the systemd journal and coredump detectors (09bc961)
+- feat: add snapshot-list and qgroup-show helper ops with parsers (d5ac416)
+- feat(core): add the podman, libvirt and vm disk image detectors (3f3b12c)
+- feat(core): add the python venv, pycache, uv and pip detectors (85ef940)
+- feat(core): detect toolchain versions no project pins (5929cb3)
+- feat: add the leteo-bin aur recipe and its bump script (fb69d6e)
+- feat: add hugging face, ollama and lm studio model detectors (68097dc)
+- feat: ship the root helper and its polkit policy in the deb and rpm (e18939b)
+- feat: add the pacman cache, paru and yay detectors (4090c2c)
+- feat(core): detect orphan packages and unused flatpak runtimes (d31c5d9)
+- feat(run): explain compression in the reconciliation (a8b20e7)
+- feat(detectors): add zen browser cache detector (0d2bda1)
+- feat: add history trends and the privileged-action audit view (6877b8f)
+- feat: build the settings screen for exclusions, volumes and detectors (b213602)
+- feat: run gated steps through pkexec with per-step skip or authenticate (e6c5677)
+- feat: build the package caches, containers and system & apps screens (39f3b0f)
+- feat: build the run screen with step states and reconciliation (6890a25)
+- feat: add the category table and the build artifacts screen (829556b)
+- feat: record every finished run and list past runs in history (fab0121)
+- feat: add the plan review sheet and dry run before a run starts (e89d805)
+- feat: add user-protected paths that scan marks and run refuses (610bbd5)
+- feat: reconcile space deleted against space freed on every run (25a6519)
+- feat: cache the last scan per volume and show its age (d31331a)
+- feat: run user-level plan steps with live output, stop and preflight (1538939)
+- feat: add the toolchain pin index and its pin-file parsers (6e83887)
+- feat: add node_modules and node package cache detectors to core (14f1f7c)
+- feat: add the docker detector from docker system df (f46f93f)
+- feat: build the overview from real scan data (119f343)
+- feat: add rust detectors with repo and worktree owner grouping (db2f8ad)
+- feat: add the read-only scan engine with cancel and rescan (2cec54d)
+- feat: build an ordered, fingerprinted plan from a selection in core (0cb6c4e)
+- feat: add the polkit root helper with a closed op allowlist (a9cbc2a)
+- feat: detect volumes and wire the volume picker (1c83823)
+- feat: add system and apps cache detectors to core (73c0ff5)
+- feat: add detector registry, domain types and fixture harness to core (b4f9b7a)
+- feat(bench): settle oq1 with a std walker benchmark against du (1f84c70)
+- feat: align the shell rail, header and tokens with the design canvas (94a40f8)
+- feat: scaffold leteo app shell, checks gate, ci and agent docs (ad4f408)
+
+### Fixes
+
+- fix(ci): accept deb entries without a ./ prefix in the bundle check (0806ed2)
+- fix(core): skip cloud models when reading ollama list (095a88c)
+- fix(bench): compare apparent size with du across coreutils versions (9587069)
+- fix(core): claim a venv only when it is shaped like one (fd0ad3e)
+- fix: read pacman -Qi fields by label and run tools in the c locale (970d2ce)
+- fix(core): claim cachedir tags only under the home directory (7efa67a)
+- fix(ui): widen the review sheet and stretch it to full height (3f07fea)
+- fix(core): accept the pinned build dir in the cargo clean allowlist (53a0ab0)
+- fix: disable nvidia explicit sync before the webview starts (0112648)
+- fix(checks): isolate the checks.sh probe from git hook variables (1cd808c)
+
+### Other
+
+- ci: skip the push-side commit lint for dependabot's squash commits (#73) (53a5955)
+- build: bump the npm-minor-patch group with 9 updates (#72) (413d2d1)
+- build: bump tauri from 2.12.5 to 2.12.7 in the cargo-minor-patch group (#71) (fc9b5f3)
+- ci: move tauri minor releases by hand, crate and npm together (#70) (e7fd274)
+- ci: bump the actions group across 1 directory with 4 updates (#62) (718b98b)
+- build: bump the cargo-minor-patch group across 1 directory with 4 updates (#63) (f581225)
+- ci: make the gates pass dependabot's pull requests (#68) (676f646)
+- build: bump vitest from 4.1.11 to 5.1.2 (#67) (668279b)
+- build: bump @testing-library/jest-dom from 7.0.1 to 8.0.0 (#66) (e03eeee)
+- build: bump jsdom from 30.1.1 to 31.2.0 (#65) (a169a8e)
+- chore: harden the repository for public contributions (#61) (f1e9452)
+- chore: build the snapshots screen with (e7c69d1)
+- docs: add hub-minted token provenance line to readme (9754818)
+- ci: publish a github release with checksums on version tags (a0fcbe5)
+- docs: draw review sheet, dry run, run states, history and settings (fd208a0)
+- docs: draw the undrawn category screens and their shared states (b16223e)
+- docs: record v1 discovery decisions and resolve OQ2-OQ4 (6f75328)
+- ci: grant pull-requests read to commitlint job (3cb8ebd)
+- Initial commit (28c7d0e)
