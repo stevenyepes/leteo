@@ -17,11 +17,15 @@ permissions:
   contents: read
 
 jobs:
-  # The commits a push adds to main. The action lints the commits the push
-  # event carries, not the whole history: the repository's non-conventional
+  # The commits a push adds to main, linted as the range the push event carries
+  # (`before..after`), not the whole history: the repository's non-conventional
   # `Initial commit` is already on main, so it is never in that range and needs
-  # no `from` SHA or grandfathering (OQ7). fetch-depth 50 is enough to resolve
-  # any realistic push range.
+  # no grandfathering (OQ7). fetch-depth 50 is enough to resolve any realistic
+  # push range.
+  #
+  # commitlint runs from the repo's own node_modules, as `title` does, not
+  # through a Docker-based action: pulling that action's image from Docker Hub
+  # was rate-limited (HTTP 429) and failed the job before it linted anything.
   #
   # Dependabot's squash commits are skipped for the same reason its PRs skip
   # the `commits` job below: a squash takes the PR body as the commit body, and
@@ -43,20 +47,27 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          cache: npm
+
+      - name: Install commitlint
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run commitlint
-        uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
-        with:
-          configFile: .commitlintrc.json
-          failOnWarnings: false
+        # A push that creates the branch has an all-zero `before`; lint only its
+        # head commit then. SHAs go through the environment, never into `run:`.
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          if [ -z "${BEFORE//0/}" ]; then BEFORE="$AFTER~1"; fi
+          node_modules/.bin/commitlint --config .commitlintrc.json --from "$BEFORE" --to "$AFTER" --verbose
 
   # The commits of a PR, linted as a range, in their own job so a bad body line
   # is reported in under a minute rather than at the end of the Rust build in
-  # pr-checks.yml. fetch-depth 0 is what the action needs to see every commit
-  # of the range. The action asks the API for the PR's commit list, which
-  # needs `pull-requests: read` on top of the workflow's `contents: read`;
-  # without it the call is refused with "Resource not accessible by
-  # integration".
+  # pr-checks.yml. The range is the PR's base SHA to its head SHA, so
+  # fetch-depth 0 is needed to see every commit of it. Merge commits are left
+  # out by commitlint's default ignores, as they were before. Like `lint`, it
+  # runs the repo's own commitlint, so no Docker image is pulled.
   #
   # Dependabot's PRs are skipped: its commit bodies carry release-note links
   # longer than body-max-line-length, and the bot cannot be taught the rule.
@@ -68,9 +79,6 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,12 +89,16 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          cache: npm
+
+      - name: Install commitlint
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Lint commits
-        uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
-        with:
-          configFile: .commitlintrc.json
-          failOnWarnings: false
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node_modules/.bin/commitlint --config .commitlintrc.json --from "$BASE" --to "$HEAD" --verbose
 
   # The subject a squash merge writes is the pull request title, so the title
   # is linted here, before it can become a commit on main, as the exact string
