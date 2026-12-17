@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-17
+
 ### Reconciliation
 
 - Measure Free space gained from the Volume's used bytes, not its available bytes, so a full ext4 no longer hides what a Run freed behind its reserved blocks (D291).
@@ -38,6 +40,14 @@
 ### Settings
 
 - Remember your choices about safe Items across a restart, until their Item has not been seen for 90 days, with "Forget remembered choices" in a new Settings panel. Items that need your call are still never remembered (D305).
+
+### Features
+
+- feat: explain the gap between space deleted and space freed (#74) (721127b)
+
+### Fixes
+
+- fix: make the gap panel honest about snapshots and partial removals (#75) (74acf77)
 
 ## [0.1.0] - 2026-12-16
 

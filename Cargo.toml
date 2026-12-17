@@ -8,7 +8,7 @@ members = ["src-tauri", "crates/leteo-core", "crates/leteo-bench", "crates/leteo
 # bumps it with them. The version `get_app_info` reports comes from
 # tauri.conf.json, not from `CARGO_PKG_VERSION`.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/stevenyepes/leteo"
