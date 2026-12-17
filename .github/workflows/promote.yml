@@ -176,12 +176,18 @@ jobs:
           if (tomlHits !== 1) fail('Cargo.toml: expected one version line in [workspace.package]');
           fs.writeFileSync('Cargo.toml', toml.join('\n'));
 
-          let lock = fs.readFileSync('Cargo.lock', 'utf8');
-          for (const name of ['leteo', 'leteo-core']) {
-            const entry = new RegExp(`^(name = "${name}"\\nversion = )"[^"]*"`, 'm');
-            if (!entry.test(lock)) fail(`Cargo.lock: no [[package]] entry for ${name}`);
-            lock = lock.replace(entry, `$1"${next}"`);
-          }
+          // Every workspace crate: a [[package]] with no `source` line. Naming
+          // them here missed leteo-helper and leteo-bench in v0.2.0.
+          const blocks = fs.readFileSync('Cargo.lock', 'utf8').split('[[package]]');
+          let bumped = 0;
+          const lock = blocks
+            .map((block, i) => {
+              if (i === 0 || /^source = /m.test(block)) return block;
+              bumped += 1;
+              return block.replace(/^version = "[^"]*"/m, `version = "${next}"`);
+            })
+            .join('[[package]]');
+          if (bumped === 0) fail('Cargo.lock: no workspace [[package]] entries');
           fs.writeFileSync('Cargo.lock', lock);
           NODE
 

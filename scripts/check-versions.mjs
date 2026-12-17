@@ -4,9 +4,10 @@
 // resolves app.package_info().version (which get_app_info reports) from it.
 // Nothing makes them agree except this check, so a release that bumps one and
 // forgets another fails here rather than shipping a build whose header, package
-// and installer disagree. The two first-party entries in Cargo.lock are checked
-// too: a bump without a rebuild leaves them stale, and `cargo build --locked`
-// would then refuse the release.
+// and installer disagree. Every first-party entry in Cargo.lock, a
+// `[[package]]` with no `source` line, is checked too: a bump that misses one
+// leaves it stale, and `cargo build --locked` then refuses the release, as it
+// did for v0.2.0 when leteo-helper and leteo-bench were left at 0.1.0.
 //
 // Node built-ins only, so it runs before `npm ci` and in either CI job.
 import { readFileSync } from 'node:fs';
@@ -32,14 +33,17 @@ function tomlValue(text, table, key) {
   return undefined;
 }
 
-// Cargo.lock is a list of `[[package]]` blocks; find the one named `name`.
-function lockVersion(text, name) {
-  for (const block of text.split('[[package]]')) {
-    if (block.match(/^name = "([^"]*)"/m)?.[1] === name) {
-      return block.match(/^version = "([^"]*)"/m)?.[1];
-    }
-  }
-  return undefined;
+// Cargo.lock is a list of `[[package]]` blocks; the workspace's own crates are
+// the ones with no `source`, since they come from a path, not a registry.
+function firstParty(text) {
+  return text
+    .split('[[package]]')
+    .slice(1)
+    .filter((block) => !/^source = /m.test(block))
+    .map((block) => [
+      block.match(/^name = "([^"]*)"/m)?.[1],
+      block.match(/^version = "([^"]*)"/m)?.[1],
+    ]);
 }
 
 const lock = read('Cargo.lock');
@@ -50,9 +54,11 @@ const versions = [
     tomlValue(read('Cargo.toml'), 'workspace.package', 'version'),
   ],
   ['src-tauri/tauri.conf.json .version', JSON.parse(read('src-tauri/tauri.conf.json')).version],
-  ['Cargo.lock leteo', lockVersion(lock, 'leteo')],
-  ['Cargo.lock leteo-core', lockVersion(lock, 'leteo-core')],
+  ...firstParty(lock).map(([name, version]) => [`Cargo.lock ${name}`, version]),
 ];
+if (!versions.some(([label]) => label === 'Cargo.lock leteo-core')) {
+  versions.push(['Cargo.lock leteo-core', undefined]);
+}
 
 const width = Math.max(...versions.map(([label]) => label.length));
 for (const [label, version] of versions) {
