@@ -322,6 +322,28 @@ matching legend. It uses the Scan Volume's used and available bytes; selected
 reclaim is capped at used bytes for the bar and the free-after-plan figure.
 Toggling a Category updates the figures and bar immediately.
 
+Selected to reclaim counts the selected Items and every queued Move whose
+folder is on another Volume, so it matches the Plan tray; its hint adds the
+Move count. A Move whose folder is on the scanned Volume frees nothing there
+and is not counted; a cyan line under the bar names it and says the Plan tray
+still counts it. Which Volume a folder is on goes by the deepest mount target
+of any detected Volume that holds it, so another subvolume of the scanned
+btrfs filesystem is the same Volume. A selected size that is a lower bound
+marks both plan figures with `≥`.
+
+On btrfs the figures say how far they can be trusted, and never guess a
+number. With snapper configured, or a mount that compresses (the
+Reconciliation's `compress`/`compress-force` rule), Free after plan reads
+**up to** X: the qualifier sits before the value in amber, the reclaim segment
+gets an amber inset edge, the legend's Selected to reclaim adds an amber
+`up to`, and the bar's name and the segment's title carry the reason. Under
+the bar, an amber line says snapshots may hold some of it until they are
+deleted, and a cyan line says freed space may be smaller than the sizes shown
+because the Volume compresses. A selected snapshot with no known size counts
+as 0 B, makes the figures a least, and gets its own amber line. When a figure
+is both a most and a least it carries neither sign, and the lines say why.
+Nothing is said while nothing is selected.
+
 On a btrfs Volume, when snapper is configured on the machine, an amber note
 explains that snapshots can keep deleted data on disk until they are pruned, so
 less space may be freed than deleted. **Inspect snapshots** opens the Snapshots
@@ -342,8 +364,18 @@ The screen also handles these states:
 
 - **First run:** "No Scan yet" with a **Scan <mount point>** action, or a
   disabled action when no Volume is available. No sample sizes or paths appear.
-- **Scanning:** live files, bytes and current path in mono, plus **Cancel**.
-  Cancelling restores the previous completed report, if there was one.
+- **Scanning:** a thin cyan bar of the bytes walked as *about* a share of the
+  Volume's used space ("about 42% of used space"), held at 99% until the walk
+  ends, since counted bytes can differ from used; then elapsed time, files, bytes
+  and current path in mono, plus **Cancel**. There is no time estimate. "Found so
+  far" lists the early Category totals measured at known locations while the walk
+  goes on, largest first, a lower bound marked `≥`; they have no toggle and no
+  link, since a Plan is built only from a finished Scan.
+- **Cancelled:** "Incomplete — Scan cancelled" keeps the figures the Scan had
+  reached and what it had found, as lower bounds, with "Finish a Scan to plan."
+  and a **Scan <mount point>** action. Review plan is disabled with that reason
+  unless a completed report of the Volume is held; that report stays below,
+  unchanged, and remains plannable.
 - **Error:** the Scan error appears in an alert with **Try again**.
 - **Empty result:** the Capacity panel remains, followed by "Nothing to reclaim
   here" when no Category contains Items. Category errors with no Items appear
@@ -590,7 +622,17 @@ dismissing the dialog "skips this listing", not "this Step". Skip shows "Skipped
 snapshots** button that brings the card back; Authenticate shows "Listing
 snapshots" while polkit asks, and a failed listing is a ruby alert with **Try
 again**. Without a Scan of the Volume, the screen shows the no-Scan state and no
-Gate. Once listed, each snapshot is an amber row under the badge heading "Kind",
+Gate. A cached Scan is enough: the Gate is offered on it, and the listing is placed
+on the Volume shown, read fresh, never on the cached report (D128). Below the rows a
+cyan line then reads "The rest of this Volume is from its last Scan, so a Plan here
+holds only the snapshots just listed. Scan to plan the rest.", beside a **Scan**
+button and **Review N snapshots**, which reviews the selected snapshots alone. A
+listing placed on another Volume brings the Gate back. When a Run on this Volume,
+the last one or one in History, has space not yet returned and its record holds
+what the check needs, the snapshots that may pin it gain a "Pins" column with the
+amber "may pin this" badge, and a cyan note names that Run's date and the Not yet
+returned total it had when it ended, in the past tense, since space may have come
+back since. Sizes still show only with quotas on (D18). Once listed, each snapshot is an amber row under the badge heading "Kind",
 grouped by Config, with mono Config, Number, Type, Date and Cleanup columns and a
 Description column (Departures 57, 58). The size column, headed "Exclusive", shows
 only when quotas are on; a cyan note says when quotas are off, could not be read,
@@ -852,6 +894,11 @@ never a rebuilt one (D161):
   be compression, not space still to come." The bar's label gains "Deleted is the
   uncompressed size, so part of not yet returned may be compression". The three
   figures keep their labels, numbers and colours.
+  When Not yet returned is above 0, a folded panel, "Why hasn't all of it come
+  back?", names each cause the Run found (btrfs still settling, files still open in
+  a running program, snapshots that may pin it, compression, other writers on this
+  Volume during the Run, and what nothing accounts for), each with its size or
+  "unknown"; only causes that come back on their own are amber (Departure 77).
 - **Output.** A cyan mono well beside the Steps holds the Run's latest 200 output
   events (D162). Each Step opens with `$ <display>`, stderr lines are marked for
   screen readers, and omitted lines leave a note with their count. The well
@@ -945,9 +992,11 @@ Reconciliation after a Run:
   pre-selected (Departure 67). Snapshots `snapper-delete` refuses (0, the running
   snapshot and the default) have a disabled toggle with the reason read out.
   **Prune selected** (violet) stays disabled until a row is chosen. It deletes
-  nothing: it returns to the Overview and opens the review sheet for a new Plan
-  holding exactly the chosen snapshots, one gated `snapper-delete` Step per
-  config, and the user still presses Start run (D246). When the listing came
+  nothing: it opens the review sheet in place, over the finished Run, for a new
+  Plan holding exactly the chosen snapshots, one gated `snapper-delete` Step per
+  config, and the user still presses Start run (D246). While another Volume
+  than the Run's is shown, Prune stays disabled under a line asking to choose the
+  Run's Volume in the picker, since a review is of the Volume shown. When the listing came
   from btrfs without snapper, the panel says snapper did not list the snapshots
   and offers no Prune; when no snapshot qualifies, it says none was taken before
   this Run.
@@ -1003,6 +1052,16 @@ for the Runs:
   flagged `mayBeCompressed` adds another (D219): "Deleted is the uncompressed size
   on this compressed btrfs Volume, so part of Not yet returned may be compression,
   not space still to come." Its row's figures are unchanged.
+- **Check pinned snapshots.** An expanded Run on btrfs with snapper configured,
+  space not yet returned and a done Step that deleted a path that is not a
+  snapshot offers a secondary **Check pinned snapshots** button. It opens the
+  Run screen's check Gate card; Skip lists nothing and reads Skipped with the
+  button again; Authenticate lists, and the Run screen's Pinned by snapshots
+  panel follows, judged by the Run's recorded deleted paths, mounts and start.
+  **Prune selected** opens the review sheet in place, over History. While another
+  Volume is shown, the button gives way to a line asking to choose the Run's
+  Volume in the picker. A btrfs Run with space not yet returned, recorded before
+  History kept what the check needs, says so in a visible line instead.
 - **Loading, empty and error.** "Loading Runs…" while the history is read. With
   no Run, the shared empty state: "No Runs yet" and "A Run is recorded here when
   it finishes." When the history cannot be read, a ruby heading, the backend's
@@ -1053,6 +1112,8 @@ Drawn in [settings.dc.html](design/settings.dc.html), and reached from the
 - **Scan**: Scan cache age (default 24 h) and the staleness threshold for
   pre-selection (default 14 days, D16, D23), as number fields with their unit and
   default beside them.
+- **Remembered choices** (not on the canvas): the count of remembered emerald choices
+  and **Forget remembered choices**.
 
 Paths are typed into a text field and validated as the user types: "exists"
 (emerald), "not found · kept" (amber, allowed), and ruby errors that disable
@@ -1061,10 +1122,10 @@ no folder picker.** A native picker needs `tauri-plugin-dialog`, which is a new
 dependency and a change to `src-tauri/capabilities/` (AGENTS.md §6).
 
 **Built: the whole screen** (`src/components/Settings.tsx`): the rail footer entry and
-all six panels. The shared header reads "Settings", and its meta line, in cyan, reads
+all seven panels. The shared header reads "Settings", and its meta line, in cyan, reads
 "Applies from the next Scan" in place of the version (Departure 41). The left column
 holds Protected paths, Excluded paths and Agent checkout roots; the right column
-Volumes to ignore, Detectors and Scan. Each setting is saved as it is changed: there is
+Volumes to ignore, Detectors, Scan and Remembered choices. Each setting is saved as it is changed: there is
 no Save button, and each write replaces the shared Settings store with the Settings the
 backend returns. There is no scheduled-scan or notification setting; that is post-1.0
 (OPEN_QUESTIONS §5).
@@ -1134,6 +1195,15 @@ rescanning: a new cache age re-judges whether it reads as stale, and a new stale
 re-computes which Items start ticked, as of the time of that Scan, changing only the
 ticks whose pre-selection flipped (D199, D200). Cache age never reuses a Scan in place of
 walking (Departure 44).
+
+**Built: the Remembered choices panel**, under Scan in the right column, beyond the
+canvas. Its hint: "Safe Items you tick or untick start that way in the next Scan, even
+after a restart. A choice goes once its Item has not been seen for 90 days. Your call
+Items are never remembered." One row holds the count, its number in mono ("2 choices
+remembered"), and a secondary **Forget remembered choices** button, disabled while the
+count is 0 or a forget is in flight. A forget clears only the remembered choices (the
+selection on screen stays) and shows the cyan line "Forgotten. The next Scan starts
+from the pre-selection."; a failure shows on a ruby line instead. No amber is drawn.
 
 ### Literals the in-repo artboards add
 
@@ -1548,6 +1618,9 @@ Where the app knowingly differs from the canvas:
     deleted but not yet returned (D18). Both need the last Run's Reconciliation,
     which the screen does not read, so neither is built; the screen says only
     that sizes need quotas, which Leteo does not enable.
+    *Retired by D297:* the screen now marks the newest checkable Run's pinning
+    set "may pin this" in an amber Pins column and names that Run's Not yet
+    returned total in a cyan note.
 60. **No Snapshots keyboard hints.** The Snapshots artboard's key legend offers
     `Shift ↑ ↓` to extend a range and `C` to copy the command. Neither is built,
     and the screen draws no key legend.
@@ -1637,6 +1710,10 @@ Where the app knowingly differs from the canvas:
     Gate and `list_snapshots`. It never lists without the user's Authenticate and
     is not recorded in History. **Prune selected** opens the review sheet for a
     new Plan, and the prune is a Run of its own.
+    *Amended by D295 and D296:* History offers the same Gate and panel on a
+    recorded Run, under **Check pinned snapshots** in its expanded row, and
+    **Prune selected** opens the review sheet in place instead of returning to
+    the Overview. The check is still not a recorded Step.
 69. **The review sheet can approve every gated Step at once.** The board has no
     such control: each Gate waits on its own card in the Run. A Plan of a dozen
     orphan packages meant a dozen Authenticate clicks, though polkit itself asked
@@ -1665,6 +1742,43 @@ Where the app knowingly differs from the canvas:
     A quiet line under "Scanned …" reads "Kept N choices from your last Plan" when
     the last seed took any (D287); a done or failed Run's header holds a secondary
     Rescan now where Stop run sat (D288).
+77. **The Reconciliation explains its gap.** The canvas has no such panel. When a
+    finished Run has gap causes, a folded `<details>`, "Why hasn't all of it come
+    back?", sits under the split bar. Each cause is a row: a title, its size in
+    mono on the right ("unknown", never 0), one line in `--tone-subtle`, and cyan
+    hints, e.g. "Closing `firefox` (pid `41`) frees about `20 MB`." with each
+    machine value in mono, or "N processes could not be inspected". Only a cause
+    that comes back on its own (settling, files held open) draws its size amber;
+    the rest are slate; nothing is ruby. When the panel lists settling or
+    compression, the older one-line notes are not repeated (D293, D294).
+78. **Scanning shows a meter.** The canvas draws none. A thin cyan bar on
+    `--tone-hint-fill`, filled through `--share`, labelled in mono "about N% of
+    used space", held at 99% until the walk ends, with the elapsed time and no
+    ETA; its fill animation is off under reduced motion (D300).
+79. **"Found so far" while Scanning.** The canvas has no early-findings state. The
+    early Category totals are listed largest first, labels in the subtle tone and
+    sizes in cyan mono with `≥` for a lower bound, with no toggle, link or
+    selection colour, because they are never Plan input (D299).
+80. **A cancelled Scan is an inert panel.** "Incomplete — Scan cancelled" in slate,
+    not ruby (a cancel is not an error), holding the counted figures, "Found before
+    the cancel", "Finish a Scan to plan." and a primary **Scan <mount point>**. A
+    held completed report stays below it (D301).
+81. **Free after plan can read "up to".** The canvas draws a bare number. On btrfs
+    with snapper or a compressing mount an amber "up to" in `--text-md` precedes the
+    value; the reclaim segment gets a 1px amber inset edge and its legend an amber
+    mono "up to". With unknown sizes the values carry an inline `≥` (D303).
+82. **Capacity notes.** The canvas has nothing under the Capacity legend. Leteo adds
+    `--text-sm` lines there: amber when a figure may be wrong (snapshots may hold
+    space, snapshots of unknown size), cyan for hints (compression, a Move that
+    stays on the Volume) (D302, D303, D304).
+83. **Snapshots on a cached report.** Replacing the Scan-first refusal, a listing on
+    a cached report adds "The rest of this Volume is from its last Scan, so a Plan
+    here holds only the snapshots just listed. Scan to plan the rest." with a
+    secondary **Scan** and a primary **Review N snapshots** (D298).
+84. **Settings has a Remembered choices panel**, last in the right column: a hint,
+    the count with its number in mono, and a secondary **Forget remembered
+    choices**, disabled at 0 or while a forget runs. Success reads in cyan,
+    failure in ruby; no amber (D305).
 
 ## Fonts
 

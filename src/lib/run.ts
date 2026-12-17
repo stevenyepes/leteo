@@ -189,6 +189,38 @@ export interface StepResult {
   deletedBytes: number;
 }
 
+/** One process holding open files a Run deleted. */
+export interface HeldOpen {
+  pid: number;
+  /** The process's name; empty when it could not be read. */
+  process: string;
+  /** The distinct deleted files it holds: about what closing it frees. */
+  bytes: number;
+}
+
+/** Which cause of Not yet returned a `GapCause` names, with its details. */
+export type GapCauseKind =
+  /** A Stop cut the btrfs settle wait short; the next commit may still return space. */
+  | { cause: 'settling' }
+  /** Deleted files running processes still hold open; `uninspectedProcesses` could not be read. */
+  | { cause: 'open-files'; processes: HeldOpen[]; uninspectedProcesses: number }
+  /** btrfs snapper snapshots taken before the Run may still reference what it deleted. */
+  | { cause: 'snapshots' }
+  /** The Volume compresses: Deleted is the uncompressed size, so part was never on disk. */
+  | { cause: 'compression' }
+  /** Other programs wrote at least `writtenBytes` more than the Run freed while it ran. */
+  | { cause: 'other-writers'; writtenBytes: number }
+  /** What no measured cause accounts for. */
+  | { cause: 'unexplained' };
+
+/** One cause of a Run's Not yet returned. */
+export type GapCause = GapCauseKind & {
+  /** The part of Not yet returned it accounts for; null when that cannot be measured. */
+  bytes: number | null;
+  /** Whether it comes back with nothing more than waiting or closing a program. */
+  returnsOnItsOwn: boolean;
+};
+
 /** The space one Run deleted against the space the Volume actually gained, read with df. */
 export interface Reconciliation {
   /** The sum of the done Steps' `deletedBytes`. */
@@ -204,15 +236,25 @@ export interface Reconciliation {
   /** The Volume's available space after the last Step; null if it could not be read. */
   availAfterBytes: number | null;
   /**
-   * `availAfterBytes − availBeforeBytes`; negative when something else wrote to the Volume
-   * during the Run. Null when either reading is null.
+   * The Volume's used space before the first Step, read with the same df as
+   * `availBeforeBytes`; null if it could not be read or the record predates it.
+   */
+  usedBeforeBytes?: number | null;
+  /** The Volume's used space after the last Step, as `usedBeforeBytes`. */
+  usedAfterBytes?: number | null;
+  /**
+   * `usedBeforeBytes − usedAfterBytes`, which a full ext4's reserved blocks never clamp; negative
+   * when something else wrote more than the Run freed. Null when either reading is null. Records
+   * from before used was read hold `availAfterBytes − availBeforeBytes`.
    */
   gainedBytes: number | null;
   /**
-   * `max(0, deletedBytes − gainedBytes)`. Exceeds `deletedBytes` when `gainedBytes` is negative
-   * (deleted 100, gained −10 → 110). Null when `gainedBytes` is null.
+   * `deletedBytes − gainedBytes`, clamped to `0..deletedBytes`. Null when `gainedBytes` is null.
+   * Older records may exceed `deletedBytes` (deleted 100, gained −10 → 110).
    */
   notYetReturnedBytes: number | null;
+  /** `−gainedBytes` when it is negative, else 0: written by others beyond what was freed. */
+  otherWritesBytes?: number;
   /** When the after reading was taken, in Unix seconds. */
   measuredAt: number;
   /**
@@ -229,6 +271,11 @@ export interface Reconciliation {
    * `notYetReturnedBytes` may never have been on disk. False in records written before it.
    */
   mayBeCompressed: boolean;
+  /**
+   * Why Not yet returned has not come back, cause by cause; comes-back-on-its-own causes first.
+   * Empty when nothing is missing, while btrfs settles, and in records from before it.
+   */
+  gapCauses?: GapCause[];
 }
 
 /** What one Run did, and its Reconciliation. */

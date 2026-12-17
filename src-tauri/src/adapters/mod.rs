@@ -11,6 +11,9 @@
 //! - [`df`]: runs `df` on each touched mount point to read the bytes
 //!   available there.
 //! - [`process`]: runs one tool with a deadline and a cancel flag, no shell.
+//! - [`remembered_choices`]: keeps the remembered emerald choices in
+//!   `remembered-choices.json`, written atomically; a file that cannot be read
+//!   is no choices.
 //! - [`run`]: rebuilds the Plan of the selected Items from the stored Scan,
 //!   preflights its Steps and runs them.
 //! - [`run_history`]: keeps one JSON line per finished Run, appended and synced.
@@ -30,6 +33,7 @@ pub mod atomic_file;
 pub mod audit_log;
 pub mod df;
 pub mod process;
+pub mod remembered_choices;
 pub mod run;
 pub mod run_history;
 pub mod scan;

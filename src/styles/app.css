@@ -534,6 +534,11 @@ svg {
   background-color: var(--tone-free-fill);
 }
 
+/* A most, not a promise: snapshots or compression may keep some of it (amber caveat). */
+.capacity__segment--caveat {
+  box-shadow: inset 0 0 0 1px var(--tone-decision);
+}
+
 .capacity__legend {
   display: flex;
   flex-wrap: wrap;
@@ -565,6 +570,30 @@ svg {
 
 .capacity__legend-item--free::before {
   background-color: var(--tone-free-legend);
+}
+
+.capacity__legend-caveat {
+  font-family: var(--font-mono);
+  color: var(--tone-decision-text);
+}
+
+/* How to read the figures: amber when one may be wrong, cyan for a hint. */
+.capacity__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.capacity__note--decision {
+  color: var(--tone-decision-text);
+}
+
+.capacity__note--hint {
+  color: var(--tone-hint);
 }
 
 .stat {
@@ -599,6 +628,12 @@ svg {
 }
 
 .stat--decision .stat__value {
+  color: var(--tone-decision-text);
+}
+
+.stat__qualifier {
+  font-size: var(--text-md);
+  font-weight: 400;
   color: var(--tone-decision-text);
 }
 
@@ -882,6 +917,74 @@ svg {
   color: var(--tone-subtle);
 }
 
+/* The walk against the Volume's used space: cyan live output, never shown done early. */
+.scan-progress__meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.scan-progress__bar {
+  height: var(--space-1-5);
+  overflow: hidden;
+  border-radius: var(--radius-item);
+  background-color: var(--tone-hint-fill);
+}
+
+/* Width comes from `--share`, set by the component, as `.capacity__segment`'s does. */
+.scan-progress__fill {
+  display: block;
+  width: calc(var(--share, 0) * 100%);
+  height: 100%;
+  background-color: var(--tone-hint);
+  transition: width var(--transition-smooth);
+}
+
+.scan-progress__share {
+  font-size: var(--text-sm);
+}
+
+.scan-progress__note {
+  font-size: var(--text-sm);
+  color: var(--tone-subtle);
+}
+
+/* A cancelled Scan is inert, not an error: slate, with the reason planning is off. */
+.scan-progress--cancelled {
+  color: var(--tone-subtle);
+}
+
+.scan-progress__reason {
+  color: var(--tone-inert);
+}
+
+/* Early findings: display-only totals, so no toggle and no selection colour. */
+.found-so-far {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.found-so-far__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.found-so-far__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--tone-subtle);
+}
+
+.found-so-far__size {
+  color: var(--tone-hint);
+}
+
 .denied-list,
 .category-errors {
   display: flex;
@@ -926,6 +1029,9 @@ svg {
 
 @media (prefers-reduced-motion: reduce) {
   .capacity__segment {
+    transition: none;
+  }
+  .scan-progress__fill {
     transition: none;
   }
 }
@@ -1097,6 +1203,18 @@ svg {
 /* Snapshots: the amber List snapshots Gate, then its listing; hints in cyan. */
 .snapshots__gate {
   display: grid;
+  gap: var(--space-2);
+}
+
+/* After a listing on a cached Scan: the line on what needs a Scan, then its two actions. */
+.snapshots__cached {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.snapshots__cached-actions {
+  display: flex;
   gap: var(--space-2);
 }
 
@@ -1961,6 +2079,59 @@ svg {
 }
 
 /*
+ * Why Not yet returned has not come back: one row per cause, folded under a summary. Only a cause
+ * that comes back on its own is amber, as the pending figure is; every other size is slate, and
+ * what the user can do about one is a cyan hint. Nothing here is ruby: a gap is not an error.
+ */
+.run-gap__summary {
+  width: fit-content;
+  border-radius: var(--radius-item);
+  color: var(--tone-subtle);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.run-gap__list {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-gap__cause {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+}
+
+.run-gap__title {
+  font-weight: 500;
+}
+
+.run-gap__bytes {
+  color: var(--tone-inert);
+  text-align: right;
+}
+.run-gap__bytes--pending {
+  color: var(--tone-decision);
+}
+
+.run-gap__line,
+.run-gap__action {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.run-gap__line {
+  color: var(--tone-subtle);
+}
+.run-gap__action {
+  color: var(--tone-hint);
+}
+
+/*
  * Pinned by snapshots (D277): the snapper snapshots that may pin the space not yet returned.
  * Every snapshot is the user's call, so its toggle and badge are amber; Prune is violet.
  */
@@ -2428,6 +2599,24 @@ svg {
 .settings-panel__note {
   font-size: var(--text-sm);
   color: var(--tone-hint);
+}
+
+/* The remembered-choices count, its number in mono, and the forget button beside it. */
+.remembered-choices__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2-5);
+}
+
+.remembered-choices__count {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.remembered-choices__number {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
 }
 
 /* One row per path: the path in mono, a slate lock, and a quiet remove button. */
@@ -3054,6 +3243,15 @@ svg {
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   color: var(--tone-hint);
+}
+
+/* A recorded Run's pin check: its button, Gate card, status and panel, stacked. */
+.history__pin-check,
+.history__pin-status {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  margin-top: var(--space-2);
 }
 
 @media (prefers-reduced-motion: reduce) {

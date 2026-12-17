@@ -13,6 +13,7 @@ import { cancelMove, useMoves } from '../state/moves';
 import { planRequest } from '../state/review';
 import { beginRun, useRun } from '../state/run';
 import { useScan } from '../state/scan';
+import { FINISH_SCAN_REASON } from '../state/scanProgress';
 import { deselectKeys, useSelection } from '../state/selection';
 import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
@@ -30,6 +31,8 @@ const NO_HOST_REASON = 'Review is not available here.';
 export interface ReviewHostValue {
   /** False only for a screen rendered with no host above it, which shows no Plan tray. */
   hosted: boolean;
+  /** The Volume shown, whose Scan a review is of; undefined with none, or with no host. */
+  volumeId?: string;
   /** Whether the review sheet is open. */
   open: boolean;
   /** The Plan's Items and size on the shown Volume; null when it has no Scan. */
@@ -105,9 +108,11 @@ export function ReviewProvider({
       ? RUNNING_REASON
       : shown && run.phase === 'scanning'
         ? SCANNING_REASON
-        : !canReview || !request?.itemCount
-          ? NOTHING_SELECTED_REASON
-          : undefined;
+        : !shown && run.phase === 'cancelled' && run.volumeId === volume?.id
+          ? FINISH_SCAN_REASON
+          : !canReview || !request?.itemCount
+            ? NOTHING_SELECTED_REASON
+            : undefined;
 
   const close = useCallback(() => {
     setReview(null);
@@ -154,6 +159,7 @@ export function ReviewProvider({
   const value = useMemo<ReviewHostValue>(
     () => ({
       hosted: true,
+      volumeId: volume?.id,
       open: review !== null,
       totals: request ? { itemCount: request.itemCount, bytes: request.bytes } : null,
       disabledReason,
@@ -168,7 +174,7 @@ export function ReviewProvider({
         returnFocus.current = element;
       },
     }),
-    [review, request, disabledReason, canReview, openWith],
+    [volume?.id, review, request, disabledReason, canReview, openWith],
   );
 
   const active = review !== null && review.volumeId === volume?.id ? review : null;

@@ -16,6 +16,7 @@
 
 mod exec;
 mod gate;
+mod open_files;
 mod preflight;
 #[cfg(test)]
 mod tests;
@@ -32,10 +33,12 @@ use std::time::{Duration, Instant};
 
 use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
-    may_be_compressed, moved_bytes, reconcile, settle_window, settled, touched_mounts, Fingerprint,
-    GateDecision, MovePath, MoveRequest, ParseFingerprintError, Plan, PlanError, PreflightResult,
-    PrivilegedOp, Protected, RunEvent, RunRecord, RunReport, ScanResult, SelectionError,
-    SettleReading, SettleWindow, Step, StepId, StepKind, StepPreflight, Volume, SETTLE_POLL_SECS,
+    attribute_gap, held_open, may_be_compressed, moved_bytes, reconcile, settle_window, settled,
+    touched_mounts, DfReading, Fingerprint, GapEvidence, GateDecision, MovePath, MoveRequest,
+    OpenFdScan, ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected,
+    Reconciliation, RunEvent, RunRecord, RunReport, ScanResult, SelectionError, SettleReading,
+    SettleWindow, Step, StepId, StepKind, StepOutcome, StepPreflight, StepResult, Volume,
+    SETTLE_POLL_SECS,
 };
 
 use self::exec::{execute, Gates, StopHandle};
@@ -401,9 +404,9 @@ fn preflight_selection_reading(
 /// Gate waits for the user's answer through [`RunSession::answer_gate`]; see
 /// [`exec::execute`] for how each one ends.
 ///
-/// The available bytes on each mount point of the scanned Volume that any
-/// Step of the Plan touches, a Gate included, are read just before the
-/// first Step and just after the last, through [`df::avail`], and the
+/// The available and used bytes on each mount point of the scanned Volume
+/// that any Step of the Plan touches, a Gate included, are read just before
+/// the first Step and just after the last, through [`df::readings`], and the
 /// clock once before the first reading, when the Run starts, and again at
 /// each good after reading; the report's Reconciliation compares the
 /// readings with the space deleted. A mount point no longer on the scanned
@@ -419,6 +422,11 @@ fn preflight_selection_reading(
 /// each re-read that does not end the wait. A Stop ends the wait within
 /// about a second, with the last good reading. The Run holds its busy
 /// slots throughout.
+///
+/// When the final readings leave space not yet returned, `/proc` is read
+/// once, as the user and within a short budget, for files the Run deleted
+/// that a process still holds open, and the Reconciliation names each cause
+/// of the gap ([`attribute_gap`]).
 ///
 /// Every finished Run, a stopped one included, is appended to the history
 /// under `history_dir` through [`run_history::append`] before its busy
@@ -455,7 +463,7 @@ pub fn start(
         moves,
         reviewed,
         protected_paths,
-        &mut df::avail,
+        &mut df::readings,
         &mut unix_now,
         &mut read_mountinfo,
         &mut helper_installed,
@@ -464,6 +472,7 @@ pub fn start(
         Settle {
             elapsed: &mut || origin.elapsed(),
             sleep: &mut std::thread::sleep,
+            open_files: &mut || open_files::read(std::process::id()),
         },
         on_event,
     )
@@ -477,6 +486,10 @@ struct Settle<'a> {
     elapsed: &'a mut dyn FnMut() -> Duration,
     /// Sleeps for the given time: [`std::thread::sleep`] outside tests.
     sleep: &'a mut dyn FnMut(Duration),
+    /// Reads the deleted files processes hold open, once the Run has
+    /// settled and only when space is not yet returned:
+    /// [`open_files::read`] outside tests.
+    open_files: &'a mut dyn FnMut() -> OpenFdScan,
 }
 
 /// The longest one sleep of the settle wait lasts, so a Stop ends the wait
@@ -493,8 +506,8 @@ fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
     }
 }
 
-/// [`start`], reading the available bytes on the mount targets it is given
-/// through `read_avail`, one reading per target in order, `None` for each it
+/// [`start`], reading the available and used bytes on the mount targets it
+/// is given through `read_df`, one reading per target in order, `None` for each it
 /// cannot read; the time, in Unix seconds, through `now`: when the Run
 /// starts, and at the after reading and each good re-reading of the settle
 /// wait, the last of which is when its Reconciliation is measured and when
@@ -512,7 +525,7 @@ fn record_in(history_dir: Option<&Path>, record: &RunRecord) -> io::Result<()> {
 /// touches a mount, the Volume's first mount. They
 /// are taken from the Plan once, so the before and after readings line up
 /// target by target. Each reading passes only the targets still on the
-/// scanned Volume to `read_avail`; see [`read_on_volume`]. The settle wait
+/// scanned Volume to `read_df`; see [`read_on_volume`]. The settle wait
 /// re-reads those same targets the same way, and never detects the Volume
 /// again. A refused Run reads neither the available bytes nor the clock, and
 /// records nothing.
@@ -527,7 +540,7 @@ fn start_reading(
     moves: &[MovePath],
     reviewed: Fingerprint,
     protected_paths: &[PathBuf],
-    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
+    read_df: &mut dyn FnMut(&[String]) -> Vec<Option<DfReading>>,
     now: &mut dyn FnMut() -> i64,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
     helper_installed: &mut dyn FnMut() -> bool,
@@ -573,7 +586,7 @@ fn start_reading(
         targets.extend(volume.mounts.first().map(|mount| mount.target.clone()));
     }
     let devs: BTreeSet<u64> = ctx.item_devs.values().copied().collect();
-    let avail_before = read_on_volume(&targets, &devs, read_avail);
+    let df_before = read_on_volume(&targets, &devs, read_df);
     let mut gates = Gates {
         wait: run.gate(),
         helper_installed,
@@ -588,7 +601,7 @@ fn start_reading(
         on_event,
     );
     let mut after = Reading {
-        avail: read_on_volume(&targets, &devs, read_avail),
+        df: read_on_volume(&targets, &devs, read_df),
         measured_at: now(),
     };
     let deleted_bytes = results
@@ -601,7 +614,7 @@ fn start_reading(
     // Waits only when there is something to settle and a reading to compare
     // it with (D275).
     let window = settle_window(&volume, &targets)
-        .filter(|_| deleted_bytes > 0 && has_reading(&avail_before) && has_reading(&after.avail));
+        .filter(|_| deleted_bytes > 0 && has_reading(&df_before) && has_reading(&after.df));
     let stop = run.stop_handle();
     let may_still_be_settling = match window {
         None => false,
@@ -615,15 +628,15 @@ fn start_reading(
                 &mut after,
                 stop,
                 &mut settle,
-                &mut || read_on_volume(&targets, &devs, read_avail),
+                &mut || read_on_volume(&targets, &devs, read_df),
                 now,
                 &mut |reading| {
                     on_event(RunEvent::Settling {
                         reconciliation: reconcile(
                             deleted_bytes,
                             moved,
-                            &avail_before,
-                            &reading.avail,
+                            &df_before,
+                            &reading.df,
                             reading.measured_at,
                             true,
                             compressed,
@@ -637,24 +650,46 @@ fn start_reading(
         }
     };
     let measured_at = after.measured_at;
+    let mut reconciliation = reconcile(
+        deleted_bytes,
+        moved,
+        &df_before,
+        &after.df,
+        measured_at,
+        may_still_be_settling,
+        compressed,
+    );
+    let snapper_configured = scans
+        .read_last(|last| last.report.snapper_configured)
+        .unwrap_or(false);
+    explain_gap(
+        &mut reconciliation,
+        &steps,
+        &results,
+        volume.fs_type == "btrfs" && snapper_configured,
+        settle.open_files,
+    );
     let report = RunReport {
         steps: results,
-        reconciliation: reconcile(
-            deleted_bytes,
-            moved,
-            &avail_before,
-            &after.avail,
-            measured_at,
-            may_still_be_settling,
-            compressed,
-        ),
+        reconciliation,
     };
     let ended_at = measured_at;
     let id = run_history::run_id(started_at);
     // Recorded while the Run still holds its slots, so no other Run's line
     // can come between it and its report.
+    // No Scan or listing can replace it while the Run holds the slots, so
+    // this is what the Scan the Run was planned from reported.
+    let snapper_configured = scans
+        .read_last(|last| last.report.snapper_configured)
+        .unwrap_or(false);
     if let Err(e) = record(&RunRecord::new(
-        id, started_at, ended_at, &volume, &plan, &report,
+        id,
+        started_at,
+        ended_at,
+        &volume,
+        &plan,
+        &report,
+        snapper_configured,
     )) {
         eprintln!("[leteo] run history not written: {e}");
     }
@@ -662,18 +697,58 @@ fn start_reading(
     Ok(report)
 }
 
-/// One after reading: the available bytes on each target and when, in Unix
+/// Fills `reconciliation`'s [`Reconciliation::gap_causes`] when space is not
+/// yet returned; otherwise leaves it, and reads nothing.
+///
+/// The paths the Run deleted are the Item paths and removed trees of each
+/// Step in `steps` whose result in `results` is done, less `snapper:` ids.
+/// `open_files` is read once, and only the files it finds deleted under
+/// those paths count ([`held_open`]). Snapshots may pin the space when
+/// `snapshots_may_pin`, a btrfs Volume with snapper configured, and a
+/// deleted path is not a snapshot (D277).
+fn explain_gap(
+    reconciliation: &mut Reconciliation,
+    steps: &[RunStep],
+    results: &[StepResult],
+    snapshots_may_pin: bool,
+    open_files: &mut dyn FnMut() -> OpenFdScan,
+) {
+    if !reconciliation
+        .not_yet_returned_bytes
+        .is_some_and(|bytes| bytes > 0)
+    {
+        return;
+    }
+    let deleted: Vec<&Path> = steps
+        .iter()
+        .filter(|step| {
+            results
+                .iter()
+                .any(|result| result.step == step.id && result.outcome == StepOutcome::Done)
+        })
+        .flat_map(|step| step.item_paths.iter().chain(&step.removed_operands))
+        .map(PathBuf::as_path)
+        .filter(|path| !path.starts_with("snapper:"))
+        .collect();
+    let evidence = GapEvidence {
+        open_files: Some(held_open(&open_files(), &deleted)),
+        snapshots_may_pin: snapshots_may_pin && !deleted.is_empty(),
+    };
+    reconciliation.gap_causes = attribute_gap(reconciliation, &evidence);
+}
+
+/// One after reading: the `df` reading of each target and when, in Unix
 /// seconds, they were read.
 struct Reading {
     /// One reading per target, as [`read_on_volume`] returns them.
-    avail: Vec<Option<u64>>,
+    df: Vec<Option<DfReading>>,
     /// When they were read, in Unix seconds.
     measured_at: i64,
 }
 
-/// Whether `avail` holds a reading for any target.
-fn has_reading(avail: &[Option<u64>]) -> bool {
-    avail.iter().any(Option::is_some)
+/// Whether `readings` holds a reading for any target.
+fn has_reading(readings: &[Option<DfReading>]) -> bool {
+    readings.iter().any(Option::is_some)
 }
 
 /// Waits for btrfs to settle after a Run (D275) and returns whether a Stop
@@ -694,14 +769,14 @@ fn wait_to_settle(
     after: &mut Reading,
     stop: &StopHandle,
     settle: &mut Settle<'_>,
-    reread: &mut dyn FnMut() -> Vec<Option<u64>>,
+    reread: &mut dyn FnMut() -> Vec<Option<DfReading>>,
     now: &mut dyn FnMut() -> i64,
     interim: &mut dyn FnMut(&Reading),
 ) -> bool {
     let origin = (settle.elapsed)();
     let mut previous = Some(SettleReading {
         elapsed_secs: 0,
-        avail: after.avail.iter().find_map(|reading| *reading),
+        used: first_used(&after.df),
     });
     let mut poll = 0u64;
     interim(after);
@@ -720,14 +795,14 @@ fn wait_to_settle(
             }
             (settle.sleep)((due - elapsed).min(SETTLE_SLICE));
         };
-        let avail = reread();
+        let df = reread();
         let current = SettleReading {
             elapsed_secs: elapsed.as_secs(),
-            avail: avail.iter().find_map(|reading| *reading),
+            used: first_used(&df),
         };
-        if current.avail.is_some() {
+        if current.used.is_some() {
             *after = Reading {
-                avail,
+                df,
                 measured_at: now(),
             };
         }
@@ -739,7 +814,15 @@ fn wait_to_settle(
     }
 }
 
-/// The available bytes on each of `targets`, in order, read through
+/// The used bytes of the first reading in `readings`, as [`reconcile`]
+/// measures gained from it.
+fn first_used(readings: &[Option<DfReading>]) -> Option<u64> {
+    readings
+        .iter()
+        .find_map(|reading| reading.map(|r| r.used_bytes))
+}
+
+/// The `df` reading of each of `targets`, in order, read through
 /// `read_avail`.
 ///
 /// A target is read only when its device, as [`fs::symlink_metadata`] reads
@@ -748,11 +831,11 @@ fn wait_to_settle(
 /// filesystem beneath it. A target that fails the check, or cannot be
 /// stat'ed, is `None` and never reaches `read_avail`; the others keep their
 /// index. With none left, `read_avail` is not called.
-fn read_on_volume(
+fn read_on_volume<T>(
     targets: &[String],
     devs: &BTreeSet<u64>,
-    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<u64>>,
-) -> Vec<Option<u64>> {
+    read_avail: &mut dyn FnMut(&[String]) -> Vec<Option<T>>,
+) -> Vec<Option<T>> {
     let on_volume: Vec<bool> = targets
         .iter()
         .map(|target| fs::symlink_metadata(target).is_ok_and(|meta| devs.contains(&meta.dev())))

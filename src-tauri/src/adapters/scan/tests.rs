@@ -20,8 +20,8 @@ use leteo_core::detectors::{
     Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
-    Category, CategoryResult, CleanMethod, DeniedReason, HostContext, Item, ItemId, Pin, Plan,
-    PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
+    Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
+    Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
     SelectionError, Staleness, StepKind, VolumeMount,
 };
 
@@ -247,6 +247,9 @@ impl Run {
             registry,
             threads: NonZeroUsize::new(4).unwrap(),
             probe_timeout: Duration::from_secs(5),
+            // Off, so a test's progress and probe runs stay deterministic;
+            // the early pass has tests of its own.
+            early_findings: false,
         }
     }
 
@@ -3423,4 +3426,256 @@ fn rescan_of_large_file_is_unknown_category() {
             "{id}: {outcome:?}"
         );
     }
+}
+
+/// Everything the early pass emits for `input`, with nothing stopping it.
+fn early(input: &ScanInput<'_>) -> Vec<FoundSoFar> {
+    let mut found = Vec::new();
+    early_findings(input, &AtomicBool::new(false), &mut |f| found.push(f));
+    found
+}
+
+#[test]
+fn early_findings_size_each_known_location_whole() {
+    let root = fixture();
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 8192]);
+    write(&known.join("deep/more"), &[b'e'; 4096]);
+    // Found only by the full walk: a tagged directory is no known location.
+    let tagged = root.join("home/proj/cache");
+    write(&tagged.join("CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&tagged.join("blob"), &[b'c'; 8192]);
+    let registry: &'static [Detector] = Box::leak(Box::new([
+        known_path_detector(&known),
+        cachedir_tag::DETECTOR,
+    ]));
+    let run = Run::new(&root);
+
+    let found = early(&run.input(registry));
+
+    assert_eq!(
+        found,
+        [FoundSoFar {
+            id: "test-known",
+            category: Category::SystemApps,
+            label: "Test detector",
+            total_bytes: du(&known),
+            size_complete: true,
+        }]
+    );
+}
+
+#[test]
+fn early_findings_never_follow_a_symlink_or_enter_an_excluded_path() {
+    let root = fixture();
+    let real = root.join("elsewhere/data");
+    write(&real.join("file"), &[b'd'; 8192]);
+    // The known location is a symlink to a real tree: the walk never follows
+    // it, so neither does the early pass.
+    let linked = root.join("srv/data");
+    fs::create_dir_all(root.join("srv")).unwrap();
+    symlink(&real, &linked).unwrap();
+    // Reached through a symlinked parent.
+    let through = root.join("via/data");
+    symlink(root.join("elsewhere"), root.join("via")).unwrap();
+    let registry: &'static [Detector] = Box::leak(Box::new([
+        known_path_detector(&linked),
+        test_detector(
+            "test-through",
+            Signature::KnownPath {
+                path: Box::leak(through.display().to_string().into_boxed_str()),
+            },
+        ),
+    ]));
+    let run = Run::new(&root);
+    assert_eq!(early(&run.input(registry)), []);
+
+    let excluded = root.join("srv/excluded");
+    write(&excluded.join("file"), &[b'x'; 8192]);
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![excluded.clone()];
+    let registry: &'static [Detector] = Box::leak(Box::new([known_path_detector(&excluded)]));
+    assert_eq!(early(&run.input(registry)), []);
+
+    // An excluded path inside a known location is left out of its size.
+    let known = root.join("srv/known");
+    write(&known.join("kept"), &[b'k'; 4096]);
+    write(&known.join("skip/file"), &[b's'; 65536]);
+    let mut run = Run::new(&root);
+    run.settings.excluded_paths = vec![known.join("skip")];
+    let registry: &'static [Detector] = Box::leak(Box::new([known_path_detector(&known)]));
+    let found = early(&run.input(registry));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].total_bytes, du(&known) - du(&known.join("skip")));
+}
+
+#[test]
+fn early_findings_stay_on_the_known_locations_device() {
+    let root = fixture();
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 4096]);
+    let run = Run::new(&root);
+    let registry: &'static [Detector] = Box::leak(Box::new([known_path_detector(&known)]));
+    // Walked from `/`, the location lies under the root by path, but on the
+    // fixture's own tmpfs: `-xdev` keeps the walk off it, so the early pass
+    // does not size it either.
+    let input = ScanInput {
+        roots: vec![PathBuf::from("/")],
+        ..run.input(registry)
+    };
+    let fixture_dev = fs::symlink_metadata(&root).unwrap().dev();
+    if fixture_dev != fs::symlink_metadata("/").unwrap().dev() {
+        assert_eq!(early(&input), []);
+    }
+    // Walked from its own root, it is sized.
+    assert_eq!(early(&run.input(registry)).len(), 1);
+}
+
+#[test]
+fn early_findings_skip_a_disabled_detector_and_an_empty_category() {
+    let root = fixture();
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 4096]);
+    let missing = root.join("srv/missing");
+    let registry: &'static [Detector] = Box::leak(Box::new([
+        known_path_detector(&known),
+        test_detector(
+            "test-missing",
+            Signature::KnownPath {
+                path: Box::leak(missing.display().to_string().into_boxed_str()),
+            },
+        ),
+    ]));
+    let mut run = Run::new(&root);
+    run.settings.disabled_detectors = vec!["test-known".into()];
+    assert_eq!(early(&run.input(registry)), []);
+}
+
+#[test]
+fn early_findings_size_the_cache_remainder_after_the_detectors() {
+    let root = fixture();
+    let home = root.join("home");
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 4096]);
+    let entry = home.join(".cache/someapp");
+    write(&entry.join("blob"), &noise(8192, 7));
+    let registry: &'static [Detector] = Box::leak(Box::new([known_path_detector(&known)]));
+    let run = Run::new(&root);
+
+    let found = early(&run.input(registry));
+
+    let ids: Vec<&str> = found.iter().map(|f| f.id).collect();
+    assert_eq!(ids, ["test-known", cache_remainder::ID]);
+    assert_eq!(found[1].total_bytes, du(&entry));
+}
+
+#[test]
+fn early_findings_run_a_probe_last() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let found = early(&run.input(probe_registry(
+        &["/usr/bin/echo", "images 4096"],
+        label_and_bytes,
+    )));
+    assert_eq!(
+        found,
+        [FoundSoFar {
+            id: "test-probe",
+            category: Category::SystemApps,
+            label: "Test probe",
+            total_bytes: 4096,
+            size_complete: true,
+        }]
+    );
+}
+
+#[test]
+fn a_stopped_early_pass_emits_nothing() {
+    let root = fixture();
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 4096]);
+    let run = Run::new(&root);
+    let mut found = Vec::new();
+    early_findings(
+        &run.input(Box::leak(Box::new([known_path_detector(&known)]))),
+        &AtomicBool::new(true),
+        &mut |f| found.push(f),
+    );
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_scan_with_early_findings_reports_what_one_without_them_does() {
+    let root = fixture();
+    let known = root.join("srv/data");
+    write(&known.join("file"), &[b'd'; 8192]);
+    for i in 0..40 {
+        write(&root.join(format!("src/d{i}/f")), &[b'x'; 4096]);
+    }
+    let registry: &'static [Detector] = Box::leak(Box::new([known_path_detector(&known)]));
+    let run = Run::new(&root);
+    let without = run.report(registry);
+    let input = ScanInput {
+        early_findings: true,
+        ..run.input(registry)
+    };
+    let mut seen = Vec::new();
+
+    let outcome = scan_with_clock(
+        &input,
+        FileFloors::SCAN,
+        &AtomicBool::new(false),
+        &mut every_reading(),
+        &mut |p| seen.push(p),
+    );
+
+    let ScanOutcome::Completed { report } = outcome.unwrap() else {
+        panic!("the Scan was cancelled");
+    };
+    assert_eq!(
+        ScanReport {
+            duration_ms: 0,
+            ..*report
+        },
+        ScanReport {
+            duration_ms: 0,
+            ..without
+        }
+    );
+    assert!(!seen.is_empty());
+    for (n, p) in seen.iter().enumerate() {
+        assert_eq!(p.used_bytes, 1 << 39, "{p:?}");
+        assert_eq!(p.elapsed_ms, (n as u64 + 1) * 1000, "{p:?}");
+        // Whatever arrived in time is the known location, whole.
+        for f in &p.found {
+            assert_eq!((f.id, f.total_bytes), ("test-known", du(&known)), "{f:?}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_scan_with_early_findings_still_ends_cancelled() {
+    let root = fixture();
+    for i in 0..20 {
+        write(&root.join(format!("src/d{i}/f")), b"x");
+    }
+    let run = Run::new(&root);
+    let input = ScanInput {
+        early_findings: true,
+        ..run.input(probe_registry(&["/usr/bin/sleep", "5"], label_and_bytes))
+    };
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+
+    let outcome = scan(&input, &cancel, &mut |_| {
+        cancel.store(true, Ordering::Relaxed)
+    });
+
+    assert_eq!(outcome.unwrap(), ScanOutcome::Cancelled);
+    // The early pass's probe was killed, not waited for.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import type { RunRecord } from '../lib/history';
 import type { Plan, RunReport, Step, StepOutcome } from '../lib/run';
 import type { CategoryResult, ScanItem, SnapshotMeta } from '../lib/scan';
 import type { SnapperConfig, SnapshotsView } from '../lib/snapshots';
 import type { Volume } from '../lib/volumes';
 import {
   deletedPaths,
+  latestPinSubject,
   needsPinCheck,
   PIN_CHECK_TITLE,
   PINNED_NEEDS_QUOTAS,
+  type PinSubject,
   pinningSnapshots,
+  pinSubjectOfRun,
+  recordPinCheck,
   snapperDateMs,
 } from './pinned';
 import type { RunState } from './run';
@@ -143,6 +148,141 @@ describe('needsPinCheck', () => {
     expect(needsPinCheck({ ...rest, phase: 'running', settling: null })).toBe(false);
     expect(needsPinCheck({ ...rest, phase: 'error', message: 'boom' })).toBe(false);
     expect(needsPinCheck({ phase: 'idle' })).toBe(false);
+  });
+});
+
+describe('pinSubjectOfRun', () => {
+  it("takes the finished Run's key, Volume, start, deleted paths and total", () => {
+    expect(pinSubjectOfRun(doneRun())).toEqual({
+      key: startedAt,
+      volumeId: 'f00d',
+      mountPoint: '/',
+      mounts: volume('btrfs', ['/']).mounts,
+      startedAtMs: startedAt,
+      deleted: ['/var/log/journal/x'],
+      notYetReturnedBytes: 512,
+    });
+  });
+
+  it('is null whenever needsPinCheck is false', () => {
+    expect(pinSubjectOfRun(doneRun({ snapperConfigured: false }))).toBeNull();
+    expect(pinSubjectOfRun({ phase: 'idle' })).toBeNull();
+  });
+});
+
+/** A recorded Run that deleted `/var/log/journal/x` from `/` and left 512 bytes not yet returned. */
+function runRecord(overrides: Partial<RunRecord> = {}): RunRecord {
+  const secs = Math.floor(startedAt / 1000);
+  return {
+    schemaVersion: 1,
+    id: `${secs}-7-0`,
+    startedAt: secs,
+    endedAt: secs + 5,
+    volume: {
+      uuid: 'f00d',
+      fsType: 'btrfs',
+      mountPoint: '/',
+      mounts: [{ target: '/', subvolume: '/@' }],
+    },
+    fingerprint: 'a1b2c3d4e5f60718',
+    plannedSteps: [
+      {
+        step: 1,
+        title: 'journal',
+        display: 'rm -rf -- /var/log/journal/x snapper:root/7',
+        expectedBytes: 1024,
+        gated: false,
+        destination: null,
+        deletedPaths: ['/var/log/journal/x', 'snapper:root/7'],
+      },
+      {
+        step: 2,
+        title: 'uv',
+        display: 'uv cache clean',
+        expectedBytes: 1024,
+        gated: false,
+        destination: null,
+        deletedPaths: [],
+      },
+    ],
+    steps: report([done, failed], 512).steps,
+    reconciliation: report([done, failed], 512).reconciliation,
+    snapperConfigured: true,
+    ...overrides,
+  };
+}
+
+describe('recordPinCheck', () => {
+  it('offers the check with what the record kept, keyed by its id', () => {
+    const record = runRecord();
+    expect(recordPinCheck(record)).toEqual({
+      state: 'offered',
+      subject: {
+        key: record.id,
+        volumeId: 'f00d',
+        mountPoint: '/',
+        mounts: [{ target: '/', subvolume: '/@' }],
+        startedAtMs: record.startedAt * 1000,
+        deleted: ['/var/log/journal/x'],
+        notYetReturnedBytes: 512,
+      },
+    });
+  });
+
+  it('says a btrfs Run with space not yet returned from before the check is unrecorded', () => {
+    const { snapperConfigured: _, ...noFlag } = runRecord();
+    expect(recordPinCheck(noFlag)).toEqual({ state: 'unrecorded' });
+    const noMounts = runRecord();
+    noMounts.volume = { uuid: 'f00d', fsType: 'btrfs', mountPoint: '/' };
+    expect(recordPinCheck(noMounts)).toEqual({ state: 'unrecorded' });
+    const noPaths = runRecord();
+    noPaths.plannedSteps = noPaths.plannedSteps.map(({ deletedPaths: _paths, ...step }) => step);
+    expect(recordPinCheck(noPaths)).toEqual({ state: 'unrecorded' });
+  });
+
+  it('offers nothing, and says nothing, when the check would not apply', () => {
+    const ext4 = runRecord();
+    ext4.volume = { ...ext4.volume, fsType: 'ext4' };
+    expect(recordPinCheck(ext4)).toEqual({ state: 'none' });
+    expect(recordPinCheck(runRecord({ reconciliation: report([done], 0).reconciliation }))).toEqual(
+      { state: 'none' },
+    );
+    expect(
+      recordPinCheck(runRecord({ reconciliation: report([done], null).reconciliation })),
+    ).toEqual({ state: 'none' });
+    expect(recordPinCheck(runRecord({ snapperConfigured: false }))).toEqual({ state: 'none' });
+    const snapperOnly = runRecord();
+    snapperOnly.plannedSteps = snapperOnly.plannedSteps.map((step) => ({
+      ...step,
+      deletedPaths: (step.deletedPaths ?? []).filter((path) => path.startsWith('snapper:')),
+    }));
+    expect(recordPinCheck(snapperOnly)).toEqual({ state: 'none' });
+  });
+});
+
+describe('latestPinSubject', () => {
+  const older = runRecord({ id: 'older', startedAt: Math.floor(startedAt / 1000) - 3600 });
+  const newer = runRecord({ id: 'newer' });
+
+  it('takes the newest Run on the Volume, recorded or live', () => {
+    expect(latestPinSubject(null, [newer, older], 'f00d')?.key).toBe('newer');
+    expect(latestPinSubject(null, [older, newer], 'f00d')?.key).toBe('newer');
+    const live: PinSubject = {
+      key: startedAt + 60_000,
+      volumeId: 'f00d',
+      mountPoint: '/',
+      mounts: [{ target: '/' }],
+      startedAtMs: startedAt + 60_000,
+      deleted: ['/x'],
+      notYetReturnedBytes: 1,
+    };
+    expect(latestPinSubject(live, [older, newer], 'f00d')).toBe(live);
+  });
+
+  it('skips other Volumes and Runs that cannot be checked', () => {
+    expect(latestPinSubject(null, [newer], 'other')).toBeNull();
+    expect(latestPinSubject(null, [runRecord({ snapperConfigured: null })], 'f00d')).toBeNull();
+    expect(latestPinSubject(null, [], 'f00d')).toBeNull();
   });
 });
 

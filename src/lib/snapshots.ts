@@ -82,11 +82,13 @@ export type SnapshotsOutcome =
   { state: 'listed'; view: SnapshotsView } | { state: 'skipped'; reason: GateSkipReason };
 
 /**
- * Lists the snapshots through the helper, behind polkit, and merges the snapper Category into
- * the last Scan. Rejects with a message while a Run or Scan is busy, or when no Scan is stored.
+ * Lists the snapshots through the helper, behind polkit, placed on the Volume `volumeId`: the
+ * snapper Category goes into Rust's Scan of that Volume, or, when none ran this session, into a
+ * stand-in holding the freshly listed snapshots alone. Rejects with a message while a Run or Scan
+ * is busy, or when no Volume has `volumeId`.
  */
-export async function listSnapshots(): Promise<SnapshotsOutcome> {
-  return invoke<SnapshotsOutcome>('list_snapshots');
+export async function listSnapshots(volumeId: string): Promise<SnapshotsOutcome> {
+  return invoke<SnapshotsOutcome>('list_snapshots', { volumeId });
 }
 
 /** What the List snapshots Gate runs as root, as Rust launches it. */

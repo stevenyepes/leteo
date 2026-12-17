@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAppInfo } from '../lib/appInfo';
 import { formatBytes } from '../lib/format';
 import type { Plan } from '../lib/run';
-import type { CategoryResult, ScanItem, ScanOutcome, ScanProgress, ScanReport } from '../lib/scan';
+import type {
+  CategoryResult,
+  FoundSoFar,
+  ScanItem,
+  ScanOutcome,
+  ScanProgress,
+  ScanReport,
+} from '../lib/scan';
 import { queueMove, resetMoves } from '../state/moves';
 import { beginRun, resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
@@ -244,6 +251,36 @@ function startCalls() {
   return vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_scan');
 }
 
+const USED_BYTES = 16_384;
+
+/** A progress message with `bytes` counted of {@link USED_BYTES}, 65 s in. */
+function progressAt(bytes: number): ScanProgress {
+  return {
+    files: 1234,
+    bytes,
+    currentPath: '/data/build',
+    elapsedMs: 65_000,
+    usedBytes: USED_BYTES,
+    found: [],
+  };
+}
+
+const pacman: FoundSoFar = {
+  id: 'pacman-cache',
+  category: 'package-caches',
+  label: 'Pacman cache',
+  totalBytes: 2_000_000,
+  sizeComplete: true,
+};
+
+const journalPartial: FoundSoFar = {
+  id: 'journal',
+  category: 'system-apps',
+  label: 'Journal',
+  totalBytes: 9_000_000,
+  sizeComplete: false,
+};
+
 function progressChannel(): Channel<ScanProgress> {
   const calls = startCalls();
   const args: unknown = calls[calls.length - 1]?.[1];
@@ -328,23 +365,98 @@ describe('Overview', () => {
     });
   });
 
-  it('shows progress, cancels, and returns to first run after cancellation', async () => {
+  it('shows progress against the used space, the elapsed time, and cancels', async () => {
     const pending = mockScan();
     render(<Hosted volume={volume} onNavigate={navigate} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
-    await act(async () =>
-      progressChannel().onmessage({ files: 1234, bytes: 4096, currentPath: '/data/build' }),
-    );
+    await act(async () => progressChannel().onmessage(progressAt(4096)));
     expect(screen.getByRole('status')).toHaveTextContent('Scanning /data');
     expect(screen.getByText('1,234')).toBeInTheDocument();
     expect(screen.getByText(formatBytes(4096))).toBeInTheDocument();
     expect(screen.getByText('/data/build')).toHaveAttribute('title', '/data/build');
     expect(screen.getByText('/data/build')).toHaveClass('mono');
-    expect(screen.getByText('Nothing found so far is kept.')).toBeInTheDocument();
+    expect(screen.getByText('1:05')).toHaveClass('mono');
+    const bar = screen.getByRole('progressbar', { name: 'Walked so far' });
+    expect(bar).toHaveAttribute('aria-valuenow', '25');
+    expect(bar).toHaveAttribute('aria-valuetext', 'about 25% of used space');
+    expect(screen.getByText('about 25% of used space')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing found so far is kept.')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/If you cancel, what was found so far stays on screen, marked incomplete/),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(invoke).toHaveBeenCalledWith('cancel_scan');
     await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
-    expect(screen.getByText('No Scan yet')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Incomplete — Scan cancelled' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No Scan yet')).not.toBeInTheDocument();
+  });
+
+  it('never shows the walk as done while it runs', async () => {
+    mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => progressChannel().onmessage(progressAt(USED_BYTES * 2)));
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99');
+  });
+
+  it('lists early findings as they arrive, display only', async () => {
+    mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => progressChannel().onmessage({ ...progressAt(4096), found: [pacman] }));
+    await act(async () =>
+      progressChannel().onmessage({ ...progressAt(8192), found: [journalPartial] }),
+    );
+    const list = screen.getByRole('region', { name: 'Found so far' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual([
+      `Journal≥ ${formatBytes(journalPartial.totalBytes)}`,
+      `Pacman cache${formatBytes(pacman.totalBytes)}`,
+    ]);
+    // No toggle and no link: early figures are never Plan input.
+    expect(within(list).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByText(/The finished Scan replaces these figures/)).toBeInTheDocument();
+  });
+
+  it("keeps a cancelled Scan's findings, marked incomplete, with planning disabled", async () => {
+    const pending = mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => progressChannel().onmessage({ ...progressAt(4096), found: [pacman] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
+
+    const panel = screen.getByRole('region', { name: 'Incomplete — Scan cancelled' });
+    expect(panel).toHaveTextContent('stopped at about 25% of used space');
+    expect(within(panel).getByText('1,234')).toBeInTheDocument();
+    const found = within(panel).getByRole('region', { name: 'Found before the cancel' });
+    expect(found).toHaveTextContent('Pacman cache');
+    expect(within(panel).getByText('Finish a Scan to plan.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Review plan' })).toHaveAccessibleDescription(
+      'Finish a Scan to plan.',
+    );
+    fireEvent.click(within(panel).getByRole('button', { name: 'Scan /data' }));
+    expect(startCalls()).toHaveLength(2);
+  });
+
+  it('keeps the last completed Scan below a cancelled one', async () => {
+    await loadCachedReport(scanReport);
+    const pending = mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    await screen.findByText('v0.0.0-test');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rescan' })[0]);
+    await act(async () => pending[0]?.resolve({ outcome: 'cancelled' }));
+    const panel = screen.getByRole('region', { name: 'Incomplete — Scan cancelled' });
+    expect(panel).toHaveTextContent(
+      'Finish a Scan to plan. Below is the last completed Scan, which you can still plan from.',
+    );
+    expect(screen.getByRole('region', { name: 'Capacity' })).toBeInTheDocument();
   });
 
   it('shows a Scan error and retries', async () => {
@@ -417,16 +529,19 @@ describe('Overview', () => {
     );
     const amberBytes = amberItems.reduce((sum, item) => sum + item.sizeBytes, 0);
     const reclaim = Math.min(selectedBytes, used);
+    // The fixture is btrfs with snapper, so the reclaim is a most.
+    const caveat = 'snapshots may hold some of it until they are deleted';
     const bar = screen.getByRole('img', {
-      name: `Kept ${formatBytes(used - reclaim)}, reclaim ${formatBytes(reclaim)}, free ${formatBytes(free)}`,
+      name: `Kept ${formatBytes(used - reclaim)}, reclaim up to ${formatBytes(reclaim)} (${caveat}), free ${formatBytes(free)}`,
     });
     const segments = [...bar.children];
     expect(segments).toHaveLength(3);
     expect(segments.map((segment) => [...segment.classList])).toEqual([
       ['capacity__segment', 'capacity__segment--kept'],
-      ['capacity__segment', 'capacity__segment--reclaim'],
+      ['capacity__segment', 'capacity__segment--reclaim', 'capacity__segment--caveat'],
       ['capacity__segment', 'capacity__segment--free'],
     ]);
+    expect(segments[1]).toHaveAttribute('title', `up to ${formatBytes(reclaim)} (${caveat})`);
     expect(
       segments.map((segment) => (segment as HTMLElement).style.getPropertyValue('--share')),
     ).toEqual([
@@ -448,7 +563,7 @@ describe('Overview', () => {
       ],
       [
         'Free after plan',
-        formatBytes(free + reclaim),
+        `up to ${formatBytes(free + reclaim)}`,
         `${Math.round(((free + reclaim) / size) * 100)}% of ${formatBytes(size)}`,
       ],
       ['Needs your call', formatBytes(amberBytes), `${amberItems.length} items`],
@@ -468,8 +583,62 @@ describe('Overview', () => {
     expect(screen.getByText('Kept', { selector: '.capacity__legend-item' })).toBeInTheDocument();
     expect(
       screen.getByText('Selected to reclaim', { selector: '.capacity__legend-item' }),
-    ).toBeInTheDocument();
+    ).toHaveTextContent('Selected to reclaimup to');
+    expect(screen.getByText('up to', { selector: '.capacity__legend-caveat' })).toBeInTheDocument();
     expect(screen.getByText('Free', { selector: '.capacity__legend-item' })).toBeInTheDocument();
+    expect(screen.getByText('up to', { selector: '.stat__qualifier' })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Up to ${formatBytes(reclaim)} comes back: snapshots may hold some of it until they are deleted.`,
+      ),
+    ).toHaveClass('capacity__note', 'capacity__note--decision');
+  });
+
+  it('draws an exact reclaim without a caveat off btrfs', async () => {
+    const pending = mockScan();
+    render(<Hosted volume={volume} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    const ext4 = { ...scanReport, volume: { ...scanReport.volume, fsType: 'ext4' } };
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: ext4 }));
+
+    const bar = screen.getByRole('img', { name: /^Kept / });
+    expect(bar.getAttribute('aria-label')).not.toContain('up to');
+    expect(bar.children[1]).not.toHaveClass('capacity__segment--caveat');
+    expect(bar.children[1]).not.toHaveAttribute('title');
+    expect(document.querySelector('.stat__qualifier')).toBeNull();
+    expect(document.querySelector('.capacity__legend-caveat')).toBeNull();
+    expect(document.querySelector('.capacity__notes')).toBeNull();
+  });
+
+  it('counts a Move to another Volume as reclaim and names one that stays', async () => {
+    const pending = mockScan();
+    const other = {
+      ...scanReport.volume,
+      uuid: 'other-uuid',
+      mounts: [{ target: '/mnt/backup', fsroot: '/', subvolume: null, options: [] }],
+    };
+    const ext4 = { ...scanReport, volume: { ...scanReport.volume, fsType: 'ext4' } };
+    render(<Hosted volume={volume} volumes={[ext4.volume, other]} onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan /data' }));
+    await act(async () => pending[0]?.resolve({ outcome: 'completed', report: ext4 }));
+
+    act(() => queueMove('/data/game', '/mnt/backup/games'));
+    const selected = () =>
+      screen.getByText('Selected to reclaim', { selector: '.stat__label' }).closest('.stat');
+    expect(selected()).toHaveTextContent(formatBytes(130_000_000));
+    expect(selected()).toHaveTextContent('1 move');
+    // The Plan tray counts the same Items and Moves.
+    expect(document.querySelector('.plan-tray__figures')).toHaveTextContent(
+      formatBytes(130_000_000),
+    );
+
+    act(() => queueMove('/data/game', '/data/elsewhere'));
+    expect(selected()).toHaveTextContent(formatBytes(100_000_000));
+    expect(
+      screen.getByText(
+        `1 queued move stays on this Volume, so ${formatBytes(30_000_000)} frees nothing here; the Plan tray still counts it.`,
+      ),
+    ).toHaveClass('capacity__note--hint');
   });
 
   it('shows the snapshot note after Capacity for btrfs with Snapper and opens Snapshots', async () => {

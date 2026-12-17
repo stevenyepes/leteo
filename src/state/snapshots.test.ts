@@ -174,12 +174,12 @@ describe('authenticateListing', () => {
   it('lists, then merges the snapper Category into the scan report', async () => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     expect(getSnapshots()).toEqual({ phase: 'listing' });
-    expect(invoke).toHaveBeenCalledWith('list_snapshots');
+    expect(invoke).toHaveBeenCalledWith('list_snapshots', { volumeId: VOLUME });
     listings[0]?.resolve({ state: 'listed', view: snapper });
     await flush();
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
     expect(getScan().report?.categories).toEqual([category]);
   });
 
@@ -187,16 +187,16 @@ describe('authenticateListing', () => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
     const before = getScan().report;
-    authenticateListing();
+    authenticateListing(VOLUME);
     listings[0]?.resolve({ state: 'listed', view: btrfs });
     await flush();
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: btrfs });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: btrfs, volumeId: VOLUME });
     expect(getScan().report).toBe(before);
   });
 
   it('gives skipped, not failed, when polkit is dismissed', async () => {
     const { listings } = mockCommands();
-    authenticateListing();
+    authenticateListing(VOLUME);
     listings[0]?.resolve({ state: 'skipped', reason: 'polkit-dismissed' });
     await flush();
     expect(getSnapshots()).toEqual({ phase: 'skipped', reason: 'polkit-dismissed' });
@@ -204,7 +204,7 @@ describe('authenticateListing', () => {
 
   it('gives failed with the message when the call rejects', async () => {
     const { listings } = mockCommands();
-    authenticateListing();
+    authenticateListing(VOLUME);
     listings[0]?.reject('No Scan is stored yet.');
     await flush();
     expect(getSnapshots()).toEqual({ phase: 'failed', message: 'No Scan is stored yet.' });
@@ -212,23 +212,23 @@ describe('authenticateListing', () => {
 
   it('refuses a second Authenticate while listing', async () => {
     const { listings } = mockCommands();
-    authenticateListing();
-    authenticateListing();
+    authenticateListing(VOLUME);
+    authenticateListing(VOLUME);
     expect(listCalls()).toBe(1);
     listings[0]?.resolve({ state: 'listed', view: btrfs });
     await flush();
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: btrfs });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: btrfs, volumeId: VOLUME });
   });
 
   it('takes the earlier snapper Category and its selection out of the report when it starts', async () => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     listings[0]?.resolve({ state: 'listed', view: snapper });
     await flush();
     setItemSelected(snapshotItem, true);
     expect([...getSelection()]).toEqual([snapshotItem.path]);
-    authenticateListing();
+    authenticateListing(VOLUME);
     expect(getSnapshots()).toEqual({ phase: 'listing' });
     expect(getScan().report?.categories).toEqual([]);
     expect(getSelection().size).toBe(0);
@@ -241,10 +241,10 @@ describe('authenticateListing', () => {
   ])('leaves no snapper Category after a re-list that is %s', async (_, settle) => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     listings[0]?.resolve({ state: 'listed', view: snapper });
     await flush();
-    authenticateListing();
+    authenticateListing(VOLUME);
     const relist = listings[1];
     if (relist) settle(relist);
     await flush();
@@ -252,10 +252,43 @@ describe('authenticateListing', () => {
     expect(getScan().report?.categories).toEqual([]);
   });
 
+  it('never merges a snapper Category into a held report of another Volume', async () => {
+    const { listings, scans } = mockCommands();
+    await holdReport(scans);
+    const before = getScan().report;
+    authenticateListing('another-volume');
+    expect(invoke).toHaveBeenCalledWith('list_snapshots', { volumeId: 'another-volume' });
+    listings[0]?.resolve({ state: 'listed', view: snapper });
+    await flush();
+    expect(getSnapshots()).toEqual({
+      phase: 'listed',
+      view: snapper,
+      volumeId: 'another-volume',
+    });
+    expect(getScan().report).toBe(before);
+  });
+
+  it('merges into a cached report of the listed Volume', async () => {
+    const { listings } = mockCommands();
+    vi.mocked(invoke).mockImplementationOnce(async () => ({
+      report: held,
+      staleAfterDays: 30,
+      staleAfterSecs: 86_400,
+    }));
+    loadCached(VOLUME);
+    await flush();
+    expect(getScan().fromCache).toBe(true);
+    authenticateListing(VOLUME);
+    listings[0]?.resolve({ state: 'listed', view: snapper });
+    await flush();
+    expect(getScan().report?.categories).toEqual([category]);
+    expect(getScan().fromCache).toBe(true);
+  });
+
   it('notifies useSnapshots subscribers', () => {
     mockCommands();
     const { result } = renderHook(() => useSnapshots());
-    act(() => authenticateListing());
+    act(() => authenticateListing(VOLUME));
     expect(result.current).toEqual({ phase: 'listing' });
   });
 });
@@ -264,17 +297,17 @@ describe('reset', () => {
   /** Holds a report and lists `snapper` into it, through the commands from mockCommands. */
   async function listSnapper(commands: ReturnType<typeof mockCommands>): Promise<void> {
     await holdReport(commands.scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     commands.listings[commands.listings.length - 1]?.resolve({ state: 'listed', view: snapper });
     await flush();
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
   }
 
   it('stays listed while a new Scan runs, and goes back to idle only when it completes', async () => {
     const commands = mockCommands();
     await listSnapper(commands);
     beginScan(VOLUME);
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
     commands.scans[1]?.({ outcome: 'completed', report: held });
     await flush();
     expect(getSnapshots()).toEqual({ phase: 'idle' });
@@ -286,8 +319,8 @@ describe('reset', () => {
     beginScan(VOLUME);
     commands.scans[1]?.({ outcome: 'cancelled' });
     await flush();
-    expect(getScan().run).toEqual({ phase: 'idle' });
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getScan().run).toMatchObject({ phase: 'cancelled' });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
     expect(getScan().report?.categories).toEqual([category]);
   });
 
@@ -298,19 +331,19 @@ describe('reset', () => {
     commands.scans[1]?.reject('the walk failed');
     await flush();
     expect(getScan().run).toMatchObject({ phase: 'error' });
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
   });
 
   it('lands a listing in flight when a Scan pressed meanwhile is refused as busy', async () => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     beginScan(VOLUME);
     scans[1]?.reject('Snapshots are being listed; answer or dismiss the polkit dialog first.');
     await flush();
     listings[0]?.resolve({ state: 'listed', view: snapper });
     await flush();
-    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper });
+    expect(getSnapshots()).toEqual({ phase: 'listed', view: snapper, volumeId: VOLUME });
     expect(getScan().report?.categories).toEqual([category]);
   });
 
@@ -331,7 +364,7 @@ describe('reset', () => {
   it('drops a listing that lands after a new Scan completed, merging nothing', async () => {
     const { listings, scans } = mockCommands();
     await holdReport(scans);
-    authenticateListing();
+    authenticateListing(VOLUME);
     await holdReport(scans);
     listings[0]?.resolve({ state: 'listed', view: snapper });
     await flush();

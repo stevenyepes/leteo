@@ -67,6 +67,10 @@ call `src-tauri/src/adapters/settings_store.rs`, which keeps `Settings` in
 takes no arguments and calls `src-tauri/src/adapters/audit_log.rs` on the fixed
 `AUDIT_LOG` and `AUDIT_LOG_ROTATED` paths from `leteo-core`, which reads the
 helper's audit log back into the pure `domain::AuditEntry` (see [Runs](#runs)).
+`load_remembered_choices`, `save_remembered_choices` and `forget_remembered_choices`
+call `src-tauri/src/adapters/remembered_choices.rs`, which keeps the user's remembered
+emerald choices in `<app_data_dir>/remembered-choices.json`, bounded by the pure
+`domain::prune_choices` (see [Remembered choices](#remembered-choices)).
 These adapters call pure
 functions, not traits, so `ports/` is still a documented, empty module (D78). Add
 a port only when a domain rule needs one.
@@ -163,9 +167,11 @@ crate.
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
 │           │   ├── run.rs             StepOutcome, PreflightResult, RunEvent, RunReport, protected_reason, blocking_dependency
 │           │   ├── gate.rs            PKEXEC, HELPER, PKEXEC_ARGS, gate_launch, POLKIT_ACTION, POLKIT_POLICY, AUDIT_LOG, AUDIT_LOG_ROTATED, GateDecision, GateSkipReason, gate_outcome (D172, D173, D177, D183, D184)
-│           │   ├── reconciliation.rs  Reconciliation, reconcile, touched_mounts (D137), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
+│           │   ├── reconciliation.rs  Reconciliation, DfReading, reconcile, touched_mounts (D146, D147), compresses, may_be_compressed (D219), commit_interval_secs, settle_deadline_secs, settle_window, settled, SettleWindow, SettleReading, DEFAULT_COMMIT_SECS, SETTLE_MARGIN_SECS, SETTLE_POLL_SECS (D275)
+│           │   ├── gap.rs             attribute_gap, GapCause, GapCauseKind, GapEvidence, held_open, deleted_target, OpenFd, OpenFdScan, OpenFiles, HeldOpen: why Not yet returned has not come back
 │           │   ├── audit.rs           AuditEntry, AuditResult: one line of the helper's audit log, as History shows it
-│           │   └── history.rs         RunRecord, RunVolume, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
+│           │   ├── history.rs         RunRecord, RunVolume, RunMount, PlannedStep, RUN_HISTORY_SCHEMA_VERSION: one history line (D148)
+│           │   └── remembered.rs      RememberedChoice, RememberedChoices, prune_choices, is_choice_key: the remembered emerald choices and their bound
 │           ├── detectors/
 │           │   ├── mod.rs             Detector, Signature, Candidate, Claim, REGISTRY, classify, classify_enabled, DetectorInfo, detector_infos
 │           │   ├── cachedir_tag.rs    the generic CACHEDIR.TAG detector
@@ -250,7 +256,7 @@ crate.
 │               ├── journalctl.rs      parse_disk_usage(), is_permission_denied(): journalctl --disk-usage and a journal denial (D239)
 │               ├── coredumpctl.rs     count_listing(): the dumps coredumpctl list lists (D239)
 │               ├── ollama.rs          parse_list(), parse_size(), manifest_path(): ollama list and a model's manifest (D227)
-│               ├── df.rs              parse_avail(): df -B1 --output=avail output into bytes available, header dropped by position
+│               ├── df.rs              parse_avail(), parse_avail_used(): df -B1 --output=avail and --output=avail,used output, header dropped by position
 │               ├── toml_subset.rs     the hand-written TOML subset cargo_config and the pin parsers share
 │               ├── toolchain_defaults.rs  rustup_settings(), sdkman_current(): the managers' global defaults into Pins (D230)
 │               ├── pins/              toolchain pin files into Pins, one parser per format (D116)
@@ -279,13 +285,14 @@ crate.
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
-│       │   ├── df.rs          avail(): one df -B1 --output=avail per touched mount point, None when it fails
+│       │   ├── df.rs          readings(): one df -B1 --output=avail,used per touched mount point; avail(): one --output=avail for a Move's target; None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
 │       │   ├── steam.rs       installed(): read-only probe for an executable steam on an absolute PATH entry or the com.valvesoftware.Steam Flatpak app directory; runs no process
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
 │       │   ├── settings_store.rs  load(), store(), SettingsLock: the user's settings.json (D139)
 │       │   ├── run_history.rs append(), list(): one JSON line per finished Run, appended and synced (D149)
+│       │   ├── remembered_choices.rs  load(), store(): the remembered emerald choices; a file that cannot be read is none
 │       │   ├── audit_log.rs   list(): the helper's audit log and its rotated copy, read-only, bad lines skipped (D208, D209)
 │       │   ├── snapshots.rs   list_snapshots(): the last listing's Category dropped, the query Gate's two launches, each config placed against the scanned Volume, then the Snapshots Category upserted into the last Scan (D243, D246, D251)
 │       │   ├── scan/          the Scan engine
@@ -298,12 +305,14 @@ crate.
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
 │       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use; a Move's destination, open handles and fit
 │       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait, a Move's four argvs
+│       │       ├── open_files.rs  read(): /proc/*/fd links ending " (deleted)", stat'ed through the link, as the user and within 2 s; unreadable processes counted
 │       │       ├── gate.rs    gate_command(), run_gate(), capture_gate(), helper_installed(), GateWait: the pkexec launch and its capture mode (D244)
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/
 │           ├── mod.rs
 │           ├── app_info.rs    get_app_info
 │           ├── history.rs     list_runs, list_privileged_actions
+│           ├── remembered.rs  load_remembered_choices, save_remembered_choices, forget_remembered_choices
 │           ├── run.rs         build_plan, preflight, start_run, stop_run, answer_gate
 │           ├── scan.rs        start_scan, cancel_scan, rescan_category, load_cached_scan
 │           ├── settings.rs    get_settings, list_detectors and one setter per setting
@@ -354,6 +363,8 @@ crate.
 │   │   ├── run.test.ts
 │   │   ├── settings.ts        Settings, DetectorInfo, the validate*() mirrors and the typed wrappers for every settings command
 │   │   ├── settings.test.ts
+│   │   ├── remembered.ts      RememberedChoice and the typed wrappers for load_, save_ and forget_remembered_choices
+│   │   ├── remembered.test.ts
 │   │   ├── history.ts         RunRecord types, stepsRan() and the typed wrapper for list_runs
 │   │   ├── history.test.ts
 │   │   ├── audit.ts           AuditEntry types, the typed wrapper for list_privileged_actions and runOf() (D207)
@@ -366,7 +377,7 @@ crate.
 │   │   └── format.test.ts
 │   ├── state/                Scan/Run sessions, Item selection and pure view derivations; no invoke
 │   │   ├── scan.ts            latest report and Scan progress across rail navigation
-│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices, re-seeded by delta on a threshold change; the removed-in-last-Run marks
+│   │   ├── selection.ts       selected Item keys, reseeded on each new report with the remembered emerald choices (loaded once at startup, written debounced), re-seeded by delta on a threshold change; the removed-in-last-Run marks
 │   │   ├── moveQueue.ts       the raw queued-moves store, path → target folder; only selection.ts and moves.ts import it
 │   │   ├── moves.ts           queueMove(), cancelMove(), getMoves(), useMoves(): a queued move unticks that Item's removal
 │   │   ├── moves.test.ts
@@ -829,11 +840,30 @@ and `ReportInput::toolchain_defaults` (D230). The engine passes
 `ToolchainDefaults::default()`, since it reads no default file yet, so a real Scan
 flags no version unpinned.
 
-**Progress and cancel.** Progress (`files`, `bytes`, `currentPath`) is sent from
-the coordinator after a directory is listed, at most once per 100 ms
-(`ProgressThrottle`). The cancel flag is checked before each directory is taken,
+**Progress and cancel.** Progress (`files`, `bytes`, `currentPath`, `elapsedMs`,
+`usedBytes` and `found`) is sent from the coordinator after a directory is listed,
+at most once per 100 ms (`ProgressThrottle`). `usedBytes` is the Volume's used space
+as detected at the start; the webview shows `bytes` as *about* a share of it, held
+below 100% until the walk ends, and the elapsed time, with no estimate of what is
+left. The cancel flag is checked before each directory is taken,
 after the walk, before and during each probe and before assembly. A cancelled
-Scan returns `cancelled` with no partial report.
+Scan returns `cancelled` with no partial report; the webview keeps the last
+progress and early findings it was sent as an incomplete, display-only result
+(`ScanRun` phase `cancelled`), which replaces no report, seeds no selection and is
+never cached.
+
+**Early findings** (the emergency fast path). Beside the walk, `run_scan` starts
+`early_findings` on its own thread with at most two workers. It sizes each enabled
+detector's `known_roots` (patterns expanded one level), every directory directly in
+`~/.cache` for `cache-remainder`, then each probe, under the rescan's rules:
+`walk_root_of` (under a walked root, on its device, no symlink on the way, outside
+the skip set and excluded paths), `accept` (the Category still wins it), nested
+locations dropped, then `size_whole`, the same `-xdev`, no-symlink walk a claimed
+Item gets. Each Category is emitted whole as a `FoundSoFar` once measured, and the
+coordinator attaches what arrived to the next throttled progress message, so the
+walk pays one channel drain per emission. The pass stops when the walk ends or the
+Scan is cancelled; what it had not sent is dropped. It never touches the report:
+the Plan is still built only from a completed Scan.
 
 **One Scan at a time.** `ScanSession`, managed by the Tauri `Builder`, holds one
 busy slot that a Scan and a rescan share, with a fresh cancel flag per run. A
@@ -1151,10 +1181,10 @@ the review changes the Plan, so its fingerprint catches it.
 - `move_targets(path)`, in `src-tauri/src/commands/volumes.rs`, lists the Volumes
   the Item at `path` in the stored Scan could be moved to, each with its fit (see
   the Move preflight below). Nothing is moved.
-- `list_snapshots()`, in `src-tauri/src/commands/snapshots.rs`, takes no arguments,
-  launches the helper's read-only query ops and puts snapper's snapshots into the
-  stored Scan (see [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing
-  is deleted.
+- `list_snapshots(volumeId)`, in `src-tauri/src/commands/snapshots.rs`, launches
+  the helper's read-only query ops and puts snapper's snapshots into the stored
+  Scan of the Volume shown, or a stand-in for it (see
+  [Listing snapshots](#listing-snapshots-the-query-gate)). Nothing is deleted.
 
 **The user's protected paths are read fresh** (D138). `preflight` and `start_run`
 load `settings.json` with `settings_store::load` on every call, on the blocking
@@ -1467,9 +1497,9 @@ panic too.
 **The report.** `RunReport` holds one `StepResult` per Step, in Plan order: its
 outcome and its deleted bytes. A Step's deleted bytes are its `expected_bytes`, the
 scanned size of its Items, when it ends `done`, and `0` otherwise, `stopped`
-included (D135). It also holds the Run's Reconciliation (D20, D137, D138). Before
+included (D135). It also holds the Run's Reconciliation (D20, D146, D147). Before
 the first Step and again after the last, Stop included, the Run reads the available
-bytes with `df -B1 --output=avail` (`src-tauri/src/adapters/df.rs`) on each mount
+and used bytes with `df -B1 --output=avail,used` (`src-tauri/src/adapters/df.rs`) on each mount
 point of the scanned Volume that the Plan's Steps touch, Gates included, since a
 `done` Gate frees space too (D172): the deepest mount owning each of their Items and
 removed operands, compared component by component. When they touch none, the
@@ -1481,10 +1511,12 @@ so the Reconciliation measures only the source Volume, which a `done` Move frees
 like any removal (D267). It carries `deletedBytes`, the sum of the Steps' deleted
 bytes, a `done` Move's included; `movedBytes`, the expected bytes of the Move Steps
 that ended `done` (`moved_bytes`), already counted in `deletedBytes` and outside the
-arithmetic, and `0` in records written before Moves; `gainedBytes`, after
-minus before of those two readings, negative when something else wrote meanwhile;
-`notYetReturnedBytes`, deleted minus gained and never below 0; the two readings
-themselves; and `measuredAt`, in Unix seconds, read once just after the last
+arithmetic, and `0` in records written before Moves; `gainedBytes`, used before
+minus used after of those two readings, negative when something else wrote more
+than the Run freed (used, unlike avail, is never clamped by ext4's reserved blocks);
+`notYetReturnedBytes`, deleted minus gained, clamped between 0 and deleted;
+`otherWritesBytes`, minus gained when gained is negative, else 0; the two readings'
+avail and used; and `measuredAt`, in Unix seconds, read once just after the last
 reading. A reading that fails is `null` and never fails the Run, and so is one
 whose mount point's `st_dev` is no longer one the Scan recorded for an Item, so an
 unmounted mount point never measures the filesystem beneath it (D138). Gained and
@@ -1510,6 +1542,15 @@ whose read mount points carry `compress` or `compress-force` is also flagged
 (D219). Neither flag changes the arithmetic. The
 arithmetic is pure, in `leteo-core`'s `domain/reconciliation.rs`; the shell runs
 `df` and the clock and passes their results in.
+When the final figures leave space not yet returned, the shell reads `/proc` once,
+after settling (`adapters/run/open_files.rs`): each `fd` link ending ` (deleted)`,
+stat'ed through the link, as the user, within 2 s. A process whose `fd` cannot be
+read is counted, never guessed at; a kernel thread is not counted. Core's
+`held_open` keeps the files the Run's done Steps deleted, each file once by device
+and inode, and `attribute_gap` (`domain/gap.rs`) fills `gapCauses`: settling,
+held-open files (the only cause with a measured size), snapshots on a btrfs Volume
+with snapper configured, compression, other writers, and the unexplained rest.
+Interim `settling` events carry none.
 
 **The history** (D148–D153). Every finished Run, a stopped one included, appends
 exactly one JSON line to `<app_data_dir>/history/runs.jsonl`
@@ -1518,12 +1559,16 @@ returned an error before any Step, writes nothing and still reads no clock. The
 line is the pure `leteo_core::domain::RunRecord`, built by `RunRecord::new`: schema
 version 1, an id `{startedAt}-{pid}-{n}`, `startedAt` (the clock read just after
 the whole-Run check, before the first `df` reading), `endedAt` (the
-Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type and
-first mount target), the reviewed Plan's fingerprint, every Plan Step in Plan order
-with its title, exact `display`, expected bytes, whether it is a Gate and, for a Move
-Step, its `destination` (`null` for any other Step; older records lack the key and
-read as `null`), and the
-report's Step results and Reconciliation unchanged. It is camelCase JSON, the same
+Reconciliation's `measuredAt`), the Volume as it was (UUID, filesystem type, first
+mount target and every mount with its btrfs subvolume, `mounts`), the reviewed
+Plan's fingerprint, every Plan Step in Plan order with its title, exact `display`,
+expected bytes, whether it is a Gate, for a Move Step its `destination` (`null` for
+any other Step; older records lack the key and read as `null`) and its
+`deletedPaths` (its Item paths when it ended `done`, else empty), the report's Step
+results and Reconciliation unchanged, and `snapperConfigured` from the Scan the Run
+was planned from. `mounts`, `deletedPaths` and `snapperConfigured` are what
+History's pin check needs; records written before them lack the keys, read as
+`null` under the same schema version, and offer no check. It is camelCase JSON, the same
 shape the IPC sends. A non-UTF-8 path in a Step result is written with U+FFFD in
 place of each invalid sequence (D155); it is for display only and never read back
 as a path.
@@ -1555,7 +1600,9 @@ as a path.
   unresolved data dir or a file that cannot be opened or read is the command's
   error.
 - **Display only.** A `RunRecord`, or any type read back from the file, is never
-  fed into a Plan, a preflight or a Run.
+  fed into a Plan, a preflight or a Run. History's pin check reads a record only
+  to judge which freshly listed snapshots may pin its space; what it prunes is
+  those listed snapshots, through `build_plan`.
 
 **The audit log, read back** (D207–D210). History also lists the helper's
 privileged actions. `list_privileged_actions` takes **no arguments**: it passes
@@ -1644,8 +1691,8 @@ The card is the Run's Gate card. Its launch line and op lines come from
 `{"op":"qgroup-show"}`). Until that description arrives, Authenticate is not
 offered. If it fails, the screen shows an alert and still offers no
 Authenticate. **Skip** lists nothing. **Authenticate** invokes
-`list_snapshots()`, which takes no arguments: the ops are fixed in Rust and the
-webview chooses none of them. There is no `GateWaiting` and no `answer_gate`
+`list_snapshots(volumeId)`: the ops are fixed in Rust and the webview chooses none
+of them, only the Volume the snapshots are placed on, the one it shows. There is no `GateWaiting` and no `answer_gate`
 round trip. The command runs `adapters/snapshots.rs::list_snapshots` on a blocking
 thread.
 
@@ -1656,7 +1703,15 @@ holds its ops. Its card is the same Gate card, from `snapshot_listing_gate()`;
 it is answered in the webview, through the same `authenticateListing()` in
 `src/state/snapshots.ts`, and never sent automatically: only the row's
 **Authenticate** sends it. Which listed snapshots may pin, and pruning them as a
-new Plan, are decided in the webview (`src/state/pinned.ts`).
+new Plan, are decided in the webview (`src/state/pinned.ts`). History sends it
+too, from **Check pinned snapshots** on a recorded Run, with the same card and
+panel, judged by the record's `deletedPaths`, `mounts` and `startedAt`; it is
+offered only while the Run's Volume is the one shown, so the listing never
+replaces the shown Volume's Scan. Prune, from either, opens the review sheet in
+place through the review host. This changes two bullets of D277: the check is no
+longer "Not in History", and a decision in `src/state/pinCheck.ts` is keyed by the
+finished Run's `startedAt` or by the History record's `id`, never by `startedAt`
+alone.
 
 - **Busy slots.** `RunSession::begin_listing` holds the Run's and the Scan's busy
   slots for the whole listing, so a Run, a Scan and a listing never overlap. While
@@ -1664,8 +1719,20 @@ new Plan, are decided in the webview (`src/state/pinned.ts`).
   accepted. A Scan, rescan or Run refused meanwhile reads "Snapshots are being
   listed; answer or dismiss the polkit dialog first." (`ScanError::Listing`,
   `RunError::Listing`), and the listing panel says no Scan or Run can start until
-  the dialog is answered or dismissed. With no stored Scan, the listing is refused
-  before anything launches.
+  the dialog is answered or dismissed.
+- **The Volume shown, read fresh when needed.** `list_snapshots_for` takes the
+  Volume the webview shows. When the stored Scan is of it, the listing goes into
+  that Scan. Otherwise, such as right after launch with a cached report on screen,
+  the Volume is read fresh through `volumes::detect` (findmnt, as `list_volumes`
+  reads it), never from the cached report, after the busy slots are taken and
+  before anything launches; a Volume no longer mounted refuses the listing. Only
+  a snapper listing then stores anything: `LastScan::for_listing`, a stand-in
+  whose report holds the listed Snapshots Category alone, no walked root and
+  `walked: false`, replacing the stored Scan. Its snapshots are freshly listed
+  (never cached, D246), so they may enter a Plan; no cached Item can, since Rust
+  never holds one (D128). `run_rescan` refuses a stand-in as `NoPreviousScan`. A
+  listing that is skipped, fails or is btrfs leaves the stored Scan as it was. The
+  webview merges the Category only into a held report of the listed Volume.
 - **The helper first.** `helper_installed()` is read first, as for a gated Step.
   Without the helper nothing launches, and the outcome is `skipped`
   (`helper-missing`) (D187).
@@ -1850,6 +1917,31 @@ display only. The guard is the Run's preflight, which reads the list fresh and
 refuses with `Protected::User`, for a Gate's paths too (D180; see [Runs](#runs)).
 This feature only refuses: it adds no delete path and nothing that runs as root.
 
+## Remembered choices
+
+The selection store (`src/state/selection.ts`) remembers each explicit tick or untick of
+an emerald Item by its qualified key (D287). Rust keeps those choices in
+`<app_data_dir>/remembered-choices.json`, so they outlast a restart: a versioned
+`RememberedChoices` envelope of `{ key, chosen, seenAt }`, written through
+`atomic_file::replace` (0700 directory, 0600 file). A missing, unreadable, corrupt or
+other-version file is no choices, logged as one line and never an error; the next write
+replaces it.
+
+**Bounded.** `leteo_core::domain::prune_choices` runs on every load and store: it drops a
+key that is not `path\0detector\0label`, a choice whose Item was last chosen or seen in a
+seeded Scan more than 90 days ago (`REMEMBERED_CHOICE_MAX_AGE_SECS`), and all but the
+5000 most recently seen (`MAX_REMEMBERED_CHOICES`). A `seenAt` in the future counts as now.
+
+**Webview.** `rememberedChoicesReady()` loads the file once; `beginScan` and `loadCached`
+(`src/state/scan.ts`) wait for it before they seed, so the first seed after a restart
+already has the choices. Every change is written after one second of quiet, one write at
+a time, and never before the load landed, so a write cannot drop what the file held; a
+failed load turns writing off for the session. The file holds no Safety: a seed applies
+a choice only to an Item that is emerald in that Scan, and drops the choice of an Item
+that is not (AGENTS.md §2). Settings → Remembered choices shows the count and
+**Forget remembered choices**, which writes an empty list (no file is deleted) and
+leaves the selection on screen as it is.
+
 ## The IPC rule
 
 Components never call `invoke()`. Each area of the backend gets one typed wrapper
@@ -1861,7 +1953,8 @@ module in `src/lib/` (today `src/lib/appInfo.ts`, exporting `getAppInfo()`,
 and one wrapper per settings setter, such as `addProtectedPath()`, `src/lib/history.ts`,
 exporting `listRuns()`, `src/lib/audit.ts`, exporting `listPrivilegedActions()`, and
 `src/lib/steam.ts`, exporting `openSteamStorage()`, `uninstallInSteam()` and
-`isSteamInstalled()`), and the UI imports that. A command that streams, as the Scan's progress
+`isSteamInstalled()`, and `src/lib/remembered.ts`, exporting `loadRememberedChoices()`,
+`saveRememberedChoices()` and `forgetRememberedChoices()`), and the UI imports that. A command that streams, as the Scan's progress
 and a Run's events do, takes a `Channel` that the wrapper creates and whose `onmessage`
 it points at the caller's callback; the UI never sees the `Channel`.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatBytes } from '../lib/format';
 import type {
+  GapCause,
   GateSkipReason,
   MoveStage,
   PreflightResult,
@@ -12,6 +13,8 @@ import { describeResult } from './review';
 import type { RunState, StepState } from './run';
 import {
   describeStep,
+  GAP_SUMMARY,
+  gapCauseView,
   isNearBottom,
   reconciliationLabel,
   reconciliationShares,
@@ -736,5 +739,100 @@ describe('settleRemainingSecs', () => {
   it('rounds a part second up', () => {
     expect(settleRemainingSecs(1_700_000_065, 1_700_000_000_400)).toBe(65);
     expect(settleRemainingSecs(1_700_000_065, 1_700_000_064_999)).toBe(1);
+  });
+});
+
+describe('gapCauseView', () => {
+  const unexplained: GapCause = { cause: 'unexplained', bytes: 40, returnsOnItsOwn: false };
+
+  it('names each process holding deleted files with what closing it frees', () => {
+    const cause: GapCause = {
+      cause: 'open-files',
+      processes: [
+        { pid: 41, process: 'firefox', bytes: 4096 },
+        { pid: 7, process: '', bytes: 10 },
+      ],
+      uninspectedProcesses: 1,
+      bytes: 4106,
+      returnsOnItsOwn: true,
+    };
+    const view = gapCauseView(cause, [cause], false);
+    expect(view.bytes).toBe(formatBytes(4106));
+    expect(view.measured).toBe(true);
+    expect(view.returns).toBe(true);
+    expect(view.holders).toEqual([
+      { name: 'firefox', pid: '41', bytes: formatBytes(4096) },
+      { name: 'a process', pid: '7', bytes: formatBytes(10) },
+    ]);
+    expect(view.actions).toEqual(['1 process could not be inspected, such as a system service.']);
+  });
+
+  it('says only that some processes could not be inspected when none of the user’s holds any', () => {
+    const cause: GapCause = {
+      cause: 'open-files',
+      processes: [],
+      uninspectedProcesses: 12,
+      bytes: null,
+      returnsOnItsOwn: false,
+    };
+    const view = gapCauseView(cause, [cause, unexplained], false);
+    expect(view.bytes).toBe('unknown');
+    expect(view.measured).toBe(false);
+    expect(view.returns).toBe(false);
+    expect(view.line).toMatch(/None of your programs/);
+    expect(view.actions).toEqual(['12 processes could not be inspected, e.g. system services.']);
+  });
+
+  it('points the snapshots cause at the pin check row only when the Run offers it', () => {
+    const cause: GapCause = { cause: 'snapshots', bytes: null, returnsOnItsOwn: false };
+    expect(gapCauseView(cause, [cause], true).actions).toEqual([
+      '“Check snapper snapshots pinning freed space” lists them.',
+    ]);
+    expect(gapCauseView(cause, [cause], false).actions).toEqual([]);
+    expect(gapCauseView(cause, [cause], true).bytes).toBe('unknown');
+  });
+
+  it('gives other writers what they wrote, and never a size of their own', () => {
+    const cause: GapCause = {
+      cause: 'other-writers',
+      writtenBytes: 10_000_000,
+      bytes: null,
+      returnsOnItsOwn: false,
+    };
+    const view = gapCauseView(cause, [cause], false);
+    expect(view.line).toContain(`at least ${formatBytes(10_000_000)} more`);
+    expect(view.bytes).toBe('unknown');
+  });
+
+  it('only settling comes back on its own among the unmeasured causes', () => {
+    const settling = gapCauseView(
+      { cause: 'settling', bytes: null, returnsOnItsOwn: true },
+      [],
+      false,
+    );
+    expect(settling.returns).toBe(true);
+    expect(settling.line).toMatch(/next transaction commit/);
+    const compression = gapCauseView(
+      { cause: 'compression', bytes: null, returnsOnItsOwn: false },
+      [],
+      false,
+    );
+    expect(compression.returns).toBe(false);
+    expect(compression.line).toMatch(/never on disk/);
+  });
+
+  it('says the unexplained part may be an unmeasured cause only when one is listed', () => {
+    const compression: GapCause = { cause: 'compression', bytes: null, returnsOnItsOwn: false };
+    expect(gapCauseView(unexplained, [compression, unexplained], false).line).toMatch(
+      /may be the causes above/,
+    );
+    expect(gapCauseView(unexplained, [unexplained], false).line).toBe(
+      'Leteo found no cause for this part.',
+    );
+    expect(gapCauseView(unexplained, [unexplained], false).bytes).toBe(formatBytes(40));
+  });
+
+  it('asks the panel question', () => {
+    expect(GAP_SUMMARY).toBe('Why hasn’t all of it come back?');
   });
 });

@@ -249,62 +249,44 @@ D178 rests on ops naming none.
 
 ## 11. Reading the Reconciliation on screen
 
-**For the Reconciliation screen's work.** The Run report carries the
-Reconciliation ([D137](DECISIONS.md), [D138](DECISIONS.md)); no screen shows it
-yet. Its numbers are literal, and three of their edge cases would put the wrong
-cause in front of the user if shown as they are. The UI copy (AGENTS.md §2,
-[D20](DECISIONS.md)) puts any gap between deleted and gained down to btrfs
-snapshots or space still settling.
+**For the Reconciliation on the Run screen and in History.** The Run report carries
+the Reconciliation ([D146](DECISIONS.md), [D147](DECISIONS.md)), and the Run screen
+and History show it. Its numbers are literal, and three of their edge cases would
+put the wrong cause in front of the user if shown as they were. Every gap between
+deleted and gained used to be put down to btrfs snapshots or space still settling
+([D20](DECISIONS.md)); the Run screen now names each cause it can find instead.
 
 **Question 1: on a nearly full ext4 Volume, avail under-reports what was freed,
 and the gap is reported as "not yet returned".** `df --output=avail` is
 `f_bavail`, which ext4 computes as `f_bfree` minus the reserved blocks, clamped
-at 0. When root processes have eaten into the reserve, the before reading is 0,
-and deleting X bytes raises avail by less than X, or not at all. The difference
-lands in `notYetReturnedBytes`, and the copy would blame btrfs or settling on a
-filesystem that has neither. A full disk is exactly when a disk cleaner is run.
+at 0, so deleting X bytes on a full Volume raised avail by less than X, or not at
+all, and the difference landed in `notYetReturnedBytes`.
 
-**Options.**
+**Answered by [D291](DECISIONS.md)**, along the first option: gained is measured from used, which is not
+clamped. Each touched mount is read with one `df -B1 --output=avail,used`, gained
+is used before minus used after, and avail is kept in the Reconciliation for
+display. Freed is still the df delta, never a sum of Items. Records written before
+keep their avail-based gained and read with no used readings.
 
-- Measure gained from used, `f_blocks − f_bfree`, which is not clamped:
-  `df -B1 --output=avail,used`, with the parser taking two columns, and gained as
-  used before minus used after. This departs from the brief's
-  `gained = avail_after − avail_before`.
-- Keep avail, and have the UI explain a before reading of 0: the Volume was
-  inside its reserved blocks, so the space freed may not show as available.
-
-**Question 2: the btrfs flag is set on Runs that freed nothing** (spec OQ2). A
-btrfs Run whose `deletedBytes` is 0, because every Step failed or the Run was
-stopped before its first Step, is still flagged `mayStillBeSettling`. The data
-is harmless; copy saying space may still be on its way would not be.
-
-**Options.**
-
-- The UI shows the settling note only when `deletedBytes` is above 0.
-- `may_still_be_settling` also takes the deleted bytes and is false at 0.
-
-**Answered by [D275](DECISIONS.md)**, along the second option: a Run that
-deleted nothing does not wait for btrfs to settle, and its `mayStillBeSettling`
-is false. The flag is now true only when a Stop cut the settle wait short, or
-skipped it, on a btrfs Run that deleted something. Records written before D275
-keep their stored true.
+**Question 2: the btrfs flag is set on Runs that freed nothing** (spec OQ2).
+**Answered by [D275](DECISIONS.md)**: a Run that deleted nothing does not wait for
+btrfs to settle, and its `mayStillBeSettling` is false. The flag is true only when
+a Stop cut the settle wait short, or skipped it, on a btrfs Run that deleted
+something. Records written before D275 keep their stored true.
 
 **Question 3: a negative gained inflates not-yet-returned** (spec OQ1). When
-something else writes during the Run, gained is negative, and not-yet-returned,
-deleted minus the unclamped gained, exceeds deleted: deleted 100 and gained −10
-give 110. D137 keeps that as specified.
+something else wrote during the Run, deleted minus the unclamped gained exceeded
+deleted: deleted 100 and gained −10 gave 110.
 
-**Options.**
+**Answered by [D292](DECISIONS.md)**: not-yet-returned is clamped to `0..deleted`, and the rest, minus
+gained, is `otherWritesBytes`, named on screen as other writers on this Volume
+during the Run. Records written before keep their stored figure.
 
-- The UI clamps gained at 0 and computes not-yet-returned from the clamped value,
-  so it never exceeds deleted.
-- The UI shows the negative gained and says other writes outweighed what was
-  freed, rather than calling the excess not yet returned.
-
-**What would decide it.** The Reconciliation screen's ticket, before it shows any
-of these numbers: which wording it can defend for each case, and whether
-Question 1's used-based gained is worth departing from the brief. Whatever is
-chosen goes into DECISIONS.md, and this section is removed.
+**What stays open.** Snapshot sizes: the pin check ([D277](DECISIONS.md)) shows
+each snapshot's exclusive size when quotas are on, but that size also holds what
+was deleted before this Run, so the snapshots cause carries no number. And the
+deleted-but-open check sees only the user's own processes: another user's or
+root's are counted as not inspected, never measured.
 
 ## 12. Run history growth and concurrent appenders
 
@@ -572,13 +554,14 @@ that is settled goes into DECISIONS.md and leaves this list.
   `auth_admin_keep` it should not, but this is unverified (see below). A
   read-only action with its own, softer polkit default would need a policy
   change, an AGENTS.md §6 Gate.
-- **The Overview's Snapshots card.** Once snapshots are listed, the report
-  holds a Snapshots Category, so the Overview draws an all-amber Snapshots card,
-  and selected exclusive sizes count toward "Selected to reclaim". Exclusive
-  sizes over-state what deleting several snapshots frees, since they can share
-  extents, and with quotas off the card reads `≥ 0 B`. Nothing is special-cased
-  today: the Reconciliation reports what was actually freed. Should the
-  Overview leave Snapshots out, or caveat them?
+- **The Overview's Snapshots card.** **Settled by [D304](DECISIONS.md): caveat, not leave out.** Selected
+  snapshots still count toward "Selected to reclaim" at their exclusive size.
+  A selected snapshot with no known size counts as 0 B, marks the plan figures
+  `≥` and is named in an amber line under the Capacity bar; on btrfs with
+  snapper, Free after plan reads "up to" with a line saying snapshots may hold
+  some of the space until they are deleted (DESIGN.md, Capacity). How the
+  exclusive sizes of several snapshots add up is still not modelled: the
+  Reconciliation reports what was actually freed.
 - **The Reconciliation mount for a snapshot Step.** **Settled**
   ([D251](DECISIONS.md)). A snapshot Item's path, `snapper:<config>/<n>`
   ([D247](DECISIONS.md)), names no mount, so `touched_mounts` falls back to the
@@ -588,6 +571,16 @@ that is settled goes into DECISIONS.md and leaves this list.
   measures the right filesystem. A `home` config on another Volume, every
   config when the scanned Volume is not btrfs, and a config whose Volume is not
   known are listed but unavailable.
+- **Listing after a cached Scan.** **Settled by [D298](DECISIONS.md).**
+  The Gate is offered on a cached report too. The listing's Volume is read fresh
+  through findmnt, as `list_volumes` reads it, never from the cached report, and a
+  snapper listing is stored as a stand-in Scan holding the listed snapshots alone,
+  so they may enter a Plan while no cached Item does ([D128](DECISIONS.md)). What
+  still needs a full Scan is planning the rest of the Volume: the screen says so in
+  one line beside a **Scan** button, and **Review N snapshots** reviews the
+  selected snapshots alone. **What is open:** the Plan tray's **Review plan** on a
+  cached report still sends the cached selection, which `build_plan` refuses as
+  not in the Scan; leaving cached Items out of it is the review host's call.
 - **Real-tool behaviour is unverified.** No Arch machine with snapper and
   btrfs-progs was at hand. Untested: snapper's CSV, `btrfs subvolume
   get-default` output, the snapper D-Bus path inside the helper's cleared

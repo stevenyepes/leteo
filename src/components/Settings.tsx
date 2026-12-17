@@ -21,7 +21,14 @@ import {
 } from '../lib/settings';
 import { listVolumes, type Volume } from '../lib/volumes';
 import { applyStaleAfterDays, applyStaleAfterSecs } from '../state/scan';
-import { protectedPathsGeneration, setProtectedPaths, useProtectedPaths } from '../state/selection';
+import {
+  forgetChoices,
+  protectedPathsGeneration,
+  rememberedChoicesReady,
+  setProtectedPaths,
+  useProtectedPaths,
+  useRememberedCount,
+} from '../state/selection';
 import {
   beginSettingsWrite,
   getSettingsState,
@@ -661,6 +668,79 @@ function ScanThresholds({ settings }: { settings: SettingsData | null }) {
 }
 
 /*
+ * Remembered choices: how many ticks and unticks of safe Items are kept across a restart,
+ * and the one action that forgets them. Forgetting replaces only the remembered-choices
+ * file; the selection on screen stays as it is, and the next Scan starts from the
+ * pre-selection. Your call Items are never remembered (D287).
+ */
+function RememberedChoices() {
+  const count = useRememberedCount();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [forgotten, setForgotten] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    rememberedChoicesReady();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function forget() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await forgetChoices();
+      if (!mounted.current) return;
+      setFailure(null);
+      setForgotten(true);
+    } catch (reason: unknown) {
+      if (mounted.current) setFailure(messageOf(reason));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-panel glass-panel" aria-label="Remembered choices">
+      <h2 className="settings-panel__title">Remembered choices</h2>
+      <p className="settings-panel__hint">
+        Safe Items you tick or untick start that way in the next Scan, even after a restart. A
+        choice goes once its Item has not been seen for 90 days. Your call Items are never
+        remembered.
+      </p>
+      <div className="remembered-choices__row">
+        <span className="remembered-choices__count">
+          <span className="remembered-choices__number">{count}</span>{' '}
+          {count === 1 ? 'choice' : 'choices'} remembered
+        </span>
+        <button
+          type="button"
+          className="button button--secondary"
+          disabled={busy || count === 0}
+          onClick={forget}
+        >
+          Forget remembered choices
+        </button>
+      </div>
+      {forgotten && failure === null ? (
+        <p className="settings-panel__note" role="status">
+          Forgotten. The next Scan starts from the pre-selection.
+        </p>
+      ) : null}
+      {failure ? (
+        <p className="path-field__message">
+          <CrossIcon size={13} className="path-field__message-icon" />
+          {failure}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/*
  * Settings: the path lists on the left; the Volumes, detectors and Scan thresholds on
  * the right. A Scan reads the Settings when it starts, so the header's cyan meta line
  * says changes apply from the next one; only the thresholds also re-apply to the held
@@ -697,6 +777,7 @@ export function Settings() {
           <VolumesToIgnore ignored={settings?.ignoredVolumes ?? null} />
           <Detectors detectors={detectors} disabled={settings?.disabledDetectors ?? null} />
           <ScanThresholds settings={settings} />
+          <RememberedChoices />
         </div>
       </div>
     </div>

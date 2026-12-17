@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { qualifiedKey } from './itemKey';
-import { deriveOverview, keptNote } from './overview';
+import { compresses, deriveOverview, keptNote, moveLeavesVolume } from './overview';
 
 function item(
   path: string,
@@ -271,6 +271,8 @@ describe('deriveOverview totals and copy', () => {
       keptShare: 0,
       reclaimShare: 600 / 900,
       freeShare: 300 / 900,
+      reclaimCaveat: null,
+      reclaimQualifier: null,
     });
     expect(overview.stats.selectedToReclaim).toEqual({
       label: 'Selected to reclaim',
@@ -297,6 +299,8 @@ describe('deriveOverview totals and copy', () => {
       keptShare: 0,
       reclaimShare: 0,
       freeShare: 0,
+      reclaimCaveat: null,
+      reclaimQualifier: null,
     });
     expect(overview.stats.freeNow).toEqual({ label: 'Free now', value: '0 B', hint: '0% of 0 B' });
     expect(overview.stats.freeAfterPlan).toEqual({
@@ -383,6 +387,264 @@ describe('deriveOverview after a Run', () => {
       new Set([qualifiedKey(gone)]),
     );
     expect(overview.cards[0]).toMatchObject({ tone: 'safe', emeraldKeys: [], pressed: 'false' });
+  });
+});
+
+function mount(target: string, options: string[] = []): ScanReport['volume']['mounts'][number] {
+  return { target, fsroot: '/', subvolume: null, options };
+}
+
+function volumeAt(uuid: string, targets: string[]): ScanReport['volume'] {
+  return { ...report([]).volume, uuid, mounts: targets.map((target) => mount(target)) };
+}
+
+describe('compresses', () => {
+  // The cases of core's `reconciliation::compresses` tests (D219).
+  it('reads every compression option as compressing', () => {
+    for (const option of [
+      'compress',
+      'compress=zstd',
+      'compress=zstd:3',
+      'compress=lzo',
+      'compress=zlib:9',
+      'compress-force',
+      'compress-force=zstd:1',
+    ]) {
+      expect(compresses(['rw', 'noatime', option, 'ssd']), option).toBe(true);
+    }
+  });
+
+  it('ignores options that are not compression', () => {
+    expect(compresses([])).toBe(false);
+    expect(compresses(['rw', 'noatime', 'ssd', 'space_cache=v2', 'subvol=/@home'])).toBe(false);
+    expect(compresses(['compression=zstd', 'compressed', 'nocompress'])).toBe(false);
+    expect(compresses(['subvol=/compress=zstd'])).toBe(false);
+  });
+
+  it('turns compression off for a value starting no, and lets the last option decide', () => {
+    expect(compresses(['compress=no'])).toBe(false);
+    expect(compresses(['compress-force=no'])).toBe(false);
+    expect(compresses(['compress=none'])).toBe(false);
+    expect(compresses(['compress=zstd', 'compress=no'])).toBe(false);
+    expect(compresses(['compress=no', 'compress-force=zstd'])).toBe(true);
+    expect(compresses(['compress=zstd', 'noatime'])).toBe(true);
+  });
+});
+
+describe('moveLeavesVolume', () => {
+  const root = volumeAt('root', ['/', '/home']);
+  const backup = volumeAt('backup', ['/mnt/backup']);
+
+  it('goes by the deepest mount that holds the folder', () => {
+    expect(moveLeavesVolume('/mnt/backup/images', root, [root, backup])).toBe(true);
+    expect(moveLeavesVolume('/mnt/backup', root, [root, backup])).toBe(true);
+    expect(moveLeavesVolume('/home/me/images', root, [root, backup])).toBe(false);
+    expect(moveLeavesVolume('/srv', root, [root, backup])).toBe(false);
+  });
+
+  it('matches whole path components only', () => {
+    expect(moveLeavesVolume('/mnt/backupx', root, [root, backup])).toBe(false);
+  });
+
+  it('keeps a folder on another subvolume of the scanned Volume on it', () => {
+    // `/` and `/home` as `@` and `@home` of one btrfs filesystem are one Volume (D271).
+    expect(moveLeavesVolume('/home/x', volumeAt('root', ['/']), [root])).toBe(false);
+  });
+
+  it('counts a folder under a scanned mount as staying when no other Volume is known', () => {
+    expect(moveLeavesVolume('/mnt/backup', root, [])).toBe(false);
+    expect(moveLeavesVolume('/mnt/x', volumeAt('home', ['/home']), [])).toBe(true);
+  });
+});
+
+describe('deriveOverview Moves', () => {
+  const image = item('/data/vm.qcow2', 'your-call', 100);
+  const cache = item('/data/cache', 'regenerates', 50);
+  const scan = {
+    ...report([result('images', [image]), result('cache', [cache])]),
+    volume: { ...report([]).volume, mounts: [mount('/data')] },
+  };
+  const backup = volumeAt('backup', ['/mnt/backup']);
+
+  it('counts a Move to another Volume toward reclaim, as the Plan tray does', () => {
+    const overview = deriveOverview(scan, new Set([cache.path]), [], new Set(), {
+      moves: new Map([[image.path, '/mnt/backup']]),
+      volumes: [scan.volume, backup],
+    });
+
+    expect(overview.selectedBytes).toBe(150);
+    expect(overview.capacity.reclaimBytes).toBe(150);
+    expect(overview.stats.selectedToReclaim).toMatchObject({
+      value: '150 B',
+      hint: '1 of 2 categories · 1 move',
+    });
+    expect(overview.stats.freeAfterPlan.value).toBe('450 B');
+    expect(overview.notes).toEqual([]);
+  });
+
+  it('counts nothing for a Move that stays on this Volume, and names it', () => {
+    const overview = deriveOverview(scan, new Set([cache.path]), [], new Set(), {
+      moves: new Map([[image.path, '/data/elsewhere']]),
+      volumes: [scan.volume, backup],
+    });
+
+    expect(overview.selectedBytes).toBe(50);
+    expect(overview.stats.selectedToReclaim.hint).toBe('1 of 2 categories');
+    expect(overview.notes).toEqual([
+      {
+        id: 'same-volume-moves',
+        tone: 'hint',
+        text: '1 queued move stays on this Volume, so 100 B frees nothing here; the Plan tray still counts it.',
+      },
+    ]);
+  });
+
+  it('ignores a queued Move of a path this Scan does not hold', () => {
+    const overview = deriveOverview(scan, new Set(), [], new Set(), {
+      moves: new Map([['/elsewhere/file', '/mnt/backup']]),
+      volumes: [backup],
+    });
+    expect(overview.selectedBytes).toBe(0);
+    expect(overview.notes).toEqual([]);
+  });
+});
+
+describe('deriveOverview on btrfs', () => {
+  const first = item('/first', 'regenerates', 100);
+  const btrfs = (options: string[], snapperConfigured: boolean, items = [first]) => ({
+    ...report([result('first', items)], { fsType: 'btrfs', mounts: [mount('/', options)] }),
+    snapperConfigured,
+  });
+
+  it('shows Free after plan as a most when snapper is configured', () => {
+    const overview = deriveOverview(btrfs(['rw'], true), new Set([first.path]));
+
+    expect(overview.capacity.reclaimCaveat).toBe(
+      'snapshots may hold some of it until they are deleted',
+    );
+    expect(overview.capacity.reclaimQualifier).toBe('up to');
+    expect(overview.stats.freeAfterPlan).toEqual({
+      label: 'Free after plan',
+      value: '400 B',
+      qualifier: 'up to',
+      hint: '40% of 1.0 kB',
+    });
+    expect(overview.notes).toEqual([
+      {
+        id: 'snapshots-hold',
+        tone: 'decision',
+        text: 'Up to 100 B comes back: snapshots may hold some of it until they are deleted.',
+      },
+    ]);
+  });
+
+  it('notes compression in cyan and makes the reclaim a most', () => {
+    const overview = deriveOverview(btrfs(['rw', 'compress=zstd:3'], false), new Set([first.path]));
+
+    expect(overview.capacity.reclaimCaveat).toBe('compression may make it smaller');
+    expect(overview.stats.freeAfterPlan.qualifier).toBe('up to');
+    expect(overview.notes).toEqual([
+      {
+        id: 'compressed',
+        tone: 'hint',
+        text: 'This btrfs Volume compresses what it writes, so the space freed may be smaller than the sizes shown.',
+      },
+    ]);
+  });
+
+  it('joins both caveats', () => {
+    const overview = deriveOverview(btrfs(['compress'], true), new Set([first.path]));
+    expect(overview.capacity.reclaimCaveat).toBe(
+      'snapshots may hold some of it until they are deleted; compression may make it smaller',
+    );
+    expect(overview.notes.map((note) => note.id)).toEqual(['snapshots-hold', 'compressed']);
+  });
+
+  it('adds no caveat when nothing is to be reclaimed, nor off btrfs', () => {
+    const idle = deriveOverview(btrfs(['compress'], true), new Set());
+    expect(idle.capacity.reclaimCaveat).toBeNull();
+    expect(idle.stats.freeAfterPlan.qualifier).toBeUndefined();
+    expect(idle.notes).toEqual([]);
+
+    const ext4 = deriveOverview(
+      { ...btrfs(['compress'], true), volume: { ...btrfs([], true).volume, fsType: 'ext4' } },
+      new Set([first.path]),
+    );
+    expect(ext4.capacity.reclaimCaveat).toBeNull();
+    expect(ext4.notes).toEqual([]);
+  });
+});
+
+describe('deriveOverview sizes that are not known', () => {
+  const snapshot = (number: number) =>
+    item(`snapper:root/${number}`, 'your-call', 0, {
+      category: 'snapshots',
+      sizeComplete: false,
+      snapshot: {
+        config: 'root',
+        number,
+        kind: 'single',
+        date: '',
+        description: '',
+        cleanup: '',
+        preNumber: null,
+      },
+    });
+
+  it('marks a lower-bound selection with ≥ in both plan stats', () => {
+    const partial = item('/partial', 'regenerates', 100, { sizeComplete: false });
+    const overview = deriveOverview(
+      report([result('partial', [partial])]),
+      new Set([partial.path]),
+    );
+
+    expect(overview.stats.selectedToReclaim.value).toBe('≥ 100 B');
+    expect(overview.stats.freeAfterPlan.value).toBe('≥ 400 B');
+    expect(overview.capacity.reclaimQualifier).toBe('≥');
+    expect(overview.notes).toEqual([]);
+  });
+
+  it('names selected snapshots of unknown size instead of counting them silently', () => {
+    const one = snapshot(412);
+    const two = snapshot(413);
+    const scan = report([result('snapper', [one, two], { category: 'snapshots' })]);
+
+    const single = deriveOverview(scan, new Set([one.path]));
+    expect(single.stats.selectedToReclaim.value).toBe('≥ 0 B');
+    expect(single.notes).toEqual([
+      {
+        id: 'unsized-snapshots',
+        tone: 'decision',
+        text: '1 selected snapshot has no known size, so it counts as 0 B here; deleting it may free more.',
+      },
+    ]);
+
+    const both = deriveOverview(scan, new Set([one.path, two.path]));
+    expect(both.notes[0]?.text).toBe(
+      '2 selected snapshots have no known size, so they count as 0 B here; deleting them may free more.',
+    );
+  });
+
+  it('shows neither sign when a most and a least meet, and lets the notes say why', () => {
+    const one = snapshot(412);
+    const sized = item('/first', 'regenerates', 100);
+    const scan = {
+      ...report([result('snapper', [one], { category: 'snapshots' }), result('first', [sized])], {
+        fsType: 'btrfs',
+        mounts: [mount('/')],
+      }),
+      snapperConfigured: true,
+    };
+    const overview = deriveOverview(scan, new Set([one.path, sized.path]));
+
+    expect(overview.stats.selectedToReclaim.value).toBe('≥ 100 B');
+    expect(overview.stats.freeAfterPlan.value).toBe('400 B');
+    expect(overview.stats.freeAfterPlan.qualifier).toBeUndefined();
+    expect(overview.capacity.reclaimQualifier).toBeNull();
+    expect(overview.notes.map((note) => note.text)).toEqual([
+      'Snapshots may hold some of the space this Plan frees until they are deleted.',
+      '1 selected snapshot has no known size, so it counts as 0 B here; deleting it may free more.',
+    ]);
   });
 });
 

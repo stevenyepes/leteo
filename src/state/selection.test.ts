@@ -7,15 +7,20 @@ import {
   clearRemovedInLastRun,
   deselectKeys,
   deselectPath,
+  flushRememberedChoices,
+  forgetChoices,
   getKeptFromLastPlan,
   getProtectedPaths,
+  getRememberedCount,
   getRemovedInLastRun,
   getSelection,
   keepSelectionWithin,
   markRemovedInLastRun,
   refreshProtectedPaths,
+  rememberedChoicesReady,
   reseedSelectionDelta,
   resetSelection,
+  SAVE_DELAY_MS,
   seedSelection,
   setCategorySelected,
   setItemSelected,
@@ -24,6 +29,7 @@ import {
   subscribeSelection,
   useKeptFromLastPlan,
   useProtectedPaths,
+  useRememberedCount,
   useSelection,
 } from './selection';
 
@@ -807,5 +813,195 @@ describe('removed in last Run', () => {
     expect(getRemovedInLastRun()).not.toBeNull();
     clearRemovedInLastRun(uuid);
     expect(getRemovedInLastRun()).toBeNull();
+  });
+});
+
+describe('remembered choices across a restart', () => {
+  const NOW_MS = 1_800_000_000_000;
+  const defaultInvoke = vi.mocked(invoke).getMockImplementation();
+
+  /** Answers load_remembered_choices with `choices`, or with `load` when given. */
+  function onDisk(choices: unknown, load?: () => Promise<unknown>): void {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'load_remembered_choices') return load ? load() : choices;
+      return defaultInvoke?.(cmd, args);
+    });
+  }
+
+  function calls(cmd: string): unknown[] {
+    return vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === cmd)
+      .map(([, args]) => args);
+  }
+
+  function saved(): { key: string; chosen: boolean; seenAt: number }[] {
+    const all = calls('save_remembered_choices') as {
+      choices: { key: string; chosen: boolean; seenAt: number }[];
+    }[];
+    return all[all.length - 1]?.choices ?? [];
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(invoke).mockImplementation(defaultInvoke ?? (async () => undefined));
+    vi.mocked(invoke).mockClear();
+  });
+
+  it('loads once and seeds an emerald choice from the file', async () => {
+    onDisk([{ key: qualifiedKey(safeNotPre), chosen: true, seenAt: 1_600_000_000 }]);
+    await Promise.all([rememberedChoicesReady(), rememberedChoicesReady()]);
+    expect(calls('load_remembered_choices')).toHaveLength(1);
+    expect(getRememberedCount()).toBe(1);
+    seedSelection(report([mixed]));
+    expect([...getSelection()].sort()).toEqual([safePre.path, safeNotPre.path].sort());
+    expect(getKeptFromLastPlan()).toBe(1);
+  });
+
+  it('never re-ticks an amber Item, whatever the file says, and drops its choice', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    onDisk([
+      { key: qualifiedKey(amber), chosen: true, seenAt: 1_600_000_000 },
+      { key: qualifiedKey(amberPre), chosen: true, seenAt: 1_600_000_000 },
+    ]);
+    await rememberedChoicesReady();
+    seedSelection(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+    expect(getKeptFromLastPlan()).toBe(0);
+    expect(getRememberedCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    expect(calls('save_remembered_choices')).toEqual([{ choices: [] }]);
+  });
+
+  it('marks a remembered Item seen as of the Scan that has it', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    onDisk([{ key: qualifiedKey(safePre), chosen: false, seenAt: 1_600_000_000 }]);
+    await rememberedChoicesReady();
+    seedSelection(report([mixed]));
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    expect(saved()).toEqual([{ key: qualifiedKey(safePre), chosen: false, seenAt: 1_700_000_000 }]);
+  });
+
+  it('writes nothing when a seed changes no remembered choice', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    onDisk([{ key: qualifiedKey(safePre), chosen: false, seenAt: 1_750_000_000 }]);
+    await rememberedChoicesReady();
+    seedSelection(report([mixed]));
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 2);
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+  });
+
+  it('writes the choices once, after the changes go quiet', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    onDisk([]);
+    await rememberedChoicesReady();
+    seedSelection(report([mixed]));
+    setItemSelected(safePre, false);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS - 1);
+    setItemSelected(safeNotPre, true);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS - 1);
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls('save_remembered_choices')).toHaveLength(1);
+    expect(saved()).toEqual(
+      expect.arrayContaining([
+        { key: qualifiedKey(safePre), chosen: false, seenAt: NOW_MS / 1000 },
+        { key: qualifiedKey(safeNotPre), chosen: true, seenAt: NOW_MS / 1000 },
+      ]),
+    );
+    expect(saved()).toHaveLength(2);
+  });
+
+  it('writes nothing before the load lands, and a choice made meanwhile wins', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    let land: (value: unknown) => void = () => {};
+    onDisk(null, () => new Promise((resolve) => (land = resolve)));
+    const ready = rememberedChoicesReady();
+    setItemSelected(safePre, false);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 2);
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+    land([
+      { key: qualifiedKey(safePre), chosen: true, seenAt: 1_600_000_000 },
+      { key: qualifiedKey(otherSafe), chosen: false, seenAt: 1_600_000_000 },
+    ]);
+    await ready;
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    expect(saved()).toEqual(
+      expect.arrayContaining([
+        { key: qualifiedKey(safePre), chosen: false, seenAt: NOW_MS / 1000 },
+        { key: qualifiedKey(otherSafe), chosen: false, seenAt: 1_600_000_000 },
+      ]),
+    );
+  });
+
+  it('leaves the file as it is for the session when the load fails', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onDisk(null, async () => {
+      throw new Error('no data dir');
+    });
+    await rememberedChoicesReady();
+    expect(error).toHaveBeenCalled();
+    seedSelection(report([mixed]));
+    setItemSelected(safePre, false);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    await flushRememberedChoices();
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+    // The choice still holds for this session.
+    seedSelection(report([mixed]));
+    expect(getSelection().size).toBe(0);
+    error.mockRestore();
+  });
+
+  it('keeps the choices in memory when a write fails, and writes them on the next change', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onDisk([]);
+    await rememberedChoicesReady();
+    vi.mocked(invoke).mockRejectedValueOnce('disk full');
+    setItemSelected(safePre, false);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    expect(error).toHaveBeenCalled();
+    expect(getRememberedCount()).toBe(1);
+    setItemSelected(safeNotPre, true);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    expect(saved()).toHaveLength(2);
+    error.mockRestore();
+  });
+
+  it('forgets every choice, cancels a pending write and writes an empty file', async () => {
+    vi.useFakeTimers({ now: NOW_MS });
+    onDisk([{ key: qualifiedKey(safePre), chosen: false, seenAt: 1_600_000_000 }]);
+    await rememberedChoicesReady();
+    setItemSelected(safeNotPre, true);
+    const { result: count } = renderHook(useRememberedCount);
+    expect(count.current).toBe(2);
+    await act(() => forgetChoices());
+    expect(count.current).toBe(0);
+    expect(calls('forget_remembered_choices')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS * 2);
+    expect(calls('save_remembered_choices')).toHaveLength(0);
+    seedSelection(report([mixed]));
+    expect([...getSelection()]).toEqual([safePre.path]);
+    expect(getKeptFromLastPlan()).toBe(0);
+  });
+
+  it('drops a load that lands after the choices were forgotten', async () => {
+    let land: (value: unknown) => void = () => {};
+    onDisk(null, () => new Promise((resolve) => (land = resolve)));
+    const ready = rememberedChoicesReady();
+    await forgetChoices();
+    land([{ key: qualifiedKey(safePre), chosen: false, seenAt: 1_600_000_000 }]);
+    await ready;
+    expect(getRememberedCount()).toBe(0);
+  });
+
+  it('rejects forgetting when the file cannot be written, with memory cleared', async () => {
+    onDisk([]);
+    await rememberedChoicesReady();
+    setItemSelected(safePre, false);
+    vi.mocked(invoke).mockRejectedValueOnce('read-only file system');
+    await expect(forgetChoices()).rejects.toBe('read-only file system');
+    expect(getRememberedCount()).toBe(0);
   });
 });

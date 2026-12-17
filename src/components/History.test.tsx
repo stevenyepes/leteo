@@ -1,10 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuditEntry } from '../lib/audit';
+import { formatBytes } from '../lib/format';
 import type { RunRecord } from '../lib/history';
 import type { Reconciliation, StepOutcome, StepResult } from '../lib/run';
+import type { ScanItem, ScanReport } from '../lib/scan';
+import type { SnapshotsOutcome } from '../lib/snapshots';
+import { toVolumeOption, type Volume } from '../lib/volumes';
+import { resetPinCheck } from '../state/pinCheck';
+import { PIN_CHECK_TITLE, PIN_CHECK_UNRECORDED } from '../state/pinned';
+import { loadCached, resetScan } from '../state/scan';
+import { resetSelection } from '../state/selection';
+import { resetSnapshots } from '../state/snapshots';
 import { History } from './History';
+import { ReviewProvider } from './ReviewHost';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
 
@@ -703,5 +713,190 @@ describe('History', () => {
     } finally {
       error.mockRestore();
     }
+  });
+});
+
+describe('History pin check', () => {
+  const VOLUME_ID = '8c5e2f41-9a7b-4d3c-b1e0-6f2a3d4c5b6a';
+  const shownVolume: Volume = {
+    uuid: VOLUME_ID,
+    fsType: 'btrfs',
+    encrypted: false,
+    sizeBytes: 500_000_000_000,
+    usedBytes: 200_000_000_000,
+    availBytes: 275_000_000_000,
+    mounts: [{ target: '/', fsroot: '/@', subvolume: '/@', options: ['rw'] }],
+    containsHome: true,
+  };
+  const held: ScanReport = {
+    volume: shownVolume,
+    categories: [],
+    denied: [],
+    unclaimedBytes: 0,
+    durationMs: 1,
+    scannedAt: 1_700_000_000,
+    snapperConfigured: true,
+    pins: { pinned: {}, unknown: {}, unknownAnyTool: [] },
+  };
+  const startedAt = localSecs(2026, 10, 5, 18, 40);
+
+  /* A Run recorded with what the check needs: it deleted `/var/log/journal/x` from `/`. */
+  function checkable(overrides: Partial<RunRecord> = {}): RunRecord {
+    const base = record(startedAt, { planned: 1, ran: 1 });
+    return {
+      ...base,
+      volume: { ...base.volume, mounts: [{ target: '/', subvolume: '/@' }] },
+      plannedSteps: base.plannedSteps.map((step) => ({
+        ...step,
+        deletedPaths: ['/var/log/journal/x'],
+      })),
+      snapperConfigured: true,
+      ...overrides,
+    };
+  }
+
+  const snapshot: ScanItem = {
+    path: 'snapper:root/412',
+    category: 'snapshots',
+    safety: 'your-call',
+    clean: { kind: 'privileged', op: { op: 'snapper-delete', config: 'root', ids: [412] } },
+    sizeBytes: 0,
+    staleness: { kind: 'unknown' },
+    orphaned: false,
+    project: null,
+    detector: 'snapper',
+    label: 'Snapper snapshot',
+    recurrenceTip: null,
+    note: null,
+    unavailable: null,
+    preselected: false,
+    protected: false,
+    sizeComplete: false,
+    command: '/usr/bin/snapper --config root delete 412',
+    snapshot: {
+      config: 'root',
+      number: 412,
+      kind: 'single',
+      date: '2026-09-12 08:41:07',
+      description: 'nightly',
+      cleanup: 'timeline',
+      preNumber: null,
+    },
+  };
+  const listed: SnapshotsOutcome = {
+    state: 'listed',
+    view: {
+      source: 'snapper',
+      category: {
+        id: 'snapper',
+        category: 'snapshots',
+        label: 'Snapper snapshots',
+        items: [snapshot],
+        readings: [],
+        totalBytes: 0,
+        error: null,
+        denied: null,
+      },
+      failed: [],
+      quotas: { state: 'off' },
+      configs: [{ config: 'root', subvolume: '/' }],
+    },
+  };
+
+  /* Serves `runs`, a cached Scan of the shown Volume and the listing; loads the Scan. */
+  async function serve(runs: RunRecord[]): Promise<void> {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_runs') return runs;
+      if (cmd === 'load_cached_scan')
+        return { report: held, staleAfterSecs: 86_400, staleAfterDays: 14 };
+      if (cmd === 'list_snapshots') return listed;
+      return defaultInvoke?.(cmd, args);
+    });
+    await act(async () => loadCached(VOLUME_ID));
+  }
+
+  function renderHistory(shown: Volume = shownVolume) {
+    render(
+      <ReviewProvider volume={toVolumeOption(shown)}>
+        <History />
+      </ReviewProvider>,
+    );
+  }
+
+  async function expand(): Promise<void> {
+    fireEvent.click(await screen.findByRole('button', { name: /^Steps of the Run on / }));
+  }
+
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSnapshots();
+      resetPinCheck();
+      resetSelection();
+    });
+    vi.mocked(invoke).mockClear();
+  });
+
+  it('says so, visibly, for a Run recorded before the check could be offered', async () => {
+    await serve([record(startedAt)]);
+    renderHistory();
+    await expand();
+    expect(screen.getByText(PIN_CHECK_UNRECORDED)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Check pinned snapshots' })).toBeNull();
+  });
+
+  it('offers nothing on a Run that returned all its space', async () => {
+    await serve([checkable({ reconciliation: reconciliation({ notYetReturnedBytes: 0 }) })]);
+    renderHistory();
+    await expand();
+    expect(screen.queryByRole('button', { name: 'Check pinned snapshots' })).toBeNull();
+    expect(screen.queryByText(PIN_CHECK_UNRECORDED)).toBeNull();
+  });
+
+  it('lists through the Gate, then prunes in place through the review sheet', async () => {
+    await serve([checkable()]);
+    renderHistory();
+    await expand();
+    const calls = (name: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === name);
+    fireEvent.click(screen.getByRole('button', { name: 'Check pinned snapshots' }));
+    const card = await screen.findByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` });
+    expect(calls('list_snapshots')).toHaveLength(0);
+    await act(async () =>
+      fireEvent.click(within(card).getByRole('button', { name: 'Authenticate' })),
+    );
+    expect(calls('list_snapshots')).toEqual([['list_snapshots', { volumeId: VOLUME_ID }]]);
+
+    const panel = await screen.findByRole('region', { name: 'Pinned by snapshots' });
+    expect(panel).toHaveTextContent(formatBytes(4_000_000_000));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Include snapper:root/412' }));
+    await act(async () =>
+      fireEvent.click(within(panel).getByRole('button', { name: 'Prune selected' })),
+    );
+    expect(calls('build_plan')[0]?.[1]).toEqual({ selection: ['snapper:root/412'], moves: [] });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('goes back to the button after Skip, listing nothing', async () => {
+    await serve([checkable()]);
+    renderHistory();
+    await expand();
+    fireEvent.click(screen.getByRole('button', { name: 'Check pinned snapshots' }));
+    const card = await screen.findByRole('region', { name: `Gate: ${PIN_CHECK_TITLE}` });
+    fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
+    expect(screen.getByText('Skipped')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check pinned snapshots' })).toBeEnabled();
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'list_snapshots')).toBe(false);
+  });
+
+  it("asks for the Run's Volume to be shown before checking another", async () => {
+    await serve([checkable()]);
+    renderHistory({ ...shownVolume, uuid: 'another-volume' });
+    await expand();
+    expect(
+      screen.getByText(
+        "Choose / in the Volume picker to check this Run's snapshots: Leteo reviews the Volume it shows.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Check pinned snapshots' })).toBeNull();
   });
 });

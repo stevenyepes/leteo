@@ -1,5 +1,7 @@
-//! Reads the bytes available on each touched mount point by running
-//! `df -B1 --output=avail -- <mount point>`, once per mount point.
+//! Reads each touched mount point with one `df` per mount point:
+//! `df -B1 --output=avail,used -- <mount point>` for the Reconciliation,
+//! whose gained is measured from used, and `df -B1 --output=avail -- <path>`
+//! for a Move's target folder.
 //!
 //! `df` runs read-only through [`process::run`], by absolute path, with a
 //! fixed argv and no shell. Its text goes to `leteo_core` unparsed. A reading
@@ -7,7 +9,8 @@
 
 use std::time::Duration;
 
-use leteo_core::adapters::df::{parse_avail, DfError};
+use leteo_core::adapters::df::{parse_avail, parse_avail_used, DfError};
+use leteo_core::domain::DfReading;
 
 use super::process;
 
@@ -32,9 +35,27 @@ pub fn avail(targets: &[String]) -> Vec<Option<u64>> {
         .collect()
 }
 
+/// The available and used bytes of each of `targets`, in order: one `df`
+/// per target, both columns from the same call.
+///
+/// A target's reading is `None` when `df` cannot be run, misses its
+/// deadline, exits non-zero, or prints output that does not parse to exactly
+/// one reading. An empty `targets` runs nothing.
+pub fn readings(targets: &[String]) -> Vec<Option<DfReading>> {
+    targets
+        .iter()
+        .map(|target| {
+            let args = ["-B1", "--output=avail,used", "--", target.as_str()];
+            process::run("df", DF, &args, TOOL_TIMEOUT, None)
+                .ok()
+                .and_then(|text| single(parse_avail_used(&text)))
+        })
+        .collect()
+}
+
 /// The one value of a parsed `df` output, or `None` when it did not parse or
 /// holds any other number of values.
-fn single(parsed: Result<Vec<u64>, DfError>) -> Option<u64> {
+fn single<T: Copy>(parsed: Result<Vec<T>, DfError>) -> Option<T> {
     match parsed.ok()?.as_slice() {
         [value] => Some(*value),
         _ => None,
@@ -84,6 +105,35 @@ mod tests {
     #[test]
     fn no_targets_give_no_readings() {
         assert_eq!(avail(&[]), Vec::<Option<u64>>::new());
+        assert_eq!(readings(&[]), Vec::<Option<DfReading>>::new());
+    }
+
+    #[test]
+    fn one_parsed_avail_used_pair_is_the_reading() {
+        assert_eq!(
+            single(parse_avail_used("Avail Used\n12 34\n")),
+            Some(DfReading {
+                avail_bytes: 12,
+                used_bytes: 34
+            })
+        );
+        assert_eq!(single(parse_avail_used("Avail Used\n12 34\n5 6\n")), None);
+        assert_eq!(single(parse_avail_used("Avail Used\n12\n")), None);
+    }
+
+    /// Spawns the real `df` with the Reconciliation's argv, so a broken argv
+    /// fails here instead of nulling every gained.
+    #[test]
+    fn a_real_directory_gives_one_avail_used_reading_per_target() {
+        let dir = fixture();
+        let targets = [
+            dir.display().to_string(),
+            dir.join("missing").display().to_string(),
+        ];
+
+        let readings = readings(&targets);
+
+        assert!(matches!(readings[..], [Some(_), None]), "{readings:?}");
     }
 
     /// Spawns the real `df` with the production argv and parses its output, so

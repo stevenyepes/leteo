@@ -5,6 +5,7 @@ import type { NavId } from '../nav';
 import { itemKeysOf } from '../state/itemKey';
 import { useNow } from '../state/now';
 import { beginScan, stopScan, useScan } from '../state/scan';
+import { CANCEL_KEEPS_ELSEWHERE_COPY, FINISH_SCAN_REASON } from '../state/scanProgress';
 import { refreshProtectedPaths, useProtectedPaths } from '../state/selection';
 import {
   type AgeProps,
@@ -147,6 +148,7 @@ export function CategoryScreen({
 
   const scanning = volume && run.phase === 'scanning' && run.volumeId === volume.id;
   const error = volume && run.phase === 'error' && run.volumeId === volume.id;
+  const cancelled = volume && run.phase === 'cancelled' && run.volumeId === volume.id;
   const result = volume && report && report.volume.uuid === volume.id ? report : null;
   const results = useMemo(
     () => (result ? result.categories.filter((entry) => entry.category === category) : []),
@@ -189,7 +191,7 @@ export function CategoryScreen({
             <button type="button" className="button button--secondary" onClick={stopScan}>
               Cancel
             </button>
-            <p>Nothing found so far is kept.</p>
+            <p>{CANCEL_KEEPS_ELSEWHERE_COPY}</p>
           </section>
         ) : error ? (
           <section className="category-screen__panel glass-panel" role="alert">
@@ -205,6 +207,7 @@ export function CategoryScreen({
           </section>
         ) : volume && result ? (
           <>
+            {cancelled ? <CancelledNotice volume={volume} hasReport /> : null}
             {stale ? <StaleBanner volume={volume} disabled={run.phase === 'scanning'} /> : null}
             {denied.length ? (
               <ul className="denied-list" aria-label="Not measured">
@@ -249,6 +252,8 @@ export function CategoryScreen({
               </section>
             ) : null}
           </>
+        ) : cancelled ? (
+          <CancelledNotice volume={volume} hasReport={false} />
         ) : (
           <section className="category-screen__panel glass-panel">
             <div className="empty-state">
@@ -259,5 +264,31 @@ export function CategoryScreen({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A cancelled Scan seen from a Category screen. Its partial figures are shown on the Overview
+ * only; here it says so, and that only a finished Scan can be planned.
+ */
+function CancelledNotice({ volume, hasReport }: { volume: VolumeOption; hasReport: boolean }) {
+  return (
+    <section className="category-screen__panel glass-panel scan-progress--cancelled">
+      <div role="status">
+        <h2>Incomplete — Scan cancelled</h2>
+      </div>
+      <p>
+        The Scan of <span className="mono">{volume.mountPoint}</span> was cancelled. What it found
+        so far is on the Overview, marked incomplete.
+      </p>
+      <p className="scan-progress__reason">
+        {hasReport
+          ? 'Below is the last completed Scan, which you can still plan from.'
+          : FINISH_SCAN_REASON}
+      </p>
+      <button type="button" className="button button--primary" onClick={() => beginScan(volume.id)}>
+        Scan again
+      </button>
+    </section>
   );
 }

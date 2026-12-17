@@ -152,6 +152,12 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'load_cached_scan':
         // No cached Scan by default.
         return null;
+      case 'load_remembered_choices':
+        // No remembered choices by default.
+        return [];
+      case 'save_remembered_choices':
+      case 'forget_remembered_choices':
+        return null;
       case 'steam_installed':
         return true;
       default:
