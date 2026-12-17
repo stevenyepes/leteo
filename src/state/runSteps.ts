@@ -377,13 +377,19 @@ export function gapCauseView(
         holders,
       };
     }
-    case 'snapshots':
+    case 'snapshots': {
+      const atMost = cause.atMostBytes ?? null;
       return {
         ...base,
         title: 'Snapshots may pin it',
-        line: 'Snapper snapshots taken before this Run may still hold what it deleted. Leteo can’t tell how much from here, and it stays until those snapshots are pruned.',
+        bytes: atMost === null ? base.bytes : `at most ${formatBytes(atMost)}`,
+        line:
+          atMost === null
+            ? 'Snapper snapshots taken before this Run may still hold what it deleted. Leteo can’t tell how much from here, and it stays until those snapshots are pruned.'
+            : 'Snapper snapshots taken before this Run may still hold what it deleted from the subvolumes they snapshot, at most this much. It stays until those snapshots are pruned.',
         actions: pinCheck ? [`“${PIN_CHECK_TITLE}” lists them.`] : [],
       };
+    }
     case 'compression':
       return {
         ...base,

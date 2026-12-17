@@ -185,7 +185,11 @@ export interface StepPreflight {
 export interface StepResult {
   step: StepId;
   outcome: StepOutcome;
-  /** The scanned size of its Items when `done`, else 0. */
+  /**
+   * The scanned size of its Items when `done`. A removal that ended `failed` or `stopped` counts
+   * what it removed before it ended, measured as that size less what it left; 0 when that could
+   * not be measured, and for every other outcome (D307).
+   */
   deletedBytes: number;
 }
 
@@ -204,8 +208,12 @@ export type GapCauseKind =
   | { cause: 'settling' }
   /** Deleted files running processes still hold open; `uninspectedProcesses` could not be read. */
   | { cause: 'open-files'; processes: HeldOpen[]; uninspectedProcesses: number }
-  /** btrfs snapper snapshots taken before the Run may still reference what it deleted. */
-  | { cause: 'snapshots' }
+  /**
+   * btrfs snapper snapshots taken before the Run may still reference what it deleted:
+   * `atMostBytes` at most, what it deleted from subvolumes snapper snapshots; null when that is
+   * not known, and missing in records written before it was measured.
+   */
+  | { cause: 'snapshots'; atMostBytes?: number | null }
   /** The Volume compresses: Deleted is the uncompressed size, so part was never on disk. */
   | { cause: 'compression' }
   /** Other programs wrote at least `writtenBytes` more than the Run freed while it ran. */
@@ -223,7 +231,7 @@ export type GapCause = GapCauseKind & {
 
 /** The space one Run deleted against the space the Volume actually gained, read with df. */
 export interface Reconciliation {
-  /** The sum of the done Steps' `deletedBytes`. */
+  /** The sum of the Steps' `deletedBytes`. */
   deletedBytes: number;
   /**
    * The expected bytes of the `move` Steps that ended `done`, already counted in

@@ -370,7 +370,10 @@ pub struct StepResult {
     pub step: StepId,
     /// How it ended.
     pub outcome: StepOutcome,
-    /// The scanned size of its Items when [`StepOutcome::Done`], else `0`.
+    /// The scanned size of its Items when [`StepOutcome::Done`]. An ungated
+    /// removal that ended [`StepOutcome::Failed`] or [`StepOutcome::Stopped`]
+    /// counts that size less what it was measured to have left, or `0` when
+    /// that could not be measured (D307). Any other outcome is `0`.
     pub deleted_bytes: u64,
 }
 

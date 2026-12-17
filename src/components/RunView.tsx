@@ -423,14 +423,14 @@ const StepRow = memo(function StepRow({
   ]
     .filter((id) => id !== null)
     .join(' ');
-  // A stopped Step shows no size: what it removed before the stop is not known per Step.
+  // A stopped Step shows a size only when it was measured to have removed something (D307).
   // Nor does one the failed Run never reached: it neither ran nor will.
   const size =
     finished === null
       ? view.key === 'not-run'
         ? null
         : step.expectedBytes
-      : finished.outcome.outcome === 'stopped'
+      : finished.outcome.outcome === 'stopped' && finished.deletedBytes === 0
         ? null
         : finished.deletedBytes;
   return (

@@ -444,6 +444,29 @@ describe('History', () => {
     expect(screen.queryByText(/may still have been settling/)).not.toBeInTheDocument();
   });
 
+  it('says what a failed or stopped removal took with it before it ended', async () => {
+    mockRuns([
+      runOf(localSecs(2026, 10, 5, 18, 40), [
+        {
+          title: 'a',
+          display: 'rm -rf -- /x',
+          outcome: { outcome: 'failed', exitCode: 1, signal: null, stderrTail: ['boom'] },
+          deletedBytes: 900,
+        },
+        { title: 'b', display: 'rm -rf -- /y', outcome: { outcome: 'stopped' }, deletedBytes: 40 },
+        { title: 'c', display: 'rm -rf -- /z', outcome: { outcome: 'stopped' } },
+      ]),
+    ]);
+    render(<History />);
+    const toggle = await screen.findByRole('button', { name: /^Steps of the Run on/ });
+    fireEvent.click(toggle);
+    expect(stepItems(toggle).map((item) => item[2])).toEqual([
+      `failed · exit 1 · ${formatBytes(900)} removed`,
+      `stopped · ${formatBytes(40)} removed`,
+      'stopped',
+    ]);
+  });
+
   it('names the stage a failed or stopped move Step ended at', async () => {
     const destination = '/mnt/big/vms/win.qcow2';
     mockRuns([

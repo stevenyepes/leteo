@@ -42,8 +42,8 @@ pub use evidence::{
 };
 pub use fingerprint::{Fingerprint, ParseFingerprintError};
 pub use gap::{
-    attribute_gap, deleted_target, held_open, GapCause, GapCauseKind, GapEvidence, HeldOpen,
-    OpenFd, OpenFdScan, OpenFiles,
+    attribute_gap, deleted_target, held_open, snapshotted_bytes, GapCause, GapCauseKind,
+    GapEvidence, HeldOpen, OpenFd, OpenFdScan, OpenFiles,
 };
 pub use gate::{
     gate_launch, gate_outcome, GateDecision, GateSkipReason, AUDIT_LOG, AUDIT_LOG_ROTATED, HELPER,

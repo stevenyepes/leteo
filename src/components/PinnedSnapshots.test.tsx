@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBytes } from '../lib/format';
 import type { CategoryResult, ScanItem, ScanReport, SnapshotMeta } from '../lib/scan';
@@ -14,7 +14,7 @@ import {
   QUOTAS_UNREAD,
   resetSnapshots,
 } from '../state/snapshots';
-import { PinnedSnapshots } from './PinnedSnapshots';
+import { AT_MOST_NOTE, PinnedSnapshots } from './PinnedSnapshots';
 import { ReviewProvider } from './ReviewHost';
 
 const defaultInvoke = vi.mocked(invoke).getMockImplementation();
@@ -38,7 +38,10 @@ const volume: Volume = {
 };
 
 // The Run deleted one path under `/` and one under `/home`.
-function subjectOf(notYetReturnedBytes: number = NOT_YET_RETURNED): PinSubject {
+function subjectOf(
+  notYetReturnedBytes: number = NOT_YET_RETURNED,
+  atMostBytes: number | null = null,
+): PinSubject {
   return {
     key: startedAt,
     volumeId: volume.uuid,
@@ -47,6 +50,7 @@ function subjectOf(notYetReturnedBytes: number = NOT_YET_RETURNED): PinSubject {
     startedAtMs: startedAt,
     deleted: ['/var/log/journal/x', '/home/ana/.cache/uv'],
     notYetReturnedBytes,
+    atMostBytes,
   };
 }
 
@@ -183,10 +187,11 @@ const onPrune = vi.fn();
 function renderPanel(
   notYetReturnedBytes: number = NOT_YET_RETURNED,
   shown: Volume = volume,
+  atMostBytes: number | null = null,
 ): HTMLElement {
   render(
     <ReviewProvider volume={toVolumeOption(shown)}>
-      <PinnedSnapshots subject={subjectOf(notYetReturnedBytes)} onPrune={onPrune} />
+      <PinnedSnapshots subject={subjectOf(notYetReturnedBytes, atMostBytes)} onPrune={onPrune} />
     </ReviewProvider>,
   );
   return screen.getByRole('region', { name: 'Pinned by snapshots' });
@@ -289,6 +294,18 @@ describe('PinnedSnapshots', () => {
     }
     expect(panel).toHaveTextContent(formatBytes(NOT_YET_RETURNED));
     expect(panel).toHaveTextContent(PINNED_NEEDS_QUOTAS);
+  });
+
+  it('shows the most snapshots can hold, and why, only when the Run measured it', async () => {
+    await listed(snapperOutcome([snapshotItem(ROOT_412, null)], { state: 'off' }));
+    const panel = renderPanel(NOT_YET_RETURNED, volume, 660_000_000);
+    expect(panel).toHaveTextContent('Snapshots can hold at most');
+    expect(panel).toHaveTextContent(formatBytes(660_000_000));
+    expect(panel).toHaveTextContent(AT_MOST_NOTE);
+    cleanup();
+    const unknown = renderPanel();
+    expect(unknown).not.toHaveTextContent('Snapshots can hold at most');
+    expect(unknown).not.toHaveTextContent(AT_MOST_NOTE);
   });
 
   it.each<QuotaState>([

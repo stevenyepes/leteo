@@ -16,6 +16,7 @@
 
 mod exec;
 mod gate;
+mod left_behind;
 mod open_files;
 mod preflight;
 #[cfg(test)]
@@ -34,10 +35,10 @@ use std::time::{Duration, Instant};
 use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
     attribute_gap, held_open, may_be_compressed, moved_bytes, reconcile, settle_window, settled,
-    touched_mounts, DfReading, Fingerprint, GapEvidence, GateDecision, MovePath, MoveRequest,
-    OpenFdScan, ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp, Protected,
-    Reconciliation, RunEvent, RunRecord, RunReport, ScanResult, SelectionError, SettleReading,
-    SettleWindow, Step, StepId, StepKind, StepOutcome, StepPreflight, StepResult, Volume,
+    snapshotted_bytes, touched_mounts, DfReading, Fingerprint, GapEvidence, GateDecision, MovePath,
+    MoveRequest, OpenFdScan, ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp,
+    Protected, Reconciliation, RunEvent, RunRecord, RunReport, ScanResult, SelectionError,
+    SettleReading, SettleWindow, Step, StepId, StepKind, StepPreflight, StepResult, Volume,
     SETTLE_POLL_SECS,
 };
 
@@ -473,6 +474,9 @@ pub fn start(
             elapsed: &mut || origin.elapsed(),
             sleep: &mut std::thread::sleep,
             open_files: &mut || open_files::read(std::process::id()),
+            snapper_subvolumes: &mut || {
+                super::snapper::subvolumes(Path::new(super::snapper::CONFIGS_DIR))
+            },
         },
         on_event,
     )
@@ -490,6 +494,10 @@ struct Settle<'a> {
     /// settled and only when space is not yet returned:
     /// [`open_files::read`] outside tests.
     open_files: &'a mut dyn FnMut() -> OpenFdScan,
+    /// Reads the subvolumes snapper's configs snapshot, under the same
+    /// conditions as `open_files` and only when snapshots may pin:
+    /// [`snapper::subvolumes`](super::snapper::subvolumes) outside tests.
+    snapper_subvolumes: &'a mut dyn FnMut() -> Option<Vec<String>>,
 }
 
 /// The longest one sleep of the settle wait lasts, so a Stop ends the wait
@@ -598,6 +606,7 @@ fn start_reading(
         run.stop_handle(),
         &mut gates,
         read_mountinfo,
+        &mut left_behind::measure,
         on_event,
     );
     let mut after = Reading {
@@ -666,8 +675,9 @@ fn start_reading(
         &mut reconciliation,
         &steps,
         &results,
+        &volume,
         volume.fs_type == "btrfs" && snapper_configured,
-        settle.open_files,
+        &mut settle,
     );
     let report = RunReport {
         steps: results,
@@ -701,17 +711,20 @@ fn start_reading(
 /// yet returned; otherwise leaves it, and reads nothing.
 ///
 /// The paths the Run deleted are the Item paths and removed trees of each
-/// Step in `steps` whose result in `results` is done, less `snapper:` ids.
-/// `open_files` is read once, and only the files it finds deleted under
-/// those paths count ([`held_open`]). Snapshots may pin the space when
-/// `snapshots_may_pin`, a btrfs Volume with snapper configured, and a
-/// deleted path is not a snapshot (D277).
+/// Step in `steps` whose result in `results` deleted bytes, less `snapper:`
+/// ids. `settle`'s `open_files` is read once, and only the files it finds
+/// deleted under those paths count ([`held_open`]). Snapshots may pin the
+/// space when `snapshots_may_pin`, a btrfs Volume with snapper configured,
+/// and a deleted path is not a snapshot (D277); then `settle`'s
+/// `snapper_subvolumes` is read once, and the bytes deleted from those of
+/// `volume`'s mounts cap what they can pin ([`snapshotted_bytes`]).
 fn explain_gap(
     reconciliation: &mut Reconciliation,
     steps: &[RunStep],
     results: &[StepResult],
+    volume: &Volume,
     snapshots_may_pin: bool,
-    open_files: &mut dyn FnMut() -> OpenFdScan,
+    settle: &mut Settle<'_>,
 ) {
     if !reconciliation
         .not_yet_returned_bytes
@@ -719,20 +732,45 @@ fn explain_gap(
     {
         return;
     }
-    let deleted: Vec<&Path> = steps
+    let by_step: Vec<(Vec<&Path>, u64)> = steps
         .iter()
-        .filter(|step| {
-            results
+        .filter_map(|step| {
+            let bytes = results
                 .iter()
-                .any(|result| result.step == step.id && result.outcome == StepOutcome::Done)
+                .find(|result| result.step == step.id)
+                .map_or(0, |result| result.deleted_bytes);
+            let paths: Vec<&Path> = step
+                .item_paths
+                .iter()
+                .chain(&step.removed_operands)
+                .map(PathBuf::as_path)
+                .filter(|path| !path.starts_with("snapper:"))
+                .collect();
+            (bytes > 0 && !paths.is_empty()).then_some((paths, bytes))
         })
-        .flat_map(|step| step.item_paths.iter().chain(&step.removed_operands))
-        .map(PathBuf::as_path)
-        .filter(|path| !path.starts_with("snapper:"))
         .collect();
+    let deleted: Vec<&Path> = by_step
+        .iter()
+        .flat_map(|(paths, _)| paths.iter().copied())
+        .collect();
+    let snapshots_may_pin = snapshots_may_pin && !deleted.is_empty();
+    let snapshotted = if snapshots_may_pin {
+        (settle.snapper_subvolumes)().map(|subvolumes| {
+            let subvolumes: Vec<&Path> = subvolumes.iter().map(Path::new).collect();
+            let mounts: Vec<&Path> = volume
+                .mounts
+                .iter()
+                .map(|mount| Path::new(&mount.target))
+                .collect();
+            snapshotted_bytes(&subvolumes, &mounts, &by_step)
+        })
+    } else {
+        None
+    };
     let evidence = GapEvidence {
-        open_files: Some(held_open(&open_files(), &deleted)),
-        snapshots_may_pin: snapshots_may_pin && !deleted.is_empty(),
+        open_files: Some(held_open(&(settle.open_files)(), &deleted)),
+        snapshots_may_pin,
+        snapshotted_bytes: snapshotted,
     };
     reconciliation.gap_causes = attribute_gap(reconciliation, &evidence);
 }

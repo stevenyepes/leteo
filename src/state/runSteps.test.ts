@@ -792,6 +792,19 @@ describe('gapCauseView', () => {
     expect(gapCauseView(cause, [cause], true).bytes).toBe('unknown');
   });
 
+  it('gives snapshots the most they can pin when the Run measured it', () => {
+    const cause: GapCause = {
+      cause: 'snapshots',
+      atMostBytes: 660_000_000,
+      bytes: null,
+      returnsOnItsOwn: false,
+    };
+    const view = gapCauseView(cause, [cause], false);
+    expect(view.bytes).toBe(`at most ${formatBytes(660_000_000)}`);
+    expect(view.measured).toBe(false);
+    expect(view.line).toContain('at most this much');
+  });
+
   it('gives other writers what they wrote, and never a size of their own', () => {
     const cause: GapCause = {
       cause: 'other-writers',

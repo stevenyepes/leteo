@@ -2003,6 +2003,7 @@ fn a_step_whose_item_gains_a_mount_once_the_run_started_is_skipped_as_protected(
             launch: &mut no_launch,
         },
         &mut || Ok(table.clone()),
+        &mut |_| None,
         &mut |event| events.push(event),
     );
 
@@ -2205,6 +2206,7 @@ fn execute_all(steps: &[RunStep], ctx: &PreflightContext) -> (Vec<StepResult>, V
             launch: &mut no_launch,
         },
         &mut root_on_disk,
+        &mut |_| None,
         &mut |event| events.push(event),
     );
     (results, events)
@@ -2632,6 +2634,7 @@ fn a_stopped_step_past_the_line_limit_still_says_how_many_lines_were_omitted() {
                 launch: &mut no_launch,
             },
             &mut read_mountinfo,
+            &mut |_| None,
             &mut |event| {
                 if matches!(event, RunEvent::Line { .. }) {
                     lines += 1;
@@ -3387,6 +3390,7 @@ fn no_settle() -> Settle<'static> {
             panic!("a Run that does not settle never sleeps")
         })),
         open_files: Box::leak(Box::new(OpenFdScan::default)),
+        snapper_subvolumes: Box::leak(Box::new(|| None)),
     }
 }
 
@@ -3487,6 +3491,7 @@ fn start_faked(
                 }
             },
             open_files: &mut OpenFdScan::default,
+            snapper_subvolumes: &mut || None,
         },
         &mut |event| events.push(event),
     )
@@ -4452,6 +4457,7 @@ fn stop_once_first_started(
                 launch: &mut no_launch,
             },
             &mut root_on_disk,
+            &mut |_| None,
             &mut |event| {
                 let _ = sender.send(event);
             },
@@ -5151,6 +5157,7 @@ fn a_stop_between_steps_marks_every_remaining_step_not_run_and_none_stopped() {
             launch: &mut no_launch,
         },
         &mut read_mountinfo,
+        &mut |_| None,
         &mut |event| {
             if matches!(event, RunEvent::StepFinished { step, .. } if step == first) {
                 assert!(runs.stop());
@@ -6109,6 +6116,7 @@ fn execute_launching(
                 },
             },
             &mut read_mountinfo,
+            &mut |_| None,
             &mut |event| {
                 let _ = sender.send(event);
             },
@@ -6386,6 +6394,7 @@ fn an_unanswered_gate_times_out_as_skipped_launches_nothing_and_the_run_goes_on(
             launch: &mut no_launch,
         },
         &mut read_mountinfo,
+        &mut |_| None,
         &mut |event| events.push(event),
     );
 
@@ -7690,6 +7699,7 @@ fn start_explaining(
                 reads += 1;
                 open_files()
             },
+            snapper_subvolumes: &mut || None,
         },
         &mut |_| {},
     )
@@ -7809,7 +7819,12 @@ fn a_btrfs_volume_with_snapper_names_snapshots_and_one_without_does_not() {
             .map(|cause| cause.kind.clone())
             .collect();
         let expected = if snapper {
-            vec![GapCauseKind::Snapshots, GapCauseKind::Unexplained]
+            vec![
+                GapCauseKind::Snapshots {
+                    at_most_bytes: None,
+                },
+                GapCauseKind::Unexplained,
+            ]
         } else {
             vec![GapCauseKind::Unexplained]
         };
@@ -7819,4 +7834,177 @@ fn a_btrfs_volume_with_snapper_names_snapshots_and_one_without_does_not() {
             .iter()
             .all(|(r, ..)| r.gap_causes.is_empty()));
     }
+}
+
+#[test]
+fn snapshots_can_pin_at_most_what_was_deleted_from_a_snapshotted_subvolume() {
+    let root = fixture();
+    let paths: Vec<PathBuf> = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            tree(&path);
+            path
+        })
+        .collect();
+    let (mut steps, _) = run_steps(&root, &paths);
+    let on = |step: &mut RunStep, path: &str| {
+        step.item_paths = vec![PathBuf::from(path)];
+        step.removed_operands = vec![PathBuf::from(path)];
+    };
+    on(&mut steps[0], "/var/lib/systemd/coredump");
+    on(&mut steps[1], "/home/ana/.cache/uv");
+    on(&mut steps[2], "/var/cache/pacman/pkg");
+    let results: Vec<StepResult> = steps
+        .iter()
+        .zip([660, 30_000, 9_000])
+        .map(|(step, deleted_bytes)| StepResult {
+            step: step.id,
+            outcome: StepOutcome::Done,
+            deleted_bytes,
+        })
+        .collect();
+    let volume = volume(&[Path::new("/"), Path::new("/home"), Path::new("/var/cache")]);
+    let df = |used_bytes| {
+        Some(DfReading {
+            avail_bytes: 0,
+            used_bytes,
+        })
+    };
+    let snapshots = |subvolumes: Option<Vec<String>>, may_pin: bool| {
+        let mut reconciliation =
+            reconcile(39_660, 0, &[df(100_000)], &[df(80_000)], 0, false, false);
+        let mut reads = 0;
+        explain_gap(
+            &mut reconciliation,
+            &steps,
+            &results,
+            &volume,
+            may_pin,
+            &mut Settle {
+                elapsed: &mut || Duration::ZERO,
+                sleep: &mut |_| {},
+                open_files: &mut OpenFdScan::default,
+                snapper_subvolumes: &mut || {
+                    reads += 1;
+                    subvolumes.clone()
+                },
+            },
+        );
+        let kinds: Vec<GapCauseKind> = reconciliation
+            .gap_causes
+            .into_iter()
+            .map(|cause| cause.kind)
+            .collect();
+        (kinds, reads)
+    };
+
+    let (kinds, reads) = snapshots(Some(vec!["/".into()]), true);
+    assert_eq!(reads, 1);
+    assert_eq!(
+        kinds[0],
+        GapCauseKind::Snapshots {
+            at_most_bytes: Some(660)
+        }
+    );
+    let (kinds, _) = snapshots(Some(vec!["/srv".into()]), true);
+    assert_eq!(kinds, [GapCauseKind::Unexplained]);
+    let (kinds, _) = snapshots(None, true);
+    assert_eq!(
+        kinds[0],
+        GapCauseKind::Snapshots {
+            at_most_bytes: None
+        }
+    );
+    let (kinds, reads) = snapshots(Some(vec!["/".into()]), false);
+    assert_eq!((kinds, reads), (vec![GapCauseKind::Unexplained], 0));
+}
+
+#[test]
+fn a_failed_removal_counts_what_it_removed_before_it_failed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = fixture();
+    let cache = root.join("home/a");
+    let gone = cache.join("gone");
+    let stuck = cache.join("wt/src");
+    fs::create_dir_all(&gone).unwrap();
+    fs::write(gone.join("big"), vec![3u8; 256 * 1024]).unwrap();
+    fs::create_dir_all(&stuck).unwrap();
+    fs::write(stuck.join("main.rs"), b"fn main() {}\n").unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    let before = left_behind::measure(std::slice::from_ref(&cache)).unwrap();
+    let (mut steps, ctx) = run_steps(&root, std::slice::from_ref(&cache));
+    steps[0].argv = rm(&cache);
+    steps[0].expected_bytes = before;
+
+    let mut measured = Vec::new();
+    let results = execute(
+        &steps,
+        &ctx,
+        &StopHandle::default(),
+        &mut Gates {
+            wait: &GateWait::default(),
+            helper_installed: &mut || true,
+            launch: &mut no_launch,
+        },
+        &mut root_on_disk,
+        &mut |trees| {
+            measured.push(trees.to_vec());
+            left_behind::measure(trees)
+        },
+        &mut |_| {},
+    );
+    let left = left_behind::measure(std::slice::from_ref(&cache));
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Root removes inside a read-only directory, so the Step is done there.
+    if results[0].outcome == StepOutcome::Done {
+        return;
+    }
+    assert!(matches!(results[0].outcome, StepOutcome::Failed { .. }));
+    assert_eq!(measured, [vec![cache]]);
+    let left = left.unwrap();
+    assert!(left > 0 && left < before, "left {left} of {before}");
+    assert_eq!(results[0].deleted_bytes, before - left);
+}
+
+#[test]
+fn only_an_ungated_removal_that_failed_or_stopped_is_measured() {
+    let root = fixture();
+    let a = root.join("home/a");
+    tree(&a);
+    let (mut steps, ctx) = run_steps(&root, std::slice::from_ref(&a));
+    steps[0].argv = vec!["/usr/bin/false".to_owned()];
+    let expected = steps[0].expected_bytes;
+
+    let run = |steps: &[RunStep], left: Option<u64>| {
+        let mut calls = 0;
+        let results = execute(
+            steps,
+            &ctx,
+            &StopHandle::default(),
+            &mut Gates {
+                wait: &GateWait::default(),
+                helper_installed: &mut || true,
+                launch: &mut no_launch,
+            },
+            &mut root_on_disk,
+            &mut |_| {
+                calls += 1;
+                left
+            },
+            &mut |_| {},
+        );
+        (results[0].deleted_bytes, calls)
+    };
+
+    assert_eq!(run(&steps, Some(100)), (expected - 100, 1));
+    assert_eq!(run(&steps, Some(expected * 2)), (0, 1));
+    assert_eq!(run(&steps, None), (0, 1));
+    let mut nothing_named = steps.clone();
+    nothing_named[0].removed_operands.clear();
+    assert_eq!(run(&nothing_named, Some(0)), (0, 0));
+    steps[0].argv = rm(&a);
+    assert_eq!(run(&steps, Some(0)), (expected, 0));
 }

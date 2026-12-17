@@ -2142,6 +2142,11 @@ svg {
 }
 
 .pinned-snapshots__total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3-5) var(--space-6);
+}
+.pinned-snapshots__total > div {
   display: grid;
   gap: var(--space-1-5);
 }
