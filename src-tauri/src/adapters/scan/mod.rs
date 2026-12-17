@@ -953,11 +953,16 @@ fn scan_with_clock(
     }
     let size_of = |owner| walked.sizes.get(&owner).copied().unwrap_or(0);
     let complete = |owner| !walked.incomplete.contains(&owner);
+    // The paths that hold a non-empty read-only folder, for the warning.
+    let mut read_only = BTreeSet::new();
 
     let mut found: BTreeMap<&'static str, Findings> = BTreeMap::new();
     let mut claimed = Vec::with_capacity(items.len());
     for (n, mut item) in items {
         item.size_bytes = size_of(Owner::Item(n));
+        if walked.read_only.contains(&Owner::Item(n)) {
+            read_only.insert(item.path.clone());
+        }
         claimed.push(item.clone());
         let findings = found.entry(item.detector).or_default();
         findings.items.push((item, complete(Owner::Item(n))));
@@ -969,6 +974,9 @@ fn scan_with_clock(
         .map(|(m, path)| {
             if !complete(Owner::CacheEntry(m)) {
                 incomplete_entries.push(path.clone());
+            }
+            if walked.read_only.contains(&Owner::CacheEntry(m)) {
+                read_only.insert(path.clone());
             }
             CacheEntry {
                 size_bytes: size_of(Owner::CacheEntry(m)),
@@ -1007,7 +1015,7 @@ fn scan_with_clock(
     if cancel.load(Ordering::Relaxed) {
         return Ok(ScanOutcome::Cancelled);
     }
-    let report = report(ReportInput {
+    let mut report = report(ReportInput {
         volume: input.volume.clone(),
         registry: input.registry,
         found,
@@ -1023,6 +1031,9 @@ fn scan_with_clock(
         toolchain_defaults: ToolchainDefaults::default(),
         home: input.home,
     });
+    for category in &mut report.categories {
+        core_scan::mark_read_only(&mut category.items, &read_only);
+    }
     Ok(ScanOutcome::Completed {
         report: Box::new(report),
     })
@@ -1211,7 +1222,14 @@ fn rescan_with_clock(
     let mut findings = Findings::default();
     let mut entries = Vec::new();
     let mut incomplete_entries = Vec::new();
+    let mut read_only = BTreeSet::new();
     for (n, (_, found)) in kept.into_iter().enumerate() {
+        if walked.read_only.contains(&Owner::Item(n)) {
+            read_only.insert(match &found {
+                Accepted::Item(item) => item.path.clone(),
+                Accepted::CacheEntry(path) => path.clone(),
+            });
+        }
         match found {
             Accepted::Item(mut item) => {
                 item.size_bytes = size_of(n);
@@ -1255,8 +1273,9 @@ fn rescan_with_clock(
     if cancel.load(Ordering::Relaxed) {
         return Ok(RescanOutcome::Cancelled);
     }
-    let category =
+    let mut category =
         core_scan::category_result(id, category, label, findings, input.now, input.settings);
+    core_scan::mark_read_only(&mut category.items, &read_only);
     Ok(RescanOutcome::Completed { category })
 }
 

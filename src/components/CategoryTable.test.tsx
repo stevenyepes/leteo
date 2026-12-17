@@ -429,6 +429,18 @@ describe('CategoryTable', () => {
     expect(screen.getAllByText(NOTE)).toHaveLength(1);
   });
 
+  it('warns in cyan only on rows holding read-only folders, and leaves the row unselected', () => {
+    const HINT = 'Holds read-only folders, so removing it may fail partway.';
+    renderTable([{ ...items[0], readOnlyDirs: true }, ...items.slice(1)]);
+    const flagged = toggleFor(ALPHA).closest('li') as HTMLElement;
+    const hint = within(flagged).getByText(HINT);
+    expect(hint).toHaveClass('category-table__note');
+    expect(toggleFor(ALPHA)).toHaveAttribute('aria-pressed', 'false');
+    const plain = toggleFor(ZETA).closest('li') as HTMLElement;
+    expect(within(plain).queryByText(HINT)).toBeNull();
+    expect(screen.getAllByText(HINT)).toHaveLength(1);
+  });
+
   it("puts a lock and 'Gated' in a privileged row's badge only", () => {
     const CORES = '/var/lib/systemd/coredump';
     renderTable([

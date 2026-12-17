@@ -84,6 +84,7 @@ fn scan_item(item: Item) -> ScanItem {
         preselected: false,
         protected: false,
         size_complete: true,
+        read_only_dirs: false,
         command,
     }
 }

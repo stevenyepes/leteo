@@ -59,12 +59,13 @@ const onStartRun =
     ) => void
   >();
 const onLeaveOut = vi.fn<(keys: readonly string[], movePaths: readonly string[]) => void>();
-function setup(moves: readonly MoveRequest[] = []) {
+function setup(moves: readonly MoveRequest[] = [], readOnly?: ReadonlySet<string>) {
   return render(
     <ReviewSheet
       paths={paths}
       moves={moves}
       mountPoint="/data"
+      readOnly={readOnly}
       onClose={onClose}
       onLeaveOut={onLeaveOut}
       onStartRun={onStartRun}
@@ -167,6 +168,20 @@ describe('ReviewSheet', () => {
       expect(button).toHaveAccessibleName();
     expect(screen.getByRole('button', { name: 'Close' })).toHaveAccessibleName('Close');
     expectNoRun();
+  });
+
+  it('warns in cyan on a Step whose Item holds read-only folders, and on no other', async () => {
+    mockBuild(plan);
+    setup([], new Set([paths[1]]));
+    const rows = within(
+      await screen.findByRole('list', { name: 'Steps, in Run order' }),
+    ).getAllByRole('listitem');
+    const HINT = 'Holds read-only folders, so removing it may fail partway.';
+    expect(within(rows[1]).getByText(HINT)).toHaveClass('review-sheet__step-hint');
+    expect(rows[0]).not.toHaveTextContent(HINT);
+    expect(rows[2]).not.toHaveTextContent(HINT);
+    // The command shown is unchanged: the hint only warns.
+    expect(rows[1]).toHaveTextContent(plan.steps[1].display);
   });
 
   it('says gated Steps ask for polkit approval before a dry run, including a privileged Step', async () => {

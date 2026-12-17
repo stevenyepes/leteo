@@ -110,6 +110,13 @@ pub struct ScanItem {
     /// False when something inside it could not be read, so its size is a
     /// lower bound.
     pub size_complete: bool,
+    /// True when the Scan found, at or inside a path it removes, a non-empty
+    /// folder whose owner-write bit is off, and its clean method does not
+    /// make such folders writable first: `rm -rf` cannot unlink what that
+    /// folder holds, so removing the Item may fail partway. A warning only:
+    /// it never changes the clean method or pre-selection. Absent from a Scan
+    /// cached by an older build, which reads as false.
+    pub read_only_dirs: bool,
     /// `item.clean.display()`: the exact shell-quoted line that removes it.
     pub command: String,
 }
@@ -294,6 +301,7 @@ mod tests {
             preselected: true,
             protected: false,
             size_complete: false,
+            read_only_dirs: false,
             command: item().clean.display(),
         }
     }
@@ -464,6 +472,7 @@ mod tests {
         fields.insert("preselected".into(), json!(true));
         fields.insert("protected".into(), json!(false));
         fields.insert("sizeComplete".into(), json!(false));
+        fields.insert("readOnlyDirs".into(), json!(false));
         fields.insert(
             "command".into(),
             json!("rm -rf --one-file-system -- /home/u/p/target"),

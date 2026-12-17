@@ -1604,6 +1604,12 @@ svg {
   background: var(--tone-error-icon-fill);
 }
 
+/* A hint on a Step, such as one holding read-only folders that may stop it partway. */
+.review-sheet__step-hint {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
 .review-sheet__result-detail {
   overflow-wrap: anywhere;
   font-size: var(--text-xs);

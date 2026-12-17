@@ -1165,6 +1165,7 @@ fn snapshot(config: &str, number: u32) -> ScanItem {
         preselected: false,
         protected: false,
         size_complete: true,
+        read_only_dirs: false,
         command,
     }
 }
@@ -1593,6 +1594,74 @@ fn rescan_of_the_cache_remainder_sizes_the_unclaimed_entries() {
         category.items[0].item.size_bytes,
         du(&cache.join("mesa_shader_cache")) + du(&cache.join("fontconfig"))
     );
+}
+
+/// Sets `dir`'s mode to `0o555` (owner-write off), and back to `0o755` when
+/// dropped so the fixture stays removable.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn set(dir: &Path) -> Self {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        Self(dir.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn an_item_holding_a_read_only_folder_is_flagged() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let claimed = root.join("srv/data");
+    write(&claimed.join("crate/src/main.rs"), b"fn main() {}\n");
+    let cache = run.home.join(".cache");
+    write(&cache.join("locked/src/lib.rs"), &[b'p'; 4096]);
+    write(&cache.join("fontconfig/obj"), &[b'g'; 4096]);
+    let _modes = [
+        ReadOnly::set(&claimed.join("crate/src")),
+        ReadOnly::set(&cache.join("locked/src")),
+    ];
+    let registry = known_path_registry(&claimed);
+    let input = run.input(registry);
+
+    let report = run.report(registry);
+
+    let known = &result(&report, "test-known").items;
+    assert_eq!(known.len(), 1, "{known:?}");
+    assert!(known[0].read_only_dirs);
+    assert!(known[0].size_complete);
+    let group = &result(&report, cache_remainder::ID).items;
+    assert_eq!(group.len(), 1, "{group:?}");
+    assert!(group[0].read_only_dirs, "any grouped entry marks the group");
+
+    let category = rescanned(rescan(
+        &input,
+        &report,
+        cache_remainder::ID,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ));
+    assert!(category.items[0].read_only_dirs);
+}
+
+#[test]
+fn an_item_without_read_only_folders_is_not_flagged() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let claimed = root.join("srv/data");
+    write(&claimed.join("crate/src/main.rs"), b"fn main() {}\n");
+    // An empty read-only folder is removable: its parent is writable.
+    fs::create_dir(claimed.join("hollow")).unwrap();
+    let _mode = ReadOnly::set(&claimed.join("hollow"));
+
+    let report = run.report(known_path_registry(&claimed));
+
+    assert!(!result(&report, "test-known").items[0].read_only_dirs);
 }
 
 #[test]

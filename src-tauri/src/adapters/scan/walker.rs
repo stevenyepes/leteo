@@ -84,6 +84,8 @@ pub struct Unit {
     pub offers_files: bool,
     /// Its own on-disk bytes, from the lstat that found it.
     own_bytes: u64,
+    /// Whether its owner-write bit was off when that lstat found it.
+    write_locked: bool,
 }
 
 impl Unit {
@@ -108,6 +110,7 @@ impl Unit {
             project,
             offers_files: true,
             own_bytes: disk_bytes(meta.blocks()),
+            write_locked: write_locked(meta.mode()),
         })
     }
 }
@@ -131,6 +134,9 @@ pub struct RawEntry {
     pub mtime: i64,
     /// Its owner's `st_uid`.
     pub uid: u32,
+    /// Whether its owner-write bit (`st_mode & 0o200`) is off. For a
+    /// directory, its owner cannot remove what it holds without a `chmod`.
+    pub write_locked: bool,
 }
 
 impl RawEntry {
@@ -144,8 +150,14 @@ impl RawEntry {
             blocks: meta.blocks(),
             mtime: meta.mtime(),
             uid: meta.uid(),
+            write_locked: write_locked(meta.mode()),
         }
     }
+}
+
+/// Whether `mode` has its owner-write bit off.
+fn write_locked(mode: u32) -> bool {
+    mode & 0o200 == 0
 }
 
 /// A hard-linked non-directory: its `(dev, ino)` and on-disk bytes, counted
@@ -159,6 +171,8 @@ pub struct Subdir {
     pub path: PathBuf,
     /// Its own on-disk bytes, counted when it is listed.
     pub bytes: u64,
+    /// Whether its owner-write bit is off.
+    pub write_locked: bool,
 }
 
 /// Which files the walk keeps for the file passes after it.
@@ -262,7 +276,11 @@ pub fn list<'e>(
         if may_enter(entry.kind, entry.dev, scan_dev) {
             let path = dir.join(&entry.name);
             if !skip.contains(&path) {
-                listing.subdirs.push(Subdir { path, bytes });
+                listing.subdirs.push(Subdir {
+                    path,
+                    bytes,
+                    write_locked: entry.write_locked,
+                });
             }
         } else if entry.nlink > 1 {
             listing.linked.push(((entry.dev, entry.ino), bytes));
@@ -443,6 +461,11 @@ pub struct Walked {
     /// Owners with a directory or entry that could not be read, so their
     /// size is a lower bound. A path that vanished mid-walk does not count.
     pub incomplete: BTreeSet<Owner>,
+    /// Owners with a non-empty directory whose owner-write bit is off, so
+    /// `rm -rf` cannot unlink what it holds and removing the owner may fail
+    /// partway. A directory counts for the owner it was finally given, so a
+    /// claimed Item's own root counts towards that Item.
+    pub read_only: BTreeSet<Owner>,
     /// The largest large-file candidates in unclaimed directories, at most
     /// [`FileFloors::cap`], largest first, ties by path.
     pub large_files: Vec<FileEntry>,
@@ -482,6 +505,8 @@ struct DirReport<R> {
     large: Vec<FileEntry>,
     images: Vec<FileEntry>,
     incomplete: bool,
+    /// It is write-locked and lists at least one entry.
+    read_only: bool,
     report: Option<R>,
 }
 
@@ -534,6 +559,9 @@ fn process<R>(
     } else {
         FileFloors::NONE
     };
+    // An entry on another device or excluded is still inside the directory,
+    // so any entry at all is something `rm` would have to unlink here.
+    let read_only = unit.write_locked && !read.entries.is_empty();
     let mut listing = list(
         &unit.path,
         read.entries.iter().map(|(raw, _)| raw),
@@ -603,6 +631,7 @@ fn process<R>(
             project: Arc::clone(&project),
             offers_files,
             own_bytes: sub.bytes,
+            write_locked: sub.write_locked,
         })
         .collect();
     let dir_report = DirReport {
@@ -614,6 +643,7 @@ fn process<R>(
         large: listing.large,
         images: listing.images,
         incomplete: read.incomplete || read.error.is_some(),
+        read_only,
         report,
     };
     Some((dir_report, children))
@@ -884,6 +914,9 @@ fn absorb<R>(
     if report.incomplete {
         walked.incomplete.insert(report.owner);
     }
+    if report.read_only {
+        walked.read_only.insert(report.owner);
+    }
     for file in report.large.drain(..) {
         large.push(file);
     }
@@ -911,6 +944,7 @@ mod tests {
             project: Arc::default(),
             offers_files: true,
             own_bytes: 0,
+            write_locked: false,
         }
     }
 
@@ -924,6 +958,7 @@ mod tests {
             blocks,
             mtime: 0,
             uid: 1000,
+            write_locked: false,
         }
     }
 
@@ -998,6 +1033,7 @@ mod tests {
             [Subdir {
                 path: dir.join("here-dir"),
                 bytes: 8 * 512,
+                write_locked: false,
             }]
         );
     }
@@ -1299,6 +1335,7 @@ mod tests {
             large,
             images,
             incomplete: false,
+            read_only: false,
             report: None,
         };
         let mut walked = Walked::default();
@@ -1490,6 +1527,70 @@ mod tests {
         let mut visited = visited.into_inner().unwrap();
         visited.sort();
         assert_eq!(visited, [root_dir, claimed]);
+    }
+
+    /// Sets `dir`'s mode, and restores `0o755` when dropped so the fixture
+    /// stays removable.
+    struct Mode(PathBuf);
+
+    impl Mode {
+        fn set(dir: &Path, mode: u32) -> Self {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+            Self(dir.to_path_buf())
+        }
+    }
+
+    impl Drop for Mode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn a_non_empty_write_locked_directory_marks_its_owner_read_only() {
+        let root_dir = fixture();
+        // Item 0 holds a locked folder deep inside; Item 1's own root is
+        // locked; Item 2's locked folder is empty, which `rm` can remove.
+        let deep = root_dir.join("deep");
+        let locked = deep.join("src");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("main.rs"), b"fn main() {}").unwrap();
+        let top = root_dir.join("top");
+        fs::create_dir(&top).unwrap();
+        fs::write(top.join("x"), b"x").unwrap();
+        let empty = root_dir.join("empty");
+        fs::create_dir_all(empty.join("hollow")).unwrap();
+        // An unclaimed locked folder marks no Item.
+        let loose = root_dir.join("loose");
+        fs::create_dir(&loose).unwrap();
+        fs::write(loose.join("y"), b"y").unwrap();
+        let _modes = [
+            Mode::set(&locked, 0o555),
+            Mode::set(&top, 0o555),
+            Mode::set(&empty.join("hollow"), 0o555),
+            Mode::set(&loose, 0o555),
+        ];
+        let (skip, wanted) = (BTreeSet::new(), Wanted::default());
+        let items = [deep, top, empty];
+
+        let walked = walk(
+            vec![root(&root_dir)],
+            &options(&skip, &wanted),
+            |dir: &Dir<'_>| match items.iter().position(|p| *p == dir.unit.path) {
+                Some(n) => Visit {
+                    decision: Decision::Size(n),
+                    report: None,
+                },
+                None => descend::<()>(dir),
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(
+            walked.read_only,
+            BTreeSet::from([Owner::Unclaimed, Owner::Item(0), Owner::Item(1)])
+        );
     }
 
     #[test]
