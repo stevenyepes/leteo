@@ -526,8 +526,8 @@ export function CategoryTable({
           <input
             type="search"
             className="category-table__search"
-            placeholder="Search paths"
-            aria-label="Search paths"
+            placeholder="Search paths and names"
+            aria-label="Search paths and names"
             spellCheck={false}
             autoComplete="off"
             value={query}

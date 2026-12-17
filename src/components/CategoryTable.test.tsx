@@ -215,7 +215,7 @@ describe('CategoryTable', () => {
 
   it('searches paths case-insensitively and says when nothing matches', () => {
     renderTable();
-    const search = screen.getByRole('searchbox', { name: 'Search paths' });
+    const search = screen.getByRole('searchbox', { name: 'Search paths and names' });
     expect(rowPaths()).toEqual([ZETA, MID, ALPHA, BETA]);
     fireEvent.change(search, { target: { value: 'mid' } });
     expect(rowPaths()).toEqual([MID]);
@@ -384,7 +384,7 @@ describe('CategoryTable', () => {
 
     it('disables Select all when no listed emerald row is selectable', () => {
       renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
-      fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths' }), {
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths and names' }), {
         target: { value: 'mid' },
       });
       expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
@@ -485,7 +485,7 @@ describe('CategoryTable', () => {
 
   it('scopes Select all to the listed rows and disables it when none is emerald', () => {
     renderTable();
-    const search = screen.getByRole('searchbox', { name: 'Search paths' });
+    const search = screen.getByRole('searchbox', { name: 'Search paths and names' });
     fireEvent.change(search, { target: { value: 'zeta' } });
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     fireEvent.change(search, { target: { value: '' } });

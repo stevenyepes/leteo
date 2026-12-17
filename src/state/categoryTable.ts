@@ -331,8 +331,14 @@ export function deriveTable(input: TableInput): TableData {
   rows.sort(compareRows(sort));
 
   const needle = query.trim().toLowerCase();
+  // A grouped Item sits at its parent folder, so its label and its command, which lists every
+  // folder it removes, are searched too.
   const listed =
-    needle === '' ? rows : rows.filter((row) => row.item.path.toLowerCase().includes(needle));
+    needle === ''
+      ? rows
+      : rows.filter(({ item }) =>
+          [item.path, item.label, item.command].some((text) => text.toLowerCase().includes(needle)),
+        );
 
   return {
     groups: groupRows(listed, group, groupKeyOf, input.ungroupedLabel ?? NO_PROJECT_LABEL),

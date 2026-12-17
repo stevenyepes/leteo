@@ -199,6 +199,17 @@ describe('deriveTable search', () => {
     ]);
   });
 
+  it('matches a grouped Item by its label or a folder its command removes', () => {
+    const grouped = item('/h/.cache', 9, {
+      label: 'Other cache entries',
+      command: 'rm -rf --one-file-system -- /h/.cache/zsh /h/.cache/leteo-ro-test',
+    });
+    expect(listedPaths(derive([...items, grouped], { query: 'other cache' }))).toEqual([
+      '/h/.cache',
+    ]);
+    expect(listedPaths(derive([...items, grouped], { query: 'leteo-ro' }))).toEqual(['/h/.cache']);
+  });
+
   it('lists every Item for an empty or blank query', () => {
     expect(derive(items, { query: '' }).listed).toHaveLength(3);
     expect(derive(items, { query: '   ' }).listed).toHaveLength(3);

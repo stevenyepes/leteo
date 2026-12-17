@@ -407,7 +407,7 @@ is an instance of. The instance supplies the badge, an optional flag, the age
 verb, the grouping and its labels, and an optional reason an Item cannot be
 selected; the template names no Category. A toolbar sorts
 by Size (largest first), Path or Age (oldest first, unknown last), groups by
-None, the instance's grouping or Age, and searches paths. On Build artifacts the
+None, the instance's grouping or Age, and searches paths, names and commands. On Build artifacts the
 grouping is Project: it groups by the owner's group,
 then the repo root, then "No project", last; the other instances name the option
 and its fallback group themselves (Departure 44). Age groups are Under a week,
