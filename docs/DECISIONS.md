@@ -7834,3 +7834,61 @@ Rejected: webview `localStorage`, when every other piece of state is written by 
 scanned; trusting a stored safety class; deleting the file to forget, which would add
 a deletion code path (AGENTS.md §6). A choice made in the last second before the app
 closes may be lost; a close-requested flush is left for later.
+
+## 2026-12-17 — D306: snapshots can pin at most what a Run deleted from snapshotted subvolumes
+
+Amends D293. A snapper snapshot holds data only of the subvolume its config
+snapshots. On a typical Arch layout the root config covers `/@`, while `/@home` and
+`/@cache`, where most caches live, have no config. A Run that deleted 80 GB from
+`/home` and 0.66 GB of core dumps from `/` listed snapshots as a cause of its 39 GB
+Not yet returned, and every root snapshot as "may pin this". None could hold more
+than 0.66 GB.
+
+When snapshots may pin (D277), the Run now reads each `/etc/snapper/configs/*`
+`SUBVOLUME` as the user, through core's `config_subvolume`. snapper installs these
+files world-readable. A deleted path is snapshotted when the deepest mount of the
+Volume that holds it is a config's `SUBVOLUME`, the same rule the pin check's
+`pinningSnapshots` uses. Core's `snapshotted_bytes` sums the deleted bytes of
+every Step with a snapshotted path. A whole Step counts, so the figure can be high,
+never low. The snapshots cause carries it as `atMostBytes`, capped at Not yet
+returned, and is left out when it is 0. The gap panel reads "at most X". The Pinned
+by snapshots panel shows "Snapshots can hold at most X" beside Not yet returned,
+and says pruning cannot return the rest.
+
+Any doubt about one config, such as an unreadable file, a symlink or an unparsed
+`SUBVOLUME`, gives no cap rather than a short one. The cause then carries `null`,
+and so do records written before this. Compression is now listed before snapshots:
+on a compressing Volume it is the likelier cause.
+
+Rejected: estimating which snapshot holds what without quotas. That stays a §6 Gate
+(a new helper query op).
+
+## 2026-12-17 — D307: a failed or stopped removal counts what it removed
+
+Amends D135. `rm -rf` goes on past an entry it cannot remove, so a Step that fails
+on one read-only folder may have removed almost all of its trees. Counting it as
+0 B understated Deleted. For a grouped Item such as Other cache entries, one bad path
+made forty removed folders read as nothing.
+
+When an ungated Step with `removed_operands` ends `failed` or `stopped`, the Run
+measures what is left of those trees: an `lstat` walk as the user that follows no
+symlink, stays on each tree's device, counts each hard link once, and has a
+2-second, 200 000-entry budget. The Step's `deletedBytes` is its scanned size less
+what is left, saturating at 0. The Reconciliation sums the Steps' `deletedBytes`, as
+before. Any unreadable entry, or a walk over budget, gives no figure, and the Step
+counts 0, as before. Gates, Moves (D267) and commands that name no tree are not
+measured.
+
+The Run screen sizes a stopped Step only when this is above 0. History adds
+"· X removed" to a failed or stopped Step.
+
+Rejected: one Step per cache entry, which would turn one review line into forty;
+measuring a Done Step, whose scanned size the user reviewed.
+
+## 2026-12-17 — D308: Leteo never offers its own cache directory
+
+`~/.cache/com.stvcloud.leteo`, named by the app identifier, holds the webview's
+cache while Leteo runs. The `~/.cache` remainder offered it inside Other cache
+entries, so a Run could remove it from under the running app. The remainder now
+leaves it out, like an entry another detector claimed. A test ties the name to
+`tauri.conf.json`'s identifier.

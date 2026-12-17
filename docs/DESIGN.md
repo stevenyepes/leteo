@@ -1779,6 +1779,15 @@ Where the app knowingly differs from the canvas:
     the count with its number in mono, and a secondary **Forget remembered
     choices**, disabled at 0 or while a forget runs. Success reads in cyan,
     failure in ruby; no amber (D305).
+85. **Snapshots say how much they can hold.** The canvas has no such figure. When
+    the Run measured it, the gap panel's snapshots row reads "at most X" in mono,
+    in place of "unknown". The Pinned by snapshots panel sets a second figure,
+    "Snapshots can hold at most", beside Not yet returned in the same type, and
+    adds a `--tone-subtle` line saying pruning cannot return the rest (D306).
+86. **A failed or stopped removal shows what it removed.** On the Run screen a
+    stopped Step keeps its size column empty unless it was measured to have
+    removed something. History's result text gains "· X removed" after "failed ·
+    exit N" or "stopped" (D307).
 
 ## Fonts
 

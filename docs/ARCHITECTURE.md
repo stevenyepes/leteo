@@ -286,7 +286,7 @@ crate.
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── df.rs          readings(): one df -B1 --output=avail,used per touched mount point; avail(): one --output=avail for a Move's target; None when it fails
-│       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe
+│       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe; subvolumes(): each config's SUBVOLUME (D306)
 │       │   ├── steam.rs       installed(): read-only probe for an executable steam on an absolute PATH entry or the com.valvesoftware.Steam Flatpak app directory; runs no process
 │       │   ├── atomic_file.rs replace(): a synced temp file and a rename, shared by the JSON stores
 │       │   ├── scan_cache.rs  store(), load(): each Volume's last completed Scan on disk (D127)
@@ -306,6 +306,7 @@ crate.
 │       │       ├── preflight.rs  preflight_step(): lstat, st_dev, protected paths, /proc in-use; a Move's destination, open handles and fit
 │       │       ├── exec.rs    execute(): Steps in order, process groups, streamed lines, stop, the Gate wait, a Move's four argvs
 │       │       ├── open_files.rs  read(): /proc/*/fd links ending " (deleted)", stat'ed through the link, as the user and within 2 s; unreadable processes counted
+│       │       ├── left_behind.rs  measure(): what a failed or stopped removal left of its trees, an lstat walk as the user within 2 s and 200 000 entries (D307)
 │       │       ├── gate.rs    gate_command(), run_gate(), capture_gate(), helper_installed(), GateWait: the pkexec launch and its capture mode (D244)
 │       │       └── tests.rs   real-process tests on temp-dir fixtures
 │       └── commands/

@@ -7,6 +7,8 @@
 - Measure Free space gained from the Volume's used bytes, not its available bytes, so a full ext4 no longer hides what a Run freed behind its reserved blocks (D291).
 - Never show more Not yet returned than a Run deleted. When other programs wrote more than the Run freed, the Run screen says so instead (D292).
 - Explain Not yet returned: a "Why hasn't all of it come back?" panel lists each cause (btrfs still settling, files still open in a running program with what closing it frees, snapshots that may pin the space, compression, other writers, and what nothing accounts for), each with its size or "unknown" (D293, D294).
+- Say how much snapshots can hold at most: what the Run deleted from subvolumes a snapper config snapshots. Leave snapshots out when that is nothing, as when everything deleted was under an unsnapshotted `/home` (D306).
+- Count what a failed or stopped removal removed before it ended, measured from what it left, instead of 0 B (D307).
 
 ### Snapshots and History
 
@@ -20,6 +22,10 @@
 - Show "Found so far" totals for known locations (package caches, the journal, `~/.cache`, Docker and others) within seconds, while the full walk is still running. They are display only; you plan from the finished Scan (D299).
 - Show how far a Scan has got as about a share of the Volume's used space, with the elapsed time and no time estimate (D300).
 - Keep what a cancelled Scan found, marked "Incomplete — Scan cancelled", instead of discarding it. It is never planned from or cached (D301).
+
+### Cleaning
+
+- Never offer Leteo's own cache directory in Other cache entries (D308).
 
 ### Overview
 
