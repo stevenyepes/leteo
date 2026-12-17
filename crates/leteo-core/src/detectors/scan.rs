@@ -10,6 +10,7 @@
 //! It lives in `detectors` rather than `domain` because it reads the registry.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -215,8 +216,9 @@ pub fn category_result(
 /// [`cache_remainder::occupied`] lists them, so the "Other cache entries"
 /// Item is marked when any entry it groups is.
 ///
-/// Only [`CleanMethod::RemoveTree`] and [`CleanMethod::ToolCommand`] are
-/// marked. [`CleanMethod::RemoveReadOnlyTree`] makes the tree writable first,
+/// Only [`CleanMethod::RemoveTree`] and a [`CleanMethod::ToolCommand`] that
+/// runs `rm` are marked: another tool, such as `podman image prune`, removes
+/// through its engine, which a folder's mode bits do not stop. [`CleanMethod::RemoveReadOnlyTree`] makes the tree writable first,
 /// a [`CleanMethod::ToolCommandAt`] tool such as `go clean -modcache` does the
 /// same, a [`CleanMethod::Privileged`] op runs as root, which mode bits do not
 /// stop, and [`CleanMethod::InSteam`] runs nothing. The mark is a warning: it
@@ -226,10 +228,13 @@ pub fn mark_read_only(items: &mut [ScanItem], read_only: &BTreeSet<PathBuf>) {
         return;
     }
     for scan_item in items {
-        let stoppable = matches!(
-            scan_item.item.clean,
-            CleanMethod::RemoveTree { .. } | CleanMethod::ToolCommand { .. }
-        );
+        let stoppable = match &scan_item.item.clean {
+            CleanMethod::RemoveTree { .. } => true,
+            CleanMethod::ToolCommand { argv } => argv
+                .first()
+                .is_some_and(|program| Path::new(program).file_name() == Some(OsStr::new("rm"))),
+            _ => false,
+        };
         if stoppable
             && cache_remainder::occupied(&scan_item.item)
                 .into_iter()
@@ -1173,6 +1178,27 @@ mod tests {
         assert!(!items[0].read_only_dirs);
         mark_read_only(&mut items, &BTreeSet::from(["/h/.cache/b".into()]));
         assert!(items[0].read_only_dirs);
+    }
+
+    #[test]
+    fn mark_read_only_leaves_a_tool_that_is_not_rm_alone() {
+        let mut prune = item(
+            "/h/.local/share/containers/storage",
+            2,
+            Safety::Regenerates,
+            Staleness::Unknown,
+        );
+        prune.clean = CleanMethod::ToolCommand {
+            argv: ["podman", "image", "prune", "-af"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let mut items = result("known", found(vec![(prune, true)])).items;
+        mark_read_only(
+            &mut items,
+            &BTreeSet::from(["/h/.local/share/containers/storage".into()]),
+        );
+        assert!(!items[0].read_only_dirs);
     }
 
     #[test]

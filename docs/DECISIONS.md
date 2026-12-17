@@ -7904,7 +7904,7 @@ the bit from the `lstat` it already makes, and credits that directory to the own
 the visitor finally gave it, so a locked Item root counts toward its own Item. An
 empty locked folder is not noted, because `rm` can remove it. Core's `mark_read_only`
 sets `ScanItem.readOnlyDirs` on an Item that removes such a path through
-`RemoveTree` or `ToolCommand`. A grouped Item is judged by each path it removes, so
+`RemoveTree` or a `ToolCommand` that runs `rm`. A grouped Item is judged by each path it removes, so
 Other cache entries is flagged when any entry it groups is. The Category row and the
 review sheet's Step show a cyan hint: "Holds read-only folders, so removing it may
 fail partway."
@@ -7916,6 +7916,9 @@ D307 counts what it removed.
 Not flagged:
 - `RemoveReadOnlyTree` and `ToolCommandAt` (such as `go clean -modcache`), which make
   the tree writable themselves.
+- A `ToolCommand` that runs another tool, such as `podman image prune`, which
+  removes through its engine: rootless container storage is full of read-only
+  layers.
 - `Privileged`, which runs as root.
 - `InSteam`, which runs nothing.
 
