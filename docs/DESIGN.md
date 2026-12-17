@@ -1788,6 +1788,12 @@ Where the app knowingly differs from the canvas:
     stopped Step keeps its size column empty unless it was measured to have
     removed something. History's result text gains "· X removed" after "failed ·
     exit N" or "stopped" (D307).
+87. **Read-only folders are hinted.** The canvas has no such line. An Item whose tree
+    holds a non-empty read-only folder shows a cyan line, "Holds read-only folders,
+    so removing it may fail partway.", under its command in the Category table
+    (`.category-table__note`) and under its Step in the review sheet
+    (`.review-sheet__step-hint`, `--text-xs`). It only warns: the row stays
+    unticked and the command is unchanged (D309).
 
 ## Fonts
 

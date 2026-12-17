@@ -7892,3 +7892,33 @@ cache while Leteo runs. The `~/.cache` remainder offered it inside Other cache
 entries, so a Run could remove it from under the running app. The remainder now
 leaves it out, like an entry another detector claimed. A test ties the name to
 `tauri.conf.json`'s identifier.
+
+## 2026-12-17 — D309: a Scan flags Items that hold read-only folders, and the command stays the same
+
+A Run's Other cache entries Step failed partway with `Permission denied`. A folder
+inside one entry had mode `dr-xr-xr-x`, and `rm -rf` cannot unlink entries in a
+directory its owner cannot write.
+
+The walker now notes every non-empty directory whose owner-write bit is off. It reads
+the bit from the `lstat` it already makes, and credits that directory to the owner
+the visitor finally gave it, so a locked Item root counts toward its own Item. An
+empty locked folder is not noted, because `rm` can remove it. Core's `mark_read_only`
+sets `ScanItem.readOnlyDirs` on an Item that removes such a path through
+`RemoveTree` or `ToolCommand`. A grouped Item is judged by each path it removes, so
+Other cache entries is flagged when any entry it groups is. The Category row and the
+review sheet's Step show a cyan hint: "Holds read-only folders, so removing it may
+fail partway."
+
+The flag changes neither pre-selection nor the command. The key is added under scan
+cache schema 4, so an older cached Scan reads it as false. If such a Step does fail,
+D307 counts what it removed.
+
+Not flagged:
+- `RemoveReadOnlyTree` and `ToolCommandAt` (such as `go clean -modcache`), which make
+  the tree writable themselves.
+- `Privileged`, which runs as root.
+- `InSteam`, which runs nothing.
+
+Rejected for now: switching such Items to `RemoveReadOnlyTree` (`chmod -R u+w`, then
+`rm`). That changes a deletion path, which needs the maintainer's approval
+(AGENTS.md §6).

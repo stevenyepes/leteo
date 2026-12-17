@@ -26,6 +26,7 @@
 ### Cleaning
 
 - Never offer Leteo's own cache directory in Other cache entries (D308).
+- Warn on the Item's row and its review Step when it holds read-only folders, so removing it may fail partway (D309).
 
 ### Overview
 
