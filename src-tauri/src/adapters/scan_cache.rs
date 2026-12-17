@@ -538,6 +538,7 @@ mod tests {
                 preselected: true,
                 protected: false,
                 size_complete: true,
+                read_only_dirs: false,
                 command,
             }],
             readings: Vec::new(),
@@ -636,6 +637,9 @@ mod tests {
                 "preselected",
                 "project",
                 "protected",
+                // False in a file an older build wrote without it, which is
+                // still this shape.
+                "readOnlyDirs",
                 "recurrenceTip",
                 "safety",
                 "sizeBytes",

@@ -49,6 +49,11 @@ function NotYetReturnedCell({ bytes }: { bytes: number | null }) {
   );
 }
 
+/* What a failed or stopped removal took with it before it ended (D307); nothing when 0. */
+function removed(result: StepResult): string {
+  return result.deletedBytes > 0 ? ` · ${formatBytes(result.deletedBytes)} removed` : '';
+}
+
 /*
  * How a Step ended, as a glyph, a result text and the tone both take. A planned Step
  * with no result reads as not run.
@@ -70,7 +75,7 @@ function stepState(result: StepResult | undefined): {
           : outcome.signal !== null
             ? ` · signal ${outcome.signal}`
             : '';
-      return { Glyph: CrossIcon, text: `failed${why}`, tone: 'failed' };
+      return { Glyph: CrossIcon, text: `failed${why}${removed(result)}`, tone: 'failed' };
     }
     case 'skipped':
       return { Glyph: SkipIcon, text: 'skipped', tone: 'inert' };
@@ -81,7 +86,7 @@ function stepState(result: StepResult | undefined): {
         ? { Glyph: LockIcon, text: 'not run · gate', tone: 'held' }
         : { Glyph: DashIcon, text: 'not run', tone: 'inert' };
     case 'stopped':
-      return { Glyph: StopIcon, text: 'stopped', tone: 'stopped' };
+      return { Glyph: StopIcon, text: `stopped${removed(result)}`, tone: 'stopped' };
     case 'gate-skipped':
       return { Glyph: SkipIcon, text: 'skipped · gate', tone: 'inert' };
     case 'move-failed':

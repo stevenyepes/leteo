@@ -165,7 +165,15 @@ pub enum GapCauseKind {
     },
     /// btrfs snapshots taken before the Run may still reference what it
     /// deleted (D277). How much is not known here.
-    Snapshots,
+    #[serde(rename_all = "camelCase")]
+    Snapshots {
+        /// The most they can pin: what the Run deleted from subvolumes a
+        /// snapper config snapshots, never more than is missing (see
+        /// [`snapshotted_bytes`]). `None` when the configs could not be
+        /// read, and in records written before it was measured.
+        #[serde(default)]
+        at_most_bytes: Option<u64>,
+    },
     /// The Volume compresses, so Deleted, the uncompressed size, counts
     /// bytes that were never on disk (D219). Explained, never estimated.
     Compression,
@@ -188,6 +196,9 @@ pub struct GapEvidence {
     /// Whether snapshots may pin what was deleted: a btrfs Volume with
     /// snapper configured (D277).
     pub snapshots_may_pin: bool,
+    /// What the Run deleted from subvolumes snapper snapshots, from
+    /// [`snapshotted_bytes`]; `None` when that is not known.
+    pub snapshotted_bytes: Option<u64>,
 }
 
 /// The causes of `reconciliation`'s Not yet returned, comes-back-on-its-own
@@ -195,8 +206,9 @@ pub struct GapEvidence {
 ///
 /// Only held-open files have a measured size: they account for up to what is
 /// missing, and the rest is [`GapCauseKind::Unexplained`] with its bytes.
-/// Settling, snapshots, compression and other writers are listed when they
-/// apply, each with no bytes. An inspection that found nothing held but
+/// Settling, compression, snapshots and other writers are listed when they
+/// apply, each with no bytes. Snapshots carry the most they can pin, and are
+/// left out when the Run deleted nothing from a snapshotted subvolume. An inspection that found nothing held but
 /// could not read some processes is listed with no bytes and does not return
 /// on its own, since nothing is known to be held.
 pub fn attribute_gap(reconciliation: &Reconciliation, evidence: &GapEvidence) -> Vec<GapCause> {
@@ -223,11 +235,16 @@ pub fn attribute_gap(reconciliation: &Reconciliation, evidence: &GapEvidence) ->
             });
         }
     }
-    if evidence.snapshots_may_pin {
-        causes.push(unknown(GapCauseKind::Snapshots, false));
-    }
     if reconciliation.may_be_compressed {
         causes.push(unknown(GapCauseKind::Compression, false));
+    }
+    if evidence.snapshots_may_pin && evidence.snapshotted_bytes != Some(0) {
+        causes.push(unknown(
+            GapCauseKind::Snapshots {
+                at_most_bytes: evidence.snapshotted_bytes.map(|bytes| bytes.min(missing)),
+            },
+            false,
+        ));
     }
     if reconciliation.other_writes_bytes > 0 {
         causes.push(unknown(
@@ -245,6 +262,33 @@ pub fn attribute_gap(reconciliation: &Reconciliation, evidence: &GapEvidence) ->
         });
     }
     causes
+}
+
+/// How much of what a Run deleted lies on a subvolume a snapper config
+/// snapshots, and so the most its snapshots can pin.
+///
+/// Each of `deleted` is one Step's paths and the bytes it deleted. A path
+/// lies on the deepest of `mounts` that holds it, compared component by
+/// component, as the pin check reads it; it is snapshotted when that mount's
+/// target is one of `subvolumes`, the configs' `SUBVOLUME`s. A Step counts
+/// whole when any of its paths is snapshotted, so the figure can be high,
+/// never low.
+pub fn snapshotted_bytes(
+    subvolumes: &[&Path],
+    mounts: &[&Path],
+    deleted: &[(Vec<&Path>, u64)],
+) -> u64 {
+    let snapshotted = |path: &Path| {
+        mounts
+            .iter()
+            .filter(|mount| path.starts_with(mount))
+            .max_by_key(|mount| mount.components().count())
+            .is_some_and(|mount| subvolumes.contains(mount))
+    };
+    deleted
+        .iter()
+        .filter(|(paths, _)| paths.iter().any(|path| snapshotted(path)))
+        .fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes))
 }
 
 /// A cause of no measured size.
@@ -447,6 +491,7 @@ mod tests {
                 uninspected: 2,
             }),
             snapshots_may_pin: false,
+            snapshotted_bytes: None,
         };
         let causes = attribute_gap(&missing(100, 60), &evidence);
         assert_eq!(causes.len(), 2);
@@ -469,6 +514,7 @@ mod tests {
                 uninspected: 0,
             }),
             snapshots_may_pin: false,
+            snapshotted_bytes: None,
         };
         let causes = attribute_gap(&missing(100, 60), &evidence);
         assert_eq!(causes.len(), 1);
@@ -484,6 +530,7 @@ mod tests {
                 uninspected: 12,
             }),
             snapshots_may_pin: false,
+            snapshotted_bytes: None,
         };
         let causes = attribute_gap(&missing(100, 60), &evidence);
         assert_eq!(causes[0].bytes, None);
@@ -492,6 +539,7 @@ mod tests {
         let none = GapEvidence {
             open_files: Some(OpenFiles::default()),
             snapshots_may_pin: false,
+            snapshotted_bytes: None,
         };
         assert_eq!(
             kinds(&attribute_gap(&missing(100, 60), &none)),
@@ -511,6 +559,7 @@ mod tests {
                 uninspected: 1,
             }),
             snapshots_may_pin: true,
+            snapshotted_bytes: None,
         };
         let causes = attribute_gap(&r, &evidence);
         assert_eq!(
@@ -521,8 +570,10 @@ mod tests {
                     processes: vec![],
                     uninspected_processes: 1
                 },
-                &GapCauseKind::Snapshots,
                 &GapCauseKind::Compression,
+                &GapCauseKind::Snapshots {
+                    at_most_bytes: None
+                },
                 &GapCauseKind::OtherWriters { written_bytes: 10 },
                 &GapCauseKind::Unexplained,
             ]
@@ -531,6 +582,108 @@ mod tests {
         assert_eq!(bytes, [None, Some(25), None, None, None, Some(75)]);
         let back: Vec<bool> = causes.iter().map(|c| c.returns_on_its_own).collect();
         assert_eq!(back, [true, true, false, false, false, false]);
+    }
+
+    fn snapper(at_most: Option<u64>) -> GapEvidence {
+        GapEvidence {
+            snapshots_may_pin: true,
+            snapshotted_bytes: at_most,
+            ..GapEvidence::default()
+        }
+    }
+
+    #[test]
+    fn snapshots_carry_the_most_they_can_pin_capped_at_what_is_missing() {
+        let causes = attribute_gap(&missing(100, 60), &snapper(Some(7)));
+        assert_eq!(
+            causes[0].kind,
+            GapCauseKind::Snapshots {
+                at_most_bytes: Some(7)
+            }
+        );
+        assert_eq!(causes[0].bytes, None);
+        assert_eq!(causes[1].bytes, Some(40));
+        let capped = attribute_gap(&missing(100, 60), &snapper(Some(500)));
+        assert_eq!(
+            capped[0].kind,
+            GapCauseKind::Snapshots {
+                at_most_bytes: Some(40)
+            }
+        );
+    }
+
+    #[test]
+    fn snapshots_are_left_out_when_nothing_deleted_was_snapshotted() {
+        let causes = attribute_gap(&missing(100, 60), &snapper(Some(0)));
+        assert_eq!(kinds(&causes), [&GapCauseKind::Unexplained]);
+    }
+
+    #[test]
+    fn compression_comes_before_snapshots() {
+        let mut r = missing(100, 60);
+        r.may_be_compressed = true;
+        let causes = attribute_gap(&r, &snapper(None));
+        assert_eq!(
+            kinds(&causes),
+            [
+                &GapCauseKind::Compression,
+                &GapCauseKind::Snapshots {
+                    at_most_bytes: None
+                },
+                &GapCauseKind::Unexplained,
+            ]
+        );
+    }
+
+    #[test]
+    fn only_steps_on_a_snapshotted_subvolume_count() {
+        let root = Path::new("/");
+        let home = Path::new("/home");
+        let cache = Path::new("/var/cache");
+        let mounts = [root, home, cache];
+        let deleted = [
+            (vec![Path::new("/var/lib/systemd/coredump")], 660),
+            (vec![Path::new("/home/ana/.cache/uv")], 30_000),
+            (vec![Path::new("/var/cache/pacman/pkg")], 9_000),
+            (
+                vec![Path::new("/home/ana/.npm"), Path::new("/var/lib/flatpak")],
+                40,
+            ),
+        ];
+        assert_eq!(snapshotted_bytes(&[root], &mounts, &deleted), 700);
+        assert_eq!(snapshotted_bytes(&[home], &mounts, &deleted), 30_040);
+        assert_eq!(snapshotted_bytes(&[], &mounts, &deleted), 0);
+        // Components, not text: /homework is not under /home.
+        let near = [(vec![Path::new("/homework/x")], 5)];
+        assert_eq!(snapshotted_bytes(&[home], &mounts, &near), 0);
+        assert_eq!(
+            snapshotted_bytes(&[Path::new("/home/")], &mounts, &deleted[1..2]),
+            30_000
+        );
+    }
+
+    #[test]
+    fn a_snapshots_cause_written_before_the_cap_reads_back() {
+        let old =
+            serde_json::json!({ "cause": "snapshots", "bytes": null, "returnsOnItsOwn": false });
+        let cause: GapCause = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            cause.kind,
+            GapCauseKind::Snapshots {
+                at_most_bytes: None
+            }
+        );
+        let json = serde_json::to_value(unknown(
+            GapCauseKind::Snapshots {
+                at_most_bytes: Some(3),
+            },
+            false,
+        ))
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "cause": "snapshots", "atMostBytes": 3, "bytes": null, "returnsOnItsOwn": false })
+        );
     }
 
     #[test]

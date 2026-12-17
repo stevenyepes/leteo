@@ -1,13 +1,16 @@
 //! Tells whether snapper is configured on this machine, by listing its
-//! configs directory.
+//! configs directory, and which subvolumes its configs snapshot.
 //!
-//! The probe is read-only: it lstat-s the directory and lists it, and never
-//! follows a symlink, runs `snapper` or reads a config. The answer is global,
-//! not per Volume — a Reconciliation uses it to say that snapshots can pin
+//! Both are read-only: [`configured`] lstat-s the directory and lists it,
+//! and [`subvolumes`] also reads each config file, which snapper installs
+//! world-readable. Neither follows a symlink or runs `snapper`. A
+//! Reconciliation uses them to say whether, and how much, snapshots can pin
 //! deleted data.
 
 use std::fs;
 use std::path::Path;
+
+use leteo_core::adapters::snapper::config_subvolume;
 
 /// Where snapper keeps one file per config.
 pub const CONFIGS_DIR: &str = "/etc/snapper/configs";
@@ -24,6 +27,27 @@ pub fn configured(dir: &Path) -> bool {
             .ok()
             .and_then(|mut entries| entries.next())
             .is_some_and(|entry| entry.is_ok())
+}
+
+/// The `SUBVOLUME` of every config in `dir`, sorted, as core's
+/// [`config_subvolume`] reads each file.
+///
+/// `None` unless every entry is a regular file, not a symlink, that can be
+/// read and holds one plain `SUBVOLUME` line: a config left out would hide a
+/// subvolume its snapshots pin, so any doubt gives no answer rather than a
+/// short one.
+pub fn subvolumes(dir: &Path) -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let text = fs::read_to_string(entry.path()).ok()?;
+        found.push(config_subvolume(&text)?);
+    }
+    found.sort();
+    Some(found)
 }
 
 #[cfg(test)]
@@ -64,6 +88,39 @@ mod tests {
         let scratch = Scratch::new();
         fs::write(scratch.0.join("root"), b"SUBVOLUME=\"/\"\n").unwrap();
         assert!(configured(&scratch.0));
+    }
+
+    #[test]
+    fn subvolumes_lists_every_config_sorted() {
+        let scratch = Scratch::new();
+        fs::write(scratch.0.join("root"), b"SUBVOLUME=\"/\"\n").unwrap();
+        fs::write(scratch.0.join("home"), b"# x\nSUBVOLUME=\"/home\"\n").unwrap();
+        assert_eq!(
+            subvolumes(&scratch.0),
+            Some(vec!["/".to_string(), "/home".to_string()])
+        );
+        let empty = Scratch::new();
+        assert_eq!(subvolumes(&empty.0), Some(vec![]));
+    }
+
+    #[test]
+    fn any_doubt_about_one_config_gives_no_subvolumes() {
+        let missing = Scratch::new();
+        assert_eq!(subvolumes(&missing.0.join("configs")), None);
+
+        let unparsed = Scratch::new();
+        fs::write(unparsed.0.join("root"), b"SUBVOLUME=\"/\"\n").unwrap();
+        fs::write(unparsed.0.join("odd"), b"SUBVOLUME=/home\n").unwrap();
+        assert_eq!(subvolumes(&unparsed.0), None);
+
+        let linked = Scratch::new();
+        let target = linked.0.join("real");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("root"), b"SUBVOLUME=\"/\"\n").unwrap();
+        let configs = linked.0.join("configs");
+        fs::create_dir(&configs).unwrap();
+        symlink(target.join("root"), configs.join("root")).unwrap();
+        assert_eq!(subvolumes(&configs), None);
     }
 
     #[test]

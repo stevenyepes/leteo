@@ -1604,6 +1604,12 @@ svg {
   background: var(--tone-error-icon-fill);
 }
 
+/* A hint on a Step, such as one holding read-only folders that may stop it partway. */
+.review-sheet__step-hint {
+  font-size: var(--text-xs);
+  color: var(--tone-hint);
+}
+
 .review-sheet__result-detail {
   overflow-wrap: anywhere;
   font-size: var(--text-xs);
@@ -2142,6 +2148,11 @@ svg {
 }
 
 .pinned-snapshots__total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3-5) var(--space-6);
+}
+.pinned-snapshots__total > div {
   display: grid;
   gap: var(--space-1-5);
 }

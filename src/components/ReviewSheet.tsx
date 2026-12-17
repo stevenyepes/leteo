@@ -12,6 +12,7 @@ import {
   countResults,
   describeResult,
   leaveOutRequest,
+  READ_ONLY_HINT,
   type ResultGlyph,
   stepCountLabel,
   stepsThatWontRun,
@@ -33,6 +34,11 @@ interface ReviewSheetProps {
   /** The queued moves, sent beside the selection to `buildPlan` and `preflight`. */
   moves: readonly MoveRequest[];
   mountPoint: string;
+  /**
+   * The paths of the Scan's Items that hold a non-empty read-only folder: a Step covering one
+   * carries the read-only hint, since it may fail partway.
+   */
+  readOnly?: ReadonlySet<string>;
   onClose(): void;
   /**
    * The user left Steps out: `keys` are the selection keys and `movePaths` the queued moves
@@ -82,6 +88,7 @@ export function ReviewSheet({
   paths,
   moves,
   mountPoint,
+  readOnly,
   onClose,
   onLeaveOut,
   onStartRun,
@@ -339,6 +346,9 @@ export function ReviewSheet({
                           ))
                         ) : (
                           <code className="mono review-sheet__display">{step.display}</code>
+                        )}
+                        {readOnly && step.itemPaths.some((path) => readOnly.has(path)) && (
+                          <span className="review-sheet__step-hint">{READ_ONLY_HINT}</span>
                         )}
                         {view?.detail && (
                           <code

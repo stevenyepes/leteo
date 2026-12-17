@@ -19,6 +19,11 @@ pub const LABEL: &str = "Cache remainder";
 /// The rail screen every Item [`remainder`] returns is listed under.
 pub const CATEGORY: Category = Category::SystemApps;
 
+/// Leteo's own cache directory, named by its app identifier: the webview's
+/// cache while Leteo runs. Never offered, so a Run never removes it from under
+/// the app that is running it (D308).
+pub const OWN_CACHE: &str = "com.stvcloud.leteo";
+
 /// The size above which a remainder entry is an Item of its own: 50 MiB.
 /// Exactly 50 MiB is grouped with the small entries.
 pub const THRESHOLD_BYTES: u64 = 50 * 1024 * 1024;
@@ -36,7 +41,7 @@ pub struct CacheEntry {
 /// The Items for the `~/.cache` entries no detector claimed.
 ///
 /// An entry is left out when it is not directly inside `home/.cache`, when
-/// its path is not valid UTF-8 or holds a control or bidi formatting
+/// it is Leteo's own [`OWN_CACHE`], when its path is not valid UTF-8 or holds a control or bidi formatting
 /// character (as [`classify_with`](super::classify_with) refuses), or when it
 /// overlaps a `claimed` Item: it holds one, such as `mozilla/` around a
 /// claimed `cache2`, or lies inside one, as everything does when `~/.cache`
@@ -52,6 +57,7 @@ pub fn remainder(home: &Path, entries: &[CacheEntry], claimed: &[Item]) -> Vec<I
     let mut small: Vec<&CacheEntry> = Vec::new();
     let left = entries.iter().filter(|e| {
         e.path.parent() == Some(cache.as_path())
+            && e.path.file_name() != Some(std::ffi::OsStr::new(OWN_CACHE))
             && e.path
                 .to_str()
                 .is_some_and(|p| !p.chars().any(is_unsafe_display_char))
@@ -323,6 +329,21 @@ mod tests {
                 Path::new("/home/ana/a/__pycache__"),
                 Path::new("/home/ana/b/c/__pycache__"),
             ]
+        );
+    }
+
+    #[test]
+    fn leteos_own_cache_is_never_offered() {
+        let entries = [
+            entry(OWN_CACHE, 3),
+            entry("com.stvcloud.leteo.old", 2),
+            entry(OWN_CACHE, THRESHOLD_BYTES * 2),
+        ];
+        let items = remainder(Path::new(HOME), &entries, &[]);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(
+            argv(&items[0])[4..],
+            ["/home/ana/.cache/com.stvcloud.leteo.old"]
         );
     }
 

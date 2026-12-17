@@ -46,6 +46,9 @@ const INTRO =
   'Snapper snapshots taken before this Run, of the subvolumes it deleted from, may pin the space not yet returned. Prune opens a new Plan to review.';
 const NOT_LISTED =
   'Snapper did not list these snapshots, so Leteo cannot tell which may pin this space or prune them.';
+/** Under the Not yet returned total when the Run knows the most its snapshots can pin (D306). */
+export const AT_MOST_NOTE =
+  'Snapshots can hold only what this Run deleted from subvolumes snapper snapshots. Pruning them cannot return the rest of Not yet returned.';
 const NONE_COVERING =
   'No snapper snapshot was taken before this Run of the subvolumes it deleted from.';
 
@@ -156,9 +159,20 @@ export function PinnedSnapshots({ subject, onPrune }: PinnedSnapshotsProps) {
         <>
           <p className="pinned-snapshots__intro">{INTRO}</p>
           <dl className="pinned-snapshots__total">
-            <dt>Not yet returned</dt>
-            <dd className="mono">{formatBytes(notYetReturned)}</dd>
+            <div>
+              <dt>Not yet returned</dt>
+              <dd className="mono">{formatBytes(notYetReturned)}</dd>
+            </div>
+            {subject.atMostBytes !== null ? (
+              <div>
+                <dt>Snapshots can hold at most</dt>
+                <dd className="mono">{formatBytes(subject.atMostBytes)}</dd>
+              </div>
+            ) : null}
           </dl>
+          {subject.atMostBytes !== null ? (
+            <p className="pinned-snapshots__intro">{AT_MOST_NOTE}</p>
+          ) : null}
           <QuotasNote quotas={view.quotas} />
           <ul className="pinned-snapshots__list">
             {rows.map((item, index) => {

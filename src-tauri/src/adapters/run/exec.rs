@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::mem;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -146,8 +146,12 @@ pub struct Gates<'a> {
 ///
 /// A Step that fails or does not start never stops the Steps after it. A
 /// Step's deleted bytes are its scanned size when it ends
-/// [`StepOutcome::Done`] and 0 otherwise, even when a Failed or Stopped
-/// Step removed part of its tree first (see [`run_argv`]). Each
+/// [`StepOutcome::Done`]. When an ungated Step that removes trees ends
+/// [`StepOutcome::Failed`] or [`StepOutcome::Stopped`], it may have removed
+/// part of them first (see [`run_argv`]): `measure_left` reads what is left
+/// of its [`RunStep::removed_operands`], and its deleted bytes are its scanned
+/// size less that, or 0 when nothing could be measured (D307). Every other
+/// outcome deletes 0. Each
 /// Step sends [`RunEvent::StepFinished`] to `on_event`, preceded, when it
 /// was spawned, by [`RunEvent::StepStarted`], a [`RunEvent::Line`] per line
 /// of its output, cut to [`LINE_BYTES`], up to [`STEP_LINE_LIMIT`], and one
@@ -160,17 +164,14 @@ pub fn execute(
     stop: &StopHandle,
     gates: &mut Gates<'_>,
     read_mountinfo: &mut dyn FnMut() -> io::Result<String>,
+    measure_left: &mut dyn FnMut(&[PathBuf]) -> Option<u64>,
     on_event: &mut dyn FnMut(RunEvent),
 ) -> Vec<StepResult> {
     let mut outcomes: BTreeMap<StepId, StepOutcome> = BTreeMap::new();
     let mut results = Vec::with_capacity(steps.len());
     for step in steps {
         let outcome = outcome_of(step, ctx, &outcomes, stop, gates, read_mountinfo, on_event);
-        let deleted_bytes = if outcome == StepOutcome::Done {
-            step.expected_bytes
-        } else {
-            0
-        };
+        let deleted_bytes = deleted_by(step, &outcome, measure_left);
         outcomes.insert(step.id, outcome.clone());
         on_event(RunEvent::StepFinished {
             step: step.id,
@@ -184,6 +185,24 @@ pub fn execute(
         });
     }
     results
+}
+
+/// What `step` deleted, ending as `outcome`: see [`execute`].
+fn deleted_by(
+    step: &RunStep,
+    outcome: &StepOutcome,
+    measure_left: &mut dyn FnMut(&[PathBuf]) -> Option<u64>,
+) -> u64 {
+    match outcome {
+        StepOutcome::Done => step.expected_bytes,
+        StepOutcome::Failed { .. } | StepOutcome::Stopped
+            if !step.gated && step.moving.is_none() && !step.removed_operands.is_empty() =>
+        {
+            measure_left(&step.removed_operands)
+                .map_or(0, |left| step.expected_bytes.saturating_sub(left))
+        }
+        _ => 0,
+    }
 }
 
 /// How `step` ends, given how the Steps before it ended: see [`execute`].

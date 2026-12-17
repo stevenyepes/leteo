@@ -1,5 +1,5 @@
 import type { RunRecord } from '../lib/history';
-import type { Plan, RunReport } from '../lib/run';
+import type { GapCause, Plan, RunReport } from '../lib/run';
 import type { ScanItem } from '../lib/scan';
 import type { SnapshotsView } from '../lib/snapshots';
 import type { PinCheckKey } from './pinCheck';
@@ -37,6 +37,14 @@ export interface PinSubject extends PinMounts {
   deleted: string[];
   /** Its Not yet returned, above 0. */
   notYetReturnedBytes: number;
+  /** The most its snapshots can pin, from its snapshots gap cause; null when not known. */
+  atMostBytes: number | null;
+}
+
+/** The most snapshots can pin of a Run's Not yet returned, from its gap `causes` (D306). */
+export function snapshotsAtMost(causes: readonly GapCause[] | undefined): number | null {
+  const snapshots = causes?.find((cause) => cause.cause === 'snapshots');
+  return snapshots?.cause === 'snapshots' ? (snapshots.atMostBytes ?? null) : null;
 }
 
 function withoutSnapshots(paths: readonly string[]): string[] {
@@ -91,6 +99,7 @@ export function pinSubjectOfRun(run: RunState): PinSubject | null {
     fsType: run.volume.fsType,
     snapperConfigured: run.snapperConfigured,
     notYetReturnedBytes: run.report.reconciliation.notYetReturnedBytes,
+    atMostBytes: snapshotsAtMost(run.report.reconciliation.gapCauses),
   });
 }
 
@@ -133,6 +142,7 @@ export function recordPinCheck(record: RunRecord): RecordPinCheck {
     fsType: volume.fsType,
     snapperConfigured,
     notYetReturnedBytes: notYetReturned,
+    atMostBytes: snapshotsAtMost(reconciliation.gapCauses),
   });
   return subject === null ? { state: 'none' } : { state: 'offered', subject };
 }

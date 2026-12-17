@@ -9,7 +9,8 @@
 //!
 //! It lives in `detectors` rather than `domain` because it reads the registry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -17,8 +18,8 @@ use super::{
     steam, toolchains, vm_image, Detector, ProbeReading, Signature,
 };
 use crate::domain::{
-    preselected, protecting_entry, Category, CategoryResult, DeniedPath, DeniedReason, HostContext,
-    Item, PinIndex, ScanItem, ScanReport, Settings, ToolchainDefaults, Volume,
+    preselected, protecting_entry, Category, CategoryResult, CleanMethod, DeniedPath, DeniedReason,
+    HostContext, Item, PinIndex, ScanItem, ScanReport, Settings, ToolchainDefaults, Volume,
 };
 
 /// The paths a detector can only ever claim, for a rescan to start from.
@@ -181,6 +182,7 @@ pub fn category_result(
                 command: item.clean.display(),
                 item,
                 size_complete,
+                read_only_dirs: false,
             }
         })
         .collect();
@@ -204,6 +206,42 @@ pub fn category_result(
         total_bytes,
         error: found.error,
         denied: found.denied,
+    }
+}
+
+/// Marks each of `items` whose clean method a read-only folder can stop
+/// partway and that removes a path in `read_only`: the paths a walk found
+/// holding, at or below them, a non-empty folder whose owner-write bit is
+/// off. A grouped Item is judged by each path it removes, as
+/// [`cache_remainder::occupied`] lists them, so the "Other cache entries"
+/// Item is marked when any entry it groups is.
+///
+/// Only [`CleanMethod::RemoveTree`] and a [`CleanMethod::ToolCommand`] that
+/// runs `rm` are marked: another tool, such as `podman image prune`, removes
+/// through its engine, which a folder's mode bits do not stop. [`CleanMethod::RemoveReadOnlyTree`] makes the tree writable first,
+/// a [`CleanMethod::ToolCommandAt`] tool such as `go clean -modcache` does the
+/// same, a [`CleanMethod::Privileged`] op runs as root, which mode bits do not
+/// stop, and [`CleanMethod::InSteam`] runs nothing. The mark is a warning: it
+/// changes neither the clean method nor pre-selection.
+pub fn mark_read_only(items: &mut [ScanItem], read_only: &BTreeSet<PathBuf>) {
+    if read_only.is_empty() {
+        return;
+    }
+    for scan_item in items {
+        let stoppable = match &scan_item.item.clean {
+            CleanMethod::RemoveTree { .. } => true,
+            CleanMethod::ToolCommand { argv } => argv
+                .first()
+                .is_some_and(|program| Path::new(program).file_name() == Some(OsStr::new("rm"))),
+            _ => false,
+        };
+        if stoppable
+            && cache_remainder::occupied(&scan_item.item)
+                .into_iter()
+                .any(|path| read_only.contains(path))
+        {
+            scan_item.read_only_dirs = true;
+        }
     }
 }
 
@@ -1090,6 +1128,77 @@ mod tests {
         let r = result("known", found(vec![(a, false), (b, true)]));
         let complete: Vec<bool> = r.items.iter().map(|i| i.size_complete).collect();
         assert_eq!(complete, [false, true]);
+    }
+
+    #[test]
+    fn mark_read_only_flags_items_that_remove_a_read_only_path() {
+        let tree = |path: &str| {
+            let mut item = item(path, 1, Safety::Regenerates, Staleness::Unknown);
+            item.clean = CleanMethod::RemoveTree { path: path.into() };
+            item
+        };
+        let mut chmods = tree("/c");
+        chmods.clean = CleanMethod::RemoveReadOnlyTree { path: "/c".into() };
+        let mut r = result(
+            "known",
+            found(vec![(tree("/a"), true), (tree("/b"), true), (chmods, true)]),
+        );
+        let read_only = BTreeSet::from(["/a".into(), "/c".into()]);
+
+        mark_read_only(&mut r.items, &read_only);
+
+        let marked: Vec<(&str, bool)> = r
+            .items
+            .iter()
+            .map(|i| (i.item.path.to_str().unwrap(), i.read_only_dirs))
+            .collect();
+        // A tree made writable first is never marked; preselection is untouched.
+        assert_eq!(marked, [("/a", true), ("/b", false), ("/c", false)]);
+    }
+
+    #[test]
+    fn mark_read_only_judges_a_grouped_item_by_each_path_it_removes() {
+        let mut grouped = item("/h/.cache", 2, Safety::Regenerates, Staleness::Unknown);
+        grouped.detector = cache_remainder::ID;
+        grouped.clean = CleanMethod::ToolCommand {
+            argv: [
+                "rm",
+                "-rf",
+                "--one-file-system",
+                "--",
+                "/h/.cache/a",
+                "/h/.cache/b",
+            ]
+            .map(String::from)
+            .to_vec(),
+        };
+        let mut items = result("known", found(vec![(grouped, true)])).items;
+
+        mark_read_only(&mut items, &BTreeSet::from(["/h/.cache".into()]));
+        assert!(!items[0].read_only_dirs);
+        mark_read_only(&mut items, &BTreeSet::from(["/h/.cache/b".into()]));
+        assert!(items[0].read_only_dirs);
+    }
+
+    #[test]
+    fn mark_read_only_leaves_a_tool_that_is_not_rm_alone() {
+        let mut prune = item(
+            "/h/.local/share/containers/storage",
+            2,
+            Safety::Regenerates,
+            Staleness::Unknown,
+        );
+        prune.clean = CleanMethod::ToolCommand {
+            argv: ["podman", "image", "prune", "-af"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let mut items = result("known", found(vec![(prune, true)])).items;
+        mark_read_only(
+            &mut items,
+            &BTreeSet::from(["/h/.local/share/containers/storage".into()]),
+        );
+        assert!(!items[0].read_only_dirs);
     }
 
     #[test]

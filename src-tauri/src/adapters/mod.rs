@@ -43,3 +43,17 @@ pub mod snapper;
 pub mod snapshots;
 pub mod steam;
 pub mod volumes;
+
+#[cfg(test)]
+mod tests {
+    use leteo_core::detectors::cache_remainder::OWN_CACHE;
+
+    /// The cache directory the remainder never offers is the one the webview
+    /// writes, named by the app's identifier.
+    #[test]
+    fn own_cache_is_the_app_identifier() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], OWN_CACHE);
+    }
+}

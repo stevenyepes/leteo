@@ -7,7 +7,9 @@ import {
   itemCountLabel,
   leaveOutRequest,
   planRequest,
+  READ_ONLY_HINT,
   type ResultView,
+  readOnlyPaths,
   stepCountLabel,
   stepsThatWontRun,
   summarizePlan,
@@ -382,6 +384,19 @@ describe('planRequest', () => {
       itemCount: 0,
       bytes: 0,
     });
+  });
+});
+
+describe('readOnlyPaths', () => {
+  it('lists the Items flagged as holding read-only folders, and nothing without a Scan', () => {
+    const report = reportOf([
+      scanItem('/data/a', 100),
+      { ...scanItem('/data/b', 200), readOnlyDirs: true },
+      { ...scanItem('/data/c', 300), readOnlyDirs: false },
+    ]);
+    expect([...readOnlyPaths(report)]).toStrictEqual(['/data/b']);
+    expect(readOnlyPaths(null).size).toBe(0);
+    expect(READ_ONLY_HINT).toMatch(/read-only/);
   });
 });
 

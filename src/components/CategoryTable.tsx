@@ -12,7 +12,7 @@ import { formatBytes, formatDaysAgo } from '../lib/format';
 import type { RecurrenceTip, ScanItem } from '../lib/scan';
 import { deriveTable, type GroupKey, type SortKey, type TableRow } from '../state/categoryTable';
 import { type ItemKeys, itemKey, NO_KEYS } from '../state/itemKey';
-import { itemCountLabel } from '../state/review';
+import { itemCountLabel, READ_ONLY_HINT } from '../state/review';
 import { setItemSelected, setItemsSelected, useSelection } from '../state/selection';
 import { ReviewPlanButton } from './Header';
 import { CheckIcon, LockIcon } from './icons';
@@ -427,6 +427,9 @@ export function CategoryTable({
           <span className="category-table__path mono">{item.path}</span>
           <code className="category-table__command mono">{item.command}</code>
           {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
+          {item.readOnlyDirs ? (
+            <span className="category-table__note">{READ_ONLY_HINT}</span>
+          ) : null}
           {reason !== null ? (
             <span id={reasonId} className="category-table__reason">
               {reason}
@@ -523,8 +526,8 @@ export function CategoryTable({
           <input
             type="search"
             className="category-table__search"
-            placeholder="Search paths"
-            aria-label="Search paths"
+            placeholder="Search paths and names"
+            aria-label="Search paths and names"
             spellCheck={false}
             autoComplete="off"
             value={query}

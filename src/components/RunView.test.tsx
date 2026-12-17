@@ -513,6 +513,15 @@ describe('RunView Step list', () => {
     expect(stepRow(1)).toHaveClass('run-step--stopped');
     expect(badge(2)).toBe('Not run');
     expect(stepRow(2)).toHaveTextContent('Run stopped');
+    expect(stepRow(1).querySelector('.run-step__size')?.textContent).toBe('');
+  });
+
+  it('sizes a stopped Step by what it was measured to have removed', () => {
+    const plan: Plan = { ...statesPlan, steps: statesPlan.steps.slice(0, 1) };
+    startRun(undefined, plan);
+    act(() => sendEvent({ kind: 'step-started', step: 1 }));
+    finish(1, { outcome: 'stopped' }, 4_000);
+    expect(stepRow(1).querySelector('.run-step__size')?.textContent).toBe(formatBytes(4_000));
   });
 
   it('reads Not run, with no size, for every Step of a Run that failed to start', async () => {

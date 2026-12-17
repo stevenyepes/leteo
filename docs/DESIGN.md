@@ -407,7 +407,7 @@ is an instance of. The instance supplies the badge, an optional flag, the age
 verb, the grouping and its labels, and an optional reason an Item cannot be
 selected; the template names no Category. A toolbar sorts
 by Size (largest first), Path or Age (oldest first, unknown last), groups by
-None, the instance's grouping or Age, and searches paths. On Build artifacts the
+None, the instance's grouping or Age, and searches paths, names and commands. On Build artifacts the
 grouping is Project: it groups by the owner's group,
 then the repo root, then "No project", last; the other instances name the option
 and its fallback group themselves (Departure 44). Age groups are Under a week,
@@ -1779,6 +1779,21 @@ Where the app knowingly differs from the canvas:
     the count with its number in mono, and a secondary **Forget remembered
     choices**, disabled at 0 or while a forget runs. Success reads in cyan,
     failure in ruby; no amber (D305).
+85. **Snapshots say how much they can hold.** The canvas has no such figure. When
+    the Run measured it, the gap panel's snapshots row reads "at most X" in mono,
+    in place of "unknown". The Pinned by snapshots panel sets a second figure,
+    "Snapshots can hold at most", beside Not yet returned in the same type, and
+    adds a `--tone-subtle` line saying pruning cannot return the rest (D306).
+86. **A failed or stopped removal shows what it removed.** On the Run screen a
+    stopped Step keeps its size column empty unless it was measured to have
+    removed something. History's result text gains "· X removed" after "failed ·
+    exit N" or "stopped" (D307).
+87. **Read-only folders are hinted.** The canvas has no such line. An Item whose tree
+    holds a non-empty read-only folder shows a cyan line, "Holds read-only folders,
+    so removing it may fail partway.", under its command in the Category table
+    (`.category-table__note`) and under its Step in the review sheet
+    (`.review-sheet__step-hint`, `--text-xs`). It only warns: the row stays
+    unticked and the command is unchanged (D309).
 
 ## Fonts
 

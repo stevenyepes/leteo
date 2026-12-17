@@ -15,6 +15,7 @@ import {
   pinSubjectOfRun,
   recordPinCheck,
   snapperDateMs,
+  snapshotsAtMost,
 } from './pinned';
 import type { RunState } from './run';
 import { QUOTAS_OFF } from './snapshots';
@@ -161,6 +162,7 @@ describe('pinSubjectOfRun', () => {
       startedAtMs: startedAt,
       deleted: ['/var/log/journal/x'],
       notYetReturnedBytes: 512,
+      atMostBytes: null,
     });
   });
 
@@ -225,8 +227,22 @@ describe('recordPinCheck', () => {
         startedAtMs: record.startedAt * 1000,
         deleted: ['/var/log/journal/x'],
         notYetReturnedBytes: 512,
+        atMostBytes: null,
       },
     });
+  });
+
+  it('carries the most snapshots can pin from the recorded gap causes', () => {
+    const record = runRecord();
+    record.reconciliation = {
+      ...record.reconciliation,
+      gapCauses: [
+        { cause: 'snapshots', atMostBytes: 660, bytes: null, returnsOnItsOwn: false },
+        { cause: 'unexplained', bytes: 512, returnsOnItsOwn: false },
+      ],
+    };
+    const check = recordPinCheck(record);
+    expect(check.state === 'offered' && check.subject.atMostBytes).toBe(660);
   });
 
   it('says a btrfs Run with space not yet returned from before the check is unrecorded', () => {
@@ -275,6 +291,7 @@ describe('latestPinSubject', () => {
       startedAtMs: startedAt + 60_000,
       deleted: ['/x'],
       notYetReturnedBytes: 1,
+      atMostBytes: null,
     };
     expect(latestPinSubject(live, [older, newer], 'f00d')).toBe(live);
   });
@@ -459,5 +476,21 @@ describe('pinningSnapshots', () => {
   it('returns nothing for a btrfs-source view', () => {
     const btrfs: SnapshotsView = { source: 'btrfs', filesystems: [] };
     expect(pinningSnapshots(btrfs, ['/var/log/x'], rootOnly, startedAt)).toEqual([]);
+  });
+});
+
+describe('snapshotsAtMost', () => {
+  it('reads the snapshots cause, and nothing from a record that predates it', () => {
+    expect(snapshotsAtMost(undefined)).toBeNull();
+    expect(snapshotsAtMost([])).toBeNull();
+    expect(
+      snapshotsAtMost([{ cause: 'snapshots', bytes: null, returnsOnItsOwn: false }]),
+    ).toBeNull();
+    expect(
+      snapshotsAtMost([
+        { cause: 'compression', bytes: null, returnsOnItsOwn: false },
+        { cause: 'snapshots', atMostBytes: 7, bytes: null, returnsOnItsOwn: false },
+      ]),
+    ).toBe(7);
   });
 });

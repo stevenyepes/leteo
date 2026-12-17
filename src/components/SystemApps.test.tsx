@@ -276,7 +276,7 @@ describe('SystemApps', () => {
   it('says so when the search matches no Item', async () => {
     await loadReport(report(systemApps([...EMERALD, ...AMBER])));
     render(<SystemApps volume={volume} onNavigate={navigate} />);
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths' }), {
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths and names' }), {
       target: { value: 'no-such-path' },
     });
     expect(screen.getByText(/No Items match/)).toHaveTextContent('No Items match no-such-path.');

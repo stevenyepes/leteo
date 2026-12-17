@@ -184,6 +184,12 @@ export interface ScanItem extends Item {
   protected: boolean;
   /** False when something inside could not be read, so `sizeBytes` is a lower bound. */
   sizeComplete: boolean;
+  /**
+   * True when a folder it removes, or one inside it, is non-empty and read-only to its owner,
+   * so removing it may fail partway. A warning only: it never changes the command or
+   * pre-selection. Optional: Scans cached by older builds lack it.
+   */
+  readOnlyDirs?: boolean;
   /** The exact shell-quoted line that removes it, built by core. Show verbatim. */
   command: string;
 }
@@ -393,6 +399,7 @@ function isScanItem(value: unknown): boolean {
     typeof value.preselected === 'boolean' &&
     typeof value.protected === 'boolean' &&
     typeof value.sizeComplete === 'boolean' &&
+    (value.readOnlyDirs === undefined || typeof value.readOnlyDirs === 'boolean') &&
     typeof value.orphaned === 'boolean' &&
     (value.unavailable === null || typeof value.unavailable === 'string') &&
     isStaleness(value.staleness) &&

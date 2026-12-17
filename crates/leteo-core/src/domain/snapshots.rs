@@ -550,6 +550,7 @@ fn snapshot_item(
         preselected: false,
         protected: false,
         size_complete: exclusive.is_some(),
+        read_only_dirs: false,
         command: item.clean.display(),
         item,
     }

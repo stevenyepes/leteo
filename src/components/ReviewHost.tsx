@@ -10,7 +10,7 @@ import {
 } from 'react';
 import type { MoveRequest } from '../lib/run';
 import { cancelMove, useMoves } from '../state/moves';
-import { planRequest } from '../state/review';
+import { planRequest, readOnlyPaths } from '../state/review';
 import { beginRun, useRun } from '../state/run';
 import { useScan } from '../state/scan';
 import { FINISH_SCAN_REASON } from '../state/scanProgress';
@@ -102,6 +102,7 @@ export function ReviewProvider({
     () => (shown ? planRequest(shown, selection, queuedMoves) : null),
     [shown, selection, queuedMoves],
   );
+  const readOnly = useMemo(() => readOnlyPaths(shown), [shown]);
   const canReview = Boolean(shown && run.phase !== 'scanning' && activeRun.phase !== 'running');
   const disabledReason =
     activeRun.phase === 'running'
@@ -193,6 +194,7 @@ export function ReviewProvider({
           paths={active.paths}
           moves={active.moves}
           mountPoint={active.mountPoint}
+          readOnly={readOnly}
           onClose={close}
           onLeaveOut={(keys, movePaths) => {
             // The user's own choice, made in the sheet: their selection follows it.

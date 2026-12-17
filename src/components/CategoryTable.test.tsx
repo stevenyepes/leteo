@@ -215,7 +215,7 @@ describe('CategoryTable', () => {
 
   it('searches paths case-insensitively and says when nothing matches', () => {
     renderTable();
-    const search = screen.getByRole('searchbox', { name: 'Search paths' });
+    const search = screen.getByRole('searchbox', { name: 'Search paths and names' });
     expect(rowPaths()).toEqual([ZETA, MID, ALPHA, BETA]);
     fireEvent.change(search, { target: { value: 'mid' } });
     expect(rowPaths()).toEqual([MID]);
@@ -384,7 +384,7 @@ describe('CategoryTable', () => {
 
     it('disables Select all when no listed emerald row is selectable', () => {
       renderTable(items, [], () => {}, { unavailableReasonFor: notYetFor });
-      fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths' }), {
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search paths and names' }), {
         target: { value: 'mid' },
       });
       expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
@@ -427,6 +427,18 @@ describe('CategoryTable', () => {
     const plain = toggleFor(ZETA).closest('li') as HTMLElement;
     expect(plain.querySelector('.category-table__note')).toBeNull();
     expect(screen.getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it('warns in cyan only on rows holding read-only folders, and leaves the row unselected', () => {
+    const HINT = 'Holds read-only folders, so removing it may fail partway.';
+    renderTable([{ ...items[0], readOnlyDirs: true }, ...items.slice(1)]);
+    const flagged = toggleFor(ALPHA).closest('li') as HTMLElement;
+    const hint = within(flagged).getByText(HINT);
+    expect(hint).toHaveClass('category-table__note');
+    expect(toggleFor(ALPHA)).toHaveAttribute('aria-pressed', 'false');
+    const plain = toggleFor(ZETA).closest('li') as HTMLElement;
+    expect(within(plain).queryByText(HINT)).toBeNull();
+    expect(screen.getAllByText(HINT)).toHaveLength(1);
   });
 
   it("puts a lock and 'Gated' in a privileged row's badge only", () => {
@@ -473,7 +485,7 @@ describe('CategoryTable', () => {
 
   it('scopes Select all to the listed rows and disables it when none is emerald', () => {
     renderTable();
-    const search = screen.getByRole('searchbox', { name: 'Search paths' });
+    const search = screen.getByRole('searchbox', { name: 'Search paths and names' });
     fireEvent.change(search, { target: { value: 'zeta' } });
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     fireEvent.change(search, { target: { value: '' } });

@@ -3,6 +3,22 @@ import type { MoveRequest, Plan, PreflightResult, Step, StepId, StepPreflight } 
 import type { ScanReport } from '../lib/scan';
 import { itemKey, itemKeysOf, pathOfKey } from './itemKey';
 
+/**
+ * The cyan hint on an Item that holds a non-empty read-only folder: `rm -rf` cannot unlink
+ * what such a folder holds, so the Step may stop partway. Shown in the Category table and on
+ * the Step in the review sheet; the command is unchanged.
+ */
+export const READ_ONLY_HINT = 'Holds read-only folders, so removing it may fail partway.';
+
+/** The paths of the Items in `report` that hold a non-empty read-only folder. */
+export function readOnlyPaths(report: ScanReport | null): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (const category of report?.categories ?? []) {
+    for (const item of category.items) if (item.readOnlyDirs) paths.add(item.path);
+  }
+  return paths;
+}
+
 /** The semantic tone a dry-run result is drawn in. */
 export type ResultTone = 'safe' | 'inert' | 'decision' | 'error';
 
