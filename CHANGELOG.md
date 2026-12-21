@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-21
+
+### Fixes
+
+- fix(release): bump every workspace crate in cargo.lock (#76) (b78b479)
+
 ## [0.2.0] - 2026-12-17
 
 ### Reconciliation
