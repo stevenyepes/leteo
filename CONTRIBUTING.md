@@ -287,22 +287,6 @@ flow runs, after the release is built. It is not part of the version check
 ([`scripts/check-versions.mjs`](scripts/check-versions.mjs)), and Promote Release does
 not touch it.
 
-**The first release.** Until `v0.1.0` exists there is no `.deb` to hash, so the
-committed `PKGBUILD` carries a placeholder: the `.deb`'s `sha256sums` entry is 64 zeros.
-makepkg's integrity check fails on it until `node scripts/aur-bump.mjs 0.1.0` runs after
-`v0.1.0` is published. The committed `.SRCINFO` was written by hand in makepkg's layout,
-not generated, so before the first push regenerate it on Arch from the unbumped recipe
-and check that nothing changed:
-
-```sh
-cd packaging/aur/leteo-bin
-makepkg --printsrcinfo > .SRCINFO
-git diff --exit-code .SRCINFO
-```
-
-A non-empty diff means the hand-written layout is wrong: keep makepkg's output and fix
-the packaging self-test to match it before bumping.
-
 ### The `RELEASE_PAT` secret
 
 Promote Release pushes with a repository secret named **`RELEASE_PAT`**: a fine-grained
