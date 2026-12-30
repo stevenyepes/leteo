@@ -25,6 +25,13 @@ export interface CategoryBadge {
   tone: BadgeTone;
 }
 
+/** A secondary flag whose `hint` says what it does and does not mean. */
+export interface HintedFlag {
+  label: string;
+  /** Shown on hover and keyboard focus, and read out with the label. */
+  hint: string;
+}
+
 /** A column an instance adds after the path: its heading, and each row's cell. */
 export interface TableColumn {
   heading: string;
@@ -51,8 +58,11 @@ type CategoryTableProps = AgeProps & {
   badgeFor: (item: ScanItem) => CategoryBadge;
   /** The badge column's heading. */
   badgeHeading: string;
-  /** A secondary flag beside the age, or `null` for none. */
-  flagFor?: (item: ScanItem) => string | null;
+  /**
+   * A secondary flag beside the age, or `null` for none. A plain one is amber; a hinted one
+   * is slate, as it states a fact and says nothing about safety, and is its own tab stop.
+   */
+  flagFor?: (item: ScanItem) => string | HintedFlag | null;
   /** The project an Item is grouped under; keep it stable, as the derivation memoises on it. */
   groupKeyOf: (item: ScanItem) => string | null;
   /** The Group by option that groups on `groupKeyOf`; Project by default. */
@@ -63,6 +73,11 @@ type CategoryTableProps = AgeProps & {
   protectedPaths: readonly string[];
   /** Why an Item cannot be selected yet, or `null` when it can; keep it stable, as the derivation memoises on it. The Scan's `unavailable` comes first. */
   unavailableReasonFor?: (item: ScanItem) => string | null;
+  /**
+   * Whether an unavailable Item's command is one for the user to run themselves. It is then
+   * shown whole, with Copy; Leteo never runs it.
+   */
+  runYourself?: (item: ScanItem) => boolean;
   /** The report's selection keys (see ../state/itemKey); every key a path by default. */
   itemKeys?: ItemKeys;
   /** Review plan: opens the review sheet; leave it out while the sheet cannot open. */
@@ -205,23 +220,26 @@ const COPY_STATUS_TEXT: Record<CopyStatus, string> = {
 };
 
 /*
- * One way to keep the space from growing back, with its snippet to copy. Copy only:
- * Leteo never edits shell config (D21). The snippet stays selectable, since the
+ * A line for the user to use outside Leteo, with Copy. It stays selectable, since the
  * clipboard may be unavailable in the app.
  */
-function TipCard({ tip }: { tip: RecurrenceTip }) {
+function CopySnippet({ text, copyLabel }: { text: string; copyLabel?: string }) {
   const [status, setStatus] = useState<CopyStatus>('idle');
 
   async function copy() {
-    setStatus((await copyText(tip.snippet)) ? 'copied' : 'unavailable');
+    setStatus((await copyText(text)) ? 'copied' : 'unavailable');
   }
 
   return (
-    <div className="category-view__tip">
-      <p className="category-view__tip-text">{tip.text}</p>
-      <code className="category-view__snippet mono">{tip.snippet}</code>
+    <>
+      <code className="category-view__snippet mono">{text}</code>
       <div className="category-view__tip-actions">
-        <button type="button" className="button category-view__copy" onClick={copy}>
+        <button
+          type="button"
+          className="button category-view__copy"
+          aria-label={copyLabel}
+          onClick={copy}
+        >
           Copy
         </button>
         <span
@@ -231,7 +249,38 @@ function TipCard({ tip }: { tip: RecurrenceTip }) {
           {COPY_STATUS_TEXT[status]}
         </span>
       </div>
+    </>
+  );
+}
+
+/*
+ * One way to keep the space from growing back, with its snippet to copy. Copy only:
+ * Leteo never edits shell config (D21).
+ */
+function TipCard({ tip }: { tip: RecurrenceTip }) {
+  return (
+    <div className="category-view__tip">
+      <p className="category-view__tip-text">{tip.text}</p>
+      <CopySnippet text={tip.snippet} />
     </div>
+  );
+}
+
+/*
+ * A flag with a hint. A button, so the keyboard reaches it; the hint is a rendered element
+ * its description names, shown on hover and focus, never only a title tooltip.
+ */
+function FlagWithHint({ flag }: { flag: HintedFlag }) {
+  const hintId = useId();
+  return (
+    <span className="action-tooltip category-table__hinted-flag">
+      <button type="button" className="category-table__flag-button" aria-describedby={hintId}>
+        {flag.label}
+      </button>
+      <span id={hintId} className="action-tooltip__reason">
+        {flag.hint}
+      </span>
+    </span>
   );
 }
 
@@ -262,6 +311,7 @@ export function CategoryTable({
   nowSecs,
   protectedPaths,
   unavailableReasonFor,
+  runYourself,
   itemKeys = NO_KEYS,
   onReviewPlan,
   reviewPlanDisabledReason,
@@ -400,6 +450,8 @@ export function CategoryTable({
     // The protected reason comes first: protecting a path is the user's own choice.
     const reason = row.protected ? PROTECTED_REASON : row.unavailableReason;
     const action = rowActionFor?.(item) ?? null;
+    // Not on a row the user protected: they asked for that path to be kept.
+    const userRuns = !row.protected && item.unavailable !== null && runYourself?.(item) === true;
     return (
       <li
         key={id}
@@ -425,7 +477,7 @@ export function CategoryTable({
         </button>
         <div className="category-table__item">
           <span className="category-table__path mono">{item.path}</span>
-          <code className="category-table__command mono">{item.command}</code>
+          {userRuns ? null : <code className="category-table__command mono">{item.command}</code>}
           {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
           {item.readOnlyDirs ? (
             <span className="category-table__note">{READ_ONLY_HINT}</span>
@@ -438,7 +490,10 @@ export function CategoryTable({
           {(ageText && row.ageDays !== null) || flag ? (
             <span className="category-table__meta">
               {ageText && row.ageDays !== null ? <span>{ageText(row.ageDays)}</span> : null}
-              {flag ? <span className="category-table__flag">{flag}</span> : null}
+              {typeof flag === 'string' && flag ? (
+                <span className="category-table__flag">{flag}</span>
+              ) : null}
+              {flag && typeof flag !== 'string' ? <FlagWithHint flag={flag} /> : null}
             </span>
           ) : null}
         </div>
@@ -467,6 +522,14 @@ export function CategoryTable({
         ) : null}
         {/* Last in the row, so a row without one leaves only its own cell empty. */}
         {action !== null ? <span className="category-table__action">{action}</span> : null}
+        {userRuns ? (
+          <div className="category-table__run-yourself">
+            <CopySnippet
+              text={item.command}
+              copyLabel={`Copy the command to run yourself for ${item.path}`}
+            />
+          </div>
+        ) : null}
       </li>
     );
   }

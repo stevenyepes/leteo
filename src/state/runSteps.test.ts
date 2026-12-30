@@ -422,6 +422,7 @@ describe('describeStep', () => {
       protected: { kind: 'floor', floor: '/home/ana/.ssh' },
     },
     { kind: 'resolves-elsewhere', path: '/a/b', resolved: '/c/b' },
+    { kind: 'tool-cleans-elsewhere', path: '/a/b', cleans: '/c/b' },
     { kind: 'in-use', pid: 42, comm: 'cargo', cwd: '/project' },
     { kind: 'gate-not-available-yet' },
     { kind: 'gate-asks-polkit' },

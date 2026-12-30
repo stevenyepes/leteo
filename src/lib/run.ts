@@ -93,6 +93,11 @@ export type PreflightResult =
   | { kind: 'protected'; path: string; resolved: string; protected: Protected }
   /** An ancestor of `path` is now a symlink, so it resolves to `resolved`, which was never shown. */
   | { kind: 'resolves-elsewhere'; path: string; resolved: string }
+  /**
+   * The Step's command names no path, and its tool, asked again, would now clean `cleans`
+   * instead of `path`, the one that was shown.
+   */
+  | { kind: 'tool-cleans-elsewhere'; path: string; cleans: string }
   /** A process is working inside the Step's path; `cwd` is its working directory. */
   | { kind: 'in-use'; pid: number; comm: string; cwd: string }
   /** No longer produced; kept so older Runs still read. */
@@ -103,7 +108,7 @@ export type PreflightResult =
   | { kind: 'gate-needs-package' }
   /** A Move Step's source is not a regular file; only a file is moved. */
   | { kind: 'not-a-file'; path: string }
-  /** A process holds a Move Step's source, `path`, open, so it is not moved. */
+  /** A process holds `path` open: a Move Step's source, or one file the Step removes. */
   | { kind: 'open-by'; path: string; pid: number; comm: string }
   /** A Move Step's destination already exists; it is never overwritten. */
   | { kind: 'destination-exists'; path: string }

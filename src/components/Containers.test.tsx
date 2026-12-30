@@ -110,6 +110,80 @@ function docker(changes: Partial<CategoryResult> = {}): CategoryResult {
   };
 }
 
+// As crates/leteo-core/src/detectors/podman.rs and libvirt.rs list them.
+const STORAGE = '/home/u/.local/share/containers/storage';
+
+function podmanItem(label: string, args: string[], changes: Partial<ScanItem> = {}): ScanItem {
+  const argv = ['/usr/bin/podman', ...args];
+  return dockerItem(label, [], {
+    path: STORAGE,
+    detector: 'podman',
+    clean: { kind: 'tool-command', argv },
+    command: argv.join(' '),
+    ...changes,
+  });
+}
+
+const PODMAN_PRUNES: readonly ScanItem[] = [
+  podmanItem('Dangling images and build cache', ['image', 'prune', '-f'], {
+    safety: 'regenerates',
+    sizeBytes: 0,
+    sizeComplete: false,
+  }),
+  podmanItem('Unused images', ['image', 'prune', '-a', '-f']),
+  podmanItem('Stopped containers', ['container', 'prune', '-f']),
+  podmanItem('Volumes', ['volume', 'prune', '-f']),
+];
+
+function podman(changes: Partial<CategoryResult> = {}): CategoryResult {
+  return docker({ id: 'podman', label: 'Podman', ...changes });
+}
+
+const VM_NOTE = "A virtual machine's whole disk. Everything on it is lost.";
+const ROOT_OWNED = 'Root-owned: Leteo never removes it. Run the command yourself.';
+const SESSION_IMAGE = '/home/u/.local/share/libvirt/images/arch-test.qcow2';
+const SYSTEM_IMAGE = '/var/lib/libvirt/images/win11.qcow2';
+
+function image(path: string, id: string, label: string, argv: string[]): ScanItem {
+  return dockerItem(label, [], {
+    path,
+    detector: id,
+    clean: { kind: 'tool-command', argv },
+    command: argv.join(' '),
+    note: VM_NOTE,
+  });
+}
+
+const SESSION: ScanItem = image(SESSION_IMAGE, 'libvirt-session', 'libvirt image', [
+  '/usr/bin/virsh',
+  '--connect',
+  'qemu:///session',
+  'vol-delete',
+  SESSION_IMAGE,
+]);
+const SYSTEM: ScanItem = {
+  ...image(SYSTEM_IMAGE, 'libvirt-system', 'libvirt system image', [
+    'sudo',
+    'virsh',
+    '--connect',
+    'qemu:///system',
+    'vol-delete',
+    SYSTEM_IMAGE,
+  ]),
+  sizeBytes: 64_000_000_000,
+  unavailable: ROOT_OWNED,
+};
+
+const session = () => docker({ id: 'libvirt-session', label: 'libvirt image', items: [SESSION] });
+const system = (changes: Partial<CategoryResult> = {}) =>
+  docker({
+    id: 'libvirt-system',
+    label: 'libvirt system image',
+    items: [SYSTEM],
+    denied: 'permission-denied',
+    ...changes,
+  });
+
 const BUILD_OUTPUT: CategoryResult = {
   id: 'cargo-target',
   category: 'build-artifacts',
@@ -354,7 +428,7 @@ describe('Containers', () => {
       ).toBeInTheDocument();
       expect(within(alert).getByText(DAEMON_DOWN)).toBeInTheDocument();
       expect(
-        screen.queryByRole('heading', { name: 'No Docker data measured on this Volume' }),
+        screen.queryByRole('heading', { name: 'No container or VM data measured on this Volume' }),
       ).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Readings' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Containers' })).not.toBeInTheDocument();
@@ -393,8 +467,126 @@ describe('Containers', () => {
       expect(screen.queryByRole('region', { name: 'Containers' })).not.toBeInTheDocument();
       expect(toggles()).toEqual([]);
       expect(
-        screen.queryByRole('heading', { name: 'No Docker data measured on this Volume' }),
+        screen.queryByRole('heading', { name: 'No container or VM data measured on this Volume' }),
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe('with Podman beside Docker', () => {
+    const both = () =>
+      report([docker({ items: [...PRUNES] }), podman({ items: [...PODMAN_PRUNES] })]);
+
+    it('lets each Podman prune be ticked alone, apart from the Docker one of its kind', async () => {
+      await loadReport(both());
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      expect(toggles()).toHaveLength(PRUNES.length + PODMAN_PRUNES.length);
+      for (const toggle of toggles()) {
+        expect(toggle).toBeEnabled();
+        expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: `Include Volumes at ${STORAGE}` }));
+      expect([...getSelection()]).toEqual([`${STORAGE}\0podman\0Volumes`]);
+      const willRun = screen.getByRole('region', { name: 'Will run' });
+      expect(within(willRun).getByRole('listitem')).toHaveTextContent(
+        '/usr/bin/podman volume prune -f',
+      );
+    });
+
+    it('groups the two engines apart, though they share labels', async () => {
+      await loadReport(both());
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Kind' }));
+      const lists = ['Volumes', 'Podman · Volumes'].map((name) =>
+        screen.getByRole('list', { name }),
+      );
+      expect(within(lists[0]).getByRole('listitem')).toHaveTextContent(DATA_ROOT);
+      expect(within(lists[1]).getByRole('listitem')).toHaveTextContent(STORAGE);
+    });
+
+    it('says Podman could not be measured, beside the Docker rows', async () => {
+      const storage = { label: `Podman storage, ${STORAGE}`, sizeBytes: 2_000_000_000 };
+      await loadReport(
+        report([
+          docker({ items: [...PRUNES] }),
+          podman({ error: 'podman exited with status 125', readings: [storage] }),
+        ]),
+      );
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      const alert = screen.getByRole('alert');
+      expect(
+        within(alert).getByRole('heading', { name: "Couldn't measure Podman" }),
+      ).toBeInTheDocument();
+      const readings = screen.getByRole('region', { name: 'Readings' });
+      expect(within(readings).getByText(storage.label)).toBeInTheDocument();
+      expect(toggles()).toHaveLength(PRUNES.length);
+    });
+  });
+
+  describe('with libvirt images', () => {
+    it('lets a session image be opted in, amber and never by Select all', async () => {
+      await loadReport(report([session()]));
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      const badge = within(rowOf('libvirt image')).getByText('libvirt image');
+      expect(badge).toHaveClass('category-table__badge--amber');
+      expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
+      expect(within(rowOf('libvirt image')).queryByRole('button', { name: /^Copy/ })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: `Include ${SESSION_IMAGE}` }));
+      const willRun = screen.getByRole('region', { name: 'Will run' });
+      expect(within(willRun).getByText(SESSION.command)).toBeInTheDocument();
+    });
+
+    it('refuses a system image, says why, and offers its command to copy', async () => {
+      const writeText = vi.fn(async () => undefined);
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+      try {
+        await loadReport(report([session(), system()]));
+        render(<Containers volume={volume} onNavigate={navigate} />);
+        const row = rowOf('libvirt system image');
+        const toggle = within(row).getByRole('button', { name: `Include ${SYSTEM_IMAGE}` });
+        expect(toggle).toBeDisabled();
+        expect(toggle).toHaveAccessibleDescription(ROOT_OWNED);
+
+        // Once, and whole: the usual command line cuts a long one short.
+        expect(within(row).getByText(SYSTEM.command)).toHaveClass('category-view__snippet');
+        await act(async () => {
+          fireEvent.click(
+            within(row).getByRole('button', {
+              name: `Copy the command to run yourself for ${SYSTEM_IMAGE}`,
+            }),
+          );
+        });
+        expect(writeText).toHaveBeenCalledWith(SYSTEM.command);
+        expect(within(row).getByRole('status')).toHaveTextContent('Copied');
+        expect([...getSelection()]).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('offers no command to run for a system image the user protected', async () => {
+      await loadReport(report([system({ items: [{ ...SYSTEM, protected: true }] })]));
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      const row = rowOf('libvirt system image');
+      expect(within(row).queryByRole('button', { name: /^Copy/ })).toBeNull();
+      expect(within(row).getByText(SYSTEM.command)).toHaveClass('category-table__command');
+    });
+
+    it('says root owns the listed images, not that their size is not counted', async () => {
+      await loadReport(report([system()]));
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      expect(screen.getByRole('list', { name: 'Not measured' })).toHaveTextContent(
+        'libvirt system image — permission denied: root owns these, so Leteo lists them but cannot remove them.',
+      );
+    });
+
+    it('says the size is not counted when a denial lists no image', async () => {
+      await loadReport(report([system({ items: [] })]));
+      render(<Containers volume={volume} onNavigate={navigate} />);
+      expect(screen.getByRole('list', { name: 'Not measured' })).toHaveTextContent(
+        'libvirt system image — permission denied, so its size is not counted.',
+      );
     });
   });
 
@@ -402,11 +594,11 @@ describe('Containers', () => {
     it.each([
       ['no Docker result', [BUILD_OUTPUT]],
       ['an empty Docker result', [docker(), BUILD_OUTPUT]],
-    ])('says no Docker data was measured, for %s', async (_, categories) => {
+    ])('says no container or VM data was measured, for %s', async (_, categories) => {
       await loadReport(report(categories));
       render(<Containers volume={volume} onNavigate={navigate} />);
       expect(
-        screen.getByRole('heading', { name: 'No Docker data measured on this Volume' }),
+        screen.getByRole('heading', { name: 'No container or VM data measured on this Volume' }),
       ).toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Readings' })).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: 'Containers' })).not.toBeInTheDocument();

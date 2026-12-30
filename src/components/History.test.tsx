@@ -314,8 +314,8 @@ describe('History', () => {
             deletedBytes: 10_900_000_000,
           },
           {
-            title: 'pip cache',
-            display: 'pip cache purge',
+            title: 'Go build cache',
+            display: '/usr/bin/go clean -cache  # /home/ana/.cache/go-build',
             outcome: { outcome: 'skipped', preflight: { kind: 'missing', path: '/x' } },
           },
           {
@@ -361,7 +361,7 @@ describe('History', () => {
     expect(toggle).toHaveAttribute('aria-controls', list.id);
     expect(stepItems(toggle)).toEqual([
       ['uv cache', 'uv cache clean', '11 GB'],
-      ['pip cache', 'pip cache purge', 'skipped'],
+      ['Go build cache', '/usr/bin/go clean -cache  # /home/ana/.cache/go-build', 'skipped'],
       ['Orphaned cargo target', 'rm -rf ~/.cache/stratos-bar-arch-target', 'in use · cargo'],
       ['npx cache', 'rm -rf ~/.npm/_npx', 'not run'],
       [

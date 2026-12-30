@@ -176,6 +176,18 @@ describe('deriveOverview cards', () => {
     expect(plain?.protectedCount).toBe(0);
   });
 
+  it('counts an unavailable amber Item as no call of the user, but keeps its size', () => {
+    const vm = item('/var/lib/libvirt/images/win11.qcow2', 'your-call', 64, {
+      unavailable: 'Root-owned: Leteo never removes it. Run the command yourself.',
+    });
+    const overview = deriveOverview(
+      report([result('libvirt-system', [vm]), result('vm', [item('/home/u/vm', 'your-call', 7)])]),
+      new Set(),
+    );
+    expect(overview.stats.needsYourCall).toMatchObject({ value: '7 B', hint: '1 item' });
+    expect(overview.cards[0]).toMatchObject({ tone: 'decision', sizeBytes: 64 });
+  });
+
   it('counts an Item under a path protected since the Scan as protected', () => {
     const work = item('/home/u/work/target', 'regenerates', 30);
     const workAmber = item('/home/u/work/disk', 'your-call', 40);

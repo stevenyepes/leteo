@@ -222,8 +222,8 @@ export function deriveOverview(
       if (item.safety === 'regenerates') {
         emeraldInCard = true;
         if (!isProtected && !keys.duplicates.has(key)) emeraldKeys.push(key);
-      } else if (!isProtected) {
-        // A protected amber Item is not the user's call: nothing they decide removes it.
+      } else if (!isProtected && item.unavailable === null) {
+        // Not the user's call when protected or unavailable: nothing they decide here removes it.
         amberInCard += 1;
         amberCount += 1;
         amberBytes += item.sizeBytes;

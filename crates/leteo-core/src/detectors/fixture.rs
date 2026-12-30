@@ -627,6 +627,12 @@ mod tests {
         )
     }
 
+    /// [`scan`] of the whole registry on a host with `cargo`.
+    fn scan_with_cargo(tree: &Tree) -> Vec<Item> {
+        let host = host_running(&["cargo"]);
+        tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host)
+    }
+
     fn ids(items: &[Item]) -> Vec<&'static str> {
         items.iter().map(|item| item.detector).collect()
     }
@@ -1376,7 +1382,7 @@ mod tests {
     fn every_non_orphan_target_command_pins_its_manifest_target_and_build_dir() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
         let mut checked = 0;
-        for item in trees.iter().flat_map(|tree| scan(tree, REGISTRY)) {
+        for item in trees.iter().flat_map(scan_with_cargo) {
             if item.detector != cargo_target::DETECTOR.id || item.orphaned {
                 continue;
             }
@@ -1402,13 +1408,16 @@ mod tests {
     }
 
     /// The Plan accepts the command every `cargo-target` Item carries, orphan
-    /// or not, so what the detector shows can be run (D194).
+    /// or not, with cargo on the host or without it, so what the detector shows can be run (D194).
     #[test]
     fn every_target_item_is_plannable() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
         let mut checked = 0;
-        for tree in &trees {
-            let items: Vec<Item> = scan(tree, REGISTRY)
+        let scans = trees
+            .iter()
+            .flat_map(|tree| [scan(tree, REGISTRY), scan_with_cargo(tree)]);
+        for found in scans {
+            let items: Vec<Item> = found
                 .into_iter()
                 .filter(|item| item.detector == cargo_target::DETECTOR.id)
                 .collect();

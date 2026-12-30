@@ -3722,6 +3722,36 @@ svg {
   color: var(--tone-decision-text);
 }
 
+/* A flag with a hint: a fact in slate, neither the emerald of safe nor the amber of a choice. */
+.category-table__flag-button {
+  padding: 0;
+  color: var(--tone-subtle);
+  font-size: var(--text-xs);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
+/* Opens upward and left-aligned: the table clips what overflows its last row. Opaque, as it
+   covers the row's text. */
+.category-table__hinted-flag:hover > .action-tooltip__reason,
+.category-table__hinted-flag:focus-within > .action-tooltip__reason {
+  top: auto;
+  right: auto;
+  bottom: 100%;
+  left: 0;
+  max-width: 360px;
+  background: var(--bg-sidebar);
+}
+
+/* A command for the user to run themselves, shown whole so that it can be copied. */
+.category-table__run-yourself {
+  display: flex;
+  grid-column: 2 / -1;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
 /* The Scan's command, verbatim: what this Item's Step would run. */
 .category-table__command {
   overflow: hidden;

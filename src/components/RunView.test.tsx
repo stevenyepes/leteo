@@ -262,7 +262,11 @@ const statesPlan: Plan = {
     userStep(4, 'Cargo target', '/home/ana/crate/target'),
     userStep(5, 'Docs cache', '/home/ana/docs/.cache'),
     { ...userStep(6, 'Thumbnails', '/home/ana/.cache/thumbnails'), dependsOn: [2] },
-    userStep(7, 'Pip cache', '/home/ana/.cache/pip'),
+    {
+      ...userStep(7, 'mise tool', '/home/ana/.local/share/mise/installs/node/18.20.4'),
+      display:
+        '/usr/bin/mise uninstall node@18.20.4  # /home/ana/.local/share/mise/installs/node/18.20.4',
+    },
     {
       id: 8,
       title: 'Pacman cache',

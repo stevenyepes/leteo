@@ -26,7 +26,7 @@ pub const DETECTOR: Detector = Detector {
     recurrence_tip: None,
     clean,
     orphaned: never_orphaned,
-    note: None,
+    note: Some("mise uninstall also clears this version's folder in ~/.cache/mise."),
 };
 
 /// `mise uninstall <tool>@<version>` when mise is on the host, so mise

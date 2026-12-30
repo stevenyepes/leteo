@@ -11,6 +11,7 @@ import {
   type AgeProps,
   type CategoryBadge,
   CategoryTable,
+  type HintedFlag,
   type TableColumn,
 } from './CategoryTable';
 import { Header } from './Header';
@@ -34,11 +35,13 @@ type CategoryScreenProps = AgeProps & {
   badgeFor: (item: ScanItem) => CategoryBadge;
   badgeHeading: string;
   /** Takes the clock the screen ticks, so a flag can age with it; must be stable. */
-  flagFor?: (item: ScanItem, nowSecs: number) => string | null;
+  flagFor?: (item: ScanItem, nowSecs: number) => string | HintedFlag | null;
   groupKeyOf: (item: ScanItem) => string | null;
   groupLabel?: string;
   ungroupedLabel?: string;
   unavailableReasonFor?: (item: ScanItem) => string | null;
+  /** Whether an unavailable Item's command is for the user to run; see CategoryTable. */
+  runYourself?: (item: ScanItem) => boolean;
   /** When false the table is not drawn, whatever the report holds; true by default. */
   showRows?: boolean;
   showSize?: boolean;
@@ -123,6 +126,7 @@ export function CategoryScreen({
   groupLabel,
   ungroupedLabel,
   unavailableReasonFor,
+  runYourself,
   showRows = true,
   showSize,
   sizeHeading,
@@ -232,6 +236,7 @@ export function CategoryScreen({
                 nowSecs={nowSecs}
                 protectedPaths={protectedPaths}
                 unavailableReasonFor={unavailableReasonFor}
+                runYourself={runYourself}
                 itemKeys={keys}
                 onReviewPlan={review.disabledReason === undefined ? review.openPlan : undefined}
                 reviewPlanDisabledReason={review.disabledReason}

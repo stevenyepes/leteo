@@ -24,6 +24,7 @@ use leteo_core::domain::{
 use super::gate::{run_gate, GateWait, WaitEnd};
 use super::preflight::{preflight_step, MountPoints, OnDevice};
 use super::{PreflightContext, RunMove, RunStep};
+pub(super) use crate::adapters::process::STEP_PATH;
 use crate::adapters::tool_env::moving_vars;
 
 /// How often a running Step is checked for exit, as `adapters::process` does.
@@ -51,10 +52,6 @@ pub const STEP_LINE_LIMIT: u64 = 1000;
 /// allowlist must not: rootless podman's pause process and the session daemon
 /// `virsh` may start are both meant to detach into a session of their own.
 pub(super) const OUTPUT_GRACE: Duration = Duration::from_secs(1);
-
-/// The only `PATH` a Step sees, so a bare program name in its argv finds
-/// the system's program and nothing earlier on the user's `PATH`.
-pub(super) const STEP_PATH: &str = "/usr/bin";
 
 /// Variables that would move what a Step's command removes away from the
 /// path the user was shown; a Step runs without them, and without the ones
