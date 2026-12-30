@@ -423,6 +423,7 @@ describe('describeStep', () => {
     },
     { kind: 'resolves-elsewhere', path: '/a/b', resolved: '/c/b' },
     { kind: 'tool-cleans-elsewhere', path: '/a/b', cleans: '/c/b' },
+    { kind: 'worktree-blocked', path: '/wt', reason: 'This worktree is locked in git.' },
     { kind: 'in-use', pid: 42, comm: 'cargo', cwd: '/project' },
     { kind: 'gate-not-available-yet' },
     { kind: 'gate-asks-polkit' },

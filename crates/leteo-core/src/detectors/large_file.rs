@@ -106,6 +106,7 @@ pub fn largest_with(
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         })
         .collect()
 }

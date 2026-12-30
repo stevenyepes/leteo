@@ -108,6 +108,7 @@ pub fn vacuum_item(current_bytes: u64, target_bytes: u64) -> Option<Item> {
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     })
 }
 

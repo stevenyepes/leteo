@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    cache_remainder, detector_in, expand_home, large_file, libvirt, python_pycache,
+    agent_worktree, cache_remainder, detector_in, expand_home, large_file, libvirt, python_pycache,
     resolved_tool_path, steam, toolchains, vm_image, Detector, ProbeReading, Signature,
 };
 use crate::domain::{
@@ -217,8 +217,8 @@ pub fn category_result(
 /// Item is marked when any entry it groups is.
 ///
 /// Only [`CleanMethod::RemoveTree`] and a [`CleanMethod::ToolCommand`] that
-/// runs `rm` are marked: another tool, such as `podman image prune`, removes
-/// through its engine, which a folder's mode bits do not stop. [`CleanMethod::RemoveReadOnlyTree`] makes the tree writable first,
+/// runs `rm` or `git worktree remove` are marked: another tool, such as
+/// `podman image prune`, removes through its engine, which a folder's mode bits do not stop. [`CleanMethod::RemoveReadOnlyTree`] makes the tree writable first,
 /// a [`CleanMethod::ToolCommandAt`] tool such as `go clean -modcache` does the
 /// same, a [`CleanMethod::Privileged`] op runs as root, which mode bits do not
 /// stop, and [`CleanMethod::InSteam`] runs nothing. The mark is a warning: it
@@ -232,7 +232,8 @@ pub fn mark_read_only(items: &mut [ScanItem], read_only: &BTreeSet<PathBuf>) {
             CleanMethod::RemoveTree { .. } => true,
             CleanMethod::ToolCommand { argv } => argv
                 .first()
-                .is_some_and(|program| Path::new(program).file_name() == Some(OsStr::new("rm"))),
+                .and_then(|program| Path::new(program).file_name())
+                .is_some_and(|name| name == OsStr::new("rm") || name == OsStr::new("git")),
             _ => false,
         };
         if stoppable
@@ -267,6 +268,9 @@ pub struct ReportInput<'a> {
     pub libvirt_session: Findings,
     /// What the [`libvirt::system`] post-pass found.
     pub libvirt_system: Findings,
+    /// The [`agent_worktree`] pass's Items, with whether each size is
+    /// complete. Each is sized whole, so it holds other Items' bytes too.
+    pub agent_worktrees: Vec<(Item, bool)>,
     /// The paths the walk could not read, in any order.
     pub denied: Vec<DeniedPath>,
     /// The on-disk bytes the walk counted.
@@ -291,7 +295,7 @@ pub struct ReportInput<'a> {
 /// even one that found nothing, so every Category the Scan looked for is
 /// shown. The `cache-remainder` result follows them, then the file
 /// post-passes, `vm-image`, `large-file`, `libvirt-session` and
-/// `libvirt-system`, each listed even when it found nothing. A detector the settings disable, `cache-remainder` and the
+/// `libvirt-system`, then `agent-worktree`, each listed even when it found nothing. A detector the settings disable, `cache-remainder` and the
 /// post-passes included, has no result, and what was found for it is dropped.
 /// `denied` is sorted by path.
 /// `unclaimedBytes` follows S9: the bytes counted minus the size of every
@@ -314,6 +318,7 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         large_file_items,
         libvirt_session,
         libvirt_system,
+        agent_worktrees,
         mut denied,
         counted_bytes,
         duration_ms,
@@ -374,6 +379,15 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
             libvirt::CATEGORY,
             libvirt::SYSTEM_LABEL,
             libvirt_system,
+        ),
+        (
+            agent_worktree::ID,
+            agent_worktree::CATEGORY,
+            agent_worktree::LABEL,
+            Findings {
+                items: agent_worktrees,
+                ..Findings::default()
+            },
         ),
     ];
     for (id, category, label, pass) in passes {
@@ -468,21 +482,42 @@ pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool
 /// walk may not have counted. A Category outside `registry`, such as
 /// `cache-remainder` or a file post-pass, holds files the walk
 /// counted, so its Items are subtracted (D79).
+///
+/// An agent worktree is sized whole although the Items inside it are listed
+/// too, so only its bytes outside them are subtracted, and nothing for one
+/// inside another (D315).
 fn unclaimed(
     counted_bytes: u64,
     registry: &'static [Detector],
     categories: &[CategoryResult],
 ) -> u64 {
-    let claimed = categories
+    let (worktrees, others): (Vec<&Item>, Vec<&Item>) = categories
         .iter()
         .filter(|c| {
             !detector_in(registry, c.id)
                 .is_some_and(|d| matches!(d.signature, Signature::Probe { .. }))
         })
         .flat_map(|c| &c.items)
-        .map(|i| i.item.size_bytes)
+        .map(|i| &i.item)
+        .partition(|item| item.agent_worktree.is_some());
+    let sum = |items: &mut dyn Iterator<Item = &&Item>| {
+        items.fold(0, |sum: u64, item| sum.saturating_add(item.size_bytes))
+    };
+    let outside_others = worktrees
+        .iter()
+        .filter(|w| {
+            !worktrees
+                .iter()
+                .any(|o| o.path != w.path && w.path.starts_with(&o.path))
+        })
+        .map(|w| {
+            let inside = sum(&mut others.iter().filter(|i| i.path.starts_with(&w.path)));
+            w.size_bytes.saturating_sub(inside)
+        })
         .fold(0, u64::saturating_add);
-    counted_bytes.saturating_sub(claimed)
+    counted_bytes
+        .saturating_sub(sum(&mut others.iter()))
+        .saturating_sub(outside_others)
 }
 
 #[cfg(test)]
@@ -557,6 +592,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 
@@ -609,6 +645,7 @@ mod tests {
             large_file_items: Vec::new(),
             libvirt_session: Findings::default(),
             libvirt_system: Findings::default(),
+            agent_worktrees: Vec::new(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 7,
@@ -658,7 +695,8 @@ mod tests {
                 "vm-image",
                 "large-file",
                 "libvirt-session",
-                "libvirt-system"
+                "libvirt-system",
+                "agent-worktree"
             ]
         );
         let known = &report.categories[0];
@@ -679,7 +717,7 @@ mod tests {
         });
         let mut want: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
         want.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
-        want.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
+        want.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID, agent_worktree::ID]);
         assert_eq!(ids(&report), want);
     }
 
@@ -699,7 +737,8 @@ mod tests {
                 "vm-image",
                 "large-file",
                 "libvirt-session",
-                "libvirt-system"
+                "libvirt-system",
+                "agent-worktree"
             ]
         );
         assert!(report.categories.iter().all(|c| c.items.is_empty()));
@@ -803,7 +842,8 @@ mod tests {
                 "vm-image",
                 "large-file",
                 "libvirt-session",
-                "libvirt-system"
+                "libvirt-system",
+                "agent-worktree"
             ]
         );
         assert_eq!(report.unclaimed_bytes, 850);
@@ -826,7 +866,8 @@ mod tests {
                 "vm-image",
                 "large-file",
                 "libvirt-session",
-                "libvirt-system"
+                "libvirt-system",
+                "agent-worktree"
             ]
         );
         assert_eq!(report.unclaimed_bytes, 900);
@@ -843,7 +884,7 @@ mod tests {
         input.large_file_items = vec![file("/home/u/big.iso", 30), file("/home/u/b.tar", 40)];
         let report = report(input);
         let n = report.categories.len();
-        let tail: Vec<&str> = ids(&report).split_off(n - 5);
+        let tail: Vec<&str> = ids(&report).split_off(n - 6);
         assert_eq!(
             tail,
             [
@@ -851,15 +892,16 @@ mod tests {
                 "vm-image",
                 "large-file",
                 "libvirt-session",
-                "libvirt-system"
+                "libvirt-system",
+                "agent-worktree"
             ]
         );
-        let vm = &report.categories[n - 4];
+        let vm = &report.categories[n - 5];
         assert_eq!(vm.label, vm_image::LABEL);
         assert_eq!(vm.category, vm_image::CATEGORY);
         assert!(vm.items.is_empty());
         assert_eq!(vm.total_bytes, 0);
-        let large = &report.categories[n - 3];
+        let large = &report.categories[n - 4];
         assert_eq!(large.label, large_file::LABEL);
         assert_eq!(large.category, large_file::CATEGORY);
         assert_eq!(large.total_bytes, 70);
@@ -897,7 +939,8 @@ mod tests {
                     "cache-remainder",
                     on,
                     "libvirt-session",
-                    "libvirt-system"
+                    "libvirt-system",
+                    "agent-worktree"
                 ]
             );
         }
@@ -919,6 +962,30 @@ mod tests {
     }
 
     #[test]
+    fn unclaimed_bytes_counts_what_a_worktree_shares_with_other_items_once() {
+        let worktree = |path: &str, size| {
+            let mut item = file(path, size);
+            item.agent_worktree = Some(crate::domain::AgentWorktree {
+                main: PathBuf::from("/r"),
+                branch: None,
+                unpushed: Some(0),
+                ignored: Vec::new(),
+            });
+            (item, true)
+        };
+        let settings = Settings::default();
+        let mut input = input(&settings);
+        input.counted_bytes = 1000;
+        input.found.insert(
+            "known",
+            found(vec![sized("/r/wt/target", 80), sized("/r/target", 10)]),
+        );
+        // 20 of its own bytes, and one inside it that counts for nothing more.
+        input.agent_worktrees = vec![worktree("/r/wt", 100), worktree("/r/wt/in", 5)];
+        assert_eq!(report(input).unclaimed_bytes, 890);
+    }
+
+    #[test]
     fn the_libvirt_passes_keep_their_error_and_denial_and_leave_unclaimed_bytes() {
         let run = |settings: &Settings| {
             let mut input = input(settings);
@@ -934,7 +1001,7 @@ mod tests {
             report(input)
         };
         let on = run(&Settings::default());
-        let [.., session, system] = &on.categories[..] else {
+        let [.., session, system, _] = &on.categories[..] else {
             panic!("the libvirt passes are listed last");
         };
         assert_eq!(

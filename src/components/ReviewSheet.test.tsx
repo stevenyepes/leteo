@@ -698,3 +698,40 @@ describe('ReviewSheet', () => {
     expect(rows[0].querySelector('details')).toBeNull();
   });
 });
+
+describe('ReviewSheet with an agent worktree', () => {
+  afterEach(() => {
+    vi.mocked(invoke).mockImplementation(defaultInvoke ?? vi.fn());
+  });
+
+  it('names every ignored file its removal deletes, and the branch it keeps', async () => {
+    const root = '/data/app/.claude/worktrees/fix';
+    const argv = ['git', '-C', '/data/app', 'worktree', 'remove', '--', root];
+    const ignored = ['.env.local', 'a.key', 'b.key', 'c.key', 'd.key'];
+    mockBuild({
+      ...plan,
+      steps: [
+        {
+          ...plan.steps[0],
+          title: 'Agent worktree',
+          itemPaths: [root],
+          display: argv.join(' '),
+          kind: { kind: 'user-command', argv },
+        },
+      ],
+    });
+    render(
+      <ReviewSheet
+        paths={[root]}
+        moves={[]}
+        mountPoint="/data"
+        worktrees={new Map([[root, { main: '/data/app', branch: 'fix', unpushed: 2, ignored }]])}
+        onClose={onClose}
+        onStartRun={onStartRun}
+      />,
+    );
+    expect(await screen.findByText(argv.join(' '))).toBeInTheDocument();
+    for (const path of ignored) expect(screen.getByText(path)).toBeInTheDocument();
+    expect(screen.getByText(/is kept, with 2 commits not pushed/)).toHaveTextContent('Branch fix');
+  });
+});

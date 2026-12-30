@@ -449,6 +449,7 @@ mod tests {
             }),
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 

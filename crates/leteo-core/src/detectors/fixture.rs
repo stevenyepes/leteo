@@ -1835,6 +1835,7 @@ mod tests {
             large_file_items: Vec::new(),
             libvirt_session: Findings::default(),
             libvirt_system: Findings::default(),
+            agent_worktrees: Vec::new(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 0,

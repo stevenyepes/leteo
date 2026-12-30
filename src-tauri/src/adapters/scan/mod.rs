@@ -48,8 +48,8 @@ use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
 use leteo_core::detectors::{
-    claimed_by_disabled, detector_in, large_file, libvirt, vm_image, Candidate, Detector,
-    FileEntry, ProbeRun, Signature, REGISTRY,
+    agent_worktree, claimed_by_disabled, detector_in, large_file, libvirt, vm_image, Candidate,
+    Detector, FileEntry, ProbeRun, Signature, REGISTRY,
 };
 use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
@@ -66,6 +66,7 @@ use self::walker::{walk, Decision, Dir, FileFloors, Listed, Owner, Unit, Visit, 
 use super::process::ToolError;
 use super::snapper;
 use super::volumes::{self, VolumeDetectError};
+use super::worktrees;
 
 /// How long each probe may run in production.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -704,12 +705,22 @@ struct Reported {
     found: Option<Found>,
     /// The pins of its pin files, from [`pins_of`].
     pins: Vec<Pin>,
+    /// The project it is the root of, when it is an agent worktree.
+    worktree: Option<Arc<ProjectContext>>,
 }
 
 impl Reported {
-    /// `found` and `pins` as one report, or `None` when both are empty.
-    fn of(found: Option<Found>, pins: Vec<Pin>) -> Option<Self> {
-        (found.is_some() || !pins.is_empty()).then_some(Self { found, pins })
+    /// The three as one report, or `None` when all are empty.
+    fn of(
+        found: Option<Found>,
+        pins: Vec<Pin>,
+        worktree: Option<Arc<ProjectContext>>,
+    ) -> Option<Self> {
+        (found.is_some() || !pins.is_empty() || worktree.is_some()).then_some(Self {
+            found,
+            pins,
+            worktree,
+        })
     }
 }
 
@@ -766,7 +777,9 @@ enum Found {
 ///    unclaimed. The files directly inside a libvirt images directory go to
 ///    [`libvirt::session`] or [`libvirt::system_in`] alone, whatever their
 ///    size or owner ([`libvirt_passes`]); with that pass disabled, the
-///    directory's whole subtree offers no file either;
+///    directory's whole subtree offers no file either. Last, each linked
+///    worktree an agent made is one Item beside those inside it
+///    ([`agent_worktree_items`]);
 /// 6. each enabled `Signature::Probe` detector runs its command, with no
 ///    shell and for at most `input.probe_timeout`. What happened — its
 ///    stdout, its stderr on a non-zero exit, or that it is not installed —
@@ -893,6 +906,7 @@ fn scan_with(
     let mut items = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut denied = Vec::new();
+    let mut worktrees = BTreeMap::new();
     let mut pins = PinIndex::default();
     let mut throttle = ProgressThrottle::new();
     let (found_tx, found_rx) = mpsc::channel::<FoundSoFar>();
@@ -938,6 +952,9 @@ fn scan_with(
                 return;
             };
             pins.insert(listed.path, reported.pins);
+            if let Some(project) = reported.worktree {
+                worktrees.insert(listed.path.to_path_buf(), project);
+            }
             match reported.found {
                 Some(Found::Item(n, item)) => {
                     items.insert(n, *item);
@@ -1016,6 +1033,12 @@ fn scan_with(
         Vec::new()
     };
 
+    let Ok(agent_worktrees) =
+        agent_worktree_items(input, &worktrees, &wanted, cancel, &mut read_only)
+    else {
+        return Ok(ScanOutcome::Cancelled);
+    };
+
     let Ok((libvirt_session, libvirt_system)) = libvirt_passes(
         input,
         libvirt_host,
@@ -1052,6 +1075,7 @@ fn scan_with(
         large_file_items,
         libvirt_session,
         libvirt_system,
+        agent_worktrees,
         denied,
         counted_bytes: walked.totals.bytes,
         duration_ms: millis(started.elapsed()),
@@ -1122,8 +1146,8 @@ enum Accepted {
 /// # Errors
 ///
 /// - [`ScanError::UnknownCategory`]: `id` is neither a registry detector nor
-///   `cache-remainder`. This includes `vm-image`, `large-file` and the
-///   libvirt passes: their files are found by the whole walk, so there are
+///   `cache-remainder`. This includes `vm-image`, `large-file`,
+///   `agent-worktree` and the libvirt passes: their files are found by the whole walk, so there are
 ///   no roots to walk again; a new Scan refreshes them;
 /// - [`ScanError::CategoryDisabled`]: `input.settings` disables `id`;
 /// - [`ScanError::CategoryNotInScan`]: `last` has no Category with `id`, as
@@ -1888,6 +1912,49 @@ fn libvirt_passes(
     Ok((session, system))
 }
 
+/// The Item of each agent worktree in `worktrees`, by its root, with whether
+/// its size is complete (D315). Git is asked what each holds; without git, or
+/// when it cannot say, the Item is listed but cannot be selected. Each is
+/// then walked again on its own and sized whole, since the Scan's walk gave
+/// the build output inside it to other Items. One that holds a non-empty
+/// read-only folder is added to `read_only`.
+///
+/// # Errors
+///
+/// [`Cancelled`] when `cancel` is set, or when a second walk fails.
+fn agent_worktree_items(
+    input: &ScanInput<'_>,
+    worktrees: &BTreeMap<PathBuf, Arc<ProjectContext>>,
+    wanted: &Wanted,
+    cancel: &AtomicBool,
+    read_only: &mut BTreeSet<PathBuf>,
+) -> Result<Vec<(Item, bool)>, Cancelled> {
+    let has_git = is_executable(Path::new(worktrees::GIT));
+    let mut items = Vec::with_capacity(worktrees.len());
+    for (path, project) in worktrees {
+        let Some(main) = project.worktree_of.as_deref() else {
+            continue;
+        };
+        let (shown, blocked) = if has_git {
+            worktrees::inspect(path, main, input.probe_timeout, Some(cancel))
+                .map_err(|_| Cancelled)?
+        } else {
+            let (shown, _) = agent_worktree::judge(path, path, main, None);
+            (shown, Some(agent_worktree::NO_GIT))
+        };
+        let walked = size_whole(&[path], input, input.threads, cancel, wanted, |_| {})
+            .map_err(|_| Cancelled)?;
+        let owner = Owner::Item(0);
+        let size = walked.sizes.get(&owner).copied().unwrap_or(0);
+        if walked.read_only.contains(&owner) {
+            read_only.insert(path.clone());
+        }
+        let item = agent_worktree::item(path, project, shown, blocked, size);
+        items.push((item, !walked.incomplete.contains(&owner)));
+    }
+    Ok(items)
+}
+
 /// The `~/.cache` remainder's Items from the measured `entries`, given the
 /// `claimed` Items, with whether each size is complete. `incomplete` lists
 /// the entries something inside could not be read in.
@@ -1964,7 +2031,11 @@ fn visit_dir(
         // Item depends on the size.
         return Visit {
             decision: Decision::Size(n),
-            report: Reported::of(Some(Found::Item(n, Box::new(claim.item(0)))), Vec::new()),
+            report: Reported::of(
+                Some(Found::Item(n, Box::new(claim.item(0)))),
+                Vec::new(),
+                None,
+            ),
         };
     }
     let cache_entry = unit.owner == Owner::Unclaimed && unit.path.parent() == Some(cache);
@@ -1992,13 +2063,17 @@ fn visit_dir(
     } else {
         Vec::new()
     };
+    let worktree = (dir.error.is_none()
+        && input.settings.detector_enabled(agent_worktree::ID)
+        && agent_worktree::is_agent_worktree(&unit.path, &project, input.home))
+    .then(|| Arc::clone(&project));
     Visit {
         decision: Decision::Descend {
             owner,
             project,
             offers_files,
         },
-        report: Reported::of(report, pins),
+        report: Reported::of(report, pins, worktree),
     }
 }
 

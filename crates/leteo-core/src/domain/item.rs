@@ -45,6 +45,26 @@ pub struct SteamGame {
     pub library: PathBuf,
 }
 
+/// What git says about the agent worktree an Item is, shown before the user
+/// agrees to remove it, and compared with what git says just before the
+/// removal.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentWorktree {
+    /// The main repository it is a worktree of.
+    pub main: PathBuf,
+    /// The branch it has checked out, which its removal keeps; `None` for a
+    /// detached HEAD, or when git could not say.
+    pub branch: Option<String>,
+    /// How many of its commits no remote-tracking branch holds; `None` when
+    /// git could not say.
+    pub unpushed: Option<u64>,
+    /// The ignored files and folders in it that are not known build output,
+    /// relative to it, sorted. `git worktree remove` deletes them without a
+    /// word, so the user is shown each one.
+    pub ignored: Vec<String>,
+}
+
 /// One concrete path inside a Category, with its size and how it is removed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +110,9 @@ pub struct Item {
     /// The Steam game this Item is, if it is one: set only for an Item of the
     /// Steam games pass.
     pub game: Option<SteamGame>,
+    /// The agent worktree this Item is, if it is one: set only by the
+    /// agent worktrees pass.
+    pub agent_worktree: Option<AgentWorktree>,
 }
 
 impl Item {
@@ -124,6 +147,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 

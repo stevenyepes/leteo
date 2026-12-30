@@ -296,6 +296,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 

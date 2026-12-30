@@ -2,6 +2,7 @@ import { daysSince, SECS_PER_DAY } from '../lib/format';
 import type { ScanItem } from '../lib/scan';
 import { protectingEntry } from '../lib/settings';
 import { type ItemKeys, itemKey, NO_KEYS } from './itemKey';
+import { bytesOnce, isCovered } from './worktrees';
 
 export type SortKey = 'size' | 'path' | 'age';
 export type GroupKey = 'none' | 'project' | 'age';
@@ -18,6 +19,8 @@ export interface TableRow {
   /** Its selection key (see ./itemKey). */
   key: string;
   selected: boolean;
+  /** Whether it goes with a selected agent worktree it is inside; it is then not selected. */
+  covered: boolean;
   /** Why it cannot be selected, other than protection; `null` when it can. */
   unavailableReason: string | null;
 }
@@ -46,6 +49,8 @@ export interface TableInput {
   unavailableReasonFor?: (item: ScanItem) => string | null;
   /** The report's item keys (see ./itemKey `itemKeysOf`); every key a path by default. */
   keys?: ItemKeys;
+  /** The paths of the selected agent worktrees; none by default. */
+  selectedWorktrees?: readonly string[];
   /** The queued moves, `itemPath → targetDir` (see ./moves `useMoves`); none by default. */
   moves?: ReadonlyMap<string, string>;
 }
@@ -181,8 +186,7 @@ function groupRows(
   ungroupedLabel: string,
 ): TableGroup[] {
   if (rows.length === 0) return [];
-  const total = (members: readonly TableRow[]) =>
-    members.reduce((sum, row) => sum + row.item.sizeBytes, 0);
+  const total = (members: readonly TableRow[]) => bytesOnce(members.map((row) => row.item));
 
   if (group === 'none') {
     return [{ key: 'all', label: 'All Items', totalBytes: total(rows), rows: [...rows] }];
@@ -311,7 +315,8 @@ export function deriveTable(input: TableInput): TableData {
   const { items, selection, protectedPaths, nowSecs, sort, group, query, groupKeyOf } = input;
   const keys = input.keys ?? NO_KEYS;
   const moves = input.moves ?? new Map<string, string>();
-  const allBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
+  const worktrees = input.selectedWorktrees ?? [];
+  const allBytes = bytesOnce(items);
 
   const rows: TableRow[] = items.map((item) => {
     const at = usedAt(item);
@@ -323,6 +328,7 @@ export function deriveTable(input: TableInput): TableData {
       protected: item.protected || protectingEntry(item.path, protectedPaths) !== null,
       key,
       selected: selection.has(key),
+      covered: !selection.has(key) && isCovered(item.path, worktrees),
       unavailableReason: keys.duplicates.has(key)
         ? AMBIGUOUS_PATH_REASON
         : (input.unavailableReasonFor?.(item) ?? null),

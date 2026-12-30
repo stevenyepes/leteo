@@ -13,9 +13,15 @@ import type { RecurrenceTip, ScanItem } from '../lib/scan';
 import { deriveTable, type GroupKey, type SortKey, type TableRow } from '../state/categoryTable';
 import { type ItemKeys, itemKey, NO_KEYS } from '../state/itemKey';
 import { itemCountLabel, READ_ONLY_HINT } from '../state/review';
-import { setItemSelected, setItemsSelected, useSelection } from '../state/selection';
+import {
+  setItemSelected,
+  setItemsSelected,
+  useSelectedWorktrees,
+  useSelection,
+} from '../state/selection';
 import { ReviewPlanButton } from './Header';
 import { CheckIcon, LockIcon } from './icons';
+import { WorktreeDetails } from './WorktreeDetails';
 
 export type BadgeTone = 'emerald' | 'amber' | 'violet' | 'cyan' | 'ruby' | 'slate';
 
@@ -130,6 +136,9 @@ function groupOptions(
 }
 
 const PROTECTED_REASON = 'This path is protected, so it cannot be selected.';
+
+/** The line on an Item that a selected agent worktree already takes with it. */
+const COVERED_NOTE = 'Goes with its worktree, which is selected.';
 
 const NO_COLUMNS: readonly TableColumn[] = [];
 
@@ -324,9 +333,15 @@ export function CategoryTable({
   aside,
 }: CategoryTableProps) {
   const selection = useSelection();
+  const selectedWorktrees = useSelectedWorktrees();
   const agesShown = showAge !== false;
   // The age line, or none while ages are hidden; the narrowing gives it its verb.
-  const ageText = showAge === false ? null : (days: number) => formatDaysAgo(ageVerb, days);
+  const ageText =
+    showAge === false
+      ? null
+      : (item: ScanItem, days: number) =>
+          // A worktree's age is its last commit's, whatever the screen's verb.
+          formatDaysAgo(item.agentWorktree ? 'last commit' : ageVerb, days);
   const [chosenSort, setSort] = useState<SortKey>(showSize ? 'size' : 'path');
   // A hidden size or age is never the sort, even when it is hidden after being chosen.
   const sort =
@@ -373,6 +388,7 @@ export function CategoryTable({
         ungroupedLabel,
         unavailableReasonFor: reasonFor,
         keys: itemKeys,
+        selectedWorktrees,
       }),
     [
       items,
@@ -386,6 +402,7 @@ export function CategoryTable({
       ungroupedLabel,
       reasonFor,
       itemKeys,
+      selectedWorktrees,
     ],
   );
   const ids = useMemo(() => rowIds(items), [items]);
@@ -479,6 +496,8 @@ export function CategoryTable({
           <span className="category-table__path mono">{item.path}</span>
           {userRuns ? null : <code className="category-table__command mono">{item.command}</code>}
           {item.note !== null ? <span className="category-table__note">{item.note}</span> : null}
+          {item.agentWorktree ? <WorktreeDetails worktree={item.agentWorktree} brief /> : null}
+          {row.covered ? <span className="category-table__note">{COVERED_NOTE}</span> : null}
           {item.readOnlyDirs ? (
             <span className="category-table__note">{READ_ONLY_HINT}</span>
           ) : null}
@@ -489,7 +508,7 @@ export function CategoryTable({
           ) : null}
           {(ageText && row.ageDays !== null) || flag ? (
             <span className="category-table__meta">
-              {ageText && row.ageDays !== null ? <span>{ageText(row.ageDays)}</span> : null}
+              {ageText && row.ageDays !== null ? <span>{ageText(item, row.ageDays)}</span> : null}
               {typeof flag === 'string' && flag ? (
                 <span className="category-table__flag">{flag}</span>
               ) : null}
@@ -538,9 +557,10 @@ export function CategoryTable({
 
   // Select all ticks the listed, selectable emerald Items only; amber ones are opted into
   // one by one, and protected or unavailable ones not at all. Clearing also clears the
-  // listed emerald rows that are selected but cannot be selected.
+  // listed emerald rows that are selected but cannot be selected. Rows that go with a
+  // selected worktree are left out: only a tick of their own replaces it.
   const listedEmerald = data.listed.filter(
-    (row) => row.item.safety === 'regenerates' && isSelectable(row),
+    (row) => row.item.safety === 'regenerates' && isSelectable(row) && !row.covered,
   );
   const allOn = listedEmerald.length > 0 && listedEmerald.every((row) => row.selected);
   const selectAllRows = allOn

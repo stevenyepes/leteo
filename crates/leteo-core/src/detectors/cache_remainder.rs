@@ -149,6 +149,7 @@ fn item(
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     }
 }
 

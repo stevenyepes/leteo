@@ -51,6 +51,7 @@
 //!
 //! `detectors/` may import from `domain/`; `domain/` never imports from here.
 
+pub mod agent_worktree;
 pub mod asdf;
 pub mod bun;
 pub mod cache_remainder;
@@ -597,6 +598,7 @@ impl Claim<'_> {
             toolchain: toolchains::identity(d.id, &self.candidate),
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 }
@@ -777,13 +779,13 @@ pub struct DetectorInfo {
 
 /// Every detector in [`REGISTRY`], in [`REGISTRY`] order, then the
 /// [`cache_remainder`], [`vm_image`], [`large_file`], [`libvirt`] (session,
-/// then system) and [`steam::games`] passes, which are not in the registry but can be turned off like one
-/// (D197, D238, D272).
+/// then system), [`steam::games`] and [`agent_worktree`] passes, which are not in
+/// the registry but can be turned off like one (D197, D238, D272, D315).
 ///
 /// The remainder's own Items are amber above
 /// [`cache_remainder::THRESHOLD_BYTES`] and emerald below it; it is listed as
 /// the user's call, the more cautious of the two. Every VM image, large
-/// file, libvirt image and Steam game Item is the user's call.
+/// file, libvirt image, Steam game and agent worktree Item is the user's call.
 pub fn detector_infos() -> Vec<DetectorInfo> {
     REGISTRY
         .iter()
@@ -828,6 +830,12 @@ pub fn detector_infos() -> Vec<DetectorInfo> {
                 id: steam::GAME_ID,
                 label: steam::GAME_LABEL,
                 category: steam::GAME_CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: agent_worktree::ID,
+                label: agent_worktree::LABEL,
+                category: agent_worktree::CATEGORY,
                 safety: Safety::YourCall,
             },
         ])
@@ -1261,6 +1269,7 @@ mod tests {
         let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
         expected.extend(["cache-remainder", "vm-image", "large-file"]);
         expected.extend(["libvirt-session", "libvirt-system", "steam-game"]);
+        expected.push("agent-worktree");
         assert_eq!(ids, expected);
         assert_eq!(detector_ids(), expected);
         let unique: BTreeSet<&str> = ids.iter().copied().collect();
@@ -1275,8 +1284,9 @@ mod tests {
             assert_eq!(info.category, d.category);
             assert_eq!(info.safety, d.safety);
         }
-        let [remainder, image, large, session, system, game] = &infos[REGISTRY.len()..] else {
-            panic!("six passes follow the registry: {infos:?}");
+        let [remainder, image, large, session, system, game, worktree] = &infos[REGISTRY.len()..]
+        else {
+            panic!("seven passes follow the registry: {infos:?}");
         };
         assert_eq!(remainder.label, cache_remainder::LABEL);
         assert_eq!(remainder.category, cache_remainder::CATEGORY);
@@ -1298,6 +1308,9 @@ mod tests {
         assert_eq!(game.label, steam::GAME_LABEL);
         assert_eq!(game.category, Category::LargeFilesGames);
         assert_eq!(game.safety, Safety::YourCall);
+        assert_eq!(worktree.label, agent_worktree::LABEL);
+        assert_eq!(worktree.category, Category::BuildArtifacts);
+        assert_eq!(worktree.safety, Safety::YourCall);
     }
 
     #[test]

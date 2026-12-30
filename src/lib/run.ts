@@ -98,6 +98,11 @@ export type PreflightResult =
    * instead of `path`, the one that was shown.
    */
   | { kind: 'tool-cleans-elsewhere'; path: string; cleans: string }
+  /**
+   * The agent worktree at `path` changed since the review: git would now refuse to remove it,
+   * or it holds something the user was not shown. `reason` says which.
+   */
+  | { kind: 'worktree-blocked'; path: string; reason: string }
   /** A process is working inside the Step's path; `cwd` is its working directory. */
   | { kind: 'in-use'; pid: number; comm: string; cwd: string }
   /** No longer produced; kept so older Runs still read. */

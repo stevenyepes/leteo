@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { itemKeysOf, qualifiedKey } from './itemKey';
+import { getMoves, queueMove, resetMoves } from './moves';
 import {
   clearRemovedInLastRun,
   deselectKeys,
@@ -13,6 +14,7 @@ import {
   getProtectedPaths,
   getRememberedCount,
   getRemovedInLastRun,
+  getSelectedWorktrees,
   getSelection,
   keepSelectionWithin,
   markRemovedInLastRun,
@@ -1003,5 +1005,56 @@ describe('remembered choices across a restart', () => {
     vi.mocked(invoke).mockRejectedValueOnce('read-only file system');
     await expect(forgetChoices()).rejects.toBe('read-only file system');
     expect(getRememberedCount()).toBe(0);
+  });
+});
+
+describe('agent worktrees', () => {
+  afterEach(() => {
+    resetMoves();
+    resetSelection();
+  });
+
+  const root = '/home/u/a/.claude/worktrees/fix';
+  const worktree: ScanItem = {
+    ...item(root, 'your-call', false),
+    detector: 'agent-worktree',
+    agentWorktree: { main: '/home/u/a', branch: 'fix', unpushed: 0, ignored: [] },
+  };
+  const inside = item(`${root}/target`, 'regenerates', true);
+  const sibling = item(`${root}-2/target`, 'regenerates', true);
+  const scan = report([result('cargo', [inside, sibling]), result('agent', [worktree])]);
+
+  it('never seeds a worktree, and ticking one replaces what is inside it', () => {
+    seedSelection(scan);
+    expect([...getSelection()]).toEqual([inside.path, sibling.path]);
+    queueMove(`${root}/disk.img`, '/mnt/big');
+    setItemSelected(worktree, true);
+    expect([...getSelection()]).toEqual([sibling.path, root]);
+    expect(getSelectedWorktrees()).toEqual([root]);
+    expect(getMoves()).toEqual([]);
+  });
+
+  it('is replaced by an explicit tick or a move inside it, never by a bulk one', () => {
+    setItemSelected(worktree, true);
+    setItemsSelected([inside, sibling], true);
+    expect([...getSelection()]).toEqual([root, sibling.path]);
+    setItemSelected(inside, true);
+    expect([...getSelection()]).toEqual([sibling.path, inside.path]);
+    expect(getSelectedWorktrees()).toEqual([]);
+
+    setItemSelected(worktree, true);
+    queueMove(`${root}/disk.img`, '/mnt/big');
+    expect(getSelection().has(root)).toBe(false);
+    expect(getMoves()).toHaveLength(1);
+  });
+
+  it('marks everything inside a removed worktree as removed', () => {
+    seedSelection(scan);
+    setItemSelected(worktree, true);
+    markRemovedInLastRun(scan, [root]);
+    expect(getRemovedInLastRun()?.keys).toEqual(
+      new Set([qualifiedKey(inside), qualifiedKey(worktree)]),
+    );
+    expect([...getSelection()]).toEqual([sibling.path]);
   });
 });

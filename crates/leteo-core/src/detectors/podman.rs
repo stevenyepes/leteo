@@ -210,6 +210,7 @@ fn item(storage: &Path, p: &Prune, size_bytes: u64) -> Item {
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     }
 }
 

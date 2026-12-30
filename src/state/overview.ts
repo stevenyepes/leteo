@@ -3,6 +3,7 @@ import type { Category, CategoryResult, ScanItem, ScanReport } from '../lib/scan
 import { protectingEntry } from '../lib/settings';
 import type { Volume } from '../lib/volumes';
 import { type ItemKeys, itemKey, itemKeysOf, qualifiedKey } from './itemKey';
+import { bytesOnce, isCovered, isWithin } from './worktrees';
 
 export interface OverviewCard {
   id: string;
@@ -12,7 +13,8 @@ export interface OverviewCard {
   tone: 'safe' | 'decision';
   /**
    * The selection keys of the emerald Items the card's toggle selects; protected ones, ones
-   * removed in last Run, and ones no key names alone (see ./itemKey), are never among them.
+   * removed in last Run, ones no key names alone (see ./itemKey), and ones that go with a
+   * selected worktree, are never among them.
    */
   emeraldKeys: readonly string[];
   pressed: 'true' | 'false' | 'mixed';
@@ -148,6 +150,12 @@ export function moveLeavesVolume(
   return best === null || best.uuid !== scanned.uuid;
 }
 
+/** What `worktree` holds beyond the Items listed inside it, which are counted on their own. */
+function ownBytes(worktree: ScanItem, items: readonly ScanItem[]): number {
+  const inside = items.filter((i) => i !== worktree && isWithin(i.path, worktree.path));
+  return Math.max(0, worktree.sizeBytes - bytesOnce(inside));
+}
+
 function percent(bytes: number, sizeBytes: number): number {
   return sizeBytes === 0 ? 0 : Math.round((bytes / sizeBytes) * 100);
 }
@@ -190,6 +198,10 @@ export function deriveOverview(
   let amberCount = 0;
   let selectedCategories = 0;
   const keys = itemKeysOf(report);
+  const allItems = report.categories.flatMap((result) => result.items);
+  const selectedWorktrees = allItems
+    .filter((item) => item.agentWorktree && selection.has(itemKey(item, keys)))
+    .map((item) => item.path);
 
   for (const result of report.categories) {
     const first = result.items[0];
@@ -221,12 +233,13 @@ export function deriveOverview(
       if (isProtected) protectedCount += 1;
       if (item.safety === 'regenerates') {
         emeraldInCard = true;
-        if (!isProtected && !keys.duplicates.has(key)) emeraldKeys.push(key);
+        const covered = isCovered(item.path, selectedWorktrees);
+        if (!isProtected && !covered && !keys.duplicates.has(key)) emeraldKeys.push(key);
       } else if (!isProtected && item.unavailable === null) {
         // Not the user's call when protected or unavailable: nothing they decide here removes it.
         amberInCard += 1;
         amberCount += 1;
-        amberBytes += item.sizeBytes;
+        amberBytes += item.agentWorktree ? ownBytes(item, allItems) : item.sizeBytes;
       }
       if (selection.has(key)) {
         selectedBytes += item.sizeBytes;

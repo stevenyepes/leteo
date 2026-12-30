@@ -161,6 +161,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         };
         let scan = ScanResult::new(
             PathBuf::from("/home/ana"),

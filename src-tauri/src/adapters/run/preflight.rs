@@ -15,7 +15,7 @@ use leteo_core::domain::{
 
 use super::exec::step_command;
 use super::{PreflightContext, RunMove, RunStep};
-use crate::adapters::{df, scan};
+use crate::adapters::{df, scan, worktrees};
 
 /// Where the kernel lists the mounts Leteo sees now.
 pub const MOUNTINFO: &str = "/proc/self/mountinfo";
@@ -53,6 +53,8 @@ pub fn preflight_step(
 /// - a process in `procs` works inside the Step's paths: see [`in_use`];
 /// - its command names no path and its tool would now clean another one than
 ///   the user was shown, or cannot say: see [`preflight_tool`];
+/// - it removes an agent worktree that git would now refuse, or that holds
+///   something the user was not shown: see [`worktrees::preflight`];
 /// - a process in `procs` holds open a Move's source, or a single file the
 ///   Step removes, as a running VM holds its disk image, which `rm` and
 ///   libvirt would delete all the same:
@@ -73,7 +75,10 @@ pub fn preflight_live(
     }
     let Some(moving) = &step.moving else {
         return match preflight_tool(step, ctx) {
-            PreflightResult::Ok => open_file(step, procs),
+            PreflightResult::Ok => match preflight_worktree(step) {
+                PreflightResult::Ok => open_file(step, procs),
+                refused => refused,
+            },
             refused => refused,
         };
     };
@@ -81,6 +86,15 @@ pub fn preflight_live(
         return open;
     }
     preflight_fit(moving, ctx, mounts)
+}
+
+/// [`worktrees::preflight`] of the agent worktree `step` removes, if it
+/// removes one.
+fn preflight_worktree(step: &RunStep) -> PreflightResult {
+    match (&step.worktree, step.item_paths.first()) {
+        (Some(reviewed), Some(path)) => worktrees::preflight(path, reviewed),
+        _ => PreflightResult::Ok,
+    }
 }
 
 /// [`PreflightResult::OpenBy`] when a process holds open one of the files

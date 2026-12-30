@@ -128,6 +128,15 @@ const cases: { result: PreflightResult; expected: ResultView }[] = [
     expected: { ...changed, detail: '/shown → /moved' },
   },
   {
+    result: { kind: 'worktree-blocked', path: '/wt', reason: 'This worktree is locked in git.' },
+    expected: {
+      label: 'worktree kept',
+      tone: 'decision',
+      glyph: 'shield',
+      detail: '/wt · This worktree is locked in git.',
+    },
+  },
+  {
     result: { kind: 'device-changed', path: '/other-volume', recorded: 1, now: 2 },
     expected: { ...changed, detail: '/other-volume' },
   },

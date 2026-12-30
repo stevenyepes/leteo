@@ -438,7 +438,8 @@ owner kind, else **Repo** (slate), **Agent checkout** (cyan), **Worktree**
 (cyan) or **Build leftover** (emerald); an Item without an owner shows its
 kind in slate (D167). A worktree that is stale by D87's rule carries an amber
 **Stale worktree** flag beside its age (D166). The flag only labels; which
-rows start ticked is the Scan's alone (Departure 33). The header has no
+rows start ticked is the Scan's alone (Departure 33). A whole agent worktree is its own
+amber row with the badge **Agent worktree** (cyan), which wins over both (Departure 88). The header has no
 actions.
 
 Each Build artifacts Item carries an owner, shown as its badge, and Items are
@@ -1780,6 +1781,13 @@ Where the app knowingly differs from the canvas:
     (`.category-table__note`) and under its Step in the review sheet
     (`.review-sheet__step-hint`, `--text-xs`). It only warns: the row stays
     unticked and the command is unchanged (D309).
+88. **Agent worktrees say what they keep and lose.** The canvas has no such row. Under
+    its command, a worktree's row and its Step in the review sheet name the branch that
+    is kept, with its count of commits not pushed, and in amber the ignored files its
+    removal deletes (`.worktree-details`, `--text-xs`). The row names three files and
+    counts the rest; the review sheet names all. Its age reads "last commit N days ago".
+    While it is ticked, each row inside it is unticked and says "Goes with its worktree,
+    which is selected." (D315).
 
 ## Fonts
 
