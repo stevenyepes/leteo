@@ -8,10 +8,11 @@ it deletes anything, and nothing that needs judgement is pre-selected. When it i
 it reports two numbers: what it deleted and what space was actually freed. The two can
 differ, for example when btrfs snapshots still hold the data.
 
-**Status: pre-release, version 0.1.0 not yet published.** Leteo scans one Volume at a
-time and sorts what it finds into Build artifacts, Package caches, Containers, System &
-apps, and Large files & games. You pick Items, review the Plan with every
-command or path it will run, and start a Run. Steps that need root go through the polkit
+**Status: early releases (`0.x`), published on
+[GitHub](https://github.com/stevenyepes/leteo/releases).** Leteo scans one
+Volume at a time and sorts what it finds into Build artifacts, Package caches,
+Containers, System & apps, and Large files & games. You pick Items, review the Plan with
+every command or path it will run, and start a Run. Steps that need root go through the polkit
 `leteo-helper`, which runs only a closed list of operations. Each Run ends with a
 Reconciliation and can check for snapper snapshots that still hold the freed space.
 Leteo can also list and prune snapper snapshots, move a VM image or a large file to
@@ -40,10 +41,20 @@ Source: <https://github.com/stevenyepes/leteo>
 
 ## Installation
 
-There is no release yet. The `leteo-bin` AUR recipe is in
-[`packaging/aur/leteo-bin/`](packaging/aur/leteo-bin/). It repackages the `.deb`
-attached to each GitHub Release, so it cannot be installed until v0.1.0 is published.
-Until then, build from source with the commands below.
+`leteo-bin` is not on the AUR yet. Its recipe is in
+[`packaging/aur/leteo-bin/`](packaging/aur/leteo-bin/) and repackages the `.deb` attached
+to a [GitHub Release](https://github.com/stevenyepes/leteo/releases). To build and install
+it, with `base-devel` installed, run this from a clone of this repository. It builds in a
+temporary directory:
+
+```sh
+dir=$(mktemp -d) && cp packaging/aur/leteo-bin/PKGBUILD "$dir" && (cd "$dir" && makepkg -si)
+```
+
+The release's AppImage also runs, but its Steps that need root don't: they need the
+installed package's helper.
+
+To run Leteo from source instead, use the commands below.
 
 ## Commands
 

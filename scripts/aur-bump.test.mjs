@@ -88,6 +88,11 @@ done
   return fields;
 }
 
+// The version and deb hash the committed recipe is at; aur-bump.mjs moves both each release.
+const committed = sourcePkgbuild();
+const VERSION = committed.pkgver[0];
+const DEB_HASH = committed.sha256sums[0];
+
 describe('the PKGBUILD fields', () => {
   const f = sourcePkgbuild();
   const scalar = (name) => {
@@ -97,7 +102,7 @@ describe('the PKGBUILD fields', () => {
 
   test('name, version, release, description and url', () => {
     assert.equal(scalar('pkgname'), 'leteo-bin');
-    assert.equal(scalar('pkgver'), '0.1.0');
+    assert.match(scalar('pkgver'), /^\d+\.\d+\.\d+$/);
     assert.equal(scalar('pkgrel'), '1');
     assert.ok(scalar('pkgdesc').trim().length > 0, 'pkgdesc is empty');
     assert.equal(scalar('url'), 'https://github.com/stevenyepes/leteo');
@@ -116,16 +121,19 @@ describe('the PKGBUILD fields', () => {
   });
 
   test('the deb and the licence pinned to the tag are the sources', () => {
-    assert.equal(scalar('_debname'), 'Leteo_0.1.0_amd64.deb');
+    assert.equal(scalar('_debname'), `Leteo_${VERSION}_amd64.deb`);
     assert.deepEqual(f.source, [
-      'leteo-0.1.0.deb::https://github.com/stevenyepes/leteo/releases/download/v0.1.0/Leteo_0.1.0_amd64.deb',
-      'LICENSE-0.1.0::https://raw.githubusercontent.com/stevenyepes/leteo/v0.1.0/LICENSE',
+      `leteo-${VERSION}.deb::https://github.com/stevenyepes/leteo/releases/download/v${VERSION}/Leteo_${VERSION}_amd64.deb`,
+      `LICENSE-${VERSION}::https://raw.githubusercontent.com/stevenyepes/leteo/v${VERSION}/LICENSE`,
     ]);
   });
 
-  test('every source has a sha256 and none is SKIP', () => {
+  test('every source has a sha256 and none is SKIP or a placeholder', () => {
     assert.equal(f.sha256sums.length, f.source.length);
-    for (const sum of f.sha256sums) assert.match(sum, /^[0-9a-f]{64}$/);
+    for (const sum of f.sha256sums) {
+      assert.match(sum, /^[0-9a-f]{64}$/);
+      assert.doesNotMatch(sum, /^0+$/);
+    }
   });
 
   // aur-bump.mjs edits these lines with anchored regexes, so each must appear
@@ -144,8 +152,8 @@ describe('the PKGBUILD fields', () => {
   });
 });
 
-// The committed .SRCINFO is hand-written in `makepkg --printsrcinfo` layout
-// (makepkg is not here to produce it); it must say what the PKGBUILD says.
+// aur-bump.mjs writes the committed .SRCINFO with `makepkg --printsrcinfo`. CI has no
+// makepkg to regenerate it, so this checks that it says what the PKGBUILD says.
 test('.SRCINFO carries the PKGBUILD fields in makepkg layout', () => {
   const lines = readFileSync(join(dirname(PKGBUILD), '.SRCINFO'), 'utf8').split('\n');
   assert.equal(lines[0], 'pkgbase = leteo-bin');
@@ -178,7 +186,7 @@ test('.SRCINFO carries the PKGBUILD fields in makepkg layout', () => {
 });
 
 let cases = 0;
-// A scratch srcdir holding LICENSE-0.1.0 and the data.tar.* archives named in
+// A scratch srcdir holding LICENSE-<pkgver> and the data.tar.* archives named in
 // `archives`, each packed from a staging tree of the payload files (`omit`
 // drops one), plus an empty pkgdir.
 function payload({ omit, helperMode = 0o755, archives = ['data.tar.gz'] } = {}) {
@@ -207,7 +215,7 @@ function payload({ omit, helperMode = 0o755, archives = ['data.tar.gz'] } = {}) 
     // package() rejects a second archive before reading either.
     for (const name of archives.slice(1)) copyFileSync(join(src, archives[0]), join(src, name));
   }
-  writeFileSync(join(src, 'LICENSE-0.1.0'), 'MIT License\n');
+  writeFileSync(join(src, `LICENSE-${VERSION}`), 'MIT License\n');
   return { src, pkg };
 }
 
@@ -357,7 +365,7 @@ describe('aur-bump.mjs', () => {
     assert.equal(readFileSync(join(c.pkg, '.SRCINFO'), 'utf8'), CANNED);
     assert.ok(
       run.stdout.includes(
-        `✔ leteo-bin 0.1.0→0.2.0: Leteo_0.2.0_amd64.deb ${'0'.repeat(64)}→${FIXTURE_DEB}`,
+        `✔ leteo-bin ${VERSION}→0.2.0: Leteo_0.2.0_amd64.deb ${DEB_HASH}→${FIXTURE_DEB}`,
       ),
       run.stdout,
     );

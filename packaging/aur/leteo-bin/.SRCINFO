@@ -1,6 +1,6 @@
 pkgbase = leteo-bin
 	pkgdesc = Disk-space cleaner that shows exactly what it would remove before freeing it
-	pkgver = 0.1.0
+	pkgver = 0.2.1
 	pkgrel = 1
 	url = https://github.com/stevenyepes/leteo
 	arch = x86_64
@@ -15,9 +15,9 @@ pkgbase = leteo-bin
 	conflicts = leteo
 	options = !strip
 	options = !debug
-	source = leteo-0.1.0.deb::https://github.com/stevenyepes/leteo/releases/download/v0.1.0/Leteo_0.1.0_amd64.deb
-	source = LICENSE-0.1.0::https://raw.githubusercontent.com/stevenyepes/leteo/v0.1.0/LICENSE
-	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+	source = leteo-0.2.1.deb::https://github.com/stevenyepes/leteo/releases/download/v0.2.1/Leteo_0.2.1_amd64.deb
+	source = LICENSE-0.2.1::https://raw.githubusercontent.com/stevenyepes/leteo/v0.2.1/LICENSE
+	sha256sums = be08f50ce04cb2ef051a059dd21e8507e5588beef0cc423bf48ab8ae081ac97c
 	sha256sums = 1b22af9b4e31e0bfe4b868a8fa5a1b323ba834c85bcd0cec7db496c7a1912ce9
 
 pkgname = leteo-bin
