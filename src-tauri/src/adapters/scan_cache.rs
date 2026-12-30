@@ -526,6 +526,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         };
         let command = item.clean.display();
         let mut report = report(UUID, 1);
@@ -621,6 +622,9 @@ mod tests {
         assert_eq!(
             keys(item),
             [
+                // Null but for an agent worktree; an older file lacking the
+                // key is still this shape.
+                "agentWorktree",
                 "category",
                 "clean",
                 "command",

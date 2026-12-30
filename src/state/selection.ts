@@ -9,6 +9,7 @@ import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
 import { getSettings, protectingEntry } from '../lib/settings';
 import { type ItemKeys, itemKey, itemKeysOf, NO_KEYS, pathOfKey, qualifiedKey } from './itemKey';
 import { dropMoves, keepMovesWhere } from './moveQueue';
+import { isCovered, isWithin } from './worktrees';
 
 // The selected Items, by selection key (./itemKey): the Item's path, or a qualified key
 // when several Items share it. Every change publishes a new Set, so
@@ -44,6 +45,10 @@ import { dropMoves, keepMovesWhere } from './moveQueue';
 // Scan of their Volume completes: they are deselected, refused by the selection, and not
 // counted by the Overview.
 
+// An agent worktree is listed beside the Items inside it, and removing it removes them, so
+// the two are never selected together (D315): the last one ticked wins. Only
+// `setItemSelected` ticks a worktree, an amber Item, so it is where they are noted.
+
 /** The Items a Run removed, by qualified key, and the Volume they were on. */
 export interface RemovedInLastRun {
   volume: string;
@@ -51,6 +56,9 @@ export interface RemovedInLastRun {
 }
 
 let selection: ReadonlySet<string> = new Set();
+// Selection key → path of each worktree ticked; `publish` drops those no longer selected.
+const worktreeKeys = new Map<string, string>();
+let selectedWorktrees: readonly string[] = [];
 let protectedPaths: readonly string[] = [];
 let protectedGeneration = 0;
 /** A remembered choice: true to remove the Item, and when it was last chosen or seen. */
@@ -88,6 +96,8 @@ function notify(): void {
 
 function publish(next: ReadonlySet<string>): void {
   selection = next;
+  for (const key of worktreeKeys.keys()) if (!next.has(key)) worktreeKeys.delete(key);
+  selectedWorktrees = [...worktreeKeys.values()];
   notify();
 }
 
@@ -248,6 +258,15 @@ export function useSelection(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeSelection, getSelection, getSelection);
 }
 
+/** The paths of the selected agent worktrees; every Item inside one goes with it. */
+export function getSelectedWorktrees(): readonly string[] {
+  return selectedWorktrees;
+}
+
+export function useSelectedWorktrees(): readonly string[] {
+  return useSyncExternalStore(subscribeSelection, getSelectedWorktrees, getSelectedWorktrees);
+}
+
 /**
  * How many Items the last Scan or cached load took from the user's remembered choices
  * rather than from the pre-selection; 0 when none differed.
@@ -349,6 +368,7 @@ export function seedSelection(report: ScanReport): void {
     }
   }
   keptFromLastPlan = kept;
+  worktreeKeys.clear();
   if (changed) choicesChanged();
   publish(next);
 }
@@ -378,7 +398,14 @@ export function reseedSelectionDelta(before: ScanReport, after: ScanReport): voi
       if (prior === undefined || prior === item.preselected) continue;
       if (isEmerald(item) && remembered.has(qualifiedKey(item))) continue;
       if (!item.preselected) next.delete(key);
-      else if (isEmerald(item) && isSelectable(item) && isNamed(item, keys)) next.add(key);
+      else if (
+        isEmerald(item) &&
+        isSelectable(item) &&
+        isNamed(item, keys) &&
+        !isCovered(item.path, selectedWorktrees)
+      ) {
+        next.add(key);
+      }
     }
   }
   if (next.size !== selection.size || [...next].some((key) => !selection.has(key))) {
@@ -432,7 +459,8 @@ export function setCategorySelected(
  * results; amber Items are untouched, and protected, unavailable or unnamed ones are
  * cleared but never selected. `keys` are the report's (see ./itemKey). Selecting an Item
  * cancels its queued move. Each emerald Item selected or cleared is remembered for the
- * next seed.
+ * next seed. An Item inside a selected worktree is left as it is: it goes with the worktree,
+ * which only an explicit tick replaces.
  */
 export function setItemsSelected(
   items: readonly ScanItem[],
@@ -447,7 +475,11 @@ export function setItemsSelected(
     if (!on) {
       clear(next, item, key);
       remember(item, false);
-    } else if (isSelectable(item) && isNamed(item, keys)) {
+    } else if (
+      isSelectable(item) &&
+      isNamed(item, keys) &&
+      !isCovered(item.path, selectedWorktrees)
+    ) {
       next.add(key);
       selected.push(item.path);
       remember(item, true);
@@ -462,13 +494,20 @@ export function setItemsSelected(
  * protected, unavailable or unnamed Item in leaves the selection as it is; clearing one
  * still removes it. `keys` are the report's (see ./itemKey). Opting an Item in cancels its
  * queued move. The choice is remembered for the next seed only for an emerald Item: an
- * amber opt-in is never carried into a new Scan.
+ * amber opt-in is never carried into a new Scan. Opting an agent worktree in clears every
+ * Item and queued move inside it, and opting an Item in clears the worktree it is inside.
  */
 export function setItemSelected(item: ScanItem, on: boolean, keys: ItemKeys = NO_KEYS): void {
   if (on && !(isSelectable(item) && isNamed(item, keys))) return;
   const key = itemKey(item, keys);
   const next = new Set(selection);
   if (on) {
+    dropCovering(next, item.path);
+    if (item.agentWorktree) {
+      for (const other of next) if (isWithin(pathOfKey(other), item.path)) next.delete(other);
+      keepMovesWhere((path) => !isWithin(path, item.path));
+      worktreeKeys.set(key, item.path);
+    }
     next.add(key);
     dropMoves([item.path]);
   } else clear(next, item, key);
@@ -476,12 +515,18 @@ export function setItemSelected(item: ScanItem, on: boolean, keys: ItemKeys = NO
   publish(next);
 }
 
+/** Removes from `next` every selected worktree that `path` is, or is inside. */
+function dropCovering(next: Set<string>, path: string): void {
+  for (const [key, root] of worktreeKeys) if (isWithin(path, root)) next.delete(key);
+}
+
 /**
- * Unticks the removal of every Item at `path`, as queueing a move does; publishes only if
- * one was ticked.
+ * Unticks the removal of every Item at `path`, and of a worktree it is inside, as queueing a
+ * move does; publishes only if one was ticked.
  */
 export function deselectPath(path: string): void {
   const next = new Set([...selection].filter((key) => pathOfKey(key) !== path));
+  dropCovering(next, path);
   if (next.size !== selection.size) publish(next);
 }
 
@@ -489,7 +534,8 @@ export function deselectPath(path: string): void {
  * Closes a Run: deselects every Item of `report` whose selection key is in `keys`, the
  * Items whose Steps ended `done`, and marks them removed in last Run until a Scan of the
  * report's Volume completes. Marks from an earlier Run on the same Volume are kept; marks
- * on another Volume are replaced. Remembered choices are left as they are.
+ * on another Volume are replaced. Remembered choices are left as they are. Every Item inside
+ * a removed worktree went with it, so it is marked too.
  */
 export function markRemovedInLastRun(report: ScanReport, keys: readonly string[]): void {
   const volume = report.volume.uuid;
@@ -497,10 +543,14 @@ export function markRemovedInLastRun(report: ScanReport, keys: readonly string[]
   const wanted = new Set(keys);
   const marked = new Set(removedInLastRun?.volume === volume ? removedInLastRun.keys : []);
   const next = new Set(selection);
+  const worktrees = report.categories
+    .flatMap((result) => result.items)
+    .filter((item) => item.agentWorktree && wanted.has(itemKey(item, reportKeys)))
+    .map((item) => item.path);
   for (const result of report.categories) {
     for (const item of result.items) {
       const key = itemKey(item, reportKeys);
-      if (!wanted.has(key)) continue;
+      if (!wanted.has(key) && !isCovered(item.path, worktrees)) continue;
       marked.add(qualifiedKey(item));
       clear(next, item, key);
     }
@@ -554,5 +604,6 @@ export function resetSelection(): void {
   choiceWrites = Promise.resolve();
   keptFromLastPlan = 0;
   removedInLastRun = null;
+  worktreeKeys.clear();
   publish(new Set());
 }

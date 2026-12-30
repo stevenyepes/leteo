@@ -531,3 +531,47 @@ describe('BuildArtifacts', () => {
     ).toHaveAccessibleDescription(/protected/);
   });
 });
+
+describe('BuildArtifacts with an agent worktree', () => {
+  afterEach(() => {
+    act(() => {
+      resetScan();
+      resetSelection();
+      resetSettings();
+    });
+    if (defaultInvoke) vi.mocked(invoke).mockImplementation(defaultInvoke);
+  });
+
+  it('shows what it holds, and that a selected one takes its build output along', async () => {
+    const root = '/srv/app/.claude/worktrees/fix';
+    const target = scanItem(`${root}/target`);
+    const worktree = scanItem(root, {
+      safety: 'your-call',
+      sizeBytes: 15_000_000,
+      staleness: { kind: 'explicit', at: nowSecs() - 3 * DAY_SECS },
+      owner: owner('worktree'),
+      agentWorktree: {
+        main: '/srv/app',
+        branch: 'fix',
+        unpushed: 1,
+        ignored: ['.env', 'a', 'b', 'c'],
+      },
+    });
+    await loadReport(report([category('cargo', [target]), category('agent', [worktree])]));
+    render(<BuildArtifacts volume={volume} onNavigate={navigate} />);
+
+    expect(row(root)).toHaveTextContent('Agent worktree');
+    expect(row(root)).toHaveTextContent('last commit 3 days ago');
+    expect(row(root)).toHaveTextContent('Branch fix is kept, with 1 commit not pushed.');
+    expect(row(root)).toHaveTextContent('and 1 more');
+    const toggle = (path: string) => within(row(path)).getByRole('button', { pressed: undefined });
+    fireEvent.click(toggle(target.path));
+    expect(toggle(target.path)).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(toggle(root));
+    expect(toggle(root)).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle(target.path)).toHaveAttribute('aria-pressed', 'false');
+    expect(row(target.path)).toHaveTextContent('Goes with its worktree');
+    expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
+  });
+});

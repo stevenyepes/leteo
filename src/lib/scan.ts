@@ -129,6 +129,21 @@ export interface SteamGame {
   library: string;
 }
 
+/** What git says about the agent worktree an Item is. */
+export interface AgentWorktree {
+  /** The main repository it is a worktree of. */
+  main: string;
+  /** The branch it has checked out, which its removal keeps; `null` when detached or unknown. */
+  branch: string | null;
+  /** How many of its commits no remote-tracking branch holds; `null` when unknown. */
+  unpushed: number | null;
+  /**
+   * The ignored files and folders in it that are not known build output, relative to it.
+   * Its removal deletes them, so each is shown before the user agrees.
+   */
+  ignored: string[];
+}
+
 /** One concrete path inside a Category, with its size and how it is removed. */
 export interface Item {
   path: string;
@@ -171,6 +186,11 @@ export interface Item {
    * builds lack it.
    */
   game?: SteamGame | null;
+  /**
+   * Set only for an Item of the agent worktrees pass. Its size includes the Items listed
+   * inside it. Optional: Scans cached by older builds lack it.
+   */
+  agentWorktree?: AgentWorktree | null;
 }
 
 /** One Item as a Scan lists it: the Item's fields, flat, beside its own. */
@@ -390,6 +410,17 @@ function isStaleness(value: unknown): boolean {
   }
 }
 
+function isAgentWorktree(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.main === 'string' &&
+    (value.branch === null || typeof value.branch === 'string') &&
+    (value.unpushed === null || isFiniteNumber(value.unpushed)) &&
+    Array.isArray(value.ignored) &&
+    value.ignored.every((path) => typeof path === 'string')
+  );
+}
+
 function isScanItem(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -400,6 +431,9 @@ function isScanItem(value: unknown): boolean {
     typeof value.protected === 'boolean' &&
     typeof value.sizeComplete === 'boolean' &&
     (value.readOnlyDirs === undefined || typeof value.readOnlyDirs === 'boolean') &&
+    (value.agentWorktree === undefined ||
+      value.agentWorktree === null ||
+      isAgentWorktree(value.agentWorktree)) &&
     typeof value.orphaned === 'boolean' &&
     (value.unavailable === null || typeof value.unavailable === 'string') &&
     isStaleness(value.staleness) &&

@@ -15,6 +15,7 @@ import { beginRun, useRun } from '../state/run';
 import { useScan } from '../state/scan';
 import { FINISH_SCAN_REASON } from '../state/scanProgress';
 import { deselectKeys, useSelection } from '../state/selection';
+import { worktreesByPath } from '../state/worktrees';
 import { ReviewSheet } from './ReviewSheet';
 import type { VolumeOption } from './VolumePicker';
 
@@ -103,6 +104,7 @@ export function ReviewProvider({
     [shown, selection, queuedMoves],
   );
   const readOnly = useMemo(() => readOnlyPaths(shown), [shown]);
+  const worktrees = useMemo(() => worktreesByPath(shown), [shown]);
   const canReview = Boolean(shown && run.phase !== 'scanning' && activeRun.phase !== 'running');
   const disabledReason =
     activeRun.phase === 'running'
@@ -195,6 +197,7 @@ export function ReviewProvider({
           moves={active.moves}
           mountPoint={active.mountPoint}
           readOnly={readOnly}
+          worktrees={worktrees}
           onClose={close}
           onLeaveOut={(keys, movePaths) => {
             // The user's own choice, made in the sheet: their selection follows it.

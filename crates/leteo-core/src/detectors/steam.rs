@@ -224,6 +224,7 @@ fn game_item(library: &Path, manifest: AppManifest) -> Item {
         })
         .collect();
     Item {
+        agent_worktree: None,
         path,
         category: GAME_CATEGORY,
         safety: Safety::YourCall,

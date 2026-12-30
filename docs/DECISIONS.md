@@ -8002,3 +8002,35 @@ the session directory holds a file.
 | lists the same name at another path | shown, not selectable |
 
 Doubt never becomes an `rm`: removing a volume behind libvirt leaves its pool wrong.
+
+## 2026-12-30 — D315: agent worktrees are Items, removed by `git worktree remove` (Gate, approved; extends D22, D64, D69)
+
+Coding agents leave linked worktrees behind, often holding gigabytes. A linked worktree
+is listed when it is under a `.claude/worktrees` folder, under `~/.codex/worktrees`, or
+under an Agent checkout root. One made anywhere else is the user's own and never listed.
+Codex documents its folder but not the depth below it, so any depth matches.
+
+- **A post-pass (`agent-worktree`), not a registry detector.** A detector claims a
+  directory whole, which would hide the `target/` and `node_modules` inside. The walk
+  still descends; the worktree is one more amber Item, never pre-selected, sized whole.
+- **`git -C <main> worktree remove -- <path>`, never `--force`.** `USER_PROGRAMS` pins
+  that exact shape. Git refuses a dirty or locked worktree, and keeps the branch.
+- **Git loses two things without a word**, so Leteo handles them: ignored files that are
+  not known build output are listed before the user agrees, and a detached HEAD whose
+  commit no branch or tag holds is blocked. An unknown name is shown, not assumed safe.
+- **Anything git cannot answer blocks the Item**: no `/usr/bin/git`, a failed or
+  unrecognised answer, a worktree its repository no longer lists, or one holding another.
+- **Preflight asks git again.** It refuses (`worktree-blocked`) what is blocked by then,
+  and any ignored file that was not in the reviewed list. It asks for untracked files by
+  flag, since `status.showUntrackedFiles=no` also hides them from git's own check.
+- **Overlap.** Ticking a worktree clears the Items and moves inside it; ticking one of
+  those clears the worktree; Select all leaves them alone. The Plan refuses both together,
+  and a move out of a tree another Step removes. Totals count shared bytes once.
+
+Git runs with `--no-optional-locks` and `core.fsmonitor=false`, so a Scan takes no lock
+and starts no monitor. A repository's own filter commands, such as Git LFS, may still run,
+as they do for any `git status`.
+
+Rejected: **`rm -rf` then `git worktree prune`**, which skips git's checks; **`--force`**;
+**deleting the branch too**, which can lose commits. Left out: registrations whose folder
+is already gone, which free nothing.

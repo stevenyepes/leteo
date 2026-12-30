@@ -102,6 +102,13 @@ export function describeResult(result: PreflightResult): ResultView {
         glyph: 'changed',
         detail: `${result.path} → ${result.cleans}`,
       };
+    case 'worktree-blocked':
+      return {
+        label: 'worktree kept',
+        tone: 'decision',
+        glyph: 'shield',
+        detail: `${result.path} · ${result.reason}`,
+      };
     case 'gate-not-available-yet':
       return { label: 'not available yet', tone: 'inert', glyph: 'lock' };
     case 'gate-asks-polkit':

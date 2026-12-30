@@ -21,8 +21,11 @@ const OWNER_BADGES: Record<OwnerKind, CategoryBadge> = {
 
 const ORPHAN_BADGE: CategoryBadge = { label: 'Orphan', tone: 'emerald' };
 
-// Orphan wins over the owner; an Item without one, as in an older cached Scan, shows its kind.
+const AGENT_WORKTREE_BADGE: CategoryBadge = { label: 'Agent worktree', tone: 'cyan' };
+
+// A whole worktree is told apart from the build output inside it. Orphan wins over the owner; an Item without one, as in an older cached Scan, shows its kind.
 function badgeFor(item: ScanItem): CategoryBadge {
+  if (item.agentWorktree) return AGENT_WORKTREE_BADGE;
   if (item.orphaned) return ORPHAN_BADGE;
   const kind = item.owner?.kind;
   const badge = kind ? OWNER_BADGES[kind] : undefined;

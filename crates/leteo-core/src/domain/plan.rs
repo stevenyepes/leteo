@@ -170,7 +170,7 @@ impl Step {
     /// remove-path refusals read them: the `rm` operands, the `find`
     /// starting points, the `cargo clean --target-dir`, the
     /// `uv cache clean --cache-dir`, the `pip cache purge --cache-dir` and the
-    /// `virsh vol-delete` volume.
+    /// `virsh vol-delete` volume and the `git worktree remove` worktree.
     /// A `RemoveTree` Item's path shows up as its `rm` operand, a
     /// `RemoveReadOnlyTree` Item's as its `chmod` and `rm` operand, once, and
     /// a Move
@@ -551,7 +551,7 @@ impl Plan {
     ///
     /// The selection is a set: order and repeats do not matter. Items with
     /// the same Category and the same [`CleanMethod::commands`] share one
-    /// Step, except that a `rm`, `find`, `cargo` or `virsh` command never merges.
+    /// Step, except that a `rm`, `find`, `cargo`, `virsh` or `git` command never merges.
     /// `SnapperDelete` Items of one Category and config share one Step that
     /// deletes every snapshot they name, ascending and once each.
     /// User-level Steps come first, then gated ones; each group is sorted by
@@ -617,6 +617,7 @@ impl Plan {
                 return Err(PlanError::MovedAndRemoved { id: request.item });
             }
             let step = build_move_step(scan, request)?;
+            check_move_survives(&step, request.item, &steps)?;
             if let StepKind::Move { destination, .. } = &step.kind {
                 if !destinations.insert(destination.clone()) {
                     return Err(PlanError::DuplicateMoveDestination {
@@ -778,6 +779,10 @@ enum Tail {
         allowed: &'static [&'static str],
         required: &'static [&'static str],
     },
+    /// Exactly `<main> worktree remove -- <path>`, after `git -C`: both paths
+    /// absolute, canonical and free of `..`, and `<main>` not inside
+    /// `<path>`. No `--force` fits, so git keeps its own refusals.
+    WorktreeRemove,
     /// Exactly this many operands, none empty or starting with `-`.
     /// [`check_named_removal`] then holds them to the Item's own path.
     Names(usize),
@@ -870,6 +875,9 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
             required: &["--cache-folder"],
         },
     ),
+    // An agent worktree's removal, never forced: git itself refuses a dirty
+    // or locked one, and keeps its branch (D315).
+    ("git", &["-C"], Tail::WorktreeRemove),
     ("bun", &["pm", "cache", "rm"], Tail::Empty),
     ("conda", &["clean", "--all", "-y"], Tail::Empty),
     (
@@ -1060,6 +1068,7 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
                 && end.iter().zip(*suffix).all(|(arg, want)| arg == want);
         }
         Tail::Empty => return rest.is_empty(),
+        Tail::WorktreeRemove => return worktree_removed(rest).is_some(),
         Tail::Names(count) => {
             return rest.len() == *count && rest.iter().all(|name| is_name(name));
         }
@@ -1090,6 +1099,23 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
         }
     }
     required.iter().all(|flag| seen.contains(flag))
+}
+
+/// The worktree that `rest`, what follows `git -C`, removes: `rest` is
+/// exactly `<main> worktree remove -- <path>`, as [`Tail::WorktreeRemove`]
+/// describes. `None` for anything else.
+fn worktree_removed(rest: &[String]) -> Option<&str> {
+    let [main, worktree, remove, end, path] = rest else {
+        return None;
+    };
+    let exact = |p: &str| lexical_reason(Path::new(p)).is_none() && is_canonical(p);
+    (worktree == "worktree"
+        && remove == "remove"
+        && end == "--"
+        && exact(main)
+        && exact(path)
+        && !Path::new(main).starts_with(path))
+    .then_some(path.as_str())
 }
 
 /// Whether `name` is an operand a program cannot read as an option.
@@ -1222,6 +1248,12 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
         name if is_treeless(name) => return Err(UnsafePath::MissingOperand),
         "virsh" => operands_after(args, VIRSH_VOL_DELETE).ok_or(UnsafePath::MissingOperand)?,
         "find" => find_start_points(args),
+        "git" => args
+            .split_first()
+            .filter(|(flag, _)| *flag == "-C")
+            .and_then(|(_, rest)| worktree_removed(rest))
+            .map(|path| vec![path])
+            .ok_or(UnsafePath::MissingOperand)?,
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
         "uv" | "pip" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
         // npm clears only `<cache>/_cacache`, but the whole `--cache` dir is
@@ -1246,7 +1278,7 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
 /// it removes in the tool's own terms and could mean something else than the
 /// Item's path: one of the [`TOOLCHAIN_MANAGERS`] unless
 /// [`uninstalls_exactly`] says it removes that path and no other, and a
-/// `virsh vol-delete` of another path. Any other command passes.
+/// `virsh vol-delete` or `git worktree remove` of another path. Any other command passes.
 fn check_named_removal(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(), PlanError> {
     let (argv, shown_at) = match &item.clean {
         CleanMethod::ToolCommand { argv } => (argv, item.path.as_path()),
@@ -1254,7 +1286,7 @@ fn check_named_removal(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(),
         _ => return Ok(()),
     };
     let exact = match argv.first().map(|program| basename(program)) {
-        Some("virsh") => argv.last().is_some_and(|path| item.path == Path::new(path)),
+        Some("virsh" | "git") => argv.last().is_some_and(|path| item.path == Path::new(path)),
         Some(program) if TOOLCHAIN_MANAGERS.contains(&program) => {
             uninstalls_exactly(argv, &item.path, scan.home())
         }
@@ -1343,6 +1375,26 @@ fn check_user_steps(groups: &[Group<'_>]) -> Result<(), PlanError> {
         }
     }
     Ok(())
+}
+
+/// Refuses, as [`PlanError::OverlappingRemoval`], a Move Step whose source
+/// lies in a tree that one of `steps` removes: that Step could run first and
+/// delete the file the user asked to keep elsewhere (D315).
+fn check_move_survives(step: &Step, moved: ItemId, steps: &[Step]) -> Result<(), PlanError> {
+    let StepKind::Move { source, .. } = &step.kind else {
+        return Ok(());
+    };
+    let remover = steps
+        .iter()
+        .filter(|s| !matches!(s.kind, StepKind::Move { .. }))
+        .find(|s| s.removed_operands().iter().any(|t| source.starts_with(t)));
+    match remover.and_then(|s| s.item_ids.first()) {
+        Some(&outer) => Err(PlanError::OverlappingRemoval {
+            outer,
+            inner: moved,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Whether a tree of `outer` equals or holds a tree of `inner`.
@@ -1551,9 +1603,9 @@ fn never_merges(clean: &CleanMethod) -> bool {
         | CleanMethod::RemoveReadOnlyTree { .. }
         | CleanMethod::ToolCommandAt { .. }
         | CleanMethod::InSteam { .. } => true,
-        CleanMethod::ToolCommand { argv } => argv
-            .first()
-            .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo" | "virsh")),
+        CleanMethod::ToolCommand { argv } => argv.first().is_some_and(|program| {
+            matches!(basename(program), "rm" | "find" | "cargo" | "virsh" | "git")
+        }),
         CleanMethod::Privileged { .. } => false,
     }
 }
@@ -1922,6 +1974,7 @@ mod tests {
             toolchain: None,
             snapshot: None,
             game: None,
+            agent_worktree: None,
         }
     }
 

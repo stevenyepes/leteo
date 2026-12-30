@@ -8,6 +8,7 @@ import {
   type StepId,
   type StepPreflight,
 } from '../lib/run';
+import type { AgentWorktree } from '../lib/scan';
 import {
   countResults,
   describeResult,
@@ -28,6 +29,7 @@ import {
   PauseIcon,
   ShieldIcon,
 } from './icons';
+import { WorktreeDetails } from './WorktreeDetails';
 
 interface ReviewSheetProps {
   paths: readonly string[];
@@ -39,6 +41,8 @@ interface ReviewSheetProps {
    * carries the read-only hint, since it may fail partway.
    */
   readOnly?: ReadonlySet<string>;
+  /** The Scan's agent worktrees, by path: a Step removing one says what goes with it. */
+  worktrees?: ReadonlyMap<string, AgentWorktree>;
   onClose(): void;
   /**
    * The user left Steps out: `keys` are the selection keys and `movePaths` the queued moves
@@ -89,6 +93,7 @@ export function ReviewSheet({
   moves,
   mountPoint,
   readOnly,
+  worktrees,
   onClose,
   onLeaveOut,
   onStartRun,
@@ -318,6 +323,11 @@ export function ReviewSheet({
                   // A Move runs as the user and is approved here, never through polkit (D262).
                   const isMove = step.kind.kind === 'move';
                   const gated = step.needsRoot && !isMove;
+                  // By its command: another Item, such as a bytecode cache, may sit at the root.
+                  const worktree =
+                    step.kind.kind === 'user-command' && step.kind.argv[0] === 'git'
+                      ? worktrees?.get(step.itemPaths[0] ?? '')
+                      : undefined;
                   return (
                     <li
                       className={`review-sheet__step${gated ? ' review-sheet__step--gated' : ''}${isMove ? ' review-sheet__step--move' : ''}`}
@@ -347,6 +357,7 @@ export function ReviewSheet({
                         ) : (
                           <code className="mono review-sheet__display">{step.display}</code>
                         )}
+                        {worktree && <WorktreeDetails worktree={worktree} />}
                         {readOnly && step.itemPaths.some((path) => readOnly.has(path)) && (
                           <span className="review-sheet__step-hint">{READ_ONLY_HINT}</span>
                         )}

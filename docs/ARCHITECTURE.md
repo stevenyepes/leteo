@@ -202,6 +202,7 @@ crate.
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
 │           │   ├── podman.rs          podman system df into Containers Items; claims ~/.local/share/containers/storage (D238)
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
+│           │   ├── agent_worktree.rs  is_agent_worktree(), judge(), changed_since_review(), item(): the agent worktrees post-pass over what git says of each (D315)
 │           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB on disk, Large files & games (D238, D252, D254)
 │           │   ├── large_file.rs      largest(): the largest-unclaimed-files post-pass, the 50 largest over 512 MiB on disk, amber, Large files & games (D253, D254)
 │           │   ├── steam.rs           games(): the Steam games post-pass over app manifests, unavailable InSteam Items; PREFIX and SHADER_CACHE: compatdata/<appid> and shadercache/<appid> in every library_roots() library (D272, D273)
@@ -248,7 +249,7 @@ crate.
 │               ├── snapshots.rs       running_snapshots(), default_snapshot(): snapper numbers; parse_subvolume_list(), parse_qgroup_show(), classify_qgroup_show(), exclusive_by_snapshot(): btrfs snapshots and their qgroups
 │               ├── snapper.rs         parse_snapper_csv(): snapper --csvout list output into SnapperRows, columns found by header name; config_subvolume(): a config file's SUBVOLUME (D251)
 │               ├── cargo_config.rs    target_dir(): build.target-dir from a cargo config (D89)
-│               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog
+│               ├── git.rs             gitdir(), last_line(), reflog_time(), main_repo(): worktree .git file and reflog; status(), worktree_list(): git porcelain output
 │               ├── go_env.rs          path(): one go env GOCACHE / GOMODCACHE line into the cache path (D280)
 │               ├── docker.rs          parse_system_df(), parse_size(), classify_failure(): docker system df and its stderr
 │               ├── podman.rs          parse_system_df(): podman system df, read by docker's row parser (D238)
@@ -287,6 +288,7 @@ crate.
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
 │       │   ├── tool_env.rs    moving_vars(): the variables a program must not inherit, by program (D311)
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
+│       │   ├── worktrees.rs   inspect(), preflight(): asks git about an agent worktree, for a Scan and before a Step (D315)
 │       │   ├── df.rs          readings(): one df -B1 --output=avail,used per touched mount point; avail(): one --output=avail for a Move's target; None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe; subvolumes(): each config's SUBVOLUME (D306)
 │       │   ├── steam.rs       installed(): read-only probe for an executable steam on an absolute PATH entry or the com.valvesoftware.Steam Flatpak app directory; runs no process
@@ -547,7 +549,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   its mtime (D238, D252). The walk feeds `vm_image`, `large_file` (D254)
   and `libvirt` (D314). `detectors/steam.rs` holds two detectors and
   `games()`, a post-pass over the Steam app manifests the engine reads, which
-  nothing feeds yet (D272). `detectors/gradle.rs` holds three detectors and
+  nothing feeds yet (D272). `detectors/agent_worktree.rs` is a post-pass over the
+  linked worktrees the walk reached, listed beside the Items inside them (D315). `detectors/gradle.rs` holds three detectors and
   `detectors/maven.rs` two (D279).
 - `detectors/scan.rs` is not a detector either. It assembles a Scan's findings
   into a `ScanReport`, and gives the paths a rescan starts from (`known_roots`).

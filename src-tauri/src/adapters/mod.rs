@@ -46,6 +46,7 @@ pub mod snapshots;
 pub mod steam;
 pub mod tool_env;
 pub mod volumes;
+pub mod worktrees;
 
 #[cfg(test)]
 mod tests {

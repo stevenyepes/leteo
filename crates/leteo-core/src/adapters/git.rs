@@ -1,5 +1,7 @@
 //! The parsers for the small git files a Scan reads: the `.git` file of a
-//! linked worktree, and the last line of a reflog (`logs/HEAD`).
+//! linked worktree, and the last line of a reflog (`logs/HEAD`); and for what
+//! git prints about an agent worktree: its status and its repository's
+//! worktrees.
 //!
 //! They only turn text and paths into values. The engine reads the files,
 //! bounded, and resolves a relative `gitdir` against the directory that holds
@@ -63,9 +65,144 @@ pub fn main_repo(gitdir: &Path) -> Option<PathBuf> {
     (!main.as_os_str().is_empty()).then(|| main.to_path_buf())
 }
 
+/// What `git status --porcelain=v2 --branch --ignored -z` says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Status {
+    /// The commit checked out; `None` before the first commit.
+    pub head: Option<String>,
+    /// The branch checked out; `None` for a detached HEAD.
+    pub branch: Option<String>,
+    /// Whether anything is changed, staged, unmerged or untracked.
+    pub dirty: bool,
+    /// The ignored paths as git prints them: relative, and a folder ignored
+    /// whole as one entry ending in `/`.
+    pub ignored: Vec<String>,
+}
+
+/// Parses `git status --porcelain=v2 --branch --ignored -z`. `None` when a
+/// record is not one the format has, or a branch header is missing: what is
+/// not understood must never read as clean.
+pub fn status(text: &str) -> Option<Status> {
+    let mut status = Status::default();
+    let (mut saw_head, mut saw_branch) = (false, false);
+    let mut records = text.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let (kind, rest) = record.split_once(' ')?;
+        match kind {
+            "#" => {
+                if let Some(oid) = rest.strip_prefix("branch.oid ") {
+                    saw_head = true;
+                    status.head = (oid != "(initial)").then(|| oid.to_owned());
+                } else if let Some(name) = rest.strip_prefix("branch.head ") {
+                    saw_branch = true;
+                    status.branch = (name != "(detached)").then(|| name.to_owned());
+                }
+            }
+            "!" => status.ignored.push(rest.to_owned()),
+            "1" | "u" | "?" => status.dirty = true,
+            "2" => {
+                status.dirty = true;
+                // A rename's old path is a record of its own.
+                records.next()?;
+            }
+            _ => return None,
+        }
+    }
+    (saw_head && saw_branch).then_some(status)
+}
+
+/// One worktree `git worktree list --porcelain -z` lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedWorktree {
+    /// Its root.
+    pub path: PathBuf,
+    /// Whether it is locked.
+    pub locked: bool,
+}
+
+/// Parses `git worktree list --porcelain -z`, the main worktree first.
+pub fn worktree_list(text: &str) -> Vec<ListedWorktree> {
+    let mut listed: Vec<ListedWorktree> = Vec::new();
+    for line in text.split('\0') {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            listed.push(ListedWorktree {
+                path: PathBuf::from(path),
+                locked: false,
+            });
+        } else if line == "locked" || line.starts_with("locked ") {
+            if let Some(last) = listed.last_mut() {
+                last.locked = true;
+            }
+        }
+    }
+    listed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_reads_the_branch_changes_and_ignored_paths() {
+        let clean =
+            "# branch.oid abc\0# branch.head feat/x\0# branch.ab +1 -0\0! .env\0! target/\0";
+        assert_eq!(
+            status(clean),
+            Some(Status {
+                head: Some("abc".into()),
+                branch: Some("feat/x".into()),
+                dirty: false,
+                ignored: vec![".env".into(), "target/".into()],
+            })
+        );
+        let head = "# branch.oid abc\0# branch.head (detached)\0";
+        assert_eq!(status(head).and_then(|s| s.branch), None);
+        for change in [
+            "1 .M N... 100644 100644 100644 a a f\0",
+            "u UU N... 1 2 3 4 a b c f\0",
+            "? new.txt\0",
+            // The old path of a rename must not read as an ignored file.
+            "2 R. N... 100644 100644 100644 a a R100 new\0! old\0",
+        ] {
+            let read = status(&format!("{head}{change}")).unwrap();
+            assert!(read.dirty, "{change:?}");
+            assert!(read.ignored.is_empty(), "{change:?}");
+        }
+        let unborn = status("# branch.oid (initial)\0# branch.head main\0").unwrap();
+        assert_eq!(unborn.head, None);
+    }
+
+    #[test]
+    fn a_status_that_is_not_understood_is_none_never_clean() {
+        for text in [
+            "",
+            "garbage",
+            "# branch.oid abc\0",
+            "# branch.head main\0",
+            "# branch.oid abc\0# branch.head main\0x y\0",
+        ] {
+            assert_eq!(status(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn worktree_list_reads_each_path_and_lock() {
+        let text = "worktree /r\0HEAD a\0branch refs/heads/main\0\0\
+                    worktree /r/w t\0HEAD b\0detached\0locked in use\0\0\
+                    worktree /r/x\0HEAD c\0detached\0locked\0\0";
+        let read: Vec<_> = worktree_list(text)
+            .into_iter()
+            .map(|w| (w.path.display().to_string(), w.locked))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("/r".to_string(), false),
+                ("/r/w t".to_string(), true),
+                ("/r/x".to_string(), true)
+            ]
+        );
+    }
 
     #[test]
     fn a_worktree_git_file_yields_its_gitdir() {

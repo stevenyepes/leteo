@@ -132,6 +132,7 @@ fn unused(walked: &Item, detector: &'static Detector, clean: CleanMethod) -> Ite
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     }
 }
 

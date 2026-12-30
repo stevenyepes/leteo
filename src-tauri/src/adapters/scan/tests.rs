@@ -21,8 +21,9 @@ use leteo_core::detectors::{
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
-    Owner as ItemOwner, OwnerKind, Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety,
-    ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepKind, VolumeMount, UV_CACHE,
+    Owner as ItemOwner, OwnerKind, Pin, Plan, PlanError, PreflightResult, PrivilegedOp,
+    ProbeReading, Safety, ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepKind,
+    VolumeMount, UV_CACHE,
 };
 
 use super::*;
@@ -496,7 +497,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
     let mut expected: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
     expected.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
-    expected.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
+    expected.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID, agent_worktree::ID]);
     assert_eq!(ids, expected);
 
     let trash = &report.categories[1];
@@ -1159,6 +1160,7 @@ fn snapshot(config: &str, number: u32) -> ScanItem {
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     };
     let command = item.clean.display();
     ScanItem {
@@ -2614,6 +2616,7 @@ fn item_per_line(run: ProbeRun<'_>, _: Vec<(Item, bool)>, _: &HostContext) -> Fi
                 toolchain: None,
                 snapshot: None,
                 game: None,
+                agent_worktree: None,
             };
             (item, true)
         })
@@ -2892,7 +2895,8 @@ fn a_disabled_probe_detector_is_not_run() {
             vm_image::ID,
             large_file::ID,
             libvirt::SESSION_ID,
-            libvirt::SYSTEM_ID
+            libvirt::SYSTEM_ID,
+            agent_worktree::ID
         ]
     );
 
@@ -2907,7 +2911,8 @@ fn a_disabled_probe_detector_is_not_run() {
             vm_image::ID,
             large_file::ID,
             libvirt::SESSION_ID,
-            libvirt::SYSTEM_ID
+            libvirt::SYSTEM_ID,
+            agent_worktree::ID
         ]
     );
 }
@@ -4270,4 +4275,147 @@ fn a_scan_lists_podmans_reclaimable_kinds_from_its_probe() {
     assert_eq!(found.error, None);
     let labels: Vec<&str> = found.items.iter().map(|i| i.item.label).collect();
     assert_eq!(labels, ["Unused images", "Dangling images and build cache"]);
+}
+
+/// Runs git in `dir`, away from the user's config, and fails on an error.
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+/// `root/home/app`, a repository ignoring `target/` and `.env`.
+fn agent_repo(root: &Path) -> PathBuf {
+    let app = root.join("home/app");
+    write(&app.join("Cargo.toml"), b"[package]");
+    write(&app.join(".gitignore"), b"target/\n.env\n.claude/\n");
+    git(&app, &["init", "-q", "-b", "main"]);
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-q", "-m", "init"]);
+    app
+}
+
+fn agent_worktree(app: &Path, name: &str) -> PathBuf {
+    let path = app.join(".claude/worktrees").join(name);
+    let at = path.display().to_string();
+    git(app, &["worktree", "add", "-q", "-b", name, &at]);
+    path
+}
+
+fn worktree_items(report: &ScanReport) -> Vec<&ScanItem> {
+    items(report)
+        .into_iter()
+        .filter(|i| i.item.detector == agent_worktree::ID)
+        .collect()
+}
+
+#[test]
+fn a_scan_lists_agent_worktrees_beside_the_build_output_inside_them() {
+    let root = fixture();
+    let app = agent_repo(&root);
+    let clean = agent_worktree(&app, "clean");
+    let target = clean.join("target");
+    write(
+        &target.join("CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo\n",
+    );
+    write(&target.join("debug/app"), &noise(256 * 1024, 3));
+    write(&clean.join(".env"), b"KEY=1");
+    let dirty = agent_worktree(&app, "dirty");
+    write(&dirty.join("new.txt"), b"x");
+    let mine = root.join("home/mine");
+    git(
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &mine.display().to_string(),
+        ],
+    );
+    settle(&[target.join("debug/app")]);
+
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    let found = worktree_items(&report);
+    let paths: BTreeSet<&Path> = found.iter().map(|i| i.item.path.as_path()).collect();
+    assert_eq!(paths, BTreeSet::from([clean.as_path(), dirty.as_path()]));
+
+    let item = found.iter().find(|i| i.item.path == clean).unwrap();
+    assert!(!item.preselected);
+    assert_eq!(item.item.unavailable, None);
+    assert_eq!(item.item.size_bytes, du(&clean));
+    let shown = item.item.agent_worktree.as_ref().unwrap();
+    assert_eq!(shown.branch.as_deref(), Some("clean"));
+    assert_eq!(shown.ignored, [".env"]);
+    let blocked = found.iter().find(|i| i.item.path == dirty).unwrap();
+    assert_eq!(blocked.item.unavailable, Some(agent_worktree::DIRTY));
+
+    // The build output inside is still an Item of its own.
+    assert!(items(&report).iter().any(|i| i.item.path == target));
+
+    let mut off = Run::new(&root);
+    off.settings.disabled_detectors = vec![agent_worktree::ID.to_owned()];
+    assert!(worktree_items(&off.report(REGISTRY)).is_empty());
+}
+
+#[test]
+fn a_worktree_whose_commits_only_its_detached_head_holds_is_blocked() {
+    let root = fixture();
+    let app = agent_repo(&root);
+    let path = agent_worktree(&app, "loose");
+    git(&path, &["checkout", "-q", "--detach"]);
+    let run = Run::new(&root);
+    let reason = |report: &ScanReport| worktree_items(report)[0].item.unavailable;
+    // A branch still holds the commit.
+    assert_eq!(reason(&run.report(REGISTRY)), None);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    assert_eq!(
+        reason(&run.report(REGISTRY)),
+        Some(agent_worktree::UNREFERENCED)
+    );
+}
+
+#[test]
+fn a_removal_is_checked_again_and_keeps_the_branch() {
+    let root = fixture();
+    let app = agent_repo(&root);
+    let path = agent_worktree(&app, "done");
+    let run = Run::new(&root);
+    let report = run.report(REGISTRY);
+    let item = &worktree_items(&report)[0].item;
+    let reviewed = item.agent_worktree.clone().unwrap();
+    let check = || worktrees::preflight(&path, &reviewed);
+    let blocked = |result| matches!(result, PreflightResult::WorktreeBlocked { .. });
+    assert_eq!(check(), PreflightResult::Ok);
+
+    // An ignored file nobody was shown, then an untracked one git is
+    // configured not to mention.
+    write(&path.join(".env"), b"KEY=1");
+    assert!(blocked(check()));
+    fs::remove_file(path.join(".env")).unwrap();
+    git(&app, &["config", "status.showUntrackedFiles", "no"]);
+    write(&path.join("new.txt"), b"x");
+    assert!(blocked(check()));
+    fs::remove_file(path.join("new.txt")).unwrap();
+    assert_eq!(check(), PreflightResult::Ok);
+
+    // The exact command the Step shows and runs.
+    let argv = &item.clean.commands()[0];
+    assert_eq!(argv[0], "git");
+    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    git(&app, &args);
+    assert!(!path.exists());
+    git(&app, &["rev-parse", "--verify", "-q", "refs/heads/done"]);
 }

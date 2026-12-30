@@ -35,11 +35,11 @@ use std::time::{Duration, Instant};
 use leteo_core::detectors::cache_remainder;
 use leteo_core::domain::{
     attribute_gap, held_open, may_be_compressed, moved_bytes, reconcile, settle_window, settled,
-    snapshotted_bytes, touched_mounts, DfReading, Fingerprint, GapEvidence, GateDecision, MovePath,
-    MoveRequest, OpenFdScan, ParseFingerprintError, Plan, PlanError, PreflightResult, PrivilegedOp,
-    Protected, Reconciliation, RunEvent, RunRecord, RunReport, ScanResult, SelectionError,
-    SettleReading, SettleWindow, Step, StepId, StepKind, StepPreflight, StepResult, Volume,
-    SETTLE_POLL_SECS,
+    snapshotted_bytes, touched_mounts, AgentWorktree, DfReading, Fingerprint, GapEvidence,
+    GateDecision, MovePath, MoveRequest, OpenFdScan, ParseFingerprintError, Plan, PlanError,
+    PreflightResult, PrivilegedOp, Protected, Reconciliation, RunEvent, RunRecord, RunReport,
+    ScanResult, SelectionError, SettleReading, SettleWindow, Step, StepId, StepKind, StepPreflight,
+    StepResult, Volume, SETTLE_POLL_SECS,
 };
 
 use self::exec::{execute, Gates, StopHandle};
@@ -208,6 +208,9 @@ pub struct RunStep {
     /// What a Move Step moves and where, which its preflight checks beside
     /// the source's own path checks; `None` for any other Step.
     pub moving: Option<RunMove>,
+    /// The agent worktree the Step removes, as the user reviewed it, which
+    /// its preflight asks git about again; `None` for any other Step.
+    pub worktree: Option<AgentWorktree>,
 }
 
 /// The paths a Move Step acts on (D264, D265).
@@ -275,6 +278,10 @@ impl RunStep {
             project_roots: step.project_roots(),
             expected_bytes: step.expected_bytes(),
             moving,
+            worktree: step
+                .item_ids()
+                .iter()
+                .find_map(|&id| scan.item(id)?.agent_worktree.clone()),
         }
     }
 }

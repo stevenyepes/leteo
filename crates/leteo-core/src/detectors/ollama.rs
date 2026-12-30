@@ -134,6 +134,7 @@ fn items_of(models: &Path, listed: &[Model]) -> Vec<(Item, bool)> {
                 toolchain: None,
                 snapshot: None,
                 game: None,
+                agent_worktree: None,
             };
             (item, true)
         })

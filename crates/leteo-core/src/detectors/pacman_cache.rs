@@ -132,6 +132,7 @@ fn item(size_bytes: u64, note: Option<&'static str>, host: &HostContext) -> Item
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     }
 }
 

@@ -74,6 +74,7 @@ fn item(path: &Path, size_bytes: u64) -> Item {
         toolchain: None,
         snapshot: None,
         game: None,
+        agent_worktree: None,
     }
 }
 

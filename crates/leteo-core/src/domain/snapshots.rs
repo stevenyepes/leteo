@@ -545,6 +545,7 @@ fn snapshot_item(
             pre_number: row.pre_number,
         }),
         game: None,
+        agent_worktree: None,
     };
     ScanItem {
         preselected: false,

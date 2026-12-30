@@ -31,6 +31,15 @@ pub fn moving_vars(program: &str) -> &'static [&'static str] {
             "CONTAINERS_STORAGE_CONF",
             "XDG_DATA_HOME",
         ],
+        // Another repository than the one `-C` names.
+        Some("git") => &[
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_NAMESPACE",
+        ],
         _ => &[],
     }
 }

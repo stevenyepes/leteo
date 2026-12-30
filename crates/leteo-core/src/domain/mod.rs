@@ -51,7 +51,7 @@ pub use gate::{
     PKEXEC, PKEXEC_ARGS, POLKIT_ACTION, POLKIT_POLICY,
 };
 pub use history::{PlannedStep, RunMount, RunRecord, RunVolume, RUN_HISTORY_SCHEMA_VERSION};
-pub use item::{Item, RecurrenceTip, SnapshotMeta, SteamGame};
+pub use item::{AgentWorktree, Item, RecurrenceTip, SnapshotMeta, SteamGame};
 pub use move_target::{
     fits, move_targets, too_large_for_fs, MoveFit, MoveTarget, MOVE_HEADROOM_BYTES,
     VFAT_MAX_FILE_BYTES,

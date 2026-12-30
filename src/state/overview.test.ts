@@ -667,3 +667,22 @@ describe('keptNote', () => {
     expect(keptNote(3)).toBe('Kept 3 choices from your last Plan');
   });
 });
+
+describe('agent worktrees in the Overview', () => {
+  const worktree = item('/r/wt', 'your-call', 100, {
+    agentWorktree: { main: '/r', branch: 'wt', unpushed: 0, ignored: [] },
+  });
+  const target = item('/r/wt/target', 'regenerates', 70);
+  const other = item('/r/target', 'regenerates', 10);
+  const scan = report([result('cargo', [target, other]), result('agent', [worktree])]);
+
+  it("counts only what the Items inside it do not as the user's call", () => {
+    expect(deriveOverview(scan, new Set()).stats.needsYourCall.value).toBe('30 B');
+  });
+
+  it('leaves what goes with a selected worktree out of the card toggles', () => {
+    const { cards, selectedBytes } = deriveOverview(scan, new Set(['/r/wt', '/r/target']));
+    expect(cards[0]).toMatchObject({ emeraldKeys: ['/r/target'], pressed: 'true' });
+    expect(selectedBytes).toBe(110);
+  });
+});

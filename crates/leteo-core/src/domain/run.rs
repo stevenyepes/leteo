@@ -156,6 +156,15 @@ pub enum PreflightResult {
         #[serde(serialize_with = "lossy_path")]
         cleans: PathBuf,
     },
+    /// The agent worktree at the path holds something its removal would lose
+    /// that the user was not shown, or git would refuse it.
+    WorktreeBlocked {
+        /// The worktree.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// What stops it, in words for the user.
+        reason: String,
+    },
     /// A process is working inside the path.
     InUse {
         /// The process id.
