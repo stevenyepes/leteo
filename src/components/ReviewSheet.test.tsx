@@ -184,6 +184,23 @@ describe('ReviewSheet', () => {
     expect(rows[1]).toHaveTextContent(plan.steps[1].display);
   });
 
+  it('shows a command run at a path whole, with the path after it', async () => {
+    const path = '/home/ana/.local/share/mise/installs/node/18.20.4';
+    const step: Plan['steps'][number] = {
+      ...plan.steps[0],
+      title: 'mise tool',
+      category: 'package-caches',
+      itemPaths: [path],
+      display: `/usr/bin/mise uninstall node@18.20.4  # ${path}`,
+      kind: { kind: 'user-command', argv: ['/usr/bin/mise', 'uninstall', 'node@18.20.4'] },
+    };
+    mockBuild({ ...plan, steps: [step] });
+    setup();
+    const [row] = await screen.findAllByRole('listitem');
+    expect(row.querySelector('code')?.textContent).toBe(step.display);
+    expect(row).not.toHaveTextContent('gated');
+  });
+
   it('says gated Steps ask for polkit approval before a dry run, including a privileged Step', async () => {
     mockBuild(plan);
     setup();

@@ -289,6 +289,35 @@ describe('BuildArtifacts', () => {
     expect(within(row('/srv/pkg/tool/src')).getByText('Build leftover')).toBeInTheDocument();
   });
 
+  it('shows one Build leftover in a mixed list, and groups it under its PKGBUILD directory', async () => {
+    const leftover = scanItem('/srv/pkg/tool/src/tool-1.2/target', {
+      owner: owner('build-leftover', { group: '/srv/pkg/tool' }),
+    });
+    await loadReport(
+      report([
+        category('cargo-target', [
+          scanItem('/srv/code/app/target', { owner: owner('repo', { group: '/srv/code/app' }) }),
+          leftover,
+          scanItem('/srv/code/gone/target', { orphaned: true, owner: null }),
+        ]),
+        category('node-modules', [
+          scanItem('/srv/code/app/node_modules', {
+            owner: owner('repo', { group: '/srv/code/app' }),
+          }),
+          scanItem('/srv/loose/node_modules', { owner: null, label: 'node_modules' }),
+        ]),
+      ]),
+    );
+    render(<BuildArtifacts volume={volume} onNavigate={navigate} />);
+    expect(screen.getAllByText('Build leftover')).toHaveLength(1);
+    expect(within(row(leftover.path)).getByText('Build leftover')).toHaveClass(
+      'category-table__badge--emerald',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
+    const group = screen.getByRole('list', { name: '/srv/pkg/tool' });
+    expect(within(group).getAllByRole('listitem')).toEqual([row(leftover.path)]);
+  });
+
   it("badges an Item with no owner by its detector's label", async () => {
     const { owner: _, ...ownerless } = scanItem('/srv/code/plain/target', {
       label: 'Cargo target',

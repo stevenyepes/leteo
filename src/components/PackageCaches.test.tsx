@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CategoryResult, ScanItem, ScanReport } from '../lib/scan';
+import toolchainRs from '../../crates/leteo-core/src/domain/toolchain.rs?raw';
+import type { CategoryResult, ScanItem, ScanReport, Toolchain } from '../lib/scan';
 import { resetRun } from '../state/run';
 import { loadCached, resetScan } from '../state/scan';
 import { resetSelection } from '../state/selection';
-import { PackageCaches } from './PackageCaches';
+import { PackageCaches, UNPINNED_HINT } from './PackageCaches';
 import type { VolumeOption } from './VolumePicker';
 
 const volume: VolumeOption = {
@@ -94,6 +95,43 @@ const EMERALD: readonly ScanItem[] = [
 const TOOLCHAINS: readonly ScanItem[] = [
   toolchain('stable-x86_64-unknown-linux-gnu'),
   toolchain('nightly-x86_64-unknown-linux-gnu'),
+];
+
+function version(
+  toolchain: Pick<Toolchain, 'manager' | 'tool' | 'version' | 'unpinned'>,
+  path: string,
+  label: string,
+  argv: string[],
+): ScanItem {
+  return scanItem(path, {
+    safety: 'your-call',
+    clean: { kind: 'tool-command', argv },
+    detector: toolchain.manager,
+    label,
+    command: argv.join(' '),
+    toolchain: { ...toolchain, installedAt: null },
+  });
+}
+
+const VERSIONS: readonly [ScanItem, ScanItem, ScanItem] = [
+  version(
+    { manager: 'mise', tool: 'node', version: '18.20.4', unpinned: true },
+    '/home/u/.local/share/mise/installs/node/18.20.4',
+    'mise tool',
+    ['/usr/bin/mise', 'uninstall', 'node@18.20.4'],
+  ),
+  version(
+    { manager: 'pyenv', tool: 'python', version: '3.11.9', unpinned: false },
+    '/home/u/.pyenv/versions/3.11.9',
+    'pyenv Python',
+    ['/usr/bin/pyenv', 'uninstall', '-f', '3.11.9'],
+  ),
+  version(
+    { manager: 'asdf', tool: 'ruby', version: '3.3.0', unpinned: false },
+    '/home/u/.asdf/installs/ruby/3.3.0',
+    'asdf tool',
+    ['/usr/bin/asdf', 'uninstall', 'ruby', '3.3.0'],
+  ),
 ];
 
 function category(id: string, items: ScanItem[]): CategoryResult {
@@ -204,19 +242,63 @@ describe('PackageCaches', () => {
     expect(screen.getByRole('region', { name: 'Selected' })).toHaveTextContent('6 of 8 Items');
   });
 
-  it('shows a rustup toolchain as amber, with its command, and refuses it with a reason', async () => {
-    await loadReport(report(packageCaches([...EMERALD, ...TOOLCHAINS])));
+  it('shows each toolchain as amber, with its command, and lets it be opted in', async () => {
+    await loadReport(report(packageCaches([...EMERALD, ...TOOLCHAINS, ...VERSIONS])));
     render(<PackageCaches volume={volume} onNavigate={navigate} />);
-    const path = '/home/u/.rustup/toolchains/stable-x86_64-unknown-linux-gnu';
-    expect(row(path)).toHaveClass('category-table__row--decision');
-    expect(
-      within(row(path)).getByText('rustup toolchain uninstall stable-x86_64-unknown-linux-gnu'),
-    ).toBeInTheDocument();
-    const toggle = toggleOf(path);
-    expect(toggle).toBeDisabled();
-    expect(toggle).toHaveAccessibleDescription(/cannot run rustup toolchain uninstall yet/);
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    for (const { path, command } of [...TOOLCHAINS, ...VERSIONS]) {
+      expect(row(path)).toHaveClass('category-table__row--decision');
+      expect(within(row(path)).getByText(command)).toBeInTheDocument();
+      expect(toggleOf(path)).toBeEnabled();
+      expect(toggleOf(path)).not.toHaveAccessibleDescription();
+      expect(toggleOf(path)).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(toggleOf(path));
+      expect(toggleOf(path)).toHaveAttribute('aria-pressed', 'true');
+      const willRun = screen.getByRole('region', { name: 'Will run' });
+      expect(within(willRun).getByText(command)).toBeInTheDocument();
+    }
+  });
+
+  describe('the "No project pins this" flag', () => {
+    const [node, python] = VERSIONS;
+
+    it('shows on an unpinned toolchain only', async () => {
+      await loadReport(report(packageCaches([...EMERALD, ...TOOLCHAINS, ...VERSIONS])));
+      render(<PackageCaches volume={volume} onNavigate={navigate} />);
+      expect(screen.getAllByRole('button', { name: 'No project pins this' })).toHaveLength(1);
+      expect(
+        within(row(node.path)).getByRole('button', { name: 'No project pins this' }),
+      ).toBeInTheDocument();
+      expect(within(row(python.path)).queryByText('No project pins this')).toBeNull();
+    });
+
+    it('is reached by keyboard and describes what the pins do not cover', async () => {
+      await loadReport(report(packageCaches(VERSIONS)));
+      render(<PackageCaches volume={volume} onNavigate={navigate} />);
+      const flag = screen.getByRole('button', { name: 'No project pins this' });
+      expect(flag.tabIndex).toBe(0);
+      flag.focus();
+      expect(flag).toHaveFocus();
+      expect(flag).toHaveAccessibleDescription(UNPINNED_HINT);
+      expect(flag).not.toHaveAttribute('title');
+    });
+
+    it('is no safety signal: the row stays amber and unticked, the flag neither colour', async () => {
+      await loadReport(report(packageCaches(VERSIONS)));
+      render(<PackageCaches volume={volume} onNavigate={navigate} />);
+      const flag = screen.getByRole('button', { name: 'No project pins this' });
+      expect(flag).not.toHaveClass('category-table__flag');
+      fireEvent.click(flag);
+      expect(toggleOf(node.path)).toHaveAttribute('aria-pressed', 'false');
+      expect(within(row(node.path)).getByText(node.label)).toHaveClass(
+        'category-table__badge--amber',
+      );
+    });
+
+    it("words its hint as core's UNPINNED_TOOLTIP", () => {
+      const literal = /UNPINNED_TOOLTIP: &str = "([^"]*)"/.exec(toolchainRs)?.[1];
+      // A Rust string's trailing backslash joins the next line, dropping its indent.
+      expect(literal?.replace(/\\\n\s*/g, '')).toBe(UNPINNED_HINT);
+    });
   });
 
   it('leaves the emerald rows selectable', async () => {

@@ -5,6 +5,7 @@
 //! install it again. Whether it is still needed is the user's call, so its
 //! Items are never pre-selected.
 
+use super::toolchains::uninstall_or_remove;
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};
 
@@ -25,30 +26,21 @@ pub const DETECTOR: Detector = Detector {
     recurrence_tip: None,
     clean,
     orphaned: never_orphaned,
-    note: None,
+    note: Some("mise uninstall also clears this version's folder in ~/.cache/mise."),
 };
 
 /// `mise uninstall <tool>@<version>` when mise is on the host, so mise
-/// updates its own shims. Without mise, when either name starts with `-`
-/// (read as an option) or is not UTF-8 (cannot be passed on), or when the
-/// tool directory holds `-` or `@` (an escaped backend tool, such as
-/// `ubi-foo`, whose real name was not verified offline), the version is
-/// removed as one tree instead.
+/// updates its own shims. Without mise, or when the names could mean anything
+/// but this directory, the version is removed as one tree instead: a name that
+/// is not UTF-8 or reads as an option or a keyword such as `latest`, a tool
+/// mise knows by another name (`nodejs`), an escaped backend tool (`ubi-foo`,
+/// whose real name was not verified offline), or `rust` and `dotnet`, whose
+/// uninstall reaches outside the directory.
 fn clean(c: &Candidate<'_>) -> CleanMethod {
     let tool = c.dir.path.parent().and_then(|p| p.file_name()?.to_str());
     match (tool, c.dir.name()) {
-        (Some(tool), Some(version))
-            if !tool.contains(['-', '@'])
-                && !version.starts_with('-')
-                && c.host.has_command("mise") =>
-        {
-            CleanMethod::ToolCommand {
-                argv: vec![
-                    "mise".to_string(),
-                    "uninstall".to_string(),
-                    format!("{tool}@{version}"),
-                ],
-            }
+        (Some(tool), Some(version)) => {
+            uninstall_or_remove(c, &["mise", "uninstall", &format!("{tool}@{version}")])
         }
         _ => remove_tree(c),
     }
@@ -111,8 +103,9 @@ mod tests {
         let item = item_named("node", "20.11.0", &with_mise());
         assert_eq!(
             item.clean,
-            CleanMethod::ToolCommand {
+            CleanMethod::ToolCommandAt {
                 argv: vec!["mise".into(), "uninstall".into(), "node@20.11.0".into()],
+                path: PathBuf::from(INSTALLS).join("node/20.11.0"),
             }
         );
     }
@@ -125,6 +118,12 @@ mod tests {
             ("-x", "20.11.0", with_mise()),
             ("ubi-foo", "1.0.0", with_mise()),
             ("npm@foo", "1.0.0", with_mise()),
+            // mise reads `nodejs` as `node`, and would remove its version.
+            ("nodejs", "20.11.0", with_mise()),
+            // mise hands these to a root their versions share.
+            ("rust", "1.92.0", with_mise()),
+            ("dotnet", "9.0.100", with_mise()),
+            ("node", "latest", with_mise()),
         ] {
             let item = item_named(tool, version, &host);
             assert_eq!(
@@ -151,7 +150,7 @@ mod tests {
         assert_eq!(item.safety, Safety::YourCall);
         assert_eq!(item.staleness, Staleness::Unknown);
         assert_eq!(item.recurrence_tip, None);
-        assert_eq!(item.note, None);
+        assert_eq!(item.note, DETECTOR.note);
         assert!(!item.orphaned);
         assert!(!preselected(&item, 1_800_000_000, &Settings::default()));
         item.orphaned = true;

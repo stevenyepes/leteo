@@ -110,6 +110,10 @@ pub struct DirEvidence {
     pub mtimes: BTreeMap<String, i64>,
     /// Child directory name → modification time in Unix seconds, for every child
     /// directory (from an `lstat`; a symlink is never a directory here).
+    ///
+    /// The walker fills it only for the directories
+    /// [`holds_versions`](crate::detectors::toolchains::holds_versions) names;
+    /// it is empty for every other one.
     pub dir_mtimes: BTreeMap<String, i64>,
     /// `"<child>/<grandchild>"` → modification time in Unix seconds, such as
     /// `"debug/deps"`, for every grandchild directory whose name is in
@@ -203,11 +207,17 @@ pub struct ProjectContext {
 /// --empty` when `gio` is installed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostContext {
-    /// The names of the commands found on `PATH`.
+    /// The names of the commands a Step can start: the executables in the
+    /// one directory a Run looks programs up in, `/usr/bin`, never the rest
+    /// of the user's `PATH`. A tool that is installed elsewhere is absent,
+    /// and so is one whose own clean command cannot be trusted to clean the
+    /// path shown: yarn 2 and later, or a tool that names no tree in its
+    /// command and could not say which directory it would clean.
     pub commands: BTreeSet<String>,
     /// Paths tools reported for themselves, keyed by what they name, such as
-    /// `pnpm store path` under `"pnpm-store"`. Plain data: `src-tauri` runs the
-    /// probe, the core only reads the result.
+    /// `pnpm store path` under `"pnpm-store"`, or that the tool's documented
+    /// environment variable names when the tool could not be asked. Plain
+    /// data: `src-tauri` runs the probe, the core only reads the result.
     pub tool_paths: BTreeMap<String, PathBuf>,
     /// The directories the user configured as cargo's shared target dir: from
     /// `build.target-dir` in `~/.cargo/config.toml` (parsed by
@@ -226,7 +236,8 @@ pub struct HostContext {
 }
 
 impl HostContext {
-    /// Whether a command with this name was found on `PATH`.
+    /// Whether a Step can start a command with this name; see
+    /// [`commands`](Self::commands).
     pub fn has_command(&self, name: &str) -> bool {
         self.commands.contains(name)
     }

@@ -24,6 +24,10 @@
 //! candidates are a top-N capped per directory and on the coordinator, so
 //! their number never grows with the Volume.
 //!
+//! A directory in [`WalkOptions::file_dirs`] keeps every file directly inside
+//! it instead, whatever its size or owner, in [`Walked::dir_files`], and gives
+//! neither of those passes any: its files belong to the pass that named it.
+//!
 //! Descent goes only through [`may_enter`]; a directory whose path is in
 //! [`WalkOptions::skip`] (another mount's target, S7) is not entered. An
 //! entry whose path is in [`WalkOptions::exclude`] (the user's excluded
@@ -76,7 +80,7 @@ pub struct Unit {
     /// Its parent's parent's evidence, unless its parent is a root or it is
     /// inside a claimed Item.
     pub grandparent: Option<Arc<DirEvidence>>,
-    /// The repository context it was reached in: its parent's.
+    /// The project context it was reached in: its parent's.
     pub project: Arc<ProjectContext>,
     /// Whether its files may be candidates for the file passes: true for a
     /// root, its parent's for a child, and off below any directory the
@@ -471,6 +475,9 @@ pub struct Walked {
     pub large_files: Vec<FileEntry>,
     /// Every image candidate in unclaimed directories, by path.
     pub images: Vec<FileEntry>,
+    /// Every file kept for being directly inside one of the
+    /// [`WalkOptions::file_dirs`], by path.
+    pub dir_files: Vec<FileEntry>,
 }
 
 /// How a walk runs.
@@ -492,6 +499,10 @@ pub struct WalkOptions<'a> {
     pub wanted: &'a Wanted,
     /// Which files in unclaimed directories are kept for the file passes.
     pub files: FileFloors,
+    /// The directories whose own files are all kept, in
+    /// [`Walked::dir_files`], while no detector claims them and they still
+    /// offer files. What is deeper is walked as anywhere else.
+    pub file_dirs: &'a [PathBuf],
 }
 
 /// What a worker sends the coordinator for one directory it listed.
@@ -504,6 +515,7 @@ struct DirReport<R> {
     /// Its large-file candidates, at most [`FileFloors::cap`].
     large: Vec<FileEntry>,
     images: Vec<FileEntry>,
+    dir_files: Vec<FileEntry>,
     incomplete: bool,
     /// It is write-locked and lists at least one entry.
     read_only: bool,
@@ -619,6 +631,12 @@ fn process<R>(
         listing.large.clear();
         listing.images.clear();
     }
+    let mut dir_files = Vec::new();
+    if owner == Owner::Unclaimed && offers_files && options.file_dirs.contains(&unit.path) {
+        listing.large.clear();
+        listing.images.clear();
+        dir_files = files_in(&unit.path, &read.entries, unit.scan_dev, options.exclude);
+    }
     let children = listing
         .subdirs
         .into_iter()
@@ -642,11 +660,34 @@ fn process<R>(
         linked: listing.linked,
         large: listing.large,
         images: listing.images,
+        dir_files,
         incomplete: read.incomplete || read.error.is_some(),
         read_only,
         report,
     };
     Some((dir_report, children))
+}
+
+/// Every regular file of the directory `dir`, on `scan_dev`, that a file pass
+/// may list whatever its size or owner: a single-link one outside `exclude`,
+/// as [`list`] asks of a candidate, since removing one name of a hard-linked
+/// file frees nothing.
+fn files_in(
+    dir: &Path,
+    read: &[(RawEntry, Metadata)],
+    scan_dev: u64,
+    exclude: &BTreeSet<PathBuf>,
+) -> Vec<FileEntry> {
+    read.iter()
+        .map(|(raw, _)| raw)
+        .filter(|raw| raw.kind == EntryKind::File && raw.dev == scan_dev && raw.nlink == 1)
+        .map(|raw| FileEntry {
+            path: dir.join(&raw.name),
+            size_bytes: disk_bytes(raw.blocks),
+            modified: Some(raw.mtime),
+        })
+        .filter(|file| !exclude.contains(&file.path))
+        .collect()
 }
 
 /// What `dir`, on `scan_dev`, holds, as the walk hands it to the visitor:
@@ -672,7 +713,8 @@ pub fn evidence(
 }
 
 /// The evidence of `dir` from the `entries` [`list`] kept and the metadata
-/// [`read`] gave every child.
+/// [`read`] gave every child: the files `wanted` names, and each child
+/// directory's mtime where [`Wanted::wants_dirs_of`] asks for it.
 fn dir_evidence(
     dir: &Path,
     scan_dev: u64,
@@ -686,8 +728,12 @@ fn dir_evidence(
         entries,
         ..DirEvidence::default()
     };
+    let wants_dirs = wanted.wants_dirs_of(dir);
     for (raw, meta) in read {
         if let Some(name) = raw.name.to_str() {
+            if wants_dirs && raw.kind == EntryKind::Dir && raw.dev == scan_dev {
+                evidence.dir_mtimes.insert(name.to_owned(), raw.mtime);
+            }
             // `has_file` keeps out a file on another device; asked only
             // for the few wanted names.
             if wanted.wants(name) && evidence.has_file(name) {
@@ -889,6 +935,7 @@ where
     }
     walked.large_files = large.into_vec();
     walked.images.sort_by(|a, b| a.path.cmp(&b.path));
+    walked.dir_files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walked)
 }
 
@@ -921,6 +968,7 @@ fn absorb<R>(
         large.push(file);
     }
     walked.images.append(&mut report.images);
+    walked.dir_files.append(&mut report.dir_files);
 }
 
 #[cfg(test)]
@@ -994,6 +1042,7 @@ mod tests {
             exclude: &EMPTY,
             wanted,
             files: FileFloors::NONE,
+            file_dirs: &[],
         }
     }
 
@@ -1334,6 +1383,7 @@ mod tests {
             linked: Vec::new(),
             large,
             images,
+            dir_files: Vec::new(),
             incomplete: false,
             read_only: false,
             report: None,
@@ -1399,6 +1449,7 @@ mod tests {
             vec![root(&root_dir)],
             &WalkOptions {
                 files: floors,
+                file_dirs: &[],
                 ..options(&skip, &wanted)
             },
             |dir: &Dir<'_>| {
@@ -1454,6 +1505,7 @@ mod tests {
             vec![root(&root_dir)],
             &WalkOptions {
                 files: floors,
+                file_dirs: &[],
                 ..options(&skip, &wanted)
             },
             |dir: &Dir<'_>| Visit::<()> {

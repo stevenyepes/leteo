@@ -14,8 +14,8 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    cache_remainder, detector_in, expand_home, large_file, python_pycache, resolved_tool_path,
-    steam, toolchains, vm_image, Detector, ProbeReading, Signature,
+    cache_remainder, detector_in, expand_home, large_file, libvirt, python_pycache,
+    resolved_tool_path, steam, toolchains, vm_image, Detector, ProbeReading, Signature,
 };
 use crate::domain::{
     preselected, protecting_entry, Category, CategoryResult, CleanMethod, DeniedPath, DeniedReason,
@@ -263,6 +263,10 @@ pub struct ReportInput<'a> {
     /// The [`large_file`] post-pass's Items. Each is one file, so its size is
     /// complete.
     pub large_file_items: Vec<Item>,
+    /// What the [`libvirt::session`] post-pass found.
+    pub libvirt_session: Findings,
+    /// What the [`libvirt::system`] post-pass found.
+    pub libvirt_system: Findings,
     /// The paths the walk could not read, in any order.
     pub denied: Vec<DeniedPath>,
     /// The on-disk bytes the walk counted.
@@ -285,9 +289,9 @@ pub struct ReportInput<'a> {
 ///
 /// It lists one [`CategoryResult`] per registry detector, in registry order,
 /// even one that found nothing, so every Category the Scan looked for is
-/// shown. The `cache-remainder` result follows them, then the two file
-/// post-passes, `vm-image` and then `large-file`, each listed even when it
-/// found nothing. A detector the settings disable, `cache-remainder` and the
+/// shown. The `cache-remainder` result follows them, then the file
+/// post-passes, `vm-image`, `large-file`, `libvirt-session` and
+/// `libvirt-system`, each listed even when it found nothing. A detector the settings disable, `cache-remainder` and the
 /// post-passes included, has no result, and what was found for it is dropped.
 /// `denied` is sorted by path.
 /// `unclaimedBytes` follows S9: the bytes counted minus the size of every
@@ -308,6 +312,8 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
         cache_items,
         vm_image_items,
         large_file_items,
+        libvirt_session,
+        libvirt_system,
         mut denied,
         counted_bytes,
         duration_ms,
@@ -340,26 +346,38 @@ pub fn report(input: ReportInput<'_>) -> ScanReport {
             settings,
         ));
     }
+    let files = |items: Vec<Item>| Findings {
+        items: items.into_iter().map(|item| (item, true)).collect(),
+        ..Findings::default()
+    };
     let passes = [
         (
             vm_image::ID,
             vm_image::CATEGORY,
             vm_image::LABEL,
-            vm_image_items,
+            files(vm_image_items),
         ),
         (
             large_file::ID,
             large_file::CATEGORY,
             large_file::LABEL,
-            large_file_items,
+            files(large_file_items),
+        ),
+        (
+            libvirt::SESSION_ID,
+            libvirt::CATEGORY,
+            libvirt::SESSION_LABEL,
+            libvirt_session,
+        ),
+        (
+            libvirt::SYSTEM_ID,
+            libvirt::CATEGORY,
+            libvirt::SYSTEM_LABEL,
+            libvirt_system,
         ),
     ];
-    for (id, category, label, items) in passes {
+    for (id, category, label, pass) in passes {
         if settings.detector_enabled(id) {
-            let pass = Findings {
-                items: items.into_iter().map(|item| (item, true)).collect(),
-                ..Findings::default()
-            };
             categories.push(category_result(id, category, label, pass, now, settings));
         }
     }
@@ -397,6 +415,36 @@ fn flag_toolchains(
     }
 }
 
+/// Runs [`toolchains::flag_unpinned`] over the Items a rescan of the Category
+/// `id` `found`, as [`report`] does over a whole Scan's, so a rescan neither
+/// loses the flag nor sets it on less than the Scan knew.
+///
+/// The pins, the denied paths and the versions every other Category lists come
+/// from `last`, the report the rescan builds on: an alias pin may name a
+/// version another manager installed. Only `found` is changed. `defaults` is
+/// read for the rescan, not taken from the Scan.
+pub fn flag_rescanned(
+    found: &mut Findings,
+    id: &str,
+    last: &ScanReport,
+    defaults: &ToolchainDefaults,
+    home: &Path,
+) {
+    let (mut items, complete): (Vec<Item>, Vec<bool>) =
+        std::mem::take(&mut found.items).into_iter().unzip();
+    items.extend(
+        last.categories
+            .iter()
+            .filter(|c| c.id != id)
+            .flat_map(|c| &c.items)
+            .filter(|i| i.item.toolchain.is_some())
+            .map(|i| i.item.clone()),
+    );
+    toolchains::flag_unpinned(&mut items, &last.pins, defaults, &last.denied, home);
+    // The zip ends with `complete`, so the other Categories' Items are dropped.
+    found.items = items.into_iter().zip(complete).collect();
+}
+
 /// Swaps `result` in for the report's [`CategoryResult`] with the same id,
 /// after a rescan of that Category, and returns whether one was found. When
 /// none is, the report is left unchanged.
@@ -418,7 +466,7 @@ pub fn replace_category(report: &mut ScanReport, result: CategoryResult) -> bool
 /// at zero (S9), except the Items of a `registry` detector whose signature is
 /// a [`Probe`](Signature::Probe): like its readings (D79), they are space the
 /// walk may not have counted. A Category outside `registry`, such as
-/// `cache-remainder`, `vm-image` or `large-file`, holds files the walk
+/// `cache-remainder` or a file post-pass, holds files the walk
 /// counted, so its Items are subtracted (D79).
 fn unclaimed(
     counted_bytes: u64,
@@ -559,6 +607,8 @@ mod tests {
             cache_items: Vec::new(),
             vm_image_items: Vec::new(),
             large_file_items: Vec::new(),
+            libvirt_session: Findings::default(),
+            libvirt_system: Findings::default(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 7,
@@ -606,7 +656,9 @@ mod tests {
                 "probe",
                 "cache-remainder",
                 "vm-image",
-                "large-file"
+                "large-file",
+                "libvirt-session",
+                "libvirt-system"
             ]
         );
         let known = &report.categories[0];
@@ -627,6 +679,7 @@ mod tests {
         });
         let mut want: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
         want.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
+        want.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
         assert_eq!(ids(&report), want);
     }
 
@@ -644,7 +697,9 @@ mod tests {
                 "probe",
                 "cache-remainder",
                 "vm-image",
-                "large-file"
+                "large-file",
+                "libvirt-session",
+                "libvirt-system"
             ]
         );
         assert!(report.categories.iter().all(|c| c.items.is_empty()));
@@ -746,7 +801,9 @@ mod tests {
                 "probe",
                 "cache-remainder",
                 "vm-image",
-                "large-file"
+                "large-file",
+                "libvirt-session",
+                "libvirt-system"
             ]
         );
         assert_eq!(report.unclaimed_bytes, 850);
@@ -762,7 +819,15 @@ mod tests {
         let report = report(input);
         assert_eq!(
             ids(&report),
-            ["known", "tagged", "probe", "vm-image", "large-file"]
+            [
+                "known",
+                "tagged",
+                "probe",
+                "vm-image",
+                "large-file",
+                "libvirt-session",
+                "libvirt-system"
+            ]
         );
         assert_eq!(report.unclaimed_bytes, 900);
     }
@@ -778,14 +843,23 @@ mod tests {
         input.large_file_items = vec![file("/home/u/big.iso", 30), file("/home/u/b.tar", 40)];
         let report = report(input);
         let n = report.categories.len();
-        let tail: Vec<&str> = ids(&report).split_off(n - 3);
-        assert_eq!(tail, ["cache-remainder", "vm-image", "large-file"]);
-        let vm = &report.categories[n - 2];
+        let tail: Vec<&str> = ids(&report).split_off(n - 5);
+        assert_eq!(
+            tail,
+            [
+                "cache-remainder",
+                "vm-image",
+                "large-file",
+                "libvirt-session",
+                "libvirt-system"
+            ]
+        );
+        let vm = &report.categories[n - 4];
         assert_eq!(vm.label, vm_image::LABEL);
         assert_eq!(vm.category, vm_image::CATEGORY);
         assert!(vm.items.is_empty());
         assert_eq!(vm.total_bytes, 0);
-        let large = &report.categories[n - 1];
+        let large = &report.categories[n - 3];
         assert_eq!(large.label, large_file::LABEL);
         assert_eq!(large.category, large_file::CATEGORY);
         assert_eq!(large.total_bytes, 70);
@@ -816,7 +890,15 @@ mod tests {
             let report = report(input);
             assert_eq!(
                 ids(&report),
-                ["known", "tagged", "probe", "cache-remainder", on]
+                [
+                    "known",
+                    "tagged",
+                    "probe",
+                    "cache-remainder",
+                    on,
+                    "libvirt-session",
+                    "libvirt-system"
+                ]
             );
         }
     }
@@ -834,6 +916,41 @@ mod tests {
         assert_eq!(run(&disabling(&[vm_image::ID])), 975);
         assert_eq!(run(&disabling(&[large_file::ID])), 900);
         assert_eq!(run(&disabling(&[vm_image::ID, large_file::ID])), 1000);
+    }
+
+    #[test]
+    fn the_libvirt_passes_keep_their_error_and_denial_and_leave_unclaimed_bytes() {
+        let run = |settings: &Settings| {
+            let mut input = input(settings);
+            input.counted_bytes = 1000;
+            input.libvirt_session = Findings {
+                error: Some("virsh failed".into()),
+                ..found(vec![(file("/home/u/a.qcow2", 100), true)])
+            };
+            input.libvirt_system = Findings {
+                denied: Some(DeniedReason::PermissionDenied),
+                ..Findings::default()
+            };
+            report(input)
+        };
+        let on = run(&Settings::default());
+        let [.., session, system] = &on.categories[..] else {
+            panic!("the libvirt passes are listed last");
+        };
+        assert_eq!(
+            (session.id, session.label),
+            ("libvirt-session", "libvirt image")
+        );
+        assert_eq!(session.category, Category::Containers);
+        assert_eq!(session.error.as_deref(), Some("virsh failed"));
+        assert_eq!(session.total_bytes, 100);
+        assert_eq!(system.id, "libvirt-system");
+        assert_eq!(system.denied, Some(DeniedReason::PermissionDenied));
+        assert_eq!(on.unclaimed_bytes, 900);
+
+        let off = run(&disabling(&["libvirt-session", "libvirt-system"]));
+        assert!(!ids(&off).iter().any(|id| id.starts_with("libvirt")));
+        assert_eq!(off.unclaimed_bytes, 1000);
     }
 
     #[test]

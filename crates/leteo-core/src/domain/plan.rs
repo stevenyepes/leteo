@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::fingerprint::Encoder;
 use super::{
-    cargo_build_dir_config, display_argv, Category, CleanMethod, Fingerprint, Item, ItemId,
-    OpError, OwnerKind, PrivilegedOp, ScanResult,
+    cargo_build_dir_config, display_argv, uninstalls_exactly, Category, CleanMethod, Fingerprint,
+    Item, ItemId, OpError, OwnerKind, PrivilegedOp, ScanResult, TOOLCHAIN_MANAGERS,
 };
 
 /// Names one Step of a [`Plan`]: its 1-based position in [`Plan::steps`].
@@ -169,14 +169,16 @@ impl Step {
     /// The trees this Step removes, read from its argv as the Plan's
     /// remove-path refusals read them: the `rm` operands, the `find`
     /// starting points, the `cargo clean --target-dir`, the
-    /// `uv cache clean --cache-dir` and the `pip cache purge --cache-dir`.
+    /// `uv cache clean --cache-dir`, the `pip cache purge --cache-dir` and the
+    /// `virsh vol-delete` volume.
     /// A `RemoveTree` Item's path shows up as its `rm` operand, a
     /// `RemoveReadOnlyTree` Item's as its `chmod` and `rm` operand, once, and
     /// a Move
     /// Step's source as the operand of its final `rm --`; its destination
     /// is written, never removed. Empty for a gated Step and for a command
-    /// that names no tree, such as `gio trash --empty`, a `docker … prune` or
-    /// a `go clean`, whose tree is the Step's Item path.
+    /// that names no tree, such as `gio trash --empty`, a `docker … prune`,
+    /// a `go clean` or a toolchain uninstall, whose tree is the Step's Item
+    /// path.
     pub fn removed_operands(&self) -> Vec<PathBuf> {
         match &self.kind {
             StepKind::UserCommand { argv } => match command_trees(argv) {
@@ -362,8 +364,10 @@ pub enum PlanError {
         /// The lead Item of the Step whose tree lies inside it.
         inner: ItemId,
     },
-    /// A Step covering several Items does not remove one of them: the Item's
-    /// path lies under none of the trees the Step's command removes (D68).
+    /// A Step does not remove an Item it covers: with several Items, the
+    /// Item's path lies under none of the trees the Step's command removes
+    /// (D68); with one, its command names a toolchain version or a libvirt
+    /// volume that is not, or may not be, the Item's path.
     ItemOutsideStep {
         /// The Item the Step would claim but not remove.
         item: ItemId,
@@ -547,7 +551,7 @@ impl Plan {
     ///
     /// The selection is a set: order and repeats do not matter. Items with
     /// the same Category and the same [`CleanMethod::commands`] share one
-    /// Step, except that a `rm`, `find` or `cargo` command never merges.
+    /// Step, except that a `rm`, `find`, `cargo` or `virsh` command never merges.
     /// `SnapperDelete` Items of one Category and config share one Step that
     /// deletes every snapshot they name, ascending and once each.
     /// User-level Steps come first, then gated ones; each group is sorted by
@@ -710,7 +714,8 @@ fn validate(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(), PlanError>
             return Err(PlanError::UnlistedProgram { item: id, argv });
         }
     }
-    check_remove_paths(scan, id, &item.clean)
+    check_remove_paths(scan, id, &item.clean)?;
+    check_named_removal(scan, id, item)
 }
 
 /// Characters that never belong in a program name: one of them means a
@@ -773,6 +778,12 @@ enum Tail {
         allowed: &'static [&'static str],
         required: &'static [&'static str],
     },
+    /// Exactly this many operands, none empty or starting with `-`.
+    /// [`check_named_removal`] then holds them to the Item's own path.
+    Names(usize),
+    /// Exactly one `<tool>@<version>`, with one `@` and neither side empty,
+    /// not starting with `-`. [`check_named_removal`] as for `Names`.
+    ToolAtVersion,
 }
 
 /// The leading arguments every `chmod` must start with: recursive, owner
@@ -798,7 +809,10 @@ const FIND_SUFFIX: &[&str] = &["-xdev", "-mindepth", "1", "-delete"];
 /// `gem cleanup`, `composer clear-cache` and `dart pub cache clean` name no
 /// tree and pass only as a `ToolCommandAt` (D280, D281, D282);
 /// `bun pm cache rm` names no tree and takes nothing after it, nor does `flatpak
-/// uninstall --user --unused -y` (D221) or `conda clean --all -y`. `conda env
+/// uninstall --user --unused -y` (D221), `conda clean --all -y` or a `podman …
+/// prune`. A `rustup`, `mise`, `asdf` or `pyenv` uninstall names a version and
+/// passes only as a `ToolCommandAt` at exactly that version's directory, and a
+/// `virsh … vol-delete` names one path. `conda env
 /// remove -y` must pin the environment by `--prefix`, never by a `-n` name
 /// another conda root could resolve (D278). `cargo` must pin its build dir with
 /// `--config`, to its `--target-dir` (D93, D194).
@@ -924,7 +938,28 @@ const USER_PROGRAMS: &[(&str, &[&str], Tail)] = &[
         &["uninstall", "--user", "--unused", "-y"],
         Tail::Empty,
     ),
+    // The toolchain uninstalls name a version, not a tree, and pass only as a
+    // `ToolCommandAt` at the one directory that name can mean; see
+    // `uninstalls_exactly`.
+    ("rustup", &["toolchain", "uninstall"], Tail::Names(1)),
+    ("mise", &["uninstall"], Tail::ToolAtVersion),
+    ("asdf", &["uninstall"], Tail::Names(2)),
+    ("pyenv", &["uninstall", "-f"], Tail::Names(1)),
+    // The rootless podman prunes, each exactly as the podman detector emits
+    // it, so no flag such as `--external`, `--url` or `--root` can widen or
+    // move one. The Run removes the variables that would point podman at a
+    // remote or at another storage.
+    ("podman", &["image", "prune", "-f"], Tail::Empty),
+    ("podman", &["image", "prune", "-a", "-f"], Tail::Empty),
+    ("podman", &["container", "prune", "-f"], Tail::Empty),
+    ("podman", &["volume", "prune", "-f"], Tail::Empty),
+    // One volume of the user's own libvirt session, named by its path. The
+    // system connection is root's and is never run.
+    ("virsh", VIRSH_VOL_DELETE, Tail::Names(1)),
 ];
+
+/// The leading arguments of the only `virsh` a Plan runs.
+const VIRSH_VOL_DELETE: &[&str] = &["--connect", "qemu:///session", "vol-delete"];
 
 /// The only daemon a docker prune may target: the rootful one, whose data
 /// root is `/var/lib/docker` (D107).
@@ -1025,6 +1060,17 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
                 && end.iter().zip(*suffix).all(|(arg, want)| arg == want);
         }
         Tail::Empty => return rest.is_empty(),
+        Tail::Names(count) => {
+            return rest.len() == *count && rest.iter().all(|name| is_name(name));
+        }
+        Tail::ToolAtVersion => {
+            let [spec] = rest else {
+                return false;
+            };
+            return spec.split_once('@').is_some_and(|(tool, version)| {
+                is_name(tool) && is_name(version) && !version.contains('@')
+            });
+        }
         Tail::Flags { allowed, required } => (allowed, required),
     };
     let mut seen: Vec<&str> = Vec::new();
@@ -1046,6 +1092,11 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
     required.iter().all(|flag| seen.contains(flag))
 }
 
+/// Whether `name` is an operand a program cannot read as an option.
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-')
+}
+
 /// The remove-path rule, for user-level Items only. The removed paths are
 /// the ones [`removed_trees`] reads. It refuses a `rm`, `find` or
 /// `cargo clean` that names no such path, a flag left without its value,
@@ -1058,7 +1109,8 @@ fn tail_fits(tail: &Tail, rest: &[String]) -> bool {
 /// config files and the environment, which the Plan does not pin (D67). The
 /// other listed argvs, `gio trash --empty`, `bun pm cache rm`, the five
 /// `docker --host … prune` (D106, D107), `flatpak uninstall --user
-/// --unused -y` (D221) and `conda clean --all -y` (D278), take no operand and pass.
+/// --unused -y` (D221), `conda clean --all -y` (D278) and the four
+/// `podman … prune`, take no operand and pass.
 /// A `rm` always has `--one-file-system` and a `find` always has `-xdev`,
 /// since [`RM_PREFIX`] and [`FIND_SUFFIX`] pin them; [`check_one_filesystem`]
 /// still checks `find` once every path passes.
@@ -1107,20 +1159,23 @@ fn check_remove_paths(scan: &ScanResult, id: ItemId, clean: &CleanMethod) -> Res
 
 /// The trees a user-level command removes: the path of a `RemoveTree`, a
 /// `RemoveReadOnlyTree` or a `ToolCommandAt` (with its argv's own trees,
-/// unless it runs one of [`TREELESS_PROGRAMS`]), the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
+/// unless [`is_treeless`] says it names none), the volume of `virsh
+/// vol-delete`, the operands of `rm` and `chmod`, the starting points of `find`, the `--target-dir` of
 /// `cargo clean`, the `--cache-dir` of `uv` and `pip`, the `--cache` of
 /// `npm`, the `--store-dir` of `pnpm`, the `--cache-folder` of `yarn` and the
 /// `--prefix` of `conda env remove`. `Ok(None)`
 /// when the command names no tree — a Privileged op, an empty argv, or any
 /// other program or `conda` subcommand, of which only `gio trash --empty`,
 /// `bun pm cache rm`, the `docker … prune`s, `flatpak uninstall --user
-/// --unused -y` and `conda clean --all -y` are listed. `Err` for a `RemoveTree`,
+/// --unused -y`, `conda clean --all -y` and the `podman … prune`s are listed.
+/// `Err` for a `RemoveTree`,
 /// `RemoveReadOnlyTree` or `ToolCommandAt` path that is not UTF-8
 /// (`NonUtf8`), for a `rm`, `chmod`, `find`, `cargo`, `uv`, `pip`, `npm`,
 /// `pnpm`, `yarn` or `conda env` that names no tree or leaves a flag without
 /// its value (`MissingOperand`), for a `rm` or `chmod` that does not start with
-/// [`RM_PREFIX`] or [`CHMOD_PREFIX`] (`MissingOperand`), and for a bare argv
-/// of one of the [`TREELESS_PROGRAMS`], which names no tree: only a
+/// [`RM_PREFIX`] or [`CHMOD_PREFIX`] or a `virsh` without
+/// [`VIRSH_VOL_DELETE`] (`MissingOperand`), and for a bare argv
+/// of a program [`is_treeless`] names, which names no tree: only a
 /// `ToolCommandAt` pins it (`MissingOperand`).
 fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
     match clean {
@@ -1133,10 +1188,7 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
             // A tree-less program names no tree; any other program's own
             // trees are checked too, so the path beside it cannot hide what
             // it removes.
-            if !argv
-                .first()
-                .is_some_and(|program| TREELESS_PROGRAMS.contains(&basename(program)))
-            {
+            if !argv.first().is_some_and(|program| is_treeless(program)) {
                 trees.extend(command_trees(argv)?.unwrap_or_default());
             }
             Ok(Some(trees))
@@ -1152,6 +1204,13 @@ fn removed_trees(clean: &CleanMethod) -> Result<Option<Vec<&str>>, UnsafePath> {
 /// D282).
 const TREELESS_PROGRAMS: &[&str] = &["go", "dotnet", "ccache", "gem", "composer", "dart"];
 
+/// Whether `program`'s argv names no tree: one of the [`TREELESS_PROGRAMS`],
+/// or of the [`TOOLCHAIN_MANAGERS`], whose argv names a version instead.
+fn is_treeless(program: &str) -> bool {
+    let name = basename(program);
+    TREELESS_PROGRAMS.contains(&name) || TOOLCHAIN_MANAGERS.contains(&name)
+}
+
 /// [`removed_trees`] of one user-level argv.
 fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
     let Some((program, args)) = argv.split_first() else {
@@ -1160,7 +1219,8 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
     let trees = match basename(program) {
         "rm" => operands_after(args, RM_PREFIX).ok_or(UnsafePath::MissingOperand)?,
         "chmod" => operands_after(args, CHMOD_PREFIX).ok_or(UnsafePath::MissingOperand)?,
-        name if TREELESS_PROGRAMS.contains(&name) => return Err(UnsafePath::MissingOperand),
+        name if is_treeless(name) => return Err(UnsafePath::MissingOperand),
+        "virsh" => operands_after(args, VIRSH_VOL_DELETE).ok_or(UnsafePath::MissingOperand)?,
         "find" => find_start_points(args),
         "cargo" => flag_values(args, "--target-dir").ok_or(UnsafePath::MissingOperand)?,
         "uv" | "pip" => flag_values(args, "--cache-dir").ok_or(UnsafePath::MissingOperand)?,
@@ -1179,6 +1239,34 @@ fn command_trees(argv: &[String]) -> Result<Option<Vec<&str>>, UnsafePath> {
         Err(UnsafePath::MissingOperand)
     } else {
         Ok(Some(trees))
+    }
+}
+
+/// Refuses, as [`PlanError::ItemOutsideStep`], an Item whose command names what
+/// it removes in the tool's own terms and could mean something else than the
+/// Item's path: one of the [`TOOLCHAIN_MANAGERS`] unless
+/// [`uninstalls_exactly`] says it removes that path and no other, and a
+/// `virsh vol-delete` of another path. Any other command passes.
+fn check_named_removal(scan: &ScanResult, id: ItemId, item: &Item) -> Result<(), PlanError> {
+    let (argv, shown_at) = match &item.clean {
+        CleanMethod::ToolCommand { argv } => (argv, item.path.as_path()),
+        CleanMethod::ToolCommandAt { argv, path } => (argv, path.as_path()),
+        _ => return Ok(()),
+    };
+    let exact = match argv.first().map(|program| basename(program)) {
+        Some("virsh") => argv.last().is_some_and(|path| item.path == Path::new(path)),
+        Some(program) if TOOLCHAIN_MANAGERS.contains(&program) => {
+            uninstalls_exactly(argv, &item.path, scan.home())
+        }
+        _ => return Ok(()),
+    };
+    if exact && shown_at == item.path {
+        Ok(())
+    } else {
+        Err(PlanError::ItemOutsideStep {
+            item: id,
+            step_display: item.clean.display(),
+        })
     }
 }
 
@@ -1285,7 +1373,8 @@ fn check_one_filesystem(id: ItemId, argv: &[String]) -> Result<(), PlanError> {
 }
 
 /// The paths a `rm` or `chmod` acts on: every argument after `prefix`,
-/// [`RM_PREFIX`] or [`CHMOD_PREFIX`]. `None` when `args` do not start with
+/// [`RM_PREFIX`] or [`CHMOD_PREFIX`], and likewise a `virsh`'s after
+/// [`VIRSH_VOL_DELETE`]. `None` when `args` do not start with
 /// that prefix, so no argument is skipped unchecked.
 fn operands_after<'a>(args: &'a [String], prefix: &[&str]) -> Option<Vec<&'a str>> {
     if args.len() < prefix.len() || args.iter().zip(prefix).any(|(arg, flag)| arg != flag) {
@@ -1464,7 +1553,7 @@ fn never_merges(clean: &CleanMethod) -> bool {
         | CleanMethod::InSteam { .. } => true,
         CleanMethod::ToolCommand { argv } => argv
             .first()
-            .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo")),
+            .is_some_and(|program| matches!(basename(program), "rm" | "find" | "cargo" | "virsh")),
         CleanMethod::Privileged { .. } => false,
     }
 }
@@ -3079,24 +3168,297 @@ mod tests {
         }
     }
 
+    const STABLE: &str = "stable-x86_64-unknown-linux-gnu";
+
+    /// The four toolchain uninstalls, each with the directory it removes.
+    fn uninstalls() -> [(Vec<&'static str>, String); 4] {
+        [
+            (
+                vec!["rustup", "toolchain", "uninstall", STABLE],
+                format!("{HOME}/.rustup/toolchains/{STABLE}"),
+            ),
+            (
+                vec!["mise", "uninstall", "node@20.11.0"],
+                format!("{HOME}/.local/share/mise/installs/node/20.11.0"),
+            ),
+            (
+                vec!["asdf", "uninstall", "nodejs", "20.11.0"],
+                format!("{HOME}/.asdf/installs/nodejs/20.11.0"),
+            ),
+            (
+                vec!["pyenv", "uninstall", "-f", "3.11.9"],
+                format!("{HOME}/.pyenv/versions/3.11.9"),
+            ),
+        ]
+    }
+
+    /// What `from_selection` gives for one Item at `path` cleaned by `clean`.
+    fn plan_at(path: &str, clean: CleanMethod) -> Result<Plan, PlanError> {
+        let scan = scan(vec![item(path, Category::PackageCaches, 10, clean)]);
+        Plan::from_selection(&scan, &ids(&[0]), &[])
+    }
+
+    fn unlisted_at(path: &str, argv: &[&str]) {
+        assert_eq!(
+            plan_at(path, go_clean(argv, path)),
+            Err(PlanError::UnlistedProgram {
+                item: ItemId(0),
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+            }),
+            "{argv:?}"
+        );
+    }
+
     #[test]
-    fn toolchain_uninstall_commands_are_unlisted_programs() {
-        // Allowlisting these is a new deletion path, so it waits for a Gate.
-        let refused: &[&[&str]] = &[
-            &["mise", "uninstall", "node@20.11.0"],
-            &["asdf", "uninstall", "nodejs", "20.11.0"],
-            &["pyenv", "uninstall", "-f", "3.11.9"],
-        ];
-        for argv in refused {
+    fn a_toolchain_uninstall_plans_only_at_the_directory_it_names() {
+        for (argv, path) in uninstalls() {
+            let plan = plan_at(&path, go_clean(&argv, &path)).expect("plans");
+            let [step] = plan.steps() else {
+                panic!("one Step: {:?}", plan.steps());
+            };
             assert_eq!(
-                plan_with(tool(argv)),
-                Err(PlanError::UnlistedProgram {
-                    item: ItemId(1),
-                    argv: argv.iter().map(|a| a.to_string()).collect(),
-                }),
+                step.kind(),
+                &StepKind::UserCommand {
+                    argv: argv.iter().map(|a| a.to_string()).collect()
+                }
+            );
+            assert_eq!(step.display(), format!("{}  # {path}", argv.join(" ")));
+            assert_eq!(step.item_paths(), [PathBuf::from(&path)]);
+            assert!(!step.needs_root());
+
+            let system = format!("/usr/bin/{}", argv[0]);
+            let by_path: Vec<&str> = [system.as_str()]
+                .into_iter()
+                .chain(argv[1..].iter().copied())
+                .collect();
+            assert!(plan_at(&path, go_clean(&by_path, &path)).is_ok());
+
+            // Bare, it shows no tree.
+            assert_eq!(
+                plan_at(&path, tool(&argv)),
+                Err(PlanError::UnsafeRemovePath {
+                    item: ItemId(0),
+                    path: String::new(),
+                    reason: UnsafePath::MissingOperand,
+                })
+            );
+            // Beside another path, or on an Item at another path.
+            let other = format!("{path}0");
+            for (at, shown) in [(&other, &other), (&path, &other), (&other, &path)] {
+                let clean = go_clean(&argv, shown);
+                assert_eq!(
+                    plan_at(at, clean.clone()),
+                    Err(PlanError::ItemOutsideStep {
+                        item: ItemId(0),
+                        step_display: clean.display(),
+                    }),
+                    "{argv:?} at {at}, shown {shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_toolchain_uninstall_takes_no_other_argument_or_program() {
+        for (argv, path) in uninstalls() {
+            for extra in ["--all", "-y", "", "3.12.0", "go@1.22.0", path.as_str()] {
+                let longer: Vec<&str> = argv.iter().copied().chain([extra]).collect();
+                unlisted_at(&path, &longer);
+                let mut before = argv.clone();
+                before.insert(argv.len() - 1, extra);
+                unlisted_at(&path, &before);
+            }
+            unlisted_at(&path, &argv[..argv.len() - 1]);
+            for name in ["", "-x"] {
+                let mut unsafe_name = argv.clone();
+                unsafe_name[argv.len() - 1] = name;
+                unlisted_at(&path, &unsafe_name);
+            }
+            let elsewhere = format!("/home/ana/.local/bin/{}", argv[0]);
+            let mut other_program = argv.clone();
+            other_program[0] = &elsewhere;
+            unlisted_at(&path, &other_program);
+        }
+        let node = "/home/ana/.local/share/mise/installs/node/20.11.0";
+        for spec in [
+            "node",
+            "@20.11.0",
+            "node@",
+            "node@20@11",
+            "node@-1",
+            "-n@20",
+        ] {
+            unlisted_at(node, &["mise", "uninstall", spec]);
+        }
+        unlisted_at(node, &["mise", "unuse", "node@20.11.0"]);
+        unlisted_at(node, &["pyenv", "uninstall", "3.11.9"]);
+        unlisted_at(node, &["rustup", "self", "uninstall"]);
+    }
+
+    #[test]
+    fn a_name_the_manager_reads_as_another_version_is_refused() {
+        let stable = format!("{HOME}/.rustup/toolchains/stable");
+        let nodejs = format!("{HOME}/.local/share/mise/installs/nodejs/20.11.0");
+        for (argv, path) in [
+            (&["rustup", "toolchain", "uninstall", "stable"][..], stable),
+            (&["mise", "uninstall", "nodejs@20.11.0"], nodejs),
+        ] {
+            assert!(
+                matches!(
+                    plan_at(&path, go_clean(argv, &path)),
+                    Err(PlanError::ItemOutsideStep { .. })
+                ),
                 "{argv:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_toolchain_uninstall_overlapping_another_removal_is_refused() {
+        for (argv, path) in uninstalls() {
+            let inner = format!("{path}/lib");
+            let scan = scan(vec![
+                item(&path, Category::PackageCaches, 10, go_clean(&argv, &path)),
+                item(&inner, Category::PackageCaches, 10, tree(&inner)),
+            ]);
+            assert_eq!(
+                Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
+                Err(PlanError::OverlappingRemoval {
+                    outer: ItemId(0),
+                    inner: ItemId(1),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_podman_prune_is_listed_only_as_the_detector_emits_it() {
+        let storage = "/home/ana/.local/share/containers/storage";
+        let prunes: [&[&str]; 4] = [
+            &["image", "prune", "-f"],
+            &["image", "prune", "-a", "-f"],
+            &["container", "prune", "-f"],
+            &["volume", "prune", "-f"],
+        ];
+        let argv = |program, args: &[&'static str]| -> Vec<&'static str> {
+            [program].into_iter().chain(args.iter().copied()).collect()
+        };
+        for args in prunes {
+            let listed = argv("/usr/bin/podman", args);
+            assert!(plan_at(storage, tool(&listed)).is_ok(), "{listed:?}");
+            for extra in [
+                "--external",
+                "--build-cache",
+                "--filter=until=1h",
+                "-a",
+                "x",
+            ] {
+                let mut longer = listed.clone();
+                longer.push(extra);
+                unlisted_at(storage, &longer);
+            }
+            for global in ["--remote", "--url=ssh://host", "--root=/home/ana"] {
+                let mut moved = listed.clone();
+                moved.insert(1, global);
+                unlisted_at(storage, &moved);
+            }
+            unlisted_at(storage, &argv("/usr/local/bin/podman", args));
+        }
+        for args in [
+            &["system", "prune", "-f"][..],
+            &["system", "reset", "-f"],
+            &["image", "prune"],
+            &["pod", "prune", "-f"],
+            &[],
+        ] {
+            unlisted_at(storage, &argv("/usr/bin/podman", args));
+        }
+    }
+
+    #[test]
+    fn a_virsh_vol_delete_is_listed_only_for_the_items_own_session_volume() {
+        const VIRSH: [&str; 4] = [
+            "/usr/bin/virsh",
+            "--connect",
+            "qemu:///session",
+            "vol-delete",
+        ];
+        let image = "/home/ana/.local/share/libvirt/images/win 11.qcow2";
+        let with = |rest: &[&'static str]| -> Vec<&'static str> {
+            VIRSH.into_iter().chain(rest.iter().copied()).collect()
+        };
+        let plan = plan_at(image, tool(&with(&[image]))).expect("plans");
+        assert_eq!(plan.steps()[0].removed_operands(), [PathBuf::from(image)]);
+
+        for rest in [
+            &[][..],
+            &[""],
+            &["--pool"],
+            &[image, "--delete-snapshots"],
+            &["--pool", "default", image],
+            &[image, "/home/ana/.local/share/libvirt/images/b.qcow2"],
+        ] {
+            unlisted_at(image, &with(rest));
+        }
+        for argv in [
+            ["virsh", "--connect", "qemu:///system", "vol-delete", image],
+            ["virsh", "-c", "qemu:///session", "vol-delete", image],
+            ["virsh", "--connect", "qemu:///session", "vol-wipe", image],
+            [
+                "/opt/virsh",
+                "--connect",
+                "qemu:///session",
+                "vol-delete",
+                image,
+            ],
+        ] {
+            unlisted_at(image, &argv);
+        }
+        // `sudo` is refused before the allowlist is read.
+        assert!(matches!(
+            plan_at(
+                image,
+                tool(&[
+                    "sudo",
+                    "virsh",
+                    "--connect",
+                    "qemu:///session",
+                    "vol-delete",
+                    image
+                ])
+            ),
+            Err(PlanError::ShellString { .. })
+        ));
+        for (path, reason) in [
+            ("win.qcow2", UnsafePath::Relative),
+            (HOME, UnsafePath::Home),
+            ("/mnt/data", UnsafePath::MountRoot),
+            ("/home/ana/../bea/x", UnsafePath::ParentComponent),
+            ("/home/ana//x", UnsafePath::NotCanonical),
+        ] {
+            assert_eq!(
+                plan_at(image, tool(&with(&[path]))),
+                Err(PlanError::UnsafeRemovePath {
+                    item: ItemId(0),
+                    path: path.to_string(),
+                    reason,
+                })
+            );
+        }
+        // Another volume than the Item shows.
+        assert!(matches!(
+            plan_at(image, tool(&with(&["/home/ana/other.qcow2"]))),
+            Err(PlanError::ItemOutsideStep { .. })
+        ));
+        // The same file, also offered as a plain removal.
+        let scan = scan(vec![
+            item(image, Category::Containers, 10, tool(&with(&[image]))),
+            item(image, Category::BuildArtifacts, 10, tree(image)),
+        ]);
+        assert!(matches!(
+            Plan::from_selection(&scan, &ids(&[0, 1]), &[]),
+            Err(PlanError::OverlappingRemoval { .. })
+        ));
     }
 
     fn go_clean(argv: &[&str], path: &str) -> CleanMethod {

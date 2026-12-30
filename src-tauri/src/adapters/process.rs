@@ -14,6 +14,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::tool_env::moving_vars;
+
+/// The only `PATH` a Step sees, so a bare program name in its argv finds
+/// the system's program and nothing earlier on the user's `PATH`. It is one
+/// directory: a Scan offers a tool's own command only when the tool is in it.
+pub const STEP_PATH: &str = "/usr/bin";
+
 /// How often [`run`] checks whether the tool has exited or been cancelled.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -101,9 +108,26 @@ impl std::error::Error for ToolError {
 }
 
 /// Runs `program` with `args` and returns its stdout, giving up after
-/// `timeout` or as soon as `cancel` is seen set.
+/// `timeout` or as soon as `cancel` is seen set; see [`run_command`].
 ///
-/// `program` is run directly, never through a shell, with stdin closed and
+/// # Errors
+///
+/// Those of [`run_command`].
+pub fn run(
+    tool: &'static str,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, ToolError> {
+    run_command(tool, tool_command(program, args), timeout, cancel)
+}
+
+/// Runs `command`, whose working directory and environment the caller may
+/// have set, and returns its stdout, giving up after `timeout` or as soon as
+/// `cancel` is seen set.
+///
+/// It is run directly, never through a shell, with stdin closed and
 /// `LC_ALL=C.UTF-8`, which glibc reads as C, so `LANGUAGE` is ignored. Each
 /// pipe is drained on its own thread, so a large output cannot stall the tool
 /// on a full pipe buffer. The cancel flag is checked every
@@ -116,17 +140,15 @@ impl std::error::Error for ToolError {
 ///
 /// A [`ToolError`] when the tool cannot be started, exits unsuccessfully,
 /// misses its deadline, is cancelled or prints non-UTF-8.
-pub fn run(
+pub fn run_command(
     tool: &'static str,
-    program: &str,
-    args: &[&str],
+    mut command: Command,
     timeout: Duration,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, ToolError> {
     let deadline = Instant::now() + timeout;
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
-    let mut child = Command::new(program)
-        .args(args)
+    let mut child = command
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -200,11 +222,34 @@ fn collect(
     }
 }
 
+/// `program` with `args`, in [`run`]'s environment.
+fn tool_command(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C.UTF-8");
+    for var in moving_vars(program) {
+        command.env_remove(var);
+    }
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     use super::*;
+
+    #[test]
+    fn a_podman_probe_follows_no_remote_service() {
+        let removed: Vec<_> = tool_command("/usr/bin/podman", &["system", "df"])
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(var, _)| var.to_owned())
+            .collect();
+        for var in ["CONTAINER_HOST", "CONTAINER_CONNECTION"] {
+            assert!(removed.contains(&var.into()), "{removed:?}");
+        }
+        assert_eq!(tool_command("/usr/bin/df", &[]).get_envs().count(), 1);
+    }
 
     #[test]
     fn spawn_error_names_the_tool() {

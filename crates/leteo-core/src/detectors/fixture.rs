@@ -627,6 +627,12 @@ mod tests {
         )
     }
 
+    /// [`scan`] of the whole registry on a host with `cargo`.
+    fn scan_with_cargo(tree: &Tree) -> Vec<Item> {
+        let host = host_running(&["cargo"]);
+        tree.scan(REGISTRY, &ProjectContext::default(), Path::new(HOME), &host)
+    }
+
     fn ids(items: &[Item]) -> Vec<&'static str> {
         items.iter().map(|item| item.detector).collect()
     }
@@ -1376,7 +1382,7 @@ mod tests {
     fn every_non_orphan_target_command_pins_its_manifest_target_and_build_dir() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
         let mut checked = 0;
-        for item in trees.iter().flat_map(|tree| scan(tree, REGISTRY)) {
+        for item in trees.iter().flat_map(scan_with_cargo) {
             if item.detector != cargo_target::DETECTOR.id || item.orphaned {
                 continue;
             }
@@ -1402,13 +1408,16 @@ mod tests {
     }
 
     /// The Plan accepts the command every `cargo-target` Item carries, orphan
-    /// or not, so what the detector shows can be run (D194).
+    /// or not, with cargo on the host or without it, so what the detector shows can be run (D194).
     #[test]
     fn every_target_item_is_plannable() {
         let trees = [checkouts_tree(), makepkg_src_tree(), makepkg_beside_tree()];
         let mut checked = 0;
-        for tree in &trees {
-            let items: Vec<Item> = scan(tree, REGISTRY)
+        let scans = trees
+            .iter()
+            .flat_map(|tree| [scan(tree, REGISTRY), scan_with_cargo(tree)]);
+        for found in scans {
+            let items: Vec<Item> = found
                 .into_iter()
                 .filter(|item| item.detector == cargo_target::DETECTOR.id)
                 .collect();
@@ -1536,7 +1545,7 @@ mod tests {
             assert!(!preselected(&orphaned, NOW, &settings));
             assert_eq!(
                 toolchain.clean.display(),
-                format!("rustup toolchain uninstall {name}")
+                format!("rm -rf --one-file-system -- {path}")
             );
         }
         let toolchain_items = items
@@ -1824,6 +1833,8 @@ mod tests {
             cache_items: Vec::new(),
             vm_image_items: Vec::new(),
             large_file_items: Vec::new(),
+            libvirt_session: Findings::default(),
+            libvirt_system: Findings::default(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 0,
@@ -1987,7 +1998,9 @@ mod tests {
         let argv0: Vec<String> = toolchain_items(&host)
             .into_iter()
             .filter_map(|item| match item.clean {
-                CleanMethod::ToolCommand { argv } => argv.into_iter().next(),
+                CleanMethod::ToolCommand { argv } | CleanMethod::ToolCommandAt { argv, .. } => {
+                    argv.into_iter().next()
+                }
                 _ => None,
             })
             .collect();
@@ -2009,39 +2022,55 @@ mod tests {
     #[test]
     fn toolchain_clean_commands_use_the_manager_argv() {
         let items = toolchain_items(&host_running(&["mise", "asdf", "pyenv", "rustup"]));
+        let uninstall = |argv: &[&str], rel: &str| CleanMethod::ToolCommandAt {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            path: PathBuf::from(format!("{HOME}/{rel}")),
+        };
         let clean_of = |rel: &str| item_of(&items, &format!("{HOME}/{rel}")).clean.clone();
         assert_eq!(
             clean_of(".local/share/mise/installs/node/20.11.0"),
-            tool_command(&["mise", "uninstall", "node@20.11.0"])
+            uninstall(
+                &["mise", "uninstall", "node@20.11.0"],
+                ".local/share/mise/installs/node/20.11.0"
+            )
         );
         assert_eq!(
             clean_of(".asdf/installs/nodejs/20.11.0"),
-            tool_command(&["asdf", "uninstall", "nodejs", "20.11.0"])
+            uninstall(
+                &["asdf", "uninstall", "nodejs", "20.11.0"],
+                ".asdf/installs/nodejs/20.11.0"
+            )
         );
         assert_eq!(
             clean_of(".pyenv/versions/3.11.9"),
-            tool_command(&["pyenv", "uninstall", "-f", "3.11.9"])
+            uninstall(
+                &["pyenv", "uninstall", "-f", "3.11.9"],
+                ".pyenv/versions/3.11.9"
+            )
         );
         assert_eq!(
             clean_of(".rustup/toolchains/stable-x86_64-unknown-linux-gnu"),
-            tool_command(&[
-                "rustup",
-                "toolchain",
-                "uninstall",
-                "stable-x86_64-unknown-linux-gnu"
-            ])
+            uninstall(
+                &[
+                    "rustup",
+                    "toolchain",
+                    "uninstall",
+                    "stable-x86_64-unknown-linux-gnu"
+                ],
+                ".rustup/toolchains/stable-x86_64-unknown-linux-gnu"
+            )
         );
     }
 
     #[test]
     fn toolchain_clean_falls_back_to_remove_tree() {
-        // Without its program on the host. rustup's clean is unchanged and
-        // does not ask the host, so only a dash name makes it fall back.
+        // Without its program on the host.
         let items = toolchain_items(&HostContext::default());
         for rel in [
             ".local/share/mise/installs/node/20.11.0",
             ".asdf/installs/nodejs/20.11.0",
             ".pyenv/versions/3.11.9",
+            ".rustup/toolchains/stable-x86_64-unknown-linux-gnu",
         ] {
             let path = format!("{HOME}/{rel}");
             assert_eq!(item_of(&items, &path).clean, removes_tree(&path), "{rel}");

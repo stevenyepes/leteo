@@ -14,15 +14,15 @@ use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, composer, conda_env, conda_pkgs, cpp, dart, detector_ids, docker,
     dotnet, elixir, firefox, go_build, go_mod, gradle, haskell, hugging_face, jetbrains,
-    large_file, lm_studio, maven, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, poetry,
-    pyenv, python_pycache, python_venv, python_venv_unmanaged, ruby, rustup, sdkman, steam,
-    thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, zig, Candidate, Detector, ProbeRun,
-    Signature, StalenessSignal, REGISTRY,
+    large_file, libvirt, lm_studio, maven, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm,
+    podman, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged, ruby, rustup,
+    sdkman, steam, thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, zig, Candidate,
+    Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
-    Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
-    SelectionError, Staleness, StepKind, VolumeMount,
+    Owner as ItemOwner, OwnerKind, Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety,
+    ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepKind, VolumeMount, UV_CACHE,
 };
 
 use super::*;
@@ -496,6 +496,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
     let mut expected: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
     expected.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
+    expected.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
     assert_eq!(ids, expected);
 
     let trash = &report.categories[1];
@@ -1950,34 +1951,6 @@ fn a_scan_of_an_unknown_volume_is_volume_not_found() {
 }
 
 #[test]
-fn the_host_has_the_executables_of_its_absolute_path_dirs() {
-    let root = fixture();
-    let bin = root.join("bin");
-    write(&bin.join("gio"), b"#!/bin/sh\n");
-    fs::set_permissions(bin.join("gio"), fs::Permissions::from_mode(0o755)).unwrap();
-    write(&bin.join("readme"), b"not a command\n");
-    symlink(bin.join("gio"), bin.join("gio-link")).unwrap();
-    symlink(bin.join("missing"), bin.join("dangling")).unwrap();
-    fs::create_dir_all(bin.join("subdir")).unwrap();
-    let path = env::join_paths([bin.clone(), root.join("absent"), PathBuf::from("bin")]).unwrap();
-
-    let host = host_context(Some(&path), None);
-
-    assert_eq!(
-        host.commands,
-        BTreeSet::from(["gio".to_owned(), "gio-link".to_owned()])
-    );
-    assert_eq!(host_context(None, None), HostContext::default());
-}
-
-#[test]
-fn the_host_has_the_hugging_face_hub_under_hf_home_when_set() {
-    let host = host_context(None, Some(Path::new("/data/hf")));
-    assert_eq!(host.tool_path(HF_HUB), Some(Path::new("/data/hf/hub")));
-    assert_eq!(host_context(None, None).tool_path(HF_HUB), None);
-}
-
-#[test]
 fn a_scan_walks_with_one_to_eight_threads() {
     assert!((1..=MAX_THREADS).contains(&threads().get()));
     assert_eq!(MAX_THREADS, 8);
@@ -2914,7 +2887,13 @@ fn a_disabled_probe_detector_is_not_run() {
     assert!(!marker.exists(), "the disabled probe ran");
     assert_eq!(
         ids(&report),
-        [cache_remainder::ID, vm_image::ID, large_file::ID]
+        [
+            cache_remainder::ID,
+            vm_image::ID,
+            large_file::ID,
+            libvirt::SESSION_ID,
+            libvirt::SYSTEM_ID
+        ]
     );
 
     run.settings.disabled_detectors = Vec::new();
@@ -2922,7 +2901,14 @@ fn a_disabled_probe_detector_is_not_run() {
     assert!(marker.exists(), "the enabled probe did not run");
     assert_eq!(
         ids(&report),
-        ["docker", cache_remainder::ID, vm_image::ID, large_file::ID]
+        [
+            "docker",
+            cache_remainder::ID,
+            vm_image::ID,
+            large_file::ID,
+            libvirt::SESSION_ID,
+            libvirt::SYSTEM_ID
+        ]
     );
 }
 
@@ -3747,4 +3733,541 @@ fn a_cancelled_scan_with_early_findings_still_ends_cancelled() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A Scan of `root` on a host whose uv keeps its cache at `cache`.
+fn run_with_uv_at(root: &Path, cache: &Path) -> Run {
+    let mut run = Run::new(root);
+    run.host
+        .tool_paths
+        .insert(UV_CACHE.to_owned(), cache.to_path_buf());
+    run
+}
+
+/// Where the uv Items of `report` are.
+fn uv_paths(report: &ScanReport) -> Vec<PathBuf> {
+    items(report)
+        .iter()
+        .filter(|i| i.item.detector == "uv")
+        .map(|i| i.item.path.clone())
+        .collect()
+}
+
+#[test]
+fn a_moved_cache_is_claimed_inside_dot_cache_and_inside_another_detectors_root() {
+    // In `~/.cache` below an entry of its own, under poetry's cache dir,
+    // whose children alone are claimed, and outside home.
+    for rel in ["home/.cache/tools/uv", "home/.cache/pypoetry/uv", "srv/uv"] {
+        let root = fixture();
+        let cache = root.join(rel);
+        write(&cache.join("wheels/a"), &[1; 8192]);
+        write(
+            &root.join("home/.cache/pypoetry/cache/repositories/x"),
+            &[1; 4096],
+        );
+        let run = run_with_uv_at(&root, &cache);
+        let report = run.report(WALK_REGISTRY);
+
+        assert_eq!(uv_paths(&report), [cache.as_path()], "{rel}");
+        // Nothing around it is offered as a tree that holds it.
+        for other in items(&report) {
+            for path in cache_remainder::occupied(&other.item) {
+                assert!(
+                    other.item.detector == "uv" || !cache.starts_with(path),
+                    "{rel}: {}",
+                    path.display()
+                );
+            }
+        }
+
+        let again = rescanned(rescan(
+            &run.input(WALK_REGISTRY),
+            &report,
+            "uv",
+            &AtomicBool::new(false),
+            &mut |_| {},
+        ));
+        assert_eq!(again.items.len(), 1, "{rel}");
+        assert_eq!(again.items[0].item.path, cache, "{rel}");
+    }
+}
+
+#[test]
+fn a_moved_cache_inside_a_claimed_item_stays_part_of_that_item() {
+    let root = fixture();
+    let cache = root.join("home/.npm/_cacache/uv");
+    write(&cache.join("wheels/a"), &[1; 8192]);
+    let report = run_with_uv_at(&root, &cache).report(WALK_REGISTRY);
+    assert!(uv_paths(&report).is_empty());
+    assert!(items(&report).iter().any(|i| i.item.detector == "npm"));
+}
+
+#[test]
+fn a_moved_cache_on_another_volume_is_not_claimed() {
+    let root = fixture();
+    let elsewhere = fixture();
+    let mounted = root.join("mnt/uv");
+    write(&elsewhere.join("uv/wheels/a"), &[1; 8192]);
+    write(&mounted.join("wheels/a"), &[1; 8192]);
+
+    let outside = run_with_uv_at(&root, &elsewhere.join("uv"));
+    assert!(uv_paths(&outside.report(WALK_REGISTRY)).is_empty());
+
+    let run = run_with_uv_at(&root, &mounted);
+    let input = ScanInput {
+        skip: BTreeSet::from([root.join("mnt")]),
+        ..run.input(WALK_REGISTRY)
+    };
+    let outcome = scan(&input, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let ScanOutcome::Completed { report } = outcome else {
+        panic!("the Scan was cancelled");
+    };
+    assert!(uv_paths(&report).is_empty());
+}
+
+/// Two pyenv versions and one nvm version under `run`'s home, `3.11.9`
+/// pyenv's default and `3.12.1` pinned by a project.
+fn toolchain_tree(run: &Run) {
+    for version in ["3.11.9", "3.12.1", "3.13.0"] {
+        let bin = run.home.join(".pyenv/versions").join(version);
+        write(&bin.join("bin/python"), &noise(4096, 80));
+    }
+    write(&run.home.join(".nvm/versions/node/v20.11.0/bin/node"), b"x");
+    write(&run.home.join(".pyenv/version"), b"3.11.9\n");
+    write(&run.home.join("proj/.python-version"), b"3.12\n");
+}
+
+/// The versions of the Category `id` flagged unpinned.
+fn unpinned(category: &CategoryResult) -> Vec<&str> {
+    let mut versions: Vec<&str> = category
+        .items
+        .iter()
+        .filter_map(|i| i.item.toolchain.as_ref())
+        .filter(|t| t.unpinned)
+        .map(|t| t.version.as_str())
+        .collect();
+    versions.sort_unstable();
+    versions
+}
+
+fn rescan_of(run: &Run, last: &ScanReport, id: &str) -> CategoryResult {
+    rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        last,
+        id,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ))
+}
+
+#[test]
+fn a_scan_flags_the_versions_no_project_or_default_keeps() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(unpinned(result(&report, "pyenv-version")), ["3.13.0"]);
+    // nvm has no default alias, so nothing keeps its one version.
+    assert_eq!(unpinned(result(&report, "nvm-node")), ["v20.11.0"]);
+    for i in &result(&report, "pyenv-version").items {
+        let installed = i.item.toolchain.as_ref().unwrap().installed_at;
+        let mtime = fs::symlink_metadata(&i.item.path).unwrap().mtime();
+        assert_eq!(installed, Some(mtime));
+        assert!(!i.preselected);
+    }
+}
+
+#[test]
+fn a_default_that_cannot_be_read_flags_none_of_its_managers_versions() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    let default = run.home.join(".pyenv/version");
+    fs::rename(&default, run.home.join("dotfile")).unwrap();
+    symlink(run.home.join("dotfile"), &default).unwrap();
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(unpinned(result(&report, "pyenv-version")), [""; 0]);
+    assert_eq!(unpinned(result(&report, "nvm-node")), ["v20.11.0"]);
+}
+
+#[test]
+fn a_rescan_flags_as_the_scan_did_with_its_pins_and_denied_paths() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    let mut last = run.report(WALK_REGISTRY);
+
+    let category = rescan_of(&run, &last, "pyenv-version");
+    assert_eq!(&category, result(&last, "pyenv-version"));
+    assert_eq!(unpinned(&category), ["3.13.0"]);
+
+    // A denied project may have pinned anything, on the rescan too.
+    last.denied.push(DeniedPath {
+        path: run.home.join("locked").display().to_string(),
+        reason: DeniedReason::PermissionDenied,
+        uid: None,
+        mode: None,
+    });
+    assert_eq!(unpinned(&rescan_of(&run, &last, "pyenv-version")), [""; 0]);
+}
+
+#[test]
+fn a_rescan_resolves_an_alias_against_another_managers_version() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    // `work` is a version only asdf has, so pyenv's versions are known unkept.
+    let work = run.home.join(".asdf/installs/python/work/bin/python");
+    write(&work, b"x");
+    write(&run.home.join("proj/.python-version"), b"work\n");
+    let mut last = run.report(WALK_REGISTRY);
+    let pyenv = |last: &ScanReport| rescan_of(&run, last, "pyenv-version");
+
+    assert_eq!(unpinned(&pyenv(&last)), ["3.12.1", "3.13.0"]);
+
+    let asdf = last.categories.iter_mut().find(|c| c.id == "asdf-install");
+    asdf.unwrap().items.clear();
+    assert_eq!(unpinned(&pyenv(&last)), [""; 0]);
+}
+
+/// Only installed versions have a directory mtime recorded: the build output
+/// detectors read the same map, and it would decide what is pre-selected.
+#[test]
+fn a_scan_records_no_child_directory_mtime_for_build_output() {
+    let root = fixture();
+    let run = Run::new(&root);
+    write(&run.home.join("app/pom.xml"), b"<project/>");
+    write(&run.home.join("app/target/classes/A.class"), b"x");
+
+    let report = run.report(WALK_REGISTRY);
+
+    let found = &result(&report, maven::TARGET.id).items;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].item.staleness, Staleness::Unknown);
+}
+
+/// The owner a Scan of `run` gives the Item at `path`, and checks that a
+/// rescan of its Category gives the same Item.
+fn owner_at(run: &Run, path: &Path) -> Option<ItemOwner> {
+    let report = run.report(WALK_REGISTRY);
+    let (category, item) = report
+        .categories
+        .iter()
+        .flat_map(|c| c.items.iter().map(move |i| (c, i)))
+        .find(|(_, i)| i.item.path == path)
+        .unwrap_or_else(|| panic!("no Item at {}", path.display()));
+    let rescanned = rescan_of(run, &report, category.id);
+    assert!(rescanned.items.contains(item), "{rescanned:?}");
+    item.item.owner.clone()
+}
+
+/// A cargo target directory at `path`.
+fn cargo_target_at(path: &Path) {
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n\
+        # This file is a cache directory tag created by cargo.\n";
+    write(&path.join("CACHEDIR.TAG"), tag);
+}
+
+#[test]
+fn output_below_a_pkgbuilds_src_is_a_build_leftover() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let pkg = run.home.join("aur/foo");
+    write(&pkg.join("PKGBUILD"), b"pkgname=foo\n");
+    // Plain sources, and a source makepkg checked out as a repository.
+    let plain = pkg.join("src/foo-1.0/crates/a/target");
+    let cloned = pkg.join("src/foo-git/target");
+    cargo_target_at(&plain);
+    cargo_target_at(&cloned);
+    fs::create_dir_all(pkg.join("src/foo-git/.git")).unwrap();
+    // Beside `src/`, so not makepkg's.
+    let beside = pkg.join("tools/target");
+    cargo_target_at(&beside);
+
+    for path in [&plain, &cloned] {
+        let owner = owner_at(&run, path).expect("it has an owner");
+        assert_eq!(owner.kind, OwnerKind::BuildLeftover);
+        assert_eq!(owner.group.as_deref(), Some(pkg.as_path()));
+    }
+    assert_eq!(owner_at(&run, &beside), None);
+}
+
+#[test]
+fn a_pkgbuild_in_a_repository_keeps_the_repository() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let repo = run.home.join("pkgs");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    write(&repo.join("foo/PKGBUILD"), b"pkgname=foo\n");
+    let leftover = repo.join("foo/src/foo/target");
+    let tools = repo.join("foo/tools/target");
+    // A PKGBUILD beside the `.git` itself, as in an AUR clone.
+    let aur = run.home.join("bar");
+    fs::create_dir_all(aur.join(".git")).unwrap();
+    write(&aur.join("PKGBUILD"), b"pkgname=bar\n");
+    let in_aur = aur.join("src/bar/target");
+    for target in [&leftover, &tools, &in_aur] {
+        cargo_target_at(target);
+    }
+
+    let kind_and_group = |path: &Path| owner_at(&run, path).map(|o| (o.kind, o.group));
+    assert_eq!(
+        kind_and_group(&leftover),
+        Some((OwnerKind::BuildLeftover, Some(repo.join("foo"))))
+    );
+    assert_eq!(
+        kind_and_group(&tools),
+        Some((OwnerKind::Repo, Some(repo.clone())))
+    );
+    assert_eq!(
+        kind_and_group(&in_aur),
+        Some((OwnerKind::BuildLeftover, Some(aur)))
+    );
+}
+
+#[test]
+fn only_a_regular_file_named_pkgbuild_marks_a_build_directory() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let linked = run.home.join("a");
+    let dir = run.home.join("b");
+    fs::create_dir_all(&linked).unwrap();
+    symlink("elsewhere", linked.join("PKGBUILD")).unwrap();
+    fs::create_dir_all(dir.join("PKGBUILD")).unwrap();
+    for project in [linked, dir] {
+        let target = project.join("src/x/target");
+        cargo_target_at(&target);
+        assert_eq!(owner_at(&run, &target), None);
+    }
+}
+
+/// Leaks `argv` for a probe.
+fn leak_argv(argv: &[&str]) -> &'static [&'static str] {
+    let leaked: Vec<&'static str> = argv
+        .iter()
+        .map(|a| &*Box::leak(a.to_string().into_boxed_str()))
+        .collect();
+    Box::leak(leaked.into_boxed_slice())
+}
+
+/// A small-files Scan with `root/var/images` as the system's images directory
+/// and `vol_list` in place of `virsh`.
+fn libvirt_report(run: &Run, vol_list: &[&str]) -> ScanReport {
+    let system_dir = run.root.join("var/images").display().to_string();
+    let host = LibvirtHost {
+        system_dir: Box::leak(system_dir.into_boxed_str()),
+        vol_list: leak_argv(vol_list),
+    };
+    let outcome = scan_with(
+        &run.input(WALK_REGISTRY),
+        run.files,
+        &host,
+        &AtomicBool::new(false),
+        &mut || 0,
+        &mut |_| {},
+    );
+    match outcome.unwrap() {
+        ScanOutcome::Completed { report } => *report,
+        ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
+    }
+}
+
+/// A command that leaves `marker` behind when it runs.
+fn marking(marker: &Path) -> [String; 2] {
+    ["/usr/bin/touch".into(), marker.display().to_string()]
+}
+
+#[test]
+fn session_images_of_any_size_are_listed_once_with_what_virsh_says_of_them() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let images = libvirt::session_dir(&run.home);
+    let (volume, big, tiny) = (
+        images.join("arch.qcow2"),
+        images.join("big.img"),
+        images.join("tiny.raw"),
+    );
+    write(&volume, &noise(192 * 1024, 90));
+    write(&big, &noise(96 * 1024, 91));
+    write(&tiny, &noise(4096, 92));
+    settle(&[volume.clone(), big.clone(), tiny.clone()]);
+    symlink(&volume, images.join("link.qcow2")).unwrap();
+    let row = format!(" arch.qcow2   {}\n", volume.display());
+
+    let report = libvirt_report(&run, &["/usr/bin/printf", "%s", &row]);
+
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!(session.error, None);
+    assert_eq!(
+        paths_in(&report, libvirt::SESSION_ID),
+        [volume.as_path(), &big, &tiny]
+    );
+    let as_file: Vec<bool> = session
+        .items
+        .iter()
+        .map(|i| matches!(i.item.clean, CleanMethod::RemoveTree { .. }))
+        .collect();
+    assert_eq!(as_file, [false, true, true]);
+    assert!(session
+        .items
+        .iter()
+        .all(|i| !i.preselected && i.item.unavailable.is_none()));
+    assert_eq!(session.items[0].item.size_bytes, disk(&volume));
+    // Each file is one Item in the whole report.
+    assert_eq!(items(&report).len(), 3);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn a_failed_volume_listing_leaves_the_images_unavailable_and_the_scan_whole() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    write(
+        &libvirt::session_dir(&run.home).join("a.qcow2"),
+        &noise(192 * 1024, 93),
+    );
+    let other = run.home.join("videos/big.bin");
+    write(&other, &noise(96 * 1024, 94));
+    settle(std::slice::from_ref(&other));
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let session = result(&report, libvirt::SESSION_ID);
+    assert!(session.error.is_some());
+    assert_eq!(session.items.len(), 1);
+    assert!(session.items[0].item.unavailable.is_some());
+    assert_eq!(paths_in(&report, large_file::ID), [other.as_path()]);
+    assert_eq!(items(&report).len(), 2);
+
+    // Not installed is no failure: there is no libvirt client to tell.
+    let report = libvirt_report(&run, &["/nonexistent/virsh"]);
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!(session.error, None);
+    assert_eq!(session.items[0].item.unavailable, None);
+}
+
+#[test]
+fn virsh_runs_only_when_the_session_directory_holds_a_file_to_ask_about() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let images = libvirt::session_dir(&run.home);
+    fs::create_dir_all(images.join("sub")).unwrap();
+    write(&root.join("var/images/sys.qcow2"), &noise(4096, 95));
+    let marker = fixture().join("ran");
+    let argv = marking(&marker);
+    let argv = [argv[0].as_str(), &argv[1]];
+
+    libvirt_report(&run, &argv);
+    assert!(!marker.exists(), "an empty directory was asked about");
+
+    write(&images.join("a.qcow2"), &noise(4096, 96));
+    run.settings.excluded_paths = vec![images.join("a.qcow2")];
+    let report = libvirt_report(&run, &argv);
+    assert_eq!(result(&report, libvirt::SESSION_ID).items, []);
+    run.settings.excluded_paths = vec![images];
+    let report = libvirt_report(&run, &argv);
+    assert_eq!(result(&report, libvirt::SESSION_ID).items, []);
+    run.settings.excluded_paths = Vec::new();
+    run.settings.disabled_detectors = disabling(&[libvirt::SESSION_ID]);
+    libvirt_report(&run, &argv);
+    assert!(
+        !marker.exists(),
+        "an excluded or disabled one was asked about"
+    );
+
+    run.settings.disabled_detectors = Vec::new();
+    libvirt_report(&run, &argv);
+    assert!(marker.exists(), "the listing did not run");
+}
+
+#[test]
+fn a_disabled_libvirt_pass_hands_its_files_to_no_other_category() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let session = libvirt::session_dir(&run.home);
+    let system = root.join("var/images");
+    for dir in [&session, &system] {
+        write(&dir.join("a.qcow2"), &noise(192 * 1024, 97));
+        write(&dir.join("b.raw"), &noise(96 * 1024, 98));
+        write(&dir.join("sub/c.raw"), &noise(96 * 1024, 99));
+    }
+    run.settings.disabled_detectors = disabling(&[libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    assert!(!ids(&report).iter().any(|id| id.starts_with("libvirt")));
+    assert_eq!(items(&report).len(), 0, "{:?}", items(&report));
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn a_system_image_another_user_owns_is_listed_and_never_available() {
+    let root = fixture();
+    let image = root.join("var/images/small.qcow2");
+    write(&image, &noise(4096, 100));
+    // A home another user owns, so the image is not the user's own.
+    let run = Run {
+        home: PathBuf::from("/"),
+        ..small_files_run(&root)
+    };
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let system = result(&report, libvirt::SYSTEM_ID);
+    assert_eq!(paths_in(&report, libvirt::SYSTEM_ID), [image.as_path()]);
+    assert!(system.items[0].item.unavailable.is_some());
+    assert_eq!(system.error, None);
+    assert_eq!(system.denied, Some(DeniedReason::PermissionDenied));
+}
+
+#[test]
+fn an_unreadable_system_images_directory_is_a_denial_not_an_error() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let dir = root.join("var/images");
+    locked_dir(&dir);
+    if fs::read_dir(&dir).is_ok() {
+        return; // Running as root.
+    }
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let system = result(&report, libvirt::SYSTEM_ID);
+    assert_eq!(system.denied, Some(DeniedReason::PermissionDenied));
+    assert_eq!((system.error.as_ref(), system.items.len()), (None, 0));
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!((session.error.as_ref(), session.denied), (None, None));
+}
+
+#[test]
+fn a_scan_lists_podmans_reclaimable_kinds_from_its_probe() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let storage = run.home.join(".local/share/containers/storage");
+    write(&storage.join("overlay/x"), &noise(4096, 101));
+    let Signature::Probe { read, claims, .. } = podman::DETECTOR.signature else {
+        panic!("podman is a Probe");
+    };
+    let rows = "Images\t2\t0\t2GB\t1GB (50%)\n\
+        Containers\t0\t0\t0B\t0B (0%)\n\
+        Local Volumes\t0\t0\t0B\t0B (0%)\n";
+    let registry: &'static [Detector] = Box::leak(Box::new([Detector {
+        signature: Signature::Probe {
+            argv: leak_argv(&["/usr/bin/printf", "%s", rows]),
+            claims,
+            read,
+        },
+        ..podman::DETECTOR
+    }]));
+
+    let report = run.report(registry);
+
+    let found = result(&report, podman::DETECTOR.id);
+    assert_eq!(found.error, None);
+    let labels: Vec<&str> = found.items.iter().map(|i| i.item.label).collect();
+    assert_eq!(labels, ["Unused images", "Dangling images and build cache"]);
 }

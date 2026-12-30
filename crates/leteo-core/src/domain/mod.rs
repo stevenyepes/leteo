@@ -28,6 +28,7 @@ mod snapshot_query;
 mod snapshots;
 mod staleness;
 mod toolchain;
+mod uninstall;
 mod volume;
 
 pub use app_info::AppInfo;
@@ -100,4 +101,5 @@ pub use snapshots::{
 };
 pub use staleness::Staleness;
 pub use toolchain::{Toolchain, ToolchainDefaults, ToolchainManager, UNPINNED_TOOLTIP};
+pub(crate) use uninstall::{uninstalls_exactly, TOOLCHAIN_MANAGERS};
 pub use volume::{is_pseudo_fs, mark_home, walk_mounts, Volume, VolumeMount};

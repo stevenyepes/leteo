@@ -11,22 +11,36 @@ interface ContainersProps {
   onNavigate: (id: NavId) => void;
 }
 
-// The kind of space a prune frees; emerald when it regenerates, amber when it is the user's call.
+const LIBVIRT_SYSTEM = 'libvirt-system';
+
+// The kind of space a row frees; emerald when it regenerates, amber when it is the user's call.
 function badgeFor(item: ScanItem): CategoryBadge {
   return { label: item.label, tone: item.safety === 'regenerates' ? 'emerald' : 'amber' };
 }
 
+// Podman's prunes share Docker's labels, so its groups name it; no heading then mixes the two.
 function kindOf(item: ScanItem): string {
-  return item.label;
+  return item.detector === 'podman' ? `Podman · ${item.label}` : item.label;
+}
+
+// A system libvirt image is root's: its command is the user's to run, never a Step.
+function runYourself(item: ScanItem): boolean {
+  return item.detector === LIBVIRT_SYSTEM;
 }
 
 // A root-only Docker socket still lists the gated prune, sized as the walk measured the data
-// root. Any other denial, or another detector, is described as the shell describes it.
+// root, and a system libvirt image is listed with its size. Any other denial is described as
+// the shell describes it.
 function deniedCopy(result: CategoryResult): string {
-  if (result.id !== 'docker' || result.denied !== 'permission-denied') {
-    return defaultDeniedCopy(result);
+  if (result.denied === 'permission-denied') {
+    if (result.id === 'docker') {
+      return `${result.label} — its socket is root-only, so only the gated prune is offered.`;
+    }
+    if (result.id === LIBVIRT_SYSTEM && result.items.length > 0) {
+      return `${result.label} — permission denied: root owns these, so Leteo lists them but cannot remove them.`;
+    }
   }
-  return `${result.label} — its socket is root-only, so only the gated prune is offered.`;
+  return defaultDeniedCopy(result);
 }
 
 function ProbeErrors({ errored }: { errored: readonly CategoryResult[] }) {
@@ -82,10 +96,11 @@ function renderExtra(results: readonly CategoryResult[]) {
 }
 
 /*
- * The Containers instance of the Category table: Docker's prunes, grouped by Kind. The
- * five user-level prunes share the data root's path, so the shell's ambiguous-path rule
- * keeps them unselectable (R1); a lone gated prune can be opted in. Sizes come from each
- * Item alone, never added to the unclaimed space, which counts the data root too (D103).
+ * The Containers instance of the Category table: Docker's and Podman's prunes
+ * and libvirt's disk images, grouped by Kind. An engine's prunes share its data root's path,
+ * so each is selected by its qualified key (D284). A system libvirt image cannot be selected:
+ * its row gives the command for the user to run. Sizes come from each Item alone, never added
+ * to the unclaimed space, which counts the data root too (D103).
  */
 export function Containers({ volume, onNavigate }: ContainersProps) {
   return (
@@ -94,20 +109,21 @@ export function Containers({ volume, onNavigate }: ContainersProps) {
       onNavigate={onNavigate}
       category="containers"
       title="Containers"
-      emptyTitle="No Docker data measured on this Volume"
+      emptyTitle="No container or VM data measured on this Volume"
       emptyHint={
         <>
-          The last Scan of <span className="mono">{volume?.mountPoint}</span> measured no Docker
-          images, containers, volumes or build cache. Docker may not be installed, or its data may
-          live on another Volume.
+          The last Scan of <span className="mono">{volume?.mountPoint}</span> measured no Docker or
+          Podman data and no libvirt images. The tools may not be installed, or their data may live
+          on another Volume.
         </>
       }
-      noScanHint="Scan this Volume from the Overview to see its Docker data."
+      noScanHint="Scan this Volume from the Overview to see its container and VM data."
       badgeFor={badgeFor}
       badgeHeading="Kind"
       ageVerb="used"
       groupKeyOf={kindOf}
       groupLabel="Kind"
+      runYourself={runYourself}
       deniedCopy={deniedCopy}
       renderErrors={renderErrors}
       renderExtra={renderExtra}

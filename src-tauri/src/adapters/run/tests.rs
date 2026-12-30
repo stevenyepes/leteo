@@ -1747,6 +1747,74 @@ fn preflight_all_reads_open_files_from_the_proc_it_is_given_but_leteos_own() {
 }
 
 #[test]
+fn a_step_removing_one_file_is_held_while_a_process_has_it_open() {
+    open_file_holds(|image| CleanMethod::ToolCommand {
+        argv: [
+            "/usr/bin/virsh",
+            "--connect",
+            "qemu:///session",
+            "vol-delete",
+            &image.display().to_string(),
+        ]
+        .map(String::from)
+        .to_vec(),
+    });
+    open_file_holds(|image| CleanMethod::RemoveTree {
+        path: image.to_path_buf(),
+    });
+}
+
+/// Checks the preflight of the Step that removes one disk image by `clean`:
+/// ready, then held by the process that has it open.
+fn open_file_holds(clean: impl Fn(&Path) -> CleanMethod) {
+    let root = fixture();
+    let image = root.join("home/win.qcow2");
+    tree(&root.join("home/a"));
+    fs::write(&image, b"disk").unwrap();
+    let volume = Item {
+        clean: clean(&image),
+        ..item(&image, 4)
+    };
+    let session = ScanSession::default();
+    session.store(last_scan(&root, vec![category("test", vec![volume])]));
+    let selection = [image.clone()];
+    let (scan, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
+    let step = RunStep::of(&plan.steps()[0], &scan);
+    assert_eq!(step.removed_operands, selection);
+    let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
+    let proc = root.join("proc");
+    fake_process(&proc, 4242, "qemu-system-x86", Path::new("/"));
+    let mounts = MountPoints::read(&ctx, &mut root_on_disk);
+    let preflight = |step: &RunStep| {
+        preflight_all(
+            std::slice::from_ref(step),
+            &ctx,
+            &mounts,
+            &ProcCwds::read_from(&proc, ctx.own_pid),
+            &mut || true,
+        )[0]
+        .result
+        .clone()
+    };
+    assert_eq!(preflight(&step), PreflightResult::Ok);
+
+    fake_open_file(&proc, 4242, 17, &fs::canonicalize(&image).unwrap());
+    assert_eq!(
+        preflight(&step),
+        PreflightResult::OpenBy {
+            path: image.clone(),
+            pid: 4242,
+            comm: "qemu-system-x86".to_owned(),
+        }
+    );
+    // Gone, or replaced by a symlink, since the Scan.
+    fs::remove_file(&image).unwrap();
+    assert!(matches!(preflight(&step), PreflightResult::Missing { .. }));
+    std::os::unix::fs::symlink(root.join("home/a"), &image).unwrap();
+    assert!(matches!(preflight(&step), PreflightResult::Symlink { .. }));
+}
+
+#[test]
 fn preflight_refuses_a_move_that_does_not_fit_with_the_headroom_by_a_fresh_df() {
     let root = fixture();
     let source = move_source(&root);
@@ -2824,6 +2892,51 @@ fn a_step_command_runs_in_root_with_the_system_path_and_without_the_removed_vari
         ]),
     );
     assert!(step_command(&[]).is_none());
+}
+
+/// The variables `argv`'s Step command removes from its environment.
+fn removed_by(argv: &[&str]) -> BTreeSet<String> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    step_command(&argv)
+        .unwrap()
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(var, _)| var.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_step_drops_what_would_move_its_own_programs_data_and_no_other_programs() {
+    let common = removed_by(&["rm"]);
+    assert_eq!(common, REMOVED_VARS.map(String::from).into());
+    for (argv, vars) in [
+        (
+            &["rustup", "toolchain", "uninstall", "x"][..],
+            &["RUSTUP_HOME"][..],
+        ),
+        (
+            &["mise", "uninstall", "node@20.11.0"],
+            &["MISE_DATA_DIR", "MISE_INSTALLS_DIR", "XDG_DATA_HOME"],
+        ),
+        (
+            &["asdf", "uninstall", "nodejs", "20.11.0"],
+            &["ASDF_DATA_DIR"],
+        ),
+        (&["pyenv", "uninstall", "-f", "3.11.9"], &["PYENV_ROOT"]),
+        (
+            &["/usr/bin/podman", "image", "prune", "-f"],
+            &["CONTAINER_HOST", "CONTAINER_CONNECTION", "XDG_DATA_HOME"],
+        ),
+    ] {
+        let removed = removed_by(argv);
+        for var in vars {
+            assert!(removed.contains(*var), "{argv:?} keeps {var}");
+        }
+        assert!(removed.is_superset(&common), "{argv:?}");
+    }
+    // gio finds the trash by XDG_DATA_HOME, and cargo may be a rustup proxy.
+    assert_eq!(removed_by(&["gio", "trash", "--empty"]), common);
+    assert_eq!(removed_by(&["/usr/bin/cargo", "clean"]), common);
 }
 
 #[test]
@@ -8008,4 +8121,88 @@ fn only_an_ungated_removal_that_failed_or_stopped_is_measured() {
     assert_eq!(run(&nothing_named, Some(0)), (0, 0));
     steps[0].argv = rm(&a);
     assert_eq!(run(&steps, Some(0)), (expected, 0));
+}
+
+/// A Step whose command names no path, as `go clean -cache` does, for the
+/// tree at `path`; its program is `/usr/bin/true`, so it deletes nothing.
+fn step_naming_no_path(root: &Path, path: &Path) -> (RunStep, PreflightContext) {
+    let (step, ctx) = step_and_context(root, path, Vec::new(), std::process::id());
+    let step = RunStep {
+        argv: vec!["/usr/bin/true".to_owned()],
+        removed_operands: Vec::new(),
+        ..step
+    };
+    (step, ctx)
+}
+
+#[test]
+fn a_step_whose_tool_would_clean_another_directory_now_is_refused_and_never_starts() {
+    let root = fixture();
+    let path = root.join("home/a");
+    tree(&path);
+    let (step, ctx) = step_naming_no_path(&root, &path);
+    let moved = PreflightContext {
+        cleaned_dir: |_, _| Some(Ok(PathBuf::from("/data/moved"))),
+        ..ctx.clone()
+    };
+    let silent = PreflightContext {
+        cleaned_dir: |_, _| Some(Err("go exited with status 1".to_owned())),
+        ..ctx
+    };
+    for (ctx, want) in [
+        (
+            moved,
+            PreflightResult::ToolCleansElsewhere {
+                path: path.clone(),
+                cleans: PathBuf::from("/data/moved"),
+            },
+        ),
+        (
+            silent,
+            PreflightResult::Unreadable {
+                path: path.clone(),
+                error: "go exited with status 1".to_owned(),
+            },
+        ),
+    ] {
+        let (results, events) = execute_all(std::slice::from_ref(&step), &ctx);
+        assert_eq!(
+            results[0].outcome,
+            StepOutcome::Skipped { preflight: want },
+            "{events:?}"
+        );
+        assert!(!events.contains(&RunEvent::StepStarted { step: step.id }));
+    }
+}
+
+#[test]
+fn a_step_whose_tool_still_cleans_the_path_shown_runs() {
+    let root = fixture();
+    // One path every test may name, since the seam captures nothing.
+    let path = PathBuf::from(format!("/dev/shm/leteo-cleaned-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    let (step, ctx) = step_naming_no_path(&root, &path);
+    let ctx = PreflightContext {
+        cleaned_dir: |_, _| {
+            Some(Ok(PathBuf::from(format!(
+                "/dev/shm/leteo-cleaned-{}",
+                std::process::id()
+            ))))
+        },
+        ..ctx
+    };
+    let (results, _) = execute_all(&[step], &ctx);
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(results[0].outcome, StepOutcome::Done);
+}
+
+#[test]
+fn only_a_command_that_names_no_path_is_asked_about() {
+    let argv = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let home = Path::new("/nonexistent");
+    let rm = argv(&["rm", "-rf", "--one-file-system", "--", "/nonexistent/x"]);
+    assert_eq!(preflight::cleaned_dir(&rm, home), None);
+    // go with arguments nothing here emits: refused without running it.
+    let go = argv(&["go", "clean", "-testcache"]);
+    assert!(matches!(preflight::cleaned_dir(&go, home), Some(Err(_))));
 }

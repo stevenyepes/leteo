@@ -124,6 +124,10 @@ const cases: { result: PreflightResult; expected: ResultView }[] = [
     expected: { ...changed, detail: '/named → /actual' },
   },
   {
+    result: { kind: 'tool-cleans-elsewhere', path: '/shown', cleans: '/moved' },
+    expected: { ...changed, detail: '/shown → /moved' },
+  },
+  {
     result: { kind: 'device-changed', path: '/other-volume', recorded: 1, now: 2 },
     expected: { ...changed, detail: '/other-volume' },
   },

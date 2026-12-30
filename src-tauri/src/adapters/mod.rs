@@ -27,6 +27,8 @@
 //!   snapper's into the last Scan.
 //! - [`steam`]: looks on `PATH` and in the Flatpak app directories to tell
 //!   whether Steam is installed.
+//! - [`tool_env`]: the variables a tool must not inherit, or it would act on
+//!   another tree than the one shown.
 //! - [`volumes`]: runs `findmnt` and `lsblk` to detect the machine's Volumes.
 
 pub mod atomic_file;
@@ -42,6 +44,7 @@ pub mod settings_store;
 pub mod snapper;
 pub mod snapshots;
 pub mod steam;
+pub mod tool_env;
 pub mod volumes;
 
 #[cfg(test)]

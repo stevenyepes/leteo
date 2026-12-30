@@ -2,7 +2,8 @@
 //! a `Cargo.toml`, recognised by the `CACHEDIR.TAG` cargo writes into it.
 //!
 //! cargo rebuilds all of it on the next build, so it regenerates. When the
-//! manifest is still there, `cargo clean` removes it the way cargo expects;
+//! manifest is still there and the host has `cargo`, `cargo clean` removes it
+//! the way cargo expects;
 //! when it is gone, nothing owns the directory any more and it is removed as
 //! one tree.
 
@@ -62,8 +63,9 @@ pub const DETECTOR: Detector = Detector {
 };
 
 /// `cargo clean --manifest-path <parent>/Cargo.toml --target-dir <path>
-/// --config build.build-dir="<path>"` when the parent holds a `Cargo.toml`
-/// regular file. Otherwise the directory is removed as one tree.
+/// --config build.build-dir="<path>"` when the host has `cargo` and the parent
+/// holds a `Cargo.toml` regular file. Otherwise the directory is removed as
+/// one tree.
 ///
 /// `cargo clean` also removes cargo's `build.build-dir`, which `--target-dir`
 /// does not override, so it is pinned to the same path: cargo removes exactly
@@ -72,7 +74,9 @@ pub const DETECTOR: Detector = Detector {
 fn cargo_clean(c: &Candidate<'_>) -> CleanMethod {
     let path = &c.dir.path;
     match path.parent() {
-        Some(parent) if c.parent.is_some_and(|p| p.has_file(MANIFEST)) => {
+        Some(parent)
+            if c.host.has_command("cargo") && c.parent.is_some_and(|p| p.has_file(MANIFEST)) =>
+        {
             let target = path.to_string_lossy().into_owned();
             CleanMethod::ToolCommand {
                 argv: vec![
@@ -173,10 +177,26 @@ mod tests {
         }
     }
 
+    fn with_cargo() -> HostContext {
+        HostContext {
+            commands: ["cargo".to_string()].into(),
+            ..HostContext::default()
+        }
+    }
+
+    #[test]
+    fn without_cargo_it_removes_the_tree_even_beside_a_manifest() {
+        let parent = with_manifest();
+        let item = item_beside(&DETECTOR, &target(), &parent, &HostContext::default(), 1);
+        let path = PathBuf::from(PATH);
+        assert_eq!(item.clean, CleanMethod::RemoveTree { path });
+        assert!(!item.orphaned);
+    }
+
     #[test]
     fn beside_a_manifest_it_runs_exactly_cargo_clean_on_its_own_path() {
         let parent = with_manifest();
-        let item = item_beside(&DETECTOR, &target(), &parent, &HostContext::default(), 1);
+        let item = item_beside(&DETECTOR, &target(), &parent, &with_cargo(), 1);
         assert_eq!(
             item.clean,
             CleanMethod::ToolCommand {
@@ -229,7 +249,7 @@ mod tests {
     #[test]
     fn without_a_manifest_it_removes_the_tree() {
         let path = PathBuf::from(PATH);
-        let host = HostContext::default();
+        let host = with_cargo();
         for parent in [
             proj(&[]),
             proj(&[(MANIFEST, EntryKind::Symlink)]),

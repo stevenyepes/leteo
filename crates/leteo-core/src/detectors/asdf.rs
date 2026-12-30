@@ -5,6 +5,7 @@
 //! it again. Whether it is still needed is the user's call, so its Items are
 //! never pre-selected.
 
+use super::toolchains::uninstall_or_remove;
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};
 
@@ -31,22 +32,14 @@ pub const DETECTOR: Detector = Detector {
 /// `asdf uninstall <plugin> <version>` when asdf is on the host, so asdf
 /// updates its own shims. The plugin is the directory's raw name (`nodejs`),
 /// which is what asdf expects, not the canonical tool (`node`). Without
-/// asdf, or when either name starts with `-` (read as an option) or is not
-/// UTF-8 (cannot be passed on), the version is removed as one tree instead.
+/// asdf, or when asdf could read either name as something else (an option, or
+/// a keyword such as `latest`) or it is not UTF-8, the version is removed as
+/// one tree instead.
 fn clean(c: &Candidate<'_>) -> CleanMethod {
     let plugin = c.dir.path.parent().and_then(|p| p.file_name()?.to_str());
     match (plugin, c.dir.name()) {
-        (Some(plugin), Some(version))
-            if !plugin.starts_with('-')
-                && !version.starts_with('-')
-                && c.host.has_command("asdf") =>
-        {
-            CleanMethod::ToolCommand {
-                argv: ["asdf", "uninstall", plugin, version]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            }
+        (Some(plugin), Some(version)) => {
+            uninstall_or_remove(c, &["asdf", "uninstall", plugin, version])
         }
         _ => remove_tree(c),
     }
@@ -82,13 +75,14 @@ mod tests {
     }
 
     fn uninstall(plugin: &str, version: &str) -> CleanMethod {
-        CleanMethod::ToolCommand {
+        CleanMethod::ToolCommandAt {
             argv: vec![
                 "asdf".into(),
                 "uninstall".into(),
                 plugin.into(),
                 version.into(),
             ],
+            path: PathBuf::from(INSTALLS).join(plugin).join(version),
         }
     }
 
@@ -122,11 +116,13 @@ mod tests {
     }
 
     #[test]
-    fn it_removes_the_exact_version_dir_without_asdf_or_for_a_dash_name() {
+    fn it_removes_the_exact_version_dir_without_asdf_or_for_an_unsafe_name() {
         for (plugin, version, host) in [
             ("nodejs", "20.11.0", HostContext::default()),
             ("nodejs", "-x", with_asdf()),
             ("-x", "20.11.0", with_asdf()),
+            ("nodejs", "latest", with_asdf()),
+            ("nodejs", "path:x1", with_asdf()),
             ("-x", "-y", HostContext::default()),
         ] {
             let item = item_named(plugin, version, &host);

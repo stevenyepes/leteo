@@ -31,7 +31,9 @@ pub const DETECTOR: Detector = Detector {
     recurrence_tip: None,
     clean: clean_store,
     orphaned: never_orphaned,
-    note: Some("Removes only packages no project references."),
+    note: Some(
+        "pnpm store prune removes only packages no project references; rm removes the whole store.",
+    ),
 };
 
 /// `pnpm store prune --store-dir <root>` when the host has `pnpm`: pnpm keeps
@@ -126,7 +128,7 @@ mod tests {
         assert!(!item.orphaned);
         assert_eq!(
             item.note,
-            Some("Removes only packages no project references.")
+            Some("pnpm store prune removes only packages no project references; rm removes the whole store.")
         );
     }
 }

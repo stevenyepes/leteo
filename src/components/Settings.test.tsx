@@ -923,6 +923,45 @@ describe('Settings', () => {
     );
   });
 
+  it('lists the container and VM detectors by label, two of one word apart by id', async () => {
+    const listed = [
+      { id: 'docker', label: 'Docker', category: 'containers', safety: 'your-call' },
+      { id: 'podman', label: 'Podman', category: 'containers', safety: 'your-call' },
+      {
+        id: 'libvirt-session',
+        label: 'libvirt image',
+        category: 'containers',
+        safety: 'your-call',
+      },
+      {
+        id: 'libvirt-system',
+        label: 'libvirt system image',
+        category: 'containers',
+        safety: 'your-call',
+      },
+    ];
+    mockSettings([], { disabled: ['libvirt-system'] });
+    const answer = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) =>
+      cmd === 'list_detectors' ? listed : answer?.(cmd, args),
+    );
+    render(<Settings />);
+
+    const off = await within(detectorsPanel()).findByRole('switch', {
+      name: 'libvirt system image',
+    });
+    expect(within(detectorsPanel()).getAllByRole('switch')).toHaveLength(listed.length);
+    const on = within(detectorsPanel()).getByRole('switch', { name: 'libvirt image' });
+    await waitFor(() => expect(on).toBeChecked());
+    expect(off).not.toBeChecked();
+    fireEvent.click(on);
+    await waitFor(() =>
+      expect(calls('set_detector_enabled')).toEqual([
+        ['set_detector_enabled', { id: 'libvirt-session', enabled: false }],
+      ]),
+    );
+  });
+
   it('turns a detector off through set_detector_enabled and shows the returned Settings', async () => {
     mockSettings([]);
     render(<Settings />);

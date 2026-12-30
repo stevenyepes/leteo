@@ -3,16 +3,42 @@
 //!
 //! `identity` reads them from the directory's path alone, so every
 //! toolchain detector's Item gets one through [`Claim::item`](super::Claim::item).
-//! After the walk, [`flag_unpinned`] marks the versions no pin keeps.
+//! After the walk, [`flag_unpinned`] marks the versions no pin keeps. When a
+//! version was installed is its directory's mtime, which the engine records
+//! for the directories [`holds_versions`] names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::Candidate;
+use super::{matches_pattern, remove_tree, Candidate};
 use crate::adapters::pins::indexes_pins_at;
 use crate::domain::{
-    canonical_tool, DeniedPath, Item, Pin, PinIndex, Toolchain, ToolchainDefaults, ToolchainManager,
+    canonical_tool, uninstalls_exactly, CleanMethod, DeniedPath, Item, Pin, PinIndex, Toolchain,
+    ToolchainDefaults, ToolchainManager,
 };
+
+/// The directories whose children the toolchain detectors claim, relative to
+/// home: each detector's pattern without its last component.
+const VERSION_PARENTS: [&str; 6] = [
+    ".local/share/mise/installs/*",
+    ".asdf/installs/*",
+    ".nvm/versions/node",
+    ".pyenv/versions",
+    ".sdkman/candidates/*",
+    ".rustup/toolchains",
+];
+
+/// Whether the children of `dir` are installed toolchain versions, so the
+/// engine records their mtimes in
+/// [`DirEvidence::dir_mtimes`](crate::domain::DirEvidence::dir_mtimes), where
+/// [`Toolchain::installed_at`] is read from.
+pub fn holds_versions(dir: &Path, home: &Path) -> bool {
+    dir.strip_prefix(home).is_ok_and(|below| {
+        VERSION_PARENTS
+            .iter()
+            .any(|parent| matches_pattern(below, Path::new(parent)))
+    })
+}
 
 /// The toolchain the directory claimed by `detector_id` holds: the version is
 /// its name as on disk, and the tool comes from its parent's name (mise,
@@ -52,6 +78,23 @@ pub(crate) fn identity(detector_id: &str, c: &Candidate<'_>) -> Option<Toolchain
         installed_at: c.parent.and_then(|p| p.dir_mtime(version)),
         unpinned: false,
     })
+}
+
+/// How a toolchain manager's version directory is cleaned: `argv`, its
+/// uninstall command, shown with the directory it removes, when its program is
+/// on the host and [`uninstalls_exactly`] says it removes that directory and
+/// no other; else the directory is removed as one tree.
+pub(super) fn uninstall_or_remove(c: &Candidate<'_>, argv: &[&str]) -> CleanMethod {
+    let on_host = argv.first().is_some_and(|p| c.host.has_command(p));
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    if on_host && uninstalls_exactly(&argv, &c.dir.path, c.home) {
+        CleanMethod::ToolCommandAt {
+            argv,
+            path: c.dir.path.clone(),
+        }
+    } else {
+        remove_tree(c)
+    }
 }
 
 /// Sets `unpinned` on every Item that has a toolchain; Items without one are
@@ -842,5 +885,32 @@ mod tests {
             assert_eq!(flagged.len(), 6);
             assert_all(&flagged, false, "ubi:foo/bar");
         }
+    }
+
+    #[test]
+    fn the_version_parents_are_the_toolchain_detectors_patterns() {
+        use crate::detectors::{asdf, mise, nvm, pyenv, rustup, sdkman, Signature};
+        let patterns: Vec<String> = [
+            mise::DETECTOR,
+            asdf::DETECTOR,
+            nvm::DETECTOR,
+            pyenv::DETECTOR,
+            sdkman::DETECTOR,
+            rustup::DETECTOR,
+        ]
+        .iter()
+        .flat_map(|d| match d.signature {
+            Signature::PathPattern { patterns } => patterns,
+            _ => panic!("{} has no path pattern", d.id),
+        })
+        .map(|p| p.to_string())
+        .collect();
+        assert_eq!(patterns, VERSION_PARENTS.map(|p| format!("~/{p}/*")));
+        let holds = |dir: &str| holds_versions(Path::new(dir), Path::new("/home/ana"));
+        assert!(holds("/home/ana/.pyenv/versions"));
+        assert!(holds("/home/ana/.asdf/installs/nodejs"));
+        assert!(!holds("/home/ana/.asdf/installs"));
+        assert!(!holds("/home/ana/.pyenv/versions/3.12.1"));
+        assert!(!holds("/home/bea/.pyenv/versions"));
     }
 }

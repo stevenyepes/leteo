@@ -146,6 +146,16 @@ pub enum PreflightResult {
         #[serde(serialize_with = "lossy_path")]
         resolved: PathBuf,
     },
+    /// The Step's command names no path, and the tool, asked again now, would
+    /// clean another directory than the one the user was shown.
+    ToolCleansElsewhere {
+        /// The path as the Step names it.
+        #[serde(serialize_with = "lossy_path")]
+        path: PathBuf,
+        /// The directory the tool would clean now.
+        #[serde(serialize_with = "lossy_path")]
+        cleans: PathBuf,
+    },
     /// A process is working inside the path.
     InUse {
         /// The process id.
@@ -172,9 +182,10 @@ pub enum PreflightResult {
         #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
     },
-    /// A process holds a Move Step's source open, so it is not moved.
+    /// A process holds a Move Step's source, or a single file the Step
+    /// removes, open, so the Step does not run.
     OpenBy {
-        /// The source.
+        /// The file.
         #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// The process id.
@@ -1008,6 +1019,24 @@ mod tests {
                 "path": "/home/ana/proj/target",
                 "resolved": "/home/ana/other/target",
             })
+        );
+    }
+
+    #[test]
+    fn a_tool_cleans_elsewhere_preflight_serializes_both_paths() {
+        let result = PreflightResult::ToolCleansElsewhere {
+            path: PathBuf::from("/home/ana/.cache/go-build"),
+            cleans: PathBuf::from("/data/go-build"),
+        };
+        let json = serde_json::json!({
+            "kind": "tool-cleans-elsewhere",
+            "path": "/home/ana/.cache/go-build",
+            "cleans": "/data/go-build",
+        });
+        assert_eq!(serde_json::to_value(&result).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<PreflightResult>(json).unwrap(),
+            result
         );
     }
 
