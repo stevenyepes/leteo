@@ -3748,3 +3748,128 @@ fn a_cancelled_scan_with_early_findings_still_ends_cancelled() {
         started.elapsed()
     );
 }
+
+/// Two pyenv versions and one nvm version under `run`'s home, `3.11.9`
+/// pyenv's default and `3.12.1` pinned by a project.
+fn toolchain_tree(run: &Run) {
+    for version in ["3.11.9", "3.12.1", "3.13.0"] {
+        let bin = run.home.join(".pyenv/versions").join(version);
+        write(&bin.join("bin/python"), &noise(4096, 80));
+    }
+    write(&run.home.join(".nvm/versions/node/v20.11.0/bin/node"), b"x");
+    write(&run.home.join(".pyenv/version"), b"3.11.9\n");
+    write(&run.home.join("proj/.python-version"), b"3.12\n");
+}
+
+/// The versions of the Category `id` flagged unpinned.
+fn unpinned(category: &CategoryResult) -> Vec<&str> {
+    let mut versions: Vec<&str> = category
+        .items
+        .iter()
+        .filter_map(|i| i.item.toolchain.as_ref())
+        .filter(|t| t.unpinned)
+        .map(|t| t.version.as_str())
+        .collect();
+    versions.sort_unstable();
+    versions
+}
+
+fn rescan_of(run: &Run, last: &ScanReport, id: &str) -> CategoryResult {
+    rescanned(rescan(
+        &run.input(WALK_REGISTRY),
+        last,
+        id,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    ))
+}
+
+#[test]
+fn a_scan_flags_the_versions_no_project_or_default_keeps() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(unpinned(result(&report, "pyenv-version")), ["3.13.0"]);
+    // nvm has no default alias, so nothing keeps its one version.
+    assert_eq!(unpinned(result(&report, "nvm-node")), ["v20.11.0"]);
+    for i in &result(&report, "pyenv-version").items {
+        let installed = i.item.toolchain.as_ref().unwrap().installed_at;
+        let mtime = fs::symlink_metadata(&i.item.path).unwrap().mtime();
+        assert_eq!(installed, Some(mtime));
+        assert!(!i.preselected);
+    }
+}
+
+#[test]
+fn a_default_that_cannot_be_read_flags_none_of_its_managers_versions() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    let default = run.home.join(".pyenv/version");
+    fs::rename(&default, run.home.join("dotfile")).unwrap();
+    symlink(run.home.join("dotfile"), &default).unwrap();
+
+    let report = run.report(WALK_REGISTRY);
+
+    assert_eq!(unpinned(result(&report, "pyenv-version")), [""; 0]);
+    assert_eq!(unpinned(result(&report, "nvm-node")), ["v20.11.0"]);
+}
+
+#[test]
+fn a_rescan_flags_as_the_scan_did_with_its_pins_and_denied_paths() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    let mut last = run.report(WALK_REGISTRY);
+
+    let category = rescan_of(&run, &last, "pyenv-version");
+    assert_eq!(&category, result(&last, "pyenv-version"));
+    assert_eq!(unpinned(&category), ["3.13.0"]);
+
+    // A denied project may have pinned anything, on the rescan too.
+    last.denied.push(DeniedPath {
+        path: run.home.join("locked").display().to_string(),
+        reason: DeniedReason::PermissionDenied,
+        uid: None,
+        mode: None,
+    });
+    assert_eq!(unpinned(&rescan_of(&run, &last, "pyenv-version")), [""; 0]);
+}
+
+#[test]
+fn a_rescan_resolves_an_alias_against_another_managers_version() {
+    let root = fixture();
+    let run = Run::new(&root);
+    toolchain_tree(&run);
+    // `work` is a version only asdf has, so pyenv's versions are known unkept.
+    let work = run.home.join(".asdf/installs/python/work/bin/python");
+    write(&work, b"x");
+    write(&run.home.join("proj/.python-version"), b"work\n");
+    let mut last = run.report(WALK_REGISTRY);
+    let pyenv = |last: &ScanReport| rescan_of(&run, last, "pyenv-version");
+
+    assert_eq!(unpinned(&pyenv(&last)), ["3.12.1", "3.13.0"]);
+
+    let asdf = last.categories.iter_mut().find(|c| c.id == "asdf-install");
+    asdf.unwrap().items.clear();
+    assert_eq!(unpinned(&pyenv(&last)), [""; 0]);
+}
+
+/// Only installed versions have a directory mtime recorded: the build output
+/// detectors read the same map, and it would decide what is pre-selected.
+#[test]
+fn a_scan_records_no_child_directory_mtime_for_build_output() {
+    let root = fixture();
+    let run = Run::new(&root);
+    write(&run.home.join("app/pom.xml"), b"<project/>");
+    write(&run.home.join("app/target/classes/A.class"), b"x");
+
+    let report = run.report(WALK_REGISTRY);
+
+    let found = &result(&report, maven::TARGET.id).items;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].item.staleness, Staleness::Unknown);
+}

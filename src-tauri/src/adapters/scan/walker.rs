@@ -672,7 +672,8 @@ pub fn evidence(
 }
 
 /// The evidence of `dir` from the `entries` [`list`] kept and the metadata
-/// [`read`] gave every child.
+/// [`read`] gave every child: the files `wanted` names, and each child
+/// directory's mtime where [`Wanted::wants_dirs_of`] asks for it.
 fn dir_evidence(
     dir: &Path,
     scan_dev: u64,
@@ -686,8 +687,12 @@ fn dir_evidence(
         entries,
         ..DirEvidence::default()
     };
+    let wants_dirs = wanted.wants_dirs_of(dir);
     for (raw, meta) in read {
         if let Some(name) = raw.name.to_str() {
+            if wants_dirs && raw.kind == EntryKind::Dir && raw.dev == scan_dev {
+                evidence.dir_mtimes.insert(name.to_owned(), raw.mtime);
+            }
             // `has_file` keeps out a file on another device; asked only
             // for the few wanted names.
             if wanted.wants(name) && evidence.has_file(name) {

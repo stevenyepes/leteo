@@ -15,11 +15,11 @@ use std::collections::BTreeSet;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use leteo_core::adapters::git;
 use leteo_core::adapters::pins::PIN_FILES;
-use leteo_core::detectors::{files_of_interest_with, files_to_read_with, Detector};
+use leteo_core::detectors::{files_of_interest_with, files_to_read_with, toolchains, Detector};
 use leteo_core::domain::{DirEvidence, EntryKind, ProjectContext, Settings, MAX_READ_BYTES};
 
 /// [`MAX_READ_BYTES`] as a byte count for `Read::take` and `Seek`.
@@ -70,6 +70,9 @@ pub struct Wanted {
     /// Names whose first [`MAX_READ_BYTES`] are read into
     /// [`DirEvidence::contents`].
     pub files_to_read: BTreeSet<&'static str>,
+    /// The home directory whose version managers' installed versions have
+    /// their mtimes recorded in [`DirEvidence::dir_mtimes`]; `None` for none.
+    pub versions_under: Option<PathBuf>,
 }
 
 impl Wanted {
@@ -78,7 +81,26 @@ impl Wanted {
         Self {
             files_of_interest: files_of_interest_with(registry),
             files_to_read: files_to_read_with(registry),
+            versions_under: None,
         }
+    }
+
+    /// `self`, also recording when each toolchain version under `home` was
+    /// installed.
+    ///
+    /// Only those directories' mtimes are recorded, not every child
+    /// directory's as D88 describes: the build output detectors read the same
+    /// map for staleness, so filling it for them decides what is pre-selected.
+    pub fn with_versions_under(mut self, home: &Path) -> Self {
+        self.versions_under = Some(home.to_path_buf());
+        self
+    }
+
+    /// Whether the mtimes of `dir`'s child directories are recorded.
+    pub fn wants_dirs_of(&self, dir: &Path) -> bool {
+        self.versions_under
+            .as_deref()
+            .is_some_and(|home| toolchains::holds_versions(dir, home))
     }
 
     /// What a full Scan reads: [`from_registry`](Self::from_registry), plus
@@ -201,7 +223,7 @@ fn is_missing(path: &Path) -> bool {
 
 /// Which end of a file [`read_bounded`] reads.
 #[derive(Debug, Clone, Copy)]
-enum Part {
+pub(super) enum Part {
     /// The first [`MAX_READ_BYTES`].
     Head,
     /// The last [`MAX_READ_BYTES`]; the first line may be cut.
@@ -225,7 +247,7 @@ fn read_regular(path: &Path, part: Part) -> Option<String> {
 /// for a writer the cancel flag cannot interrupt. It then checks again once
 /// open that it holds a regular file, whose reads `O_NONBLOCK` leaves as they
 /// were.
-fn read_bounded(path: &Path, part: Part) -> io::Result<String> {
+pub(super) fn read_bounded(path: &Path, part: Part) -> io::Result<String> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
@@ -488,6 +510,7 @@ mod tests {
         let wanted = Wanted {
             files_to_read: BTreeSet::from(["CACHEDIR.TAG"]),
             files_of_interest: BTreeSet::from(["CACHEDIR.TAG"]),
+            ..Wanted::default()
         };
 
         let evidence = evidence_of(&dir, &wanted);

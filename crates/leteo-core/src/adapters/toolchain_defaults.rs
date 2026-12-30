@@ -8,6 +8,8 @@
 //!
 //! - [`rustup_settings`]: `~/.rustup/settings.toml` (rustup), its top-level
 //!   `default_toolchain`.
+//! - [`rustup_overrides`]: the same file, the toolchains `rustup override set`
+//!   gave a directory, which the projects there use as a pin file's.
 //! - [`sdkman_current`]: the link text of `~/.sdkman/candidates/<c>/current`
 //!   (SDKMAN!), read as text and never followed.
 //!
@@ -36,6 +38,9 @@ const RUST: &str = "rust";
 
 /// The top-level key rustup's settings keep the default toolchain under.
 const DEFAULT_TOOLCHAIN: &str = "default_toolchain";
+
+/// The table rustup's settings keep each directory's override in.
+const OVERRIDES: &str = "overrides";
 
 /// The pin in the text of rustup's `settings.toml`, which is always for
 /// `rust`.
@@ -145,6 +150,78 @@ fn default_toolchain_of(text: &str) -> Option<Option<String>> {
         }
     }
     Some(found)
+}
+
+/// The pins in the `[overrides]` table of rustup's `settings.toml`, each for
+/// `rust`: `rustup override set` keeps a project's toolchain there, by the
+/// project's path, and in no file of the project's own.
+///
+/// It reads the subset of TOML [`rustup_settings`] does. Each
+/// `"<path>" = "<toolchain>"` whose value is a single-line string and a valid
+/// token gives one [`Pin::Version`], kept as written, and any other value one
+/// [`Pin::Unknown`]. No `[overrides]` table gives no pin. A table written
+/// another way (`overrides = {…}`, `[overrides.x]`, `[[overrides]]`), or text
+/// the subset does not read, gives one [`Pin::Unknown`] alone.
+pub fn rustup_overrides(text: &str) -> Vec<Pin> {
+    overrides_of(text).unwrap_or_else(|| {
+        vec![Pin::Unknown {
+            tool: Some(RUST.to_owned()),
+        }]
+    })
+}
+
+/// The pins of the `[overrides]` table, or `None` when it, or the text, is
+/// written in TOML this subset does not read.
+fn overrides_of(text: &str) -> Option<Vec<Pin>> {
+    let mut top_level = true;
+    let mut in_overrides = false;
+    let mut pins = Vec::new();
+    let mut lines = text.lines();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let (code, _) = code_of(header)?;
+            let (inner, close) = match code.strip_prefix('[') {
+                Some(inner) => (inner, "]]"),
+                None => (code, "]"),
+            };
+            let (parts, rest) = key(inner)?;
+            if rest.trim_end() != close {
+                return None;
+            }
+            in_overrides = parts.first().is_some_and(|p| p == OVERRIDES);
+            if in_overrides && (parts.len() > 1 || close == "]]") {
+                return None;
+            }
+            top_level = false;
+            continue;
+        }
+        let (parts, rest) = key(line)?;
+        let value = rest.strip_prefix('=')?.trim_start();
+        if top_level && parts.first().is_some_and(|p| p == OVERRIDES) {
+            return None;
+        }
+        if !in_overrides {
+            step_over_value(value, &mut lines)?;
+            continue;
+        }
+        let (version, rest) = string(value)?;
+        let (rest, _) = code_of(rest)?;
+        pins.push(if rest.trim().is_empty() && is_valid_token(&version) {
+            Pin::Version {
+                tool: RUST.to_owned(),
+                version,
+            }
+        } else {
+            Pin::Unknown {
+                tool: Some(RUST.to_owned()),
+            }
+        });
+    }
+    Some(pins)
 }
 
 #[cfg(test)]
@@ -321,5 +398,48 @@ mod tests {
     #[test]
     fn the_nvm_default_alias_reuses_the_nvmrc_parser() {
         assert_eq!(nvmrc::parse("lts/*\n"), [version("node", "lts/*")]);
+    }
+
+    #[test]
+    fn each_rustup_override_is_a_rust_pin() {
+        let text = "default_toolchain = \"stable\"\nversion = \"12\"\n\n[overrides]\n\
+                    \"/home/ana/a b\" = \"nightly-x86_64-unknown-linux-gnu\" # set by hand\n\
+                    '/home/ana/c' = '1.75.0'\n[other]\nx = \"1.2\"";
+        let version = |v: &str| Pin::Version {
+            tool: "rust".into(),
+            version: v.into(),
+        };
+        assert_eq!(
+            rustup_overrides(text),
+            [
+                version("nightly-x86_64-unknown-linux-gnu"),
+                version("1.75.0")
+            ]
+        );
+        for none in ["", "default_toolchain = \"stable\"", "[overrides]"] {
+            assert_eq!(rustup_overrides(none), [], "{none}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_rustup_override_is_an_unknown_rust_pin() {
+        let unknown = Pin::Unknown {
+            tool: Some("rust".into()),
+        };
+        for text in [
+            "[overrides]\n\"/a\" = 3",
+            "[overrides]\n\"/a\" = \"\"",
+            "[overrides]\n\"/a\" = \"x",
+            "[overrides.x]\na = \"stable\"",
+            "[[overrides]]\na = \"stable\"",
+            "overrides = { a = \"stable\" }",
+            "not toml",
+        ] {
+            assert_eq!(
+                rustup_overrides(text),
+                std::slice::from_ref(&unknown),
+                "{text}"
+            );
+        }
     }
 }

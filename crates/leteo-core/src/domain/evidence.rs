@@ -110,6 +110,10 @@ pub struct DirEvidence {
     pub mtimes: BTreeMap<String, i64>,
     /// Child directory name → modification time in Unix seconds, for every child
     /// directory (from an `lstat`; a symlink is never a directory here).
+    ///
+    /// The walker fills it only for the directories
+    /// [`holds_versions`](crate::detectors::toolchains::holds_versions) names;
+    /// it is empty for every other one.
     pub dir_mtimes: BTreeMap<String, i64>,
     /// `"<child>/<grandchild>"` → modification time in Unix seconds, such as
     /// `"debug/deps"`, for every grandchild directory whose name is in

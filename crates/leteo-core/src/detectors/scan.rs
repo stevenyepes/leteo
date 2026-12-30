@@ -397,6 +397,36 @@ fn flag_toolchains(
     }
 }
 
+/// Runs [`toolchains::flag_unpinned`] over the Items a rescan of the Category
+/// `id` `found`, as [`report`] does over a whole Scan's, so a rescan neither
+/// loses the flag nor sets it on less than the Scan knew.
+///
+/// The pins, the denied paths and the versions every other Category lists come
+/// from `last`, the report the rescan builds on: an alias pin may name a
+/// version another manager installed. Only `found` is changed. `defaults` is
+/// read for the rescan, not taken from the Scan.
+pub fn flag_rescanned(
+    found: &mut Findings,
+    id: &str,
+    last: &ScanReport,
+    defaults: &ToolchainDefaults,
+    home: &Path,
+) {
+    let (mut items, complete): (Vec<Item>, Vec<bool>) =
+        std::mem::take(&mut found.items).into_iter().unzip();
+    items.extend(
+        last.categories
+            .iter()
+            .filter(|c| c.id != id)
+            .flat_map(|c| &c.items)
+            .filter(|i| i.item.toolchain.is_some())
+            .map(|i| i.item.clone()),
+    );
+    toolchains::flag_unpinned(&mut items, &last.pins, defaults, &last.denied, home);
+    // The zip ends with `complete`, so the other Categories' Items are dropped.
+    found.items = items.into_iter().zip(complete).collect();
+}
+
 /// Swaps `result` in for the report's [`CategoryResult`] with the same id,
 /// after a rescan of that Category, and returns whether one was found. When
 /// none is, the report is left unchanged.

@@ -6,6 +6,8 @@
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
+//! - `toolchain_defaults`: each version manager's global default, read from
+//!   its own files, which keeps that version from being flagged unpinned.
 //! - [`scan`]: the pipeline over all three: walk and classify, index the
 //!   pins, size what was claimed, the `~/.cache` remainder, the probes, the
 //!   file passes, then the report `leteo_core` assembles.
@@ -18,6 +20,7 @@
 
 mod evidence;
 mod probe;
+mod toolchain_defaults;
 mod walker;
 
 #[cfg(test)]
@@ -50,8 +53,7 @@ use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
     CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, FoundSoFar, HostContext, Item,
     Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
-    ScanProgress, ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume,
-    HF_HUB,
+    ScanProgress, ScanReport, ScanResult, SelectionError, Settings, Volume, HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
@@ -798,7 +800,9 @@ enum Found {
 ///    goes to the detector's `read` in `leteo_core`, with the Items the walk
 ///    claimed for it, and `read` decides its findings, less those under an
 ///    excluded path ([`run_probe`]). A failed probe never fails the Scan (S5);
-/// 7. `leteo_core` assembles the report, pre-selection included.
+/// 7. each version manager's global default is read
+///    ([`toolchain_defaults::read`]), and `leteo_core` assembles the report,
+///    the unpinned flag and pre-selection included.
 ///
 /// `progress` receives what the walk has counted so far, on the calling
 /// thread after a directory is listed, at most once per
@@ -865,7 +869,7 @@ fn scan_with_clock(
     let next_item = AtomicUsize::new(0);
     let next_entry = AtomicUsize::new(0);
     let visit = |dir: &Dir<'_>| visit_dir(dir, input, &cache, &next_item, &next_entry);
-    let wanted = Wanted::for_scan(input.registry);
+    let wanted = Wanted::for_scan(input.registry).with_versions_under(input.home);
     let options = WalkOptions {
         threads: input.threads,
         cancel: Some(cancel),
@@ -1028,7 +1032,7 @@ fn scan_with_clock(
         now: input.now,
         settings: input.settings,
         pins,
-        toolchain_defaults: ToolchainDefaults::default(),
+        toolchain_defaults: toolchain_defaults::read(input.home, excluded),
         home: input.home,
     });
     for category in &mut report.categories {
@@ -1084,7 +1088,10 @@ enum Accepted {
 ///
 /// No pin file is read and the Scan's [`PinIndex`] is not rebuilt: the
 /// result is one Category, and the stored report keeps the `pins` its walk
-/// built.
+/// built. An installed toolchain is flagged unpinned again by
+/// [`flag_rescanned`](core_scan::flag_rescanned), from those pins, `last`'s
+/// denied paths and other managers' versions, and the managers' defaults read
+/// now.
 ///
 /// # Errors
 ///
@@ -1140,7 +1147,7 @@ fn rescan_with_clock(
     if !last.categories.iter().any(|c| c.id == id) {
         return Err(ScanError::CategoryNotInScan(id.to_owned()));
     }
-    let wanted = Wanted::from_registry(input.registry);
+    let wanted = Wanted::from_registry(input.registry).with_versions_under(input.home);
     let walk_roots: Vec<(&Path, u64)> = input
         .roots
         .iter()
@@ -1252,6 +1259,8 @@ fn rescan_with_clock(
             if run_probe(d, input, cancel, &mut findings).is_err() {
                 return Ok(RescanOutcome::Cancelled);
             }
+            let defaults = toolchain_defaults::read(input.home, &input.settings.excluded_paths);
+            core_scan::flag_rescanned(&mut findings, d.id, last, &defaults, input.home);
             (d.id, d.category, d.label)
         }
         None => {
