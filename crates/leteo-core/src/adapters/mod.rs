@@ -53,6 +53,7 @@
 //! - [`vdf`]: the parser for Valve's KeyValues text, with the readers for
 //!   Steam's `libraryfolders.vdf` into library paths and an
 //!   `appmanifest_<appid>.acf` into an installed game.
+//! - [`yarn`]: whether `yarn --version` names yarn 1.
 //!
 //! Adapters that touch the outside world live in `src-tauri/src/adapters/`
 //! or in `crates/leteo-helper`, never here (D5), and implement a trait from
@@ -84,3 +85,4 @@ pub mod toolchain_defaults;
 pub mod vdf;
 pub mod virsh;
 pub mod volumes;
+pub mod yarn;

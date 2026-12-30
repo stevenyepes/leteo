@@ -95,6 +95,13 @@ export function describeResult(result: PreflightResult): ResultView {
         glyph: 'changed',
         detail: `${result.path} → ${result.resolved}`,
       };
+    case 'tool-cleans-elsewhere':
+      return {
+        label: 'changed since the Scan',
+        tone: 'error',
+        glyph: 'changed',
+        detail: `${result.path} → ${result.cleans}`,
+      };
     case 'gate-not-available-yet':
       return { label: 'not available yet', tone: 'inert', glyph: 'lock' };
     case 'gate-asks-polkit':

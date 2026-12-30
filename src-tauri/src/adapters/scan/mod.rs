@@ -5,6 +5,8 @@
 //!   and bounded contents the registry asks for — and its git context.
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
+//! - `host`: what is known about the machine before the walk: the commands a
+//!   Step can start, and where each tool keeps its cache.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
 //! - [`scan`]: the pipeline over all three: walk and classify, index the
 //!   pins, size what was claimed, the `~/.cache` remainder, the probes, the
@@ -14,9 +16,10 @@
 //! - [`ScanSession`]: one Scan at a time, its cancel flag, and the last
 //!   Scan a rescan builds on.
 //! - [`run_scan`] and [`run_rescan`]: a Scan and a rescan as the app runs
-//!   them, from the machine's Volumes, `$HOME` and `PATH`.
+//!   them, from the machine's Volumes, `$HOME` and tools.
 
 mod evidence;
+mod host;
 mod probe;
 mod walker;
 
@@ -25,7 +28,6 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -43,18 +45,19 @@ use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
 use leteo_core::detectors::{
-    claimed_by_disabled, detector_in, hugging_face, large_file, vm_image, Candidate, Detector,
-    ProbeRun, Signature, REGISTRY,
+    claimed_by_disabled, detector_in, large_file, vm_image, Candidate, Detector, ProbeRun,
+    Signature, REGISTRY,
 };
 use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
     CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, FoundSoFar, HostContext, Item,
     Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
     ScanProgress, ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume,
-    HF_HUB,
 };
 
 use self::evidence::{child_context, entry_kind, Wanted};
+use self::host::host_context;
+pub(crate) use self::host::{cleaned_dir, Machine};
 use self::probe::ProbeError;
 use self::walker::{walk, Decision, Dir, FileFloors, Listed, Owner, Unit, Visit, WalkOptions};
 use super::process::ToolError;
@@ -515,7 +518,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// [`ScanOutcome::Cancelled`] without detecting the Volumes. The Volume and the
 /// machine's other mount targets come from [`volumes::detect`]; the roots
 /// are its mounts kept by [`walk_mounts`]; `home` is `$HOME` resolved by
-/// [`volumes::home_path`]; the host's commands are those on `PATH`. The
+/// [`volumes::home_path`]; the host is what [`host_context`] finds. The
 /// whole [`REGISTRY`] runs with the caller's `settings`, on at most
 /// [`MAX_THREADS`] workers. A completed report's `snapper_configured` is
 /// [`snapper::configured`] on [`snapper::CONFIGS_DIR`], set before it is
@@ -540,10 +543,7 @@ pub fn run_scan(
     refuse_ignored(volume_id, settings)?;
     let (volume, roots, skip) = scan_target(volumes::detect()?, volume_id)?;
     let home = home();
-    let host = host_context(
-        env::var_os("PATH").as_deref(),
-        env::var_os("HF_HOME").as_deref().map(Path::new),
-    );
+    let host = host_context(&Machine::here(&home), settings, run.cancel_flag());
     let input = ScanInput {
         volume,
         roots,
@@ -598,10 +598,7 @@ pub fn run_rescan(
         .last_scan()
         .filter(|last| last.walked)
         .ok_or(ScanError::NoPreviousScan)?;
-    let host = host_context(
-        env::var_os("PATH").as_deref(),
-        env::var_os("HF_HOME").as_deref().map(Path::new),
-    );
+    let host = host_context(&Machine::here(&home), settings, run.cancel_flag());
     let input = ScanInput {
         volume,
         roots,
@@ -675,34 +672,6 @@ fn scan_target(
 /// it is empty, so no `~` path matches anything under an absolute root.
 pub(crate) fn home() -> PathBuf {
     volumes::home_path(env::var_os("HOME")).unwrap_or_default()
-}
-
-/// The commands on `path`, a `PATH` value: the names of the executable
-/// files in its absolute directories. A relative entry would depend on the
-/// working directory and is ignored, as is a directory that cannot be read.
-///
-/// With `hf_home`, the value of `HF_HOME`, the Hugging Face hub cache under it
-/// is the [`HF_HUB`] tool path. Nothing is run to find it.
-fn host_context(path: Option<&OsStr>, hf_home: Option<&Path>) -> HostContext {
-    let commands = path
-        .into_iter()
-        .flat_map(env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .filter_map(|dir| fs::read_dir(dir).ok())
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| is_executable(&entry.path()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    let tool_paths = hugging_face::hub_dir(hf_home)
-        .map(|hub| (HF_HUB.to_owned(), hub))
-        .into_iter()
-        .collect();
-    HostContext {
-        commands,
-        tool_paths,
-        ..HostContext::default()
-    }
 }
 
 /// Whether `path` is, or links to, a regular file someone may execute.

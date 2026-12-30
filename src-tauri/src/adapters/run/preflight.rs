@@ -13,8 +13,9 @@ use leteo_core::domain::{
     too_large_for_fs, PreflightResult, Protected, FLOOR_DIRS,
 };
 
+use super::exec::step_command;
 use super::{PreflightContext, RunMove, RunStep};
-use crate::adapters::df;
+use crate::adapters::{df, scan};
 
 /// Where the kernel lists the mounts Leteo sees now.
 pub const MOUNTINFO: &str = "/proc/self/mountinfo";
@@ -46,10 +47,12 @@ pub fn preflight_step(
 }
 
 /// What stops `step`, whose [`preflight_paths`] passed, from starting now
-/// by what other processes do and, for a Move, by the target's space, or
-/// [`PreflightResult::Ok`]. The first that holds is the result:
+/// by what other processes do, by what its tool would clean and, for a Move,
+/// by the target's space, or [`PreflightResult::Ok`]. The first that holds is the result:
 ///
 /// - a process in `procs` works inside the Step's paths: see [`in_use`];
+/// - its command names no path and its tool would now clean another one than
+///   the user was shown, or cannot say: see [`preflight_tool`];
 /// - for a Move, a process in `procs` holds its source open:
 ///   [`PreflightResult::OpenBy`]; see [`ProcCwds::holding`];
 /// - for a Move, its source does not fit in its target folder now: see
@@ -63,16 +66,63 @@ pub fn preflight_live(
     procs: &ProcCwds,
 ) -> PreflightResult {
     let held = in_use(step, procs);
-    let Some(moving) = &step.moving else {
-        return held;
-    };
     if held != PreflightResult::Ok {
         return held;
     }
+    let Some(moving) = &step.moving else {
+        return preflight_tool(step, ctx);
+    };
     if let Some(open) = procs.holding(&moving.source) {
         return open;
     }
     preflight_fit(moving, ctx, mounts)
+}
+
+/// Whether the tool `step` runs still cleans the path the user was shown,
+/// asked through `ctx`'s [`cleaned_dir`](PreflightContext::cleaned_dir).
+///
+/// A command such as `go clean -cache` names no path: go looks its cache up
+/// when it runs, so a config changed since the Scan would clean a directory
+/// nobody reviewed. Another directory than the Step's one Item path is
+/// [`PreflightResult::ToolCleansElsewhere`], and a tool that cannot say is
+/// [`PreflightResult::Unreadable`]. A command that names its path is not
+/// asked about.
+fn preflight_tool(step: &RunStep, ctx: &PreflightContext) -> PreflightResult {
+    let mut paths = step.item_paths.iter();
+    let Some(path) = paths.next() else {
+        return PreflightResult::Ok;
+    };
+    match (ctx.cleaned_dir)(&step.argv, &ctx.home) {
+        None => PreflightResult::Ok,
+        Some(Ok(dir)) if dir == *path && paths.next().is_none() => PreflightResult::Ok,
+        Some(Ok(cleans)) => PreflightResult::ToolCleansElsewhere {
+            path: path.clone(),
+            cleans,
+        },
+        Some(Err(error)) => PreflightResult::Unreadable {
+            path: path.clone(),
+            error,
+        },
+    }
+}
+
+/// The directory a tool says it would clean, or why it could not say.
+pub type Cleans = Result<PathBuf, String>;
+
+/// The directory `argv` would clean if it ran now, asked of the tool as the
+/// Step would run it: the command is [`step_command`]'s, so its working
+/// directory and environment are the Step's own. `None` when `argv` names
+/// what it removes. The production [`PreflightContext::cleaned_dir`]; see
+/// [`scan::cleaned_dir`].
+pub fn cleaned_dir(argv: &[String], home: &Path) -> Option<Cleans> {
+    scan::cleaned_dir(&scan::Machine::here(home), argv, &|program, args| {
+        let argv: Vec<String> = [program.to_string_lossy().into_owned()]
+            .into_iter()
+            .chain(args.iter().map(ToString::to_string))
+            .collect();
+        // Never empty: it always starts with the program.
+        step_command(&argv).unwrap_or_else(|| std::process::Command::new(program))
+    })
 }
 
 /// The mount points one preflight pass checks paths against: every one the

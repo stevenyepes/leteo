@@ -22,7 +22,7 @@ use leteo_core::detectors::{
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
     Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
-    SelectionError, Staleness, StepKind, VolumeMount,
+    SelectionError, Staleness, StepKind, VolumeMount, UV_CACHE,
 };
 
 use super::*;
@@ -1950,34 +1950,6 @@ fn a_scan_of_an_unknown_volume_is_volume_not_found() {
 }
 
 #[test]
-fn the_host_has_the_executables_of_its_absolute_path_dirs() {
-    let root = fixture();
-    let bin = root.join("bin");
-    write(&bin.join("gio"), b"#!/bin/sh\n");
-    fs::set_permissions(bin.join("gio"), fs::Permissions::from_mode(0o755)).unwrap();
-    write(&bin.join("readme"), b"not a command\n");
-    symlink(bin.join("gio"), bin.join("gio-link")).unwrap();
-    symlink(bin.join("missing"), bin.join("dangling")).unwrap();
-    fs::create_dir_all(bin.join("subdir")).unwrap();
-    let path = env::join_paths([bin.clone(), root.join("absent"), PathBuf::from("bin")]).unwrap();
-
-    let host = host_context(Some(&path), None);
-
-    assert_eq!(
-        host.commands,
-        BTreeSet::from(["gio".to_owned(), "gio-link".to_owned()])
-    );
-    assert_eq!(host_context(None, None), HostContext::default());
-}
-
-#[test]
-fn the_host_has_the_hugging_face_hub_under_hf_home_when_set() {
-    let host = host_context(None, Some(Path::new("/data/hf")));
-    assert_eq!(host.tool_path(HF_HUB), Some(Path::new("/data/hf/hub")));
-    assert_eq!(host_context(None, None).tool_path(HF_HUB), None);
-}
-
-#[test]
 fn a_scan_walks_with_one_to_eight_threads() {
     assert!((1..=MAX_THREADS).contains(&threads().get()));
     assert_eq!(MAX_THREADS, 8);
@@ -3747,4 +3719,94 @@ fn a_cancelled_scan_with_early_findings_still_ends_cancelled() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A Scan of `root` on a host whose uv keeps its cache at `cache`.
+fn run_with_uv_at(root: &Path, cache: &Path) -> Run {
+    let mut run = Run::new(root);
+    run.host
+        .tool_paths
+        .insert(UV_CACHE.to_owned(), cache.to_path_buf());
+    run
+}
+
+/// Where the uv Items of `report` are.
+fn uv_paths(report: &ScanReport) -> Vec<PathBuf> {
+    items(report)
+        .iter()
+        .filter(|i| i.item.detector == "uv")
+        .map(|i| i.item.path.clone())
+        .collect()
+}
+
+#[test]
+fn a_moved_cache_is_claimed_inside_dot_cache_and_inside_another_detectors_root() {
+    // In `~/.cache` below an entry of its own, under poetry's cache dir,
+    // whose children alone are claimed, and outside home.
+    for rel in ["home/.cache/tools/uv", "home/.cache/pypoetry/uv", "srv/uv"] {
+        let root = fixture();
+        let cache = root.join(rel);
+        write(&cache.join("wheels/a"), &[1; 8192]);
+        write(
+            &root.join("home/.cache/pypoetry/cache/repositories/x"),
+            &[1; 4096],
+        );
+        let run = run_with_uv_at(&root, &cache);
+        let report = run.report(WALK_REGISTRY);
+
+        assert_eq!(uv_paths(&report), [cache.as_path()], "{rel}");
+        // Nothing around it is offered as a tree that holds it.
+        for other in items(&report) {
+            for path in cache_remainder::occupied(&other.item) {
+                assert!(
+                    other.item.detector == "uv" || !cache.starts_with(path),
+                    "{rel}: {}",
+                    path.display()
+                );
+            }
+        }
+
+        let again = rescanned(rescan(
+            &run.input(WALK_REGISTRY),
+            &report,
+            "uv",
+            &AtomicBool::new(false),
+            &mut |_| {},
+        ));
+        assert_eq!(again.items.len(), 1, "{rel}");
+        assert_eq!(again.items[0].item.path, cache, "{rel}");
+    }
+}
+
+#[test]
+fn a_moved_cache_inside_a_claimed_item_stays_part_of_that_item() {
+    let root = fixture();
+    let cache = root.join("home/.npm/_cacache/uv");
+    write(&cache.join("wheels/a"), &[1; 8192]);
+    let report = run_with_uv_at(&root, &cache).report(WALK_REGISTRY);
+    assert!(uv_paths(&report).is_empty());
+    assert!(items(&report).iter().any(|i| i.item.detector == "npm"));
+}
+
+#[test]
+fn a_moved_cache_on_another_volume_is_not_claimed() {
+    let root = fixture();
+    let elsewhere = fixture();
+    let mounted = root.join("mnt/uv");
+    write(&elsewhere.join("uv/wheels/a"), &[1; 8192]);
+    write(&mounted.join("wheels/a"), &[1; 8192]);
+
+    let outside = run_with_uv_at(&root, &elsewhere.join("uv"));
+    assert!(uv_paths(&outside.report(WALK_REGISTRY)).is_empty());
+
+    let run = run_with_uv_at(&root, &mounted);
+    let input = ScanInput {
+        skip: BTreeSet::from([root.join("mnt")]),
+        ..run.input(WALK_REGISTRY)
+    };
+    let outcome = scan(&input, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let ScanOutcome::Completed { report } = outcome else {
+        panic!("the Scan was cancelled");
+    };
+    assert!(uv_paths(&report).is_empty());
 }

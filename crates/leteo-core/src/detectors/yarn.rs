@@ -4,7 +4,7 @@
 //! whatever is missing, so removing it costs only download time.
 
 use super::{
-    never_orphaned, store_root, tool_or_remove_tree, Candidate, Detector, Signature,
+    never_orphaned, remove_tree, store_root, tool_or_remove_tree, Candidate, Detector, Signature,
     StalenessSignal,
 };
 use crate::domain::{Category, CleanMethod, Safety, YARN_CACHE};
@@ -12,10 +12,11 @@ use crate::domain::{Category, CleanMethod, Safety, YARN_CACHE};
 /// Claims the yarn cache as one Item: the path `yarn cache dir` reported,
 /// when the host supplied it, else the default.
 ///
-/// Its clean method depends on the host (D39): `yarn cache clean` when `yarn`
-/// is installed, with `--cache-folder` pinned to the cache's root so yarn
+/// Its clean method depends on the host (D39): `yarn cache clean` when the
+/// host has yarn 1, with `--cache-folder` pinned to the cache's root so yarn
 /// cleans the cache shown and not one its config resolves (S5); otherwise the
-/// tree is removed.
+/// tree is removed. Yarn 2 and later take no `--cache-folder`, so the host
+/// lists `yarn` only when it is yarn 1.
 pub const DETECTOR: Detector = Detector {
     id: "yarn",
     label: "yarn cache",
@@ -37,12 +38,17 @@ pub const DETECTOR: Detector = Detector {
 /// `yarn cache clean --cache-folder <root>` when the host has `yarn`: the
 /// root holds the versioned cache, such as `v6`, that `yarn cache dir`
 /// reports. Otherwise `rm -rf` of the cache itself.
+///
+/// yarn removes the whole root, not only the versioned cache in it. A root
+/// above the claimed directory that is not named `yarn`, as when the user
+/// set the cache folder to `~/.cache`, may hold more than yarn's files, so
+/// there too only the claimed directory is removed.
 fn clean_cache(c: &Candidate<'_>) -> CleanMethod {
-    tool_or_remove_tree(
-        c,
-        &["yarn", "cache", "clean", "--cache-folder"],
-        store_root(&c.dir.path),
-    )
+    let root = store_root(&c.dir.path);
+    if root != c.dir.path && root.file_name() != Some("yarn".as_ref()) {
+        return remove_tree(c);
+    }
+    tool_or_remove_tree(c, &["yarn", "cache", "clean", "--cache-folder"], root)
 }
 
 #[cfg(test)]
@@ -103,6 +109,15 @@ mod tests {
         assert_eq!(item.clean, clean("/srv/yarn"));
         let item = item_at(&DETECTOR, &cache("/srv/yarn/v"), &with_yarn(), 10);
         assert_eq!(item.clean, clean("/srv/yarn/v"));
+    }
+
+    #[test]
+    fn a_root_not_named_yarn_is_never_handed_to_yarn() {
+        for path in ["/home/ana/.cache/v6", "/data/v6"] {
+            let item = item_at(&DETECTOR, &cache(path), &with_yarn(), 10);
+            let path = PathBuf::from(path);
+            assert_eq!(item.clean, CleanMethod::RemoveTree { path });
+        }
     }
 
     #[test]

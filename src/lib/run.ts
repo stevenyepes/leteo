@@ -93,6 +93,11 @@ export type PreflightResult =
   | { kind: 'protected'; path: string; resolved: string; protected: Protected }
   /** An ancestor of `path` is now a symlink, so it resolves to `resolved`, which was never shown. */
   | { kind: 'resolves-elsewhere'; path: string; resolved: string }
+  /**
+   * The Step's command names no path, and its tool, asked again, would now clean `cleans`
+   * instead of `path`, the one that was shown.
+   */
+  | { kind: 'tool-cleans-elsewhere'; path: string; cleans: string }
   /** A process is working inside the Step's path; `cwd` is its working directory. */
   | { kind: 'in-use'; pid: number; comm: string; cwd: string }
   /** No longer produced; kept so older Runs still read. */

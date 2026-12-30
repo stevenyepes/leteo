@@ -24,6 +24,7 @@ use leteo_core::domain::{
 use super::gate::{run_gate, GateWait, WaitEnd};
 use super::preflight::{preflight_step, MountPoints, OnDevice};
 use super::{PreflightContext, RunMove, RunStep};
+pub(super) use crate::adapters::process::STEP_PATH;
 
 /// How often a running Step is checked for exit, as `adapters::process` does.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -49,10 +50,6 @@ pub const STEP_LINE_LIMIT: u64 = 1000;
 /// allowlisted programs leaves one, and any program added to the allowlist
 /// must not.
 pub(super) const OUTPUT_GRACE: Duration = Duration::from_secs(1);
-
-/// The only `PATH` a Step sees, so a bare program name in its argv finds
-/// the system's program and nothing earlier on the user's `PATH`.
-pub(super) const STEP_PATH: &str = "/usr/bin";
 
 /// Variables that would move what a Step's command removes away from the
 /// path the user was shown; a Step runs without them.

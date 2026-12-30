@@ -311,6 +311,11 @@ pub struct PreflightContext {
     /// folder, `None` when they cannot be read; [`preflight::target_avail`],
     /// one `df` reading, outside tests, which cannot fill a filesystem.
     pub target_avail: fn(&Path) -> Option<u64>,
+    /// The directory a Step's argv would clean if it ran now, for a tool
+    /// whose clean command names none, with home; `None` for any other
+    /// argv, and an error when the tool cannot say.
+    /// [`preflight::cleaned_dir`] outside tests, which have no such tool.
+    pub cleaned_dir: fn(&[String], &Path) -> Option<preflight::Cleans>,
 }
 
 impl PreflightContext {
@@ -325,6 +330,7 @@ impl PreflightContext {
             protected_paths: Vec::new(),
             same_device: preflight::same_device,
             target_avail: preflight::target_avail,
+            cleaned_dir: preflight::cleaned_dir,
         }
     }
 }
@@ -336,8 +342,9 @@ impl PreflightContext {
 /// now.
 ///
 /// A dry run: it reads the disk, the live mount table, `/proc` and, for a
-/// Gate, whether the helper is installed ([`gate::helper_installed`]), and
-/// nothing else. It runs no Step and deletes nothing. The mount table and
+/// Gate, whether the helper is installed ([`gate::helper_installed`]), asks a
+/// tool whose clean command names no path which directory it cleans
+/// ([`preflight::cleaned_dir`]), and nothing else. It runs no Step and deletes nothing. The mount table and
 /// `/proc` are each read once and every Step checked against that one
 /// snapshot; see [`preflight_all`].
 ///
@@ -932,8 +939,8 @@ fn reviewed_plan(
 
 /// The preflight of each of `steps`, in order: its
 /// [`preflight_paths`] against `mounts`, then, once those pass, its
-/// [`preflight_live`]: whether a process in `procs` holds it and, for a
-/// Move, whether its source fits. Home is resolved once for the pass, and
+/// [`preflight_live`]: whether a process in `procs` holds it, whether its
+/// tool still cleans the path shown and, for a Move, whether its source fits. Home is resolved once for the pass, and
 /// every Step is checked against the one mount table snapshot `mounts` and
 /// the one `/proc` snapshot `procs`. A Gate's preflight is whether
 /// `helper_installed` says the helper is installed; see [`preflight_paths`].
