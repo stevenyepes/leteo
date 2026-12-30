@@ -11,7 +11,7 @@
 //!
 //! `ollama` is not in the Plan's allowlist yet: adding a program there is an
 //! AGENTS.md §6 Gate, so until it is approved the Items are listed but the Plan
-//! refuses them, as it refuses `rustup toolchain uninstall` (D190).
+//! refuses them (D190).
 //!
 //! The detector claims `~/.ollama/models`, which ties the probe to the Volume
 //! holding it (D105). That walked Item is never listed: when the probe

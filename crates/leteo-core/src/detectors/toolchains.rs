@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::Candidate;
+use super::{remove_tree, Candidate};
 use crate::adapters::pins::indexes_pins_at;
 use crate::domain::{
-    canonical_tool, DeniedPath, Item, Pin, PinIndex, Toolchain, ToolchainDefaults, ToolchainManager,
+    canonical_tool, uninstalls_exactly, CleanMethod, DeniedPath, Item, Pin, PinIndex, Toolchain,
+    ToolchainDefaults, ToolchainManager,
 };
 
 /// The toolchain the directory claimed by `detector_id` holds: the version is
@@ -52,6 +53,23 @@ pub(crate) fn identity(detector_id: &str, c: &Candidate<'_>) -> Option<Toolchain
         installed_at: c.parent.and_then(|p| p.dir_mtime(version)),
         unpinned: false,
     })
+}
+
+/// How a toolchain manager's version directory is cleaned: `argv`, its
+/// uninstall command, shown with the directory it removes, when its program is
+/// on the host and [`uninstalls_exactly`] says it removes that directory and
+/// no other; else the directory is removed as one tree.
+pub(super) fn uninstall_or_remove(c: &Candidate<'_>, argv: &[&str]) -> CleanMethod {
+    let on_host = argv.first().is_some_and(|p| c.host.has_command(p));
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    if on_host && uninstalls_exactly(&argv, &c.dir.path, c.home) {
+        CleanMethod::ToolCommandAt {
+            argv,
+            path: c.dir.path.clone(),
+        }
+    } else {
+        remove_tree(c)
+    }
 }
 
 /// Sets `unpinned` on every Item that has a toolchain; Items without one are

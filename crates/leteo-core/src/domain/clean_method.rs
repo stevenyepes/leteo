@@ -29,13 +29,14 @@ pub enum CleanMethod {
     /// A tool's clean command that takes no path argument, such as `go clean
     /// -modcache`: the tool removes the tree it resolves itself.
     ///
-    /// Used only when a probe of the tool reported `path`, so the Step shows
-    /// the tree the tool will remove next to the command, and the Plan checks
-    /// that tree as it checks a removed one.
+    /// Used only when a probe of the tool reported `path`, or, for a
+    /// toolchain manager's uninstall, when the version it names can only be
+    /// `path`. So the Step shows the tree the tool will remove next to the
+    /// command, and the Plan checks that tree as it checks a removed one.
     ToolCommandAt {
         /// The full argv, program first.
         argv: Vec<String>,
-        /// The tree the tool reported it cleans.
+        /// The tree the tool cleans.
         path: PathBuf,
     },
     /// Remove the directory tree, without crossing filesystems: the fallback

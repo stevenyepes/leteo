@@ -4,6 +4,7 @@
 //! default that names it, makes rustup download it again. Whether it is still
 //! needed is the user's call, so its Items are never pre-selected.
 
+use super::toolchains::uninstall_or_remove;
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};
 
@@ -27,18 +28,14 @@ pub const DETECTOR: Detector = Detector {
     note: None,
 };
 
-/// `rustup toolchain uninstall <name>`, so rustup updates its own records. A
-/// name starting with `-` would be read as an option, and a name that is not
-/// UTF-8 cannot be passed on, so either is removed as one tree instead.
+/// `rustup toolchain uninstall <name>` when rustup is on the host, so rustup
+/// updates its own records. Without rustup, or for a name rustup could read as
+/// an option or as another toolchain, such as `stable`, or one that is not
+/// UTF-8, the toolchain is removed as one tree instead.
 fn clean(c: &Candidate<'_>) -> CleanMethod {
     match c.dir.name() {
-        Some(name) if !name.starts_with('-') => CleanMethod::ToolCommand {
-            argv: ["rustup", "toolchain", "uninstall", name]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-        },
-        _ => remove_tree(c),
+        Some(name) => uninstall_or_remove(c, &["rustup", "toolchain", "uninstall", name]),
+        None => remove_tree(c),
     }
 }
 
@@ -51,16 +48,24 @@ mod tests {
         preselected, DirEvidence, HostContext, ProjectContext, Settings, Staleness, Toolchain,
         ToolchainManager,
     };
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     const TOOLCHAINS: &str = "/home/ana/.rustup/toolchains";
 
-    fn item_named(name: &str) -> crate::domain::Item {
+    fn with_rustup() -> HostContext {
+        HostContext {
+            commands: BTreeSet::from(["rustup".to_string()]),
+            ..HostContext::default()
+        }
+    }
+
+    fn item_named(name: &str, host: &HostContext) -> crate::domain::Item {
         let dir = DirEvidence {
             path: PathBuf::from(TOOLCHAINS).join(name),
             ..DirEvidence::default()
         };
-        item_at(&DETECTOR, &dir, &HostContext::default(), 1)
+        item_at(&DETECTOR, &dir, host, 1)
     }
 
     #[test]
@@ -86,34 +91,44 @@ mod tests {
 
     #[test]
     fn it_uninstalls_the_toolchain_by_its_dir_name() {
-        let item = item_named("1.97.0-x86_64-unknown-linux-gnu");
+        let item = item_named("1.97.0-x86_64-unknown-linux-gnu", &with_rustup());
         assert_eq!(
             item.clean,
-            CleanMethod::ToolCommand {
+            CleanMethod::ToolCommandAt {
                 argv: vec![
                     "rustup".into(),
                     "toolchain".into(),
                     "uninstall".into(),
                     "1.97.0-x86_64-unknown-linux-gnu".into(),
-                ]
+                ],
+                path: PathBuf::from(TOOLCHAINS).join("1.97.0-x86_64-unknown-linux-gnu"),
             }
         );
     }
 
     #[test]
-    fn a_name_starting_with_a_dash_is_removed_as_a_tree() {
-        let item = item_named("--force");
-        assert_eq!(
-            item.clean,
-            CleanMethod::RemoveTree {
-                path: PathBuf::from(TOOLCHAINS).join("--force")
-            }
-        );
+    fn it_removes_the_exact_dir_without_rustup_or_for_a_name_rustup_reads_otherwise() {
+        for (name, host) in [
+            ("1.97.0-x86_64-unknown-linux-gnu", HostContext::default()),
+            ("--force", with_rustup()),
+            // rustup would complete it, and remove `stable-<host>` instead.
+            ("stable", with_rustup()),
+            ("nightly-x86_64", with_rustup()),
+        ] {
+            let item = item_named(name, &host);
+            assert_eq!(
+                item.clean,
+                CleanMethod::RemoveTree {
+                    path: PathBuf::from(TOOLCHAINS).join(name)
+                },
+                "{name}"
+            );
+        }
     }
 
     #[test]
     fn item_is_the_users_call_and_never_preselected() {
-        let mut item = item_named("stable-x86_64-unknown-linux-gnu");
+        let mut item = item_named("stable-x86_64-unknown-linux-gnu", &with_rustup());
         assert_eq!(item.detector, "rustup-toolchain");
         assert_eq!(item.category, Category::PackageCaches);
         assert_eq!(item.safety, Safety::YourCall);
@@ -136,7 +151,7 @@ mod tests {
             REGISTRY,
             &ProjectContext::default(),
             Path::new(HOME),
-            &HostContext::default(),
+            &with_rustup(),
         );
         let ours: Vec<_> = items
             .iter()
@@ -146,13 +161,14 @@ mod tests {
         assert_eq!(
             ours,
             [(
-                CleanMethod::ToolCommand {
+                CleanMethod::ToolCommandAt {
                     argv: vec![
                         "rustup".into(),
                         "toolchain".into(),
                         "uninstall".into(),
                         STABLE.into(),
-                    ]
+                    ],
+                    path: PathBuf::from(TOOLCHAINS).join(STABLE),
                 },
                 Some(Toolchain {
                     manager: ToolchainManager::Rustup,
@@ -167,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_toolchain_without_a_recorded_mtime_has_no_install_time() {
-        let item = item_named("1.97.0-x86_64-unknown-linux-gnu");
+        let item = item_named("1.97.0-x86_64-unknown-linux-gnu", &with_rustup());
         assert_eq!(
             item.toolchain
                 .map(|t| (t.manager, t.version, t.installed_at)),

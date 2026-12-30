@@ -14,6 +14,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::tool_env::moving_vars;
+
 /// How often [`run`] checks whether the tool has exited or been cancelled.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -104,7 +106,9 @@ impl std::error::Error for ToolError {
 /// `timeout` or as soon as `cancel` is seen set.
 ///
 /// `program` is run directly, never through a shell, with stdin closed and
-/// `LC_ALL=C.UTF-8`, which glibc reads as C, so `LANGUAGE` is ignored. Each
+/// `LC_ALL=C.UTF-8`, which glibc reads as C, so `LANGUAGE` is ignored, and
+/// without the variables [`moving_vars`] names for it, so a probe reads the
+/// same tree a Run acts on. Each
 /// pipe is drained on its own thread, so a large output cannot stall the tool
 /// on a full pipe buffer. The cancel flag is checked every
 /// [`POLL_INTERVAL`] while the tool runs. A tool that misses the deadline or
@@ -125,9 +129,7 @@ pub fn run(
 ) -> Result<String, ToolError> {
     let deadline = Instant::now() + timeout;
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
-    let mut child = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C.UTF-8")
+    let mut child = tool_command(program, args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -200,11 +202,34 @@ fn collect(
     }
 }
 
+/// `program` with `args`, in [`run`]'s environment.
+fn tool_command(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C.UTF-8");
+    for var in moving_vars(program) {
+        command.env_remove(var);
+    }
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     use super::*;
+
+    #[test]
+    fn a_podman_probe_follows_no_remote_service() {
+        let removed: Vec<_> = tool_command("/usr/bin/podman", &["system", "df"])
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(var, _)| var.to_owned())
+            .collect();
+        for var in ["CONTAINER_HOST", "CONTAINER_CONNECTION"] {
+            assert!(removed.contains(&var.into()), "{removed:?}");
+        }
+        assert_eq!(tool_command("/usr/bin/df", &[]).get_envs().count(), 1);
+    }
 
     #[test]
     fn spawn_error_names_the_tool() {

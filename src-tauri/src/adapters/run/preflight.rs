@@ -2,6 +2,7 @@
 //! user reviewed, read from the disk just before it would start.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -50,7 +51,9 @@ pub fn preflight_step(
 /// [`PreflightResult::Ok`]. The first that holds is the result:
 ///
 /// - a process in `procs` works inside the Step's paths: see [`in_use`];
-/// - for a Move, a process in `procs` holds its source open:
+/// - for a Move, a process in `procs` holds its source open, or for a
+///   `virsh vol-delete`, the volume it deletes, as a running VM holds its
+///   disk image, which libvirt would delete all the same:
 ///   [`PreflightResult::OpenBy`]; see [`ProcCwds::holding`];
 /// - for a Move, its source does not fit in its target folder now: see
 ///   [`preflight_fit`].
@@ -63,16 +66,28 @@ pub fn preflight_live(
     procs: &ProcCwds,
 ) -> PreflightResult {
     let held = in_use(step, procs);
-    let Some(moving) = &step.moving else {
-        return held;
-    };
     if held != PreflightResult::Ok {
         return held;
     }
+    let Some(moving) = &step.moving else {
+        return step
+            .removed_operands
+            .iter()
+            .filter(|_| runs_virsh(step))
+            .find_map(|volume| procs.holding(volume))
+            .unwrap_or(PreflightResult::Ok);
+    };
     if let Some(open) = procs.holding(&moving.source) {
         return open;
     }
     preflight_fit(moving, ctx, mounts)
+}
+
+/// Whether `step` runs `virsh`, by name or by path.
+fn runs_virsh(step: &RunStep) -> bool {
+    step.argv
+        .first()
+        .is_some_and(|program| Path::new(program).file_name() == Some(OsStr::new("virsh")))
 }
 
 /// The mount points one preflight pass checks paths against: every one the
@@ -575,7 +590,7 @@ pub fn in_use(step: &RunStep, procs: &ProcCwds) -> PreflightResult {
 /// The working directory of every process but Leteo's own, read from
 /// `/proc` once, so a pass over many Steps sweeps it once. Those processes
 /// are the ones whose open files [`holding`](Self::holding) reads, for a
-/// Move only.
+/// Move or a `virsh vol-delete` only.
 ///
 /// A process this one may not inspect, such as another user's, or one that
 /// exits mid-read is passed over, so only what can be seen holds a Step.

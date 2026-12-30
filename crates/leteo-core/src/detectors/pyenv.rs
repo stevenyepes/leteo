@@ -5,6 +5,7 @@
 //! again. Whether it is still needed is the user's call, so its Items are
 //! never pre-selected.
 
+use super::toolchains::uninstall_or_remove;
 use super::{never_orphaned, remove_tree, Candidate, Detector, Signature, StalenessSignal};
 use crate::domain::{Category, CleanMethod, Safety};
 
@@ -30,19 +31,12 @@ pub const DETECTOR: Detector = Detector {
 
 /// `pyenv uninstall -f <version>` when pyenv is on the host, so pyenv updates
 /// its own shims; `-f` stops it asking for confirmation. Without pyenv, or
-/// for a name starting with `-` (read as an option) or one that is not UTF-8
-/// (cannot be passed on), the version is removed as one tree instead.
+/// for a name starting with `-` (read as an option) or `.`, or one that is not
+/// UTF-8 (cannot be passed on), the version is removed as one tree instead.
 fn clean(c: &Candidate<'_>) -> CleanMethod {
     match c.dir.name() {
-        Some(name) if !name.starts_with('-') && c.host.has_command("pyenv") => {
-            CleanMethod::ToolCommand {
-                argv: ["pyenv", "uninstall", "-f", name]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            }
-        }
-        _ => remove_tree(c),
+        Some(name) => uninstall_or_remove(c, &["pyenv", "uninstall", "-f", name]),
+        None => remove_tree(c),
     }
 }
 
@@ -121,13 +115,14 @@ mod tests {
         let item = item_named("3.11.9", &with_pyenv());
         assert_eq!(
             item.clean,
-            CleanMethod::ToolCommand {
+            CleanMethod::ToolCommandAt {
                 argv: vec![
                     "pyenv".into(),
                     "uninstall".into(),
                     "-f".into(),
                     "3.11.9".into(),
-                ]
+                ],
+                path: PathBuf::from(VERSIONS).join("3.11.9"),
             }
         );
     }
@@ -175,13 +170,14 @@ mod tests {
             scan_ours(&tree),
             [(
                 PathBuf::from(VERSIONS).join(V3119),
-                CleanMethod::ToolCommand {
+                CleanMethod::ToolCommandAt {
                     argv: vec![
                         "pyenv".into(),
                         "uninstall".into(),
                         "-f".into(),
                         V3119.into(),
-                    ]
+                    ],
+                    path: PathBuf::from(VERSIONS).join(V3119),
                 },
                 Some(Toolchain {
                     manager: ToolchainManager::Pyenv,

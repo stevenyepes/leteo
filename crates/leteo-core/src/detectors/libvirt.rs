@@ -13,9 +13,8 @@
 //!
 //! A session image that is a volume of the session's default pool is removed
 //! by `virsh --connect qemu:///session vol-delete <path>`, so libvirt forgets
-//! it too; any other is removed as a file. `virsh` is not in the Plan's
-//! allowlist yet (AGENTS.md §6 Gate), so the Plan refuses the first kind until
-//! it is (D190, D238).
+//! it too; any other is removed as a file. The Plan runs that command only
+//! for the image's own path.
 //!
 //! A system image is root's. Leteo never removes it: its Item is unavailable,
 //! naming the `sudo virsh --connect qemu:///system vol-delete <path>` the user
@@ -180,7 +179,7 @@ mod tests {
     use super::*;
     use crate::detectors::fixture::{Tree, HOME};
     use crate::detectors::scan::category_result;
-    use crate::domain::{ItemId, Plan, PlanError, ScanResult, Settings};
+    use crate::domain::{ItemId, Plan, ScanResult, Settings};
 
     const VOL_LIST: &str = include_str!("../adapters/fixtures/virsh-vol-list.txt");
     const NOW: i64 = 1_800_000_000;
@@ -276,15 +275,17 @@ mod tests {
     }
 
     #[test]
-    fn a_session_vol_delete_is_refused_but_a_plain_file_is_plannable() {
+    fn a_session_vol_delete_and_a_plain_file_are_both_plannable() {
         let found = session(Path::new(HOME), &session_tree().files(), &[], VOL_LIST);
         let items: Vec<Item> = found.items.into_iter().map(|(item, _)| item).collect();
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
-        assert!(matches!(
-            Plan::from_selection(&scan, &[ItemId(0)], &[]),
-            Err(PlanError::UnlistedProgram { .. })
-        ));
-        assert!(Plan::from_selection(&scan, &[ItemId(1)], &[]).is_ok());
+        let all = [ItemId(0), ItemId(1), ItemId(2)];
+        let plan = Plan::from_selection(&scan, &all, &[]).expect("plans");
+        assert_eq!(plan.steps().len(), 3);
+        for step in plan.steps() {
+            assert!(!step.needs_root());
+            assert_eq!(step.removed_operands(), step.item_paths());
+        }
     }
 
     #[test]

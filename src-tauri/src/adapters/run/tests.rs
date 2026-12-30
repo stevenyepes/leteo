@@ -1747,6 +1747,65 @@ fn preflight_all_reads_open_files_from_the_proc_it_is_given_but_leteos_own() {
 }
 
 #[test]
+fn a_virsh_step_on_one_file_preflights_ok_unless_a_process_holds_it_open() {
+    let root = fixture();
+    let image = root.join("home/win.qcow2");
+    tree(&root.join("home/a"));
+    fs::write(&image, b"disk").unwrap();
+    let volume = Item {
+        clean: CleanMethod::ToolCommand {
+            argv: [
+                "/usr/bin/virsh",
+                "--connect",
+                "qemu:///session",
+                "vol-delete",
+                &image.display().to_string(),
+            ]
+            .map(String::from)
+            .to_vec(),
+        },
+        ..item(&image, 4)
+    };
+    let session = ScanSession::default();
+    session.store(last_scan(&root, vec![category("test", vec![volume])]));
+    let selection = [image.clone()];
+    let (scan, plan) = plan_for_selection(&session, &selection, &[]).unwrap();
+    let step = RunStep::of(&plan.steps()[0], &scan);
+    assert_eq!(step.removed_operands, selection);
+    let ctx = PreflightContext::of(&session.last_scan().unwrap(), &scan);
+    let proc = root.join("proc");
+    fake_process(&proc, 4242, "qemu-system-x86", Path::new("/"));
+    let mounts = MountPoints::read(&ctx, &mut root_on_disk);
+    let preflight = |step: &RunStep| {
+        preflight_all(
+            std::slice::from_ref(step),
+            &ctx,
+            &mounts,
+            &ProcCwds::read_from(&proc, ctx.own_pid),
+            &mut || true,
+        )[0]
+        .result
+        .clone()
+    };
+    assert_eq!(preflight(&step), PreflightResult::Ok);
+
+    fake_open_file(&proc, 4242, 17, &fs::canonicalize(&image).unwrap());
+    assert_eq!(
+        preflight(&step),
+        PreflightResult::OpenBy {
+            path: image.clone(),
+            pid: 4242,
+            comm: "qemu-system-x86".to_owned(),
+        }
+    );
+    // Gone, or replaced by a symlink, since the Scan.
+    fs::remove_file(&image).unwrap();
+    assert!(matches!(preflight(&step), PreflightResult::Missing { .. }));
+    std::os::unix::fs::symlink(root.join("home/a"), &image).unwrap();
+    assert!(matches!(preflight(&step), PreflightResult::Symlink { .. }));
+}
+
+#[test]
 fn preflight_refuses_a_move_that_does_not_fit_with_the_headroom_by_a_fresh_df() {
     let root = fixture();
     let source = move_source(&root);
@@ -2824,6 +2883,51 @@ fn a_step_command_runs_in_root_with_the_system_path_and_without_the_removed_vari
         ]),
     );
     assert!(step_command(&[]).is_none());
+}
+
+/// The variables `argv`'s Step command removes from its environment.
+fn removed_by(argv: &[&str]) -> BTreeSet<String> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    step_command(&argv)
+        .unwrap()
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(var, _)| var.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_step_drops_what_would_move_its_own_programs_data_and_no_other_programs() {
+    let common = removed_by(&["rm"]);
+    assert_eq!(common, REMOVED_VARS.map(String::from).into());
+    for (argv, vars) in [
+        (
+            &["rustup", "toolchain", "uninstall", "x"][..],
+            &["RUSTUP_HOME"][..],
+        ),
+        (
+            &["mise", "uninstall", "node@20.11.0"],
+            &["MISE_DATA_DIR", "MISE_INSTALLS_DIR", "XDG_DATA_HOME"],
+        ),
+        (
+            &["asdf", "uninstall", "nodejs", "20.11.0"],
+            &["ASDF_DATA_DIR"],
+        ),
+        (&["pyenv", "uninstall", "-f", "3.11.9"], &["PYENV_ROOT"]),
+        (
+            &["/usr/bin/podman", "image", "prune", "-f"],
+            &["CONTAINER_HOST", "CONTAINER_CONNECTION", "XDG_DATA_HOME"],
+        ),
+    ] {
+        let removed = removed_by(argv);
+        for var in vars {
+            assert!(removed.contains(*var), "{argv:?} keeps {var}");
+        }
+        assert!(removed.is_superset(&common), "{argv:?}");
+    }
+    // gio finds the trash by XDG_DATA_HOME, and cargo may be a rustup proxy.
+    assert_eq!(removed_by(&["gio", "trash", "--empty"]), common);
+    assert_eq!(removed_by(&["/usr/bin/cargo", "clean"]), common);
 }
 
 #[test]

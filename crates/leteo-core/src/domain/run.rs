@@ -172,9 +172,10 @@ pub enum PreflightResult {
         #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
     },
-    /// A process holds a Move Step's source open, so it is not moved.
+    /// A process holds a Move Step's source, or the volume a `virsh
+    /// vol-delete` Step deletes, open, so the Step does not run.
     OpenBy {
-        /// The source.
+        /// The file.
         #[serde(serialize_with = "lossy_path")]
         path: PathBuf,
         /// The process id.

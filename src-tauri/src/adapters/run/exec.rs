@@ -24,6 +24,7 @@ use leteo_core::domain::{
 use super::gate::{run_gate, GateWait, WaitEnd};
 use super::preflight::{preflight_step, MountPoints, OnDevice};
 use super::{PreflightContext, RunMove, RunStep};
+use crate::adapters::tool_env::moving_vars;
 
 /// How often a running Step is checked for exit, as `adapters::process` does.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -45,9 +46,10 @@ pub const STEP_LINE_LIMIT: u64 = 1000;
 ///
 /// Such a process, left in the Step's process group after its leader
 /// exits normally, is not signalled: it keeps running, and the thread
-/// draining its pipe lives until it closes that pipe. None of the
-/// allowlisted programs leaves one, and any program added to the allowlist
-/// must not.
+/// draining its pipe lives until it closes that pipe. No
+/// allowlisted program should leave one there, and any program added to the
+/// allowlist must not: rootless podman's pause process and the session daemon
+/// `virsh` may start are both meant to detach into a session of their own.
 pub(super) const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// The only `PATH` a Step sees, so a bare program name in its argv finds
@@ -55,7 +57,8 @@ pub(super) const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 pub(super) const STEP_PATH: &str = "/usr/bin";
 
 /// Variables that would move what a Step's command removes away from the
-/// path the user was shown; a Step runs without them.
+/// path the user was shown; a Step runs without them, and without the ones
+/// [`moving_vars`] names for its program.
 const REMOVED_ENV: [&str; 4] = [
     "BUN_INSTALL_CACHE_DIR",
     "CARGO_BUILD_BUILD_DIR",
@@ -762,7 +765,7 @@ fn run_command(argv: &[String], stop: &StopHandle, output: &mut Output<'_>) -> S
 /// `argv[0]` is the program and the rest its arguments, exactly as shown:
 /// no shell, no rewriting. It runs in its own process group, in `/`, with
 /// stdin closed, stdout and stderr piped, `PATH` set to [`STEP_PATH`] and
-/// [`REMOVED_ENV`] unset.
+/// [`REMOVED_ENV`] and the program's [`moving_vars`] unset.
 pub fn step_command(argv: &[String]) -> Option<Command> {
     let (program, args) = argv.split_first()?;
     let mut command = Command::new(program);
@@ -774,7 +777,7 @@ pub fn step_command(argv: &[String]) -> Option<Command> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("PATH", STEP_PATH);
-    for var in REMOVED_ENV {
+    for var in REMOVED_ENV.iter().chain(moving_vars(program)) {
         command.env_remove(var);
     }
     Some(command)

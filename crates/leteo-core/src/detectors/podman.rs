@@ -12,9 +12,9 @@
 //! Podman runs rootless, as the user, so there is no root-only socket and no
 //! gated prune: a probe that fails is the Category's error.
 //!
-//! `podman` is not in the Plan's allowlist yet: adding a program there is an
-//! AGENTS.md §6 Gate, so until it is approved the Items are listed but the Plan
-//! refuses them, as it refuses `ollama rm` (D190, D238).
+//! The Plan's allowlist holds exactly these four prunes. Both the probe and a
+//! Run drop the variables that would point podman at a remote service or at
+//! another storage, so what is sized and pruned is the storage claimed here.
 //!
 //! The detector claims `~/.local/share/containers/storage`, which ties the
 //! probe to the Volume holding it (D105). That walked Item is never listed and
@@ -117,7 +117,7 @@ const PRUNES: [Prune; 4] = [
 
 /// The walked storage is never listed as an Item ([`read`] drops it), and is
 /// never removed as a tree: bare `podman`, which removes nothing and which the
-/// Plan refuses.
+/// Plan's allowlist does not hold.
 fn no_prune(_: &Candidate<'_>) -> CleanMethod {
     CleanMethod::ToolCommand {
         argv: vec![PODMAN.to_string()],
@@ -218,9 +218,7 @@ mod tests {
     use super::*;
     use crate::detectors::fixture::{item_at, matches_at, HOME};
     use crate::detectors::scan::{category_result, known_roots};
-    use crate::domain::{
-        CategoryResult, DirEvidence, ItemId, Plan, PlanError, ScanResult, Settings,
-    };
+    use crate::domain::{CategoryResult, DirEvidence, ItemId, Plan, ScanResult, Settings};
     use std::path::PathBuf;
 
     const SYSTEM_DF: &str = include_str!("../adapters/fixtures/podman-system-df.txt");
@@ -345,24 +343,28 @@ mod tests {
     }
 
     #[test]
-    fn every_item_is_listed_but_refused_by_the_plan() {
+    fn every_item_is_planned_as_its_exact_prune() {
         let items: Vec<Item> = printed(SYSTEM_DF)
             .items
             .into_iter()
             .map(|(item, _)| item)
             .collect();
-        assert_eq!(items.len(), 4);
         let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
-        for (id, item) in scan.items() {
-            assert!(
-                matches!(
-                    Plan::from_selection(&scan, &[id], &[]),
-                    Err(PlanError::UnlistedProgram { item, .. }) if item == id
-                ),
-                "{}",
-                item.label
-            );
-        }
+        let all: Vec<ItemId> = scan.items().map(|(id, _)| id).collect();
+        assert_eq!(all.len(), 4);
+        let plan = Plan::from_selection(&scan, &all, &[]).expect("plans");
+        let mut planned: Vec<&str> = plan.steps().iter().map(|step| step.display()).collect();
+        planned.sort_unstable();
+        assert_eq!(
+            planned,
+            [
+                "/usr/bin/podman container prune -f",
+                "/usr/bin/podman image prune -a -f",
+                "/usr/bin/podman image prune -f",
+                "/usr/bin/podman volume prune -f",
+            ]
+        );
+        assert!(plan.steps().iter().all(|step| !step.needs_root()));
     }
 
     #[test]
