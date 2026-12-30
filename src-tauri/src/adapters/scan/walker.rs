@@ -76,7 +76,7 @@ pub struct Unit {
     /// Its parent's parent's evidence, unless its parent is a root or it is
     /// inside a claimed Item.
     pub grandparent: Option<Arc<DirEvidence>>,
-    /// The repository context it was reached in: its parent's.
+    /// The project context it was reached in: its parent's.
     pub project: Arc<ProjectContext>,
     /// Whether its files may be candidates for the file passes: true for a
     /// root, its parent's for a child, and off below any directory the

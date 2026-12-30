@@ -1,6 +1,6 @@
 //! The I/O half of a directory's evidence: what kind each child is, the
-//! mtimes and bounded contents the registry asks for, and the git context the
-//! directory belongs to.
+//! mtimes and bounded contents the registry asks for, and the project context
+//! (its repository and makepkg build directory) it belongs to.
 //!
 //! Every stat here is an lstat (`DirEntry::metadata` or
 //! `fs::symlink_metadata`), so a symlink is reported as one and never
@@ -153,9 +153,21 @@ pub fn note_file(evidence: &mut DirEvidence, name: &str, meta: &Metadata, wanted
     }
 }
 
-/// The git context of the directory `evidence` describes, when it differs
-/// from its parent's: `None` when the directory holds no `.git`, so it keeps
-/// `parent`.
+/// The entries [`child_context`] reads from a directory's listing: a context
+/// built without listing a directory needs these and no other.
+pub const CONTEXT_MARKERS: [&str; 2] = [".git", PKGBUILD];
+
+/// The file that makes a directory a makepkg build directory.
+const PKGBUILD: &str = "PKGBUILD";
+
+/// The project context of the directory `evidence` describes, when it differs
+/// from its parent's: `None` when the directory holds neither a `.git` nor a
+/// `PKGBUILD`, so it keeps `parent`.
+///
+/// A regular file named `PKGBUILD` makes the directory the
+/// [`pkgbuild_dir`](ProjectContext::pkgbuild_dir) and changes nothing else, so
+/// it stays in `parent`'s repository. A new repository keeps `parent`'s
+/// `pkgbuild_dir`: makepkg checks sources out as repositories below `src/`.
 ///
 /// A `.git` directory makes the directory a repository root. A `.git` file
 /// makes it a linked checkout: its `gitdir:` path, resolved against the
@@ -177,12 +189,22 @@ pub fn child_context(
         }
     } else if evidence.has_file(".git") {
         linked_checkout(dir)
+    } else if evidence.has_file(PKGBUILD) {
+        return Some(ProjectContext {
+            pkgbuild_dir: Some(dir.clone()),
+            ..parent.clone()
+        });
     } else {
         return None;
     };
     context.repo_root = Some(dir.clone());
     context.under_agent_checkout =
         parent.under_agent_checkout || settings.is_agent_checkout(dir, home);
+    context.pkgbuild_dir = if evidence.has_file(PKGBUILD) {
+        Some(dir.clone())
+    } else {
+        parent.pkgbuild_dir.clone()
+    };
     Some(context)
 }
 

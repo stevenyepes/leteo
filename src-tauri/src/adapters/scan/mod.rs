@@ -2,7 +2,7 @@
 //! following symlinks, and hands what it saw to `leteo_core` to classify.
 //!
 //! - `evidence`: what one directory holds — each child's kind, the mtimes
-//!   and bounded contents the registry asks for — and its git context.
+//!   and bounded contents the registry asks for — and its project context.
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
@@ -56,7 +56,7 @@ use leteo_core::domain::{
     ScanProgress, ScanReport, ScanResult, SelectionError, Settings, Volume, HF_HUB,
 };
 
-use self::evidence::{child_context, entry_kind, Wanted};
+use self::evidence::{child_context, entry_kind, Wanted, CONTEXT_MARKERS};
 use self::probe::ProbeError;
 use self::walker::{walk, Decision, Dir, FileFloors, Listed, Owner, Unit, Visit, WalkOptions};
 use super::process::ToolError;
@@ -1074,7 +1074,7 @@ enum Accepted {
 /// entries it lists ([`cache_remainder::occupied`]), not `~/.cache` itself.
 /// Each root is offered to the full registry less the detectors
 /// `input.settings` disables, with its parent listed for evidence and the
-/// repository context the walk would reach it in, and is accepted only if
+/// project context the walk would reach it in, and is accepted only if
 /// `id` still wins it; for `cache-remainder`, only if no enabled detector
 /// claims it and the full registry would not give it to a disabled one. A
 /// root inside another accepted one is dropped, so nothing is counted twice.
@@ -1683,10 +1683,11 @@ fn accept(
     }
 }
 
-/// The repository context `dir` is classified in, as the Scan's walk reaches
+/// The project context `dir` is classified in, as the Scan's walk reaches
 /// it from `walk_root`: the root's own context, then what each directory
 /// from `walk_root` down to `dir` itself gives through [`child_context`]. A
-/// directory above `parent` is told only by an `lstat` of its `.git`.
+/// directory above `parent` is told only by an `lstat` of each of the
+/// [`CONTEXT_MARKERS`].
 fn project_at(
     walk_root: &Path,
     dev: u64,
@@ -1711,7 +1712,7 @@ fn project_at(
             .take_while(|a| a.starts_with(walk_root))
             .collect();
         for ancestor in above.into_iter().rev() {
-            step(&git_evidence(ancestor, dev));
+            step(&marker_evidence(ancestor, dev));
         }
         step(parent);
     }
@@ -1719,17 +1720,18 @@ fn project_at(
     project
 }
 
-/// Evidence of `dir` holding only its `.git` entry, if it has one on `dev`:
-/// all [`child_context`] reads from a directory's listing.
-fn git_evidence(dir: &Path, dev: u64) -> DirEvidence {
-    let entries = fs::symlink_metadata(dir.join(".git"))
-        .ok()
-        .filter(|meta| meta.dev() == dev)
-        .map(|meta| Entry {
-            name: ".git".to_owned(),
-            kind: entry_kind(&meta),
-        })
+/// Evidence of `dir` holding only those of the [`CONTEXT_MARKERS`] it has on
+/// `dev`: all [`child_context`] reads from a directory's listing.
+fn marker_evidence(dir: &Path, dev: u64) -> DirEvidence {
+    let entries = CONTEXT_MARKERS
         .into_iter()
+        .filter_map(|name| {
+            let meta = fs::symlink_metadata(dir.join(name)).ok()?;
+            (meta.dev() == dev).then(|| Entry {
+                name: name.to_owned(),
+                kind: entry_kind(&meta),
+            })
+        })
         .collect();
     DirEvidence {
         path: dir.to_path_buf(),

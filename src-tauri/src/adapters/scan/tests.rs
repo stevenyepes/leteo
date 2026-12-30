@@ -21,8 +21,8 @@ use leteo_core::detectors::{
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
-    Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety, ScanItem, ScanReport, ScanResult,
-    SelectionError, Staleness, StepKind, VolumeMount,
+    Owner as ItemOwner, OwnerKind, Pin, Plan, PlanError, PrivilegedOp, ProbeReading, Safety,
+    ScanItem, ScanReport, ScanResult, SelectionError, Staleness, StepKind, VolumeMount,
 };
 
 use super::*;
@@ -3872,4 +3872,99 @@ fn a_scan_records_no_child_directory_mtime_for_build_output() {
     let found = &result(&report, maven::TARGET.id).items;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].item.staleness, Staleness::Unknown);
+}
+
+/// The owner a Scan of `run` gives the Item at `path`, and checks that a
+/// rescan of its Category gives the same Item.
+fn owner_at(run: &Run, path: &Path) -> Option<ItemOwner> {
+    let report = run.report(WALK_REGISTRY);
+    let (category, item) = report
+        .categories
+        .iter()
+        .flat_map(|c| c.items.iter().map(move |i| (c, i)))
+        .find(|(_, i)| i.item.path == path)
+        .unwrap_or_else(|| panic!("no Item at {}", path.display()));
+    let rescanned = rescan_of(run, &report, category.id);
+    assert!(rescanned.items.contains(item), "{rescanned:?}");
+    item.item.owner.clone()
+}
+
+/// A cargo target directory at `path`.
+fn cargo_target_at(path: &Path) {
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n\
+        # This file is a cache directory tag created by cargo.\n";
+    write(&path.join("CACHEDIR.TAG"), tag);
+}
+
+#[test]
+fn output_below_a_pkgbuilds_src_is_a_build_leftover() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let pkg = run.home.join("aur/foo");
+    write(&pkg.join("PKGBUILD"), b"pkgname=foo\n");
+    // Plain sources, and a source makepkg checked out as a repository.
+    let plain = pkg.join("src/foo-1.0/crates/a/target");
+    let cloned = pkg.join("src/foo-git/target");
+    cargo_target_at(&plain);
+    cargo_target_at(&cloned);
+    fs::create_dir_all(pkg.join("src/foo-git/.git")).unwrap();
+    // Beside `src/`, so not makepkg's.
+    let beside = pkg.join("tools/target");
+    cargo_target_at(&beside);
+
+    for path in [&plain, &cloned] {
+        let owner = owner_at(&run, path).expect("it has an owner");
+        assert_eq!(owner.kind, OwnerKind::BuildLeftover);
+        assert_eq!(owner.group.as_deref(), Some(pkg.as_path()));
+    }
+    assert_eq!(owner_at(&run, &beside), None);
+}
+
+#[test]
+fn a_pkgbuild_in_a_repository_keeps_the_repository() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let repo = run.home.join("pkgs");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    write(&repo.join("foo/PKGBUILD"), b"pkgname=foo\n");
+    let leftover = repo.join("foo/src/foo/target");
+    let tools = repo.join("foo/tools/target");
+    // A PKGBUILD beside the `.git` itself, as in an AUR clone.
+    let aur = run.home.join("bar");
+    fs::create_dir_all(aur.join(".git")).unwrap();
+    write(&aur.join("PKGBUILD"), b"pkgname=bar\n");
+    let in_aur = aur.join("src/bar/target");
+    for target in [&leftover, &tools, &in_aur] {
+        cargo_target_at(target);
+    }
+
+    let kind_and_group = |path: &Path| owner_at(&run, path).map(|o| (o.kind, o.group));
+    assert_eq!(
+        kind_and_group(&leftover),
+        Some((OwnerKind::BuildLeftover, Some(repo.join("foo"))))
+    );
+    assert_eq!(
+        kind_and_group(&tools),
+        Some((OwnerKind::Repo, Some(repo.clone())))
+    );
+    assert_eq!(
+        kind_and_group(&in_aur),
+        Some((OwnerKind::BuildLeftover, Some(aur)))
+    );
+}
+
+#[test]
+fn only_a_regular_file_named_pkgbuild_marks_a_build_directory() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let linked = run.home.join("a");
+    let dir = run.home.join("b");
+    fs::create_dir_all(&linked).unwrap();
+    symlink("elsewhere", linked.join("PKGBUILD")).unwrap();
+    fs::create_dir_all(dir.join("PKGBUILD")).unwrap();
+    for project in [linked, dir] {
+        let target = project.join("src/x/target");
+        cargo_target_at(&target);
+        assert_eq!(owner_at(&run, &target), None);
+    }
 }
