@@ -14,10 +14,10 @@ use leteo_core::detectors::{
     asdf, bun, cache_remainder, cachedir_tag, cargo_git, cargo_registry, cargo_shared_target,
     cargo_target, chromium, composer, conda_env, conda_pkgs, cpp, dart, detector_ids, docker,
     dotnet, elixir, firefox, go_build, go_mod, gradle, haskell, hugging_face, jetbrains,
-    large_file, lm_studio, maven, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm, poetry,
-    pyenv, python_pycache, python_venv, python_venv_unmanaged, ruby, rustup, sdkman, steam,
-    thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, zig, Candidate, Detector, ProbeRun,
-    Signature, StalenessSignal, REGISTRY,
+    large_file, libvirt, lm_studio, maven, mise, node_modules, npm, nvm, ollama, paru, pip, pnpm,
+    podman, poetry, pyenv, python_pycache, python_venv, python_venv_unmanaged, ruby, rustup,
+    sdkman, steam, thumbnails, trash, uv, vm_image, vscode, yarn, yay, zen, zig, Candidate,
+    Detector, ProbeRun, Signature, StalenessSignal, REGISTRY,
 };
 use leteo_core::domain::{
     Category, CategoryResult, CleanMethod, DeniedReason, FoundSoFar, HostContext, Item, ItemId,
@@ -496,6 +496,7 @@ fn a_scan_of_a_whole_tree_reports_every_category() {
     let ids: Vec<&str> = report.categories.iter().map(|c| c.id).collect();
     let mut expected: Vec<&str> = WALK_REGISTRY.iter().map(|d| d.id).collect();
     expected.extend([cache_remainder::ID, vm_image::ID, large_file::ID]);
+    expected.extend([libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
     assert_eq!(ids, expected);
 
     let trash = &report.categories[1];
@@ -2914,7 +2915,13 @@ fn a_disabled_probe_detector_is_not_run() {
     assert!(!marker.exists(), "the disabled probe ran");
     assert_eq!(
         ids(&report),
-        [cache_remainder::ID, vm_image::ID, large_file::ID]
+        [
+            cache_remainder::ID,
+            vm_image::ID,
+            large_file::ID,
+            libvirt::SESSION_ID,
+            libvirt::SYSTEM_ID
+        ]
     );
 
     run.settings.disabled_detectors = Vec::new();
@@ -2922,7 +2929,14 @@ fn a_disabled_probe_detector_is_not_run() {
     assert!(marker.exists(), "the enabled probe did not run");
     assert_eq!(
         ids(&report),
-        ["docker", cache_remainder::ID, vm_image::ID, large_file::ID]
+        [
+            "docker",
+            cache_remainder::ID,
+            vm_image::ID,
+            large_file::ID,
+            libvirt::SESSION_ID,
+            libvirt::SYSTEM_ID
+        ]
     );
 }
 
@@ -3967,4 +3981,231 @@ fn only_a_regular_file_named_pkgbuild_marks_a_build_directory() {
         cargo_target_at(&target);
         assert_eq!(owner_at(&run, &target), None);
     }
+}
+
+/// Leaks `argv` for a probe.
+fn leak_argv(argv: &[&str]) -> &'static [&'static str] {
+    let leaked: Vec<&'static str> = argv
+        .iter()
+        .map(|a| &*Box::leak(a.to_string().into_boxed_str()))
+        .collect();
+    Box::leak(leaked.into_boxed_slice())
+}
+
+/// A small-files Scan with `root/var/images` as the system's images directory
+/// and `vol_list` in place of `virsh`.
+fn libvirt_report(run: &Run, vol_list: &[&str]) -> ScanReport {
+    let system_dir = run.root.join("var/images").display().to_string();
+    let host = LibvirtHost {
+        system_dir: Box::leak(system_dir.into_boxed_str()),
+        vol_list: leak_argv(vol_list),
+    };
+    let outcome = scan_with(
+        &run.input(WALK_REGISTRY),
+        run.files,
+        &host,
+        &AtomicBool::new(false),
+        &mut || 0,
+        &mut |_| {},
+    );
+    match outcome.unwrap() {
+        ScanOutcome::Completed { report } => *report,
+        ScanOutcome::Cancelled => panic!("the Scan was cancelled"),
+    }
+}
+
+/// A command that leaves `marker` behind when it runs.
+fn marking(marker: &Path) -> [String; 2] {
+    ["/usr/bin/touch".into(), marker.display().to_string()]
+}
+
+#[test]
+fn session_images_of_any_size_are_listed_once_with_what_virsh_says_of_them() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let images = libvirt::session_dir(&run.home);
+    let (volume, big, tiny) = (
+        images.join("arch.qcow2"),
+        images.join("big.img"),
+        images.join("tiny.raw"),
+    );
+    write(&volume, &noise(192 * 1024, 90));
+    write(&big, &noise(96 * 1024, 91));
+    write(&tiny, &noise(4096, 92));
+    settle(&[volume.clone(), big.clone(), tiny.clone()]);
+    symlink(&volume, images.join("link.qcow2")).unwrap();
+    let row = format!(" arch.qcow2   {}\n", volume.display());
+
+    let report = libvirt_report(&run, &["/usr/bin/printf", "%s", &row]);
+
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!(session.error, None);
+    assert_eq!(
+        paths_in(&report, libvirt::SESSION_ID),
+        [volume.as_path(), &big, &tiny]
+    );
+    let as_file: Vec<bool> = session
+        .items
+        .iter()
+        .map(|i| matches!(i.item.clean, CleanMethod::RemoveTree { .. }))
+        .collect();
+    assert_eq!(as_file, [false, true, true]);
+    assert!(session
+        .items
+        .iter()
+        .all(|i| !i.preselected && i.item.unavailable.is_none()));
+    assert_eq!(session.items[0].item.size_bytes, disk(&volume));
+    // Each file is one Item in the whole report.
+    assert_eq!(items(&report).len(), 3);
+    assert_eq!(report.unclaimed_bytes + item_bytes(&report), du(&root));
+}
+
+#[test]
+fn a_failed_volume_listing_leaves_the_images_unavailable_and_the_scan_whole() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    write(
+        &libvirt::session_dir(&run.home).join("a.qcow2"),
+        &noise(192 * 1024, 93),
+    );
+    let other = run.home.join("videos/big.bin");
+    write(&other, &noise(96 * 1024, 94));
+    settle(std::slice::from_ref(&other));
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let session = result(&report, libvirt::SESSION_ID);
+    assert!(session.error.is_some());
+    assert_eq!(session.items.len(), 1);
+    assert!(session.items[0].item.unavailable.is_some());
+    assert_eq!(paths_in(&report, large_file::ID), [other.as_path()]);
+    assert_eq!(items(&report).len(), 2);
+
+    // Not installed is no failure: there is no libvirt client to tell.
+    let report = libvirt_report(&run, &["/nonexistent/virsh"]);
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!(session.error, None);
+    assert_eq!(session.items[0].item.unavailable, None);
+}
+
+#[test]
+fn virsh_runs_only_when_the_session_directory_holds_a_file_to_ask_about() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let images = libvirt::session_dir(&run.home);
+    fs::create_dir_all(images.join("sub")).unwrap();
+    write(&root.join("var/images/sys.qcow2"), &noise(4096, 95));
+    let marker = fixture().join("ran");
+    let argv = marking(&marker);
+    let argv = [argv[0].as_str(), &argv[1]];
+
+    libvirt_report(&run, &argv);
+    assert!(!marker.exists(), "an empty directory was asked about");
+
+    write(&images.join("a.qcow2"), &noise(4096, 96));
+    run.settings.excluded_paths = vec![images.join("a.qcow2")];
+    let report = libvirt_report(&run, &argv);
+    assert_eq!(result(&report, libvirt::SESSION_ID).items, []);
+    run.settings.excluded_paths = vec![images];
+    let report = libvirt_report(&run, &argv);
+    assert_eq!(result(&report, libvirt::SESSION_ID).items, []);
+    run.settings.excluded_paths = Vec::new();
+    run.settings.disabled_detectors = disabling(&[libvirt::SESSION_ID]);
+    libvirt_report(&run, &argv);
+    assert!(
+        !marker.exists(),
+        "an excluded or disabled one was asked about"
+    );
+
+    run.settings.disabled_detectors = Vec::new();
+    libvirt_report(&run, &argv);
+    assert!(marker.exists(), "the listing did not run");
+}
+
+#[test]
+fn a_disabled_libvirt_pass_hands_its_files_to_no_other_category() {
+    let root = fixture();
+    let mut run = small_files_run(&root);
+    let session = libvirt::session_dir(&run.home);
+    let system = root.join("var/images");
+    for dir in [&session, &system] {
+        write(&dir.join("a.qcow2"), &noise(192 * 1024, 97));
+        write(&dir.join("b.raw"), &noise(96 * 1024, 98));
+        write(&dir.join("sub/c.raw"), &noise(96 * 1024, 99));
+    }
+    run.settings.disabled_detectors = disabling(&[libvirt::SESSION_ID, libvirt::SYSTEM_ID]);
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    assert!(!ids(&report).iter().any(|id| id.starts_with("libvirt")));
+    assert_eq!(items(&report).len(), 0, "{:?}", items(&report));
+    assert_eq!(report.unclaimed_bytes, du(&root));
+}
+
+#[test]
+fn a_system_image_another_user_owns_is_listed_and_never_available() {
+    let root = fixture();
+    let image = root.join("var/images/small.qcow2");
+    write(&image, &noise(4096, 100));
+    // A home another user owns, so the image is not the user's own.
+    let run = Run {
+        home: PathBuf::from("/"),
+        ..small_files_run(&root)
+    };
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let system = result(&report, libvirt::SYSTEM_ID);
+    assert_eq!(paths_in(&report, libvirt::SYSTEM_ID), [image.as_path()]);
+    assert!(system.items[0].item.unavailable.is_some());
+    assert_eq!(system.error, None);
+    assert_eq!(system.denied, Some(DeniedReason::PermissionDenied));
+}
+
+#[test]
+fn an_unreadable_system_images_directory_is_a_denial_not_an_error() {
+    let root = fixture();
+    let run = small_files_run(&root);
+    let dir = root.join("var/images");
+    locked_dir(&dir);
+    if fs::read_dir(&dir).is_ok() {
+        return; // Running as root.
+    }
+
+    let report = libvirt_report(&run, &["/usr/bin/false"]);
+
+    let system = result(&report, libvirt::SYSTEM_ID);
+    assert_eq!(system.denied, Some(DeniedReason::PermissionDenied));
+    assert_eq!((system.error.as_ref(), system.items.len()), (None, 0));
+    let session = result(&report, libvirt::SESSION_ID);
+    assert_eq!((session.error.as_ref(), session.denied), (None, None));
+}
+
+#[test]
+fn a_scan_lists_podmans_reclaimable_kinds_from_its_probe() {
+    let root = fixture();
+    let run = Run::new(&root);
+    let storage = run.home.join(".local/share/containers/storage");
+    write(&storage.join("overlay/x"), &noise(4096, 101));
+    let Signature::Probe { read, claims, .. } = podman::DETECTOR.signature else {
+        panic!("podman is a Probe");
+    };
+    let rows = "Images\t2\t0\t2GB\t1GB (50%)\n\
+        Containers\t0\t0\t0B\t0B (0%)\n\
+        Local Volumes\t0\t0\t0B\t0B (0%)\n";
+    let registry: &'static [Detector] = Box::leak(Box::new([Detector {
+        signature: Signature::Probe {
+            argv: leak_argv(&["/usr/bin/printf", "%s", rows]),
+            claims,
+            read,
+        },
+        ..podman::DETECTOR
+    }]));
+
+    let report = run.report(registry);
+
+    let found = result(&report, podman::DETECTOR.id);
+    assert_eq!(found.error, None);
+    let labels: Vec<&str> = found.items.iter().map(|i| i.item.label).collect();
+    assert_eq!(labels, ["Unused images", "Dangling images and build cache"]);
 }

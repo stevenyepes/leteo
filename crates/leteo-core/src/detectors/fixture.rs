@@ -1824,6 +1824,8 @@ mod tests {
             cache_items: Vec::new(),
             vm_image_items: Vec::new(),
             large_file_items: Vec::new(),
+            libvirt_session: Findings::default(),
+            libvirt_system: Findings::default(),
             denied: Vec::new(),
             counted_bytes: 0,
             duration_ms: 0,

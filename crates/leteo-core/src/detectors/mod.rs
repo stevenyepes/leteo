@@ -20,9 +20,8 @@
 //!    [`libvirt::session`], [`libvirt::system`] and [`vm_image::images`] are
 //!    passes of the same kind over the regular files the walk reached, as
 //!    [`FileEntry`]s: a detector classifies directories only, and a disk image
-//!    is a file. The scan engine runs [`vm_image::images`] and
-//!    [`large_file::largest`] over the files it walked; nothing feeds the
-//!    libvirt passes yet (D238). [`steam::games`] is one over the Steam app
+//!    is a file. The scan engine runs them, and [`large_file::largest`], over
+//!    the files it walked (D238, D254). [`steam::games`] is one over the Steam app
 //!    manifests the engine reads, which the walk never lists as Items: Steam
 //!    owns its games (D272). No engine feeds it yet either.
 //! 5. Last, [`scan::report`] runs the toolchain flag pass,
@@ -777,14 +776,14 @@ pub struct DetectorInfo {
 }
 
 /// Every detector in [`REGISTRY`], in [`REGISTRY`] order, then the
-/// [`cache_remainder`], [`vm_image`], [`large_file`] and [`steam::games`]
-/// passes, which are not in the registry but can be turned off like one
+/// [`cache_remainder`], [`vm_image`], [`large_file`], [`libvirt`] (session,
+/// then system) and [`steam::games`] passes, which are not in the registry but can be turned off like one
 /// (D197, D238, D272).
 ///
 /// The remainder's own Items are amber above
 /// [`cache_remainder::THRESHOLD_BYTES`] and emerald below it; it is listed as
 /// the user's call, the more cautious of the two. Every VM image, large
-/// file and Steam game Item is the user's call.
+/// file, libvirt image and Steam game Item is the user's call.
 pub fn detector_infos() -> Vec<DetectorInfo> {
     REGISTRY
         .iter()
@@ -811,6 +810,18 @@ pub fn detector_infos() -> Vec<DetectorInfo> {
                 id: large_file::ID,
                 label: large_file::LABEL,
                 category: large_file::CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: libvirt::SESSION_ID,
+                label: libvirt::SESSION_LABEL,
+                category: libvirt::CATEGORY,
+                safety: Safety::YourCall,
+            },
+            DetectorInfo {
+                id: libvirt::SYSTEM_ID,
+                label: libvirt::SYSTEM_LABEL,
+                category: libvirt::CATEGORY,
                 safety: Safety::YourCall,
             },
             DetectorInfo {
@@ -1248,7 +1259,8 @@ mod tests {
     fn detector_infos_list_the_registry_in_order_then_cache_remainder_then_file_passes() {
         let ids: Vec<&str> = detector_infos().iter().map(|d| d.id).collect();
         let mut expected: Vec<&str> = REGISTRY.iter().map(|d| d.id).collect();
-        expected.extend(["cache-remainder", "vm-image", "large-file", "steam-game"]);
+        expected.extend(["cache-remainder", "vm-image", "large-file"]);
+        expected.extend(["libvirt-session", "libvirt-system", "steam-game"]);
         assert_eq!(ids, expected);
         assert_eq!(detector_ids(), expected);
         let unique: BTreeSet<&str> = ids.iter().copied().collect();
@@ -1263,8 +1275,8 @@ mod tests {
             assert_eq!(info.category, d.category);
             assert_eq!(info.safety, d.safety);
         }
-        let [remainder, image, large, game] = &infos[REGISTRY.len()..] else {
-            panic!("four passes follow the registry: {infos:?}");
+        let [remainder, image, large, session, system, game] = &infos[REGISTRY.len()..] else {
+            panic!("six passes follow the registry: {infos:?}");
         };
         assert_eq!(remainder.label, cache_remainder::LABEL);
         assert_eq!(remainder.category, cache_remainder::CATEGORY);
@@ -1275,6 +1287,14 @@ mod tests {
         assert_eq!(large.label, large_file::LABEL);
         assert_eq!(large.category, Category::LargeFilesGames);
         assert_eq!(large.safety, Safety::YourCall);
+        for (info, label) in [
+            (session, libvirt::SESSION_LABEL),
+            (system, libvirt::SYSTEM_LABEL),
+        ] {
+            assert_eq!(info.label, label);
+            assert_eq!(info.category, Category::Containers);
+            assert_eq!(info.safety, Safety::YourCall);
+        }
         assert_eq!(game.label, steam::GAME_LABEL);
         assert_eq!(game.category, Category::LargeFilesGames);
         assert_eq!(game.safety, Safety::YourCall);
