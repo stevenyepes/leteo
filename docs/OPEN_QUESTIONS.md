@@ -124,14 +124,12 @@ means accounting for them there.
 **What would decide it.** Whether the preflight may read config files outside the
 Scan, and how the Reconciliation reports a tree that was not shown.
 
-**Not yet written, and owed as a follow-up ticket: the `pnpm store path` and
-`yarn cache dir` probes.** Until
-`src-tauri` runs them and fills `HostContext::tool_paths` (`PNPM_STORE`,
-`YARN_CACHE`), the pnpm and yarn detectors claim only their default paths
-([D111](DECISIONS.md)). A store or cache that a config moved elsewhere is not found,
-and so never shown or removed. The probes need the same bounded runner as the
-Scan's other probes, and a decision on what a failed or slow probe means for the
-Scan.
+**Still open after the tool probes ([D310](DECISIONS.md)).** `conda clean --all -y`
+and `bun pm cache rm` name no path and are not asked about again before a Step, so a
+config file can point either at a cache other than the one shown. Using `rm` for both
+would close that. pnpm 10 fails to report a store set as `~/…` when run in `/`, so
+such a store is not found. podman's own `~/.config/containers/*.conf` can still move
+its storage or make it remote.
 
 ## 8. Docker data outside /var/lib/docker
 
@@ -331,30 +329,6 @@ History's later work (the trend chart, a per-Volume view) needs every Run or
 only recent ones. Whatever is chosen goes into DECISIONS.md, and this section is
 removed.
 
-## 13. Build leftover never appears on a real Scan
-
-**For the Build artifacts screen.** The screen renders a **Build leftover** badge
-([D167](DECISIONS.md)), and core's `Owner::of` gives that owner when
-`ProjectContext.pkgbuild_dir` is set ([D86](DECISIONS.md)). Nothing in
-`src-tauri/src/adapters/scan/` sets it: `child_context` and `project_at` build
-every context with `pkgbuild_dir` left at its default, `None`. The badge is
-tested against a mocked Scan only, so on a real Scan, output under a PKGBUILD's
-`src/` shows as a Repo or with no owner at all.
-
-**Question.** Should the scan adapter find the PKGBUILD directory, and how?
-
-**Options.**
-
-- Set `pkgbuild_dir` to the nearest ancestor holding a regular file named
-  `PKGBUILD`, read from the evidence the walk already gathers, with a test
-  beside `src-tauri/src/adapters/scan/tests.rs`. Scans stay read-only.
-- Leave it, and stop offering the badge until the adapter sets it.
-
-**What would decide it.** Whether makepkg leftovers are common enough on the
-machines Leteo targets to deserve their own owner rather than falling under
-Repo or none. Whatever is chosen goes into DECISIONS.md, and this section is
-removed.
-
 ## 14. Copy in the WebKitGTK webview
 
 **Unverified in the real app.** The recurrence tip's Copy calls
@@ -447,38 +421,10 @@ describes the venv, `__pycache__`, uv and pip Items and runs nothing. These
 follow-ups need the shell, a walker change or a decision core cannot make. Each
 one that is settled goes into DECISIONS.md and leaves this list.
 
-- **Nothing fills `UV_CACHE` or `PIP_CACHE`.** Until the shell fills them, from
-  `UV_CACHE_DIR` and `PIP_CACHE_DIR` or by running `uv cache dir` and
-  `pip cache dir`, the detectors claim only `~/.cache/uv` and `~/.cache/pip`. A
-  cache moved by config or environment is not found. This is the same gap as the
-  `pnpm store path` and `yarn cache dir` probes in §7, and needs the same bounded
-  runner and the same decision on a failed or slow probe.
-- **Nothing fills `GO_BUILD_CACHE` or `GO_MOD_CACHE`** ([D280](DECISIONS.md)).
-  `adapters::go_env::path` parses `go env GOCACHE` and `go env GOMODCACHE`, but
-  nothing runs them. Until the shell does, the Go detectors claim only
-  `~/.cache/go-build` and `~/go/pkg/mod`, and `go clean -cache` or
-  `go clean -modcache` is never chosen: the build cache falls back to `rm -rf`
-  and the module cache to `chmod -R u+w` then `rm -rf`. Once a probe fills them,
-  `go clean` re-resolves its cache at Run time, the pinning gap of §7, so the
-  runner should probe again before the Step and refuse it when the path moved.
-- **Nothing fills `NUGET_PACKAGES` or `CCACHE_DIR`** ([D282](DECISIONS.md)).
-  `adapters::nuget_locals::global_packages` and `adapters::ccache::cache_dir` parse
-  `dotnet nuget locals global-packages --list` and `ccache -k cache_dir`, but
-  nothing runs them. Until the shell does, the detectors claim only
-  `~/.nuget/packages` and `~/.cache/ccache`, and `dotnet nuget locals
-  global-packages --clear` or `ccache -C` is never chosen: both fall back to
-  `rm -rf`. Once a probe fills them, both re-resolve their folder at Run time, the
-  same pinning gap as `go clean` above. The probe fixtures are hand-written; check
-  them against the real tools then.
-- **Nothing fills `GEM_USER_DIR`, `COMPOSER_CACHE` or `PUB_CACHE`**
-  ([D281](DECISIONS.md)). Until a probe runs `gem env user_gemhome`, reads
-  Composer's cache dir and reads `PUB_CACHE`, `gem cleanup --user-install`,
-  `composer clear-cache` and `dart pub cache clean -f` are never chosen and every
-  Item falls back to `rm -rf`. A pub cache moved by `PUB_CACHE`, a Composer cache
-  moved by `COMPOSER_CACHE_DIR` or config, and the legacy `~/.composer/cache` are
-  not found. `~/.gem/jruby/*` and `~/.gem/truffleruby/*` are not claimed either.
-  Once a probe fills them, each tool re-resolves its directory at Run time, the
-  pinning gap of §7.
+- **The tool probes are unproven against real tools** ([D310](DECISIONS.md)). The
+  output shapes of `go env`, `ccache -k` and `dotnet nuget locals … --list` rest on
+  hand-written fixtures. A gem user directory outside the two default patterns, the
+  legacy `~/.composer/cache`, `~/.gem/jruby/*` and `~/.gem/truffleruby/*` are not claimed.
 - **Nothing reads the Zig, Haskell or Elixir roots** ([D283](DECISIONS.md)).
   `ZIG_GLOBAL_CACHE_DIR`, `STACK_ROOT`, `STACK_XDG` (`~/.local/share/stack`),
   `CABAL_DIR`, `MIX_HOME`, `MIX_XDG` and `HEX_HOME` move those tools' caches, and
@@ -496,14 +442,6 @@ one that is settled goes into DECISIONS.md and leaves this list.
   ordinary venv, amber by `python-venv-unmanaged` unless a manifest sits beside
   it. Removing it breaks the command. Fixing it needs a tool-path key per root, filled by the
   shell the same way as `UV_CACHE` and `PIP_CACHE`.
-- **A `uv` or `pip` outside `/usr/bin`.** The Run spawns every Step with
-  `PATH=/usr/bin` ([D133](DECISIONS.md)). A uv installed by its own script in
-  `~/.local/bin`, or a pip only in an activated venv, is on the app's `PATH`, so
-  the Scan's host context lists it and the Item gets the tool command. It is not
-  on the Run's `PATH`, so the Step fails to start. Nothing is removed, but the Step
-  shows as failed. Every tool Step has this failure today. Either the host probe
-  records where the program lives and the detector falls back to `RemoveTree` when
-  it is not in `/usr/bin`, or the Run reports the failure as it is.
 - **What pip reads besides `--cache-dir`.** pip reads `pip.conf` files,
   `PIP_CONFIG_FILE`, `PIP_CACHE_DIR` and `PIP_NO_CACHE_DIR`, and the Run removes
   none of these variables ([D133](DECISIONS.md)). It was not checked here that

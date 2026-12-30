@@ -13,8 +13,13 @@
 //!
 //! A session image that is a volume of the session's default pool is removed
 //! by `virsh --connect qemu:///session vol-delete <path>`, so libvirt forgets
-//! it too; any other is removed as a file. The Plan runs that command only
-//! for the image's own path.
+//! it too; any other is removed as a file. The engine asks with
+//! [`VOL_LIST_ARGV`]. When it could not be asked, or its answer leaves a file
+//! in doubt, that file is listed but unavailable: removing a volume behind
+//! libvirt's back would leave its pool wrong, so doubt never becomes a plain
+//! `rm`. With no `virsh` on the machine there is no libvirt client to forget
+//! anything, and the file is removed as one. The Plan runs
+//! the command only for the image's own path.
 //!
 //! A system image is root's. Leteo never removes it: its Item is unavailable,
 //! naming the `sudo virsh --connect qemu:///system vol-delete <path>` the user
@@ -26,8 +31,8 @@
 use std::path::{Path, PathBuf};
 
 use super::scan::Findings;
-use super::FileEntry;
-use crate::adapters::virsh::is_volume;
+use super::{FileEntry, ProbeRun};
+use crate::adapters::virsh::{is_volume, may_be_volume};
 use crate::domain::{
     is_unsafe_display_char, Category, CleanMethod, DeniedReason, Item, Safety, Staleness,
 };
@@ -53,6 +58,22 @@ pub const SESSION_DIR: &str = "~/.local/share/libvirt/images";
 /// The system's images directory.
 pub const SYSTEM_DIR: &str = "/var/lib/libvirt/images";
 
+/// What the engine runs to list the volumes of the session's default pool,
+/// for [`session`]. It only reads.
+pub const VOL_LIST_ARGV: &[&str] = &[
+    "/usr/bin/virsh",
+    "--connect",
+    "qemu:///session",
+    "-q",
+    "vol-list",
+    "--pool",
+    "default",
+];
+
+/// Why a session image that may be a volume cannot be selected.
+const UNVERIFIED: &str = "Leteo could not tell whether libvirt manages this image, \
+     so it does not remove it.";
+
 /// Why a system image cannot be selected.
 const ROOT_OWNED: &str = "Root-owned: Leteo never removes it. Run the command yourself.";
 
@@ -67,24 +88,43 @@ pub fn session_dir(home: &Path) -> PathBuf {
 /// One Item per regular file directly inside `home`'s
 /// `.local/share/libvirt/images`, out of `files`.
 ///
-/// `volumes` is what `virsh --connect qemu:///session -q vol-list --pool
-/// default` printed: a file it lists is removed with `virsh … vol-delete`, any
-/// other as a tree. A file is skipped as the module doc says.
-pub fn session(home: &Path, files: &[FileEntry], claimed: &[Item], volumes: &str) -> Findings {
+/// `vol_list` is what came of running [`VOL_LIST_ARGV`]. A file it lists is
+/// removed with `virsh … vol-delete`, any other as a tree, as every file is
+/// when `virsh` is not installed. A file that may be a volume under another
+/// spelling ([`may_be_volume`]) is unavailable, and so is every file when the
+/// listing failed, which is then the Category's error. A file is skipped as
+/// the module doc says.
+pub fn session(
+    home: &Path,
+    files: &[FileEntry],
+    claimed: &[Item],
+    vol_list: ProbeRun<'_>,
+) -> Findings {
+    let (volumes, error) = match vol_list {
+        ProbeRun::Printed { stdout } => (Some(stdout), None),
+        ProbeRun::NotInstalled => (Some(""), None),
+        ProbeRun::Exited { message, .. } | ProbeRun::Failed { message } => {
+            (None, Some(message.to_string()))
+        }
+    };
     let items = images_in(&session_dir(home), files, claimed)
         .map(|file| {
-            let clean = if is_volume(volumes, &file.path) {
-                virsh("qemu:///session", &file.path, false)
-            } else {
-                CleanMethod::RemoveTree {
-                    path: file.path.clone(),
+            let vol_delete = || virsh("qemu:///session", &file.path, false);
+            let (clean, unavailable) = match volumes {
+                Some(list) if is_volume(list, &file.path) => (vol_delete(), None),
+                Some(list) if !may_be_volume(list, &file.path) => {
+                    let path = file.path.clone();
+                    (CleanMethod::RemoveTree { path }, None)
                 }
+                _ => (vol_delete(), Some(UNVERIFIED)),
             };
-            (item(file, SESSION_ID, SESSION_LABEL, clean, None), true)
+            let item = item(file, SESSION_ID, SESSION_LABEL, clean, unavailable);
+            (item, true)
         })
         .collect();
     Findings {
         items,
+        error,
         ..Findings::default()
     }
 }
@@ -95,7 +135,12 @@ pub fn session(home: &Path, files: &[FileEntry], claimed: &[Item], volumes: &str
 /// permission; when none is, nothing is reported. A file is skipped as the
 /// module doc says.
 pub fn system(files: &[FileEntry], claimed: &[Item]) -> Findings {
-    let items: Vec<(Item, bool)> = images_in(Path::new(SYSTEM_DIR), files, claimed)
+    system_in(Path::new(SYSTEM_DIR), files, claimed)
+}
+
+/// [`system`] with the system's images directory passed in.
+pub fn system_in(dir: &Path, files: &[FileEntry], claimed: &[Item]) -> Findings {
+    let items: Vec<(Item, bool)> = images_in(dir, files, claimed)
         .map(|file| {
             let clean = virsh("qemu:///system", &file.path, true);
             let item = item(file, SYSTEM_ID, SYSTEM_LABEL, clean, Some(ROOT_OWNED));
@@ -181,7 +226,9 @@ mod tests {
     use crate::detectors::scan::category_result;
     use crate::domain::{ItemId, Plan, ScanResult, Settings};
 
-    const VOL_LIST: &str = include_str!("../adapters/fixtures/virsh-vol-list.txt");
+    const VOL_LIST: ProbeRun<'static> = ProbeRun::Printed {
+        stdout: include_str!("../adapters/fixtures/virsh-vol-list.txt"),
+    };
     const NOW: i64 = 1_800_000_000;
 
     fn claimed(path: &str) -> Item {
@@ -376,5 +423,67 @@ mod tests {
             session_dir(Path::new(HOME)),
             Path::new(HOME).join(SESSION_DIR.trim_start_matches("~/"))
         );
+    }
+
+    /// Each session Item's clean method kind and reason, from `vol_list`.
+    fn session_with(vol_list: ProbeRun<'_>) -> (Findings, Vec<(bool, Option<&'static str>)>) {
+        let found = session(Path::new(HOME), &session_tree().files(), &[], vol_list);
+        let cleans = found
+            .items
+            .iter()
+            .map(|(i, _)| {
+                let as_file = matches!(i.clean, CleanMethod::RemoveTree { .. });
+                (as_file, i.unavailable)
+            })
+            .collect();
+        (found, cleans)
+    }
+
+    #[test]
+    fn a_failed_listing_never_offers_an_image_as_a_plain_file() {
+        let message = "virsh exited with status 1: error: boom";
+        for run in [
+            ProbeRun::Exited {
+                stderr: "error: boom",
+                message,
+            },
+            ProbeRun::Failed { message },
+        ] {
+            let (found, cleans) = session_with(run);
+            assert_eq!(cleans, [(false, Some(UNVERIFIED)); 3]);
+            assert_eq!(found.error.as_deref(), Some(message));
+            assert_eq!(found.denied, None);
+            let items = found.items.into_iter().map(|(item, _)| item).collect();
+            let scan = ScanResult::new(PathBuf::from(HOME), vec![PathBuf::from("/")], items);
+            assert!(Plan::from_selection(&scan, &[ItemId(0)], &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn without_virsh_each_image_is_a_plain_file() {
+        let (found, cleans) = session_with(ProbeRun::NotInstalled);
+        assert_eq!(cleans, [(true, None); 3]);
+        assert_eq!(found.error, None);
+    }
+
+    #[test]
+    fn an_image_listed_under_another_path_is_unavailable() {
+        let stdout = " arch.qcow2   /data/ana/.local/share/libvirt/images/arch.qcow2\n";
+        let (found, cleans) = session_with(ProbeRun::Printed { stdout });
+        assert_eq!(
+            cleans,
+            [(false, Some(UNVERIFIED)), (true, None), (true, None)]
+        );
+        assert_eq!(found.error, None);
+    }
+
+    #[test]
+    fn the_listing_connects_as_the_vol_delete_does_and_only_lists() {
+        let path = Path::new("/x");
+        let CleanMethod::ToolCommand { argv } = virsh("qemu:///session", path, false) else {
+            panic!("vol-delete is a tool command");
+        };
+        assert_eq!(VOL_LIST_ARGV[..3], argv[..3]);
+        assert_eq!(VOL_LIST_ARGV[3..], ["-q", "vol-list", "--pool", "default"]);
     }
 }

@@ -317,7 +317,8 @@ the button on hover and on keyboard focus rather than only as a `title` tooltip.
 A completed Scan shows a **Capacity** glass panel. Its four stats are **Free
 now**, **Selected to reclaim**, **Free after plan** and **Needs your call**. Their
 values use `--font-mono`; hints show the percentage, category count or amber
-Item count. The bar has kept, selected-to-reclaim and free segments, with a
+Item count. **Needs your call** leaves out protected and unavailable Items, which
+nothing the user decides in Leteo removes. The bar has kept, selected-to-reclaim and free segments, with a
 matching legend. It uses the Scan Volume's used and available bytes; selected
 reclaim is capped at used bytes for the bar and the free-after-plan figure.
 Toggling a Category updates the figures and bar immediately.
@@ -490,17 +491,12 @@ one Item whose command is an `rm` of its cache subdirs only, with the note "Clos
 running cargo builds first." (D85). The emerald caches are never stale, so none
 starts ticked; Select all ticks them. Each installed rustup toolchain is its own row,
 `rustup toolchain uninstall <name>`, and is the user's call (amber), never
-pre-selected: a project that pins it would download it again (D91). A toolchain row
-is shown with its command but cannot be selected: its toggle is disabled, and the
-reason read out is that Leteo cannot run `rustup toolchain uninstall` yet
-(Departure 42). Each version installed by nvm, SDKMAN!, pyenv, asdf or mise is its
-own amber row too, never pre-selected (D230). nvm and SDKMAN! rows remove the exact
-version directory with `rm`; pyenv, asdf and mise rows show `pyenv uninstall -f
-<version>`, `asdf uninstall <plugin> <version>` or `mise uninstall
-<tool>@<version>` when the program is installed, and an `rm` of the directory
-otherwise. Those three programs are not ones a Plan may run, so a ticked row with
-its program's command makes Review plan fail; unlike the rustup rows, their toggles
-are not disabled yet.
+pre-selected: a project that pins it would download it again (D91). Each version
+installed by nvm, SDKMAN!, pyenv, asdf or mise is its own amber row too, never
+pre-selected (D230). nvm and SDKMAN! rows remove the exact version directory with
+`rm`. rustup, pyenv, asdf and mise rows show the manager's own uninstall, with the
+directory as a trailing `# <path>` comment, when the program is in `/usr/bin` and the
+name can mean only that directory, and an `rm` of the directory otherwise (D311).
 
 The pacman cache (`/var/cache/pacman/pkg`) is one emerald gated row through
 `paccache-trim`, with the amber lock on its badge (D213). Its command is
@@ -519,17 +515,17 @@ the other emerald caches, none starts ticked. Claiming them moves `~/.cache/yay`
 from System & apps to this screen, and `~/.cache/paru` leaves the `~/.cache`
 remainder, so paru's other subdirectories are no longer listed.
 
-The canvas also draws rows the Scan has no detector for, and the screen draws none
-of them (Departure 40): Gradle, Maven and NuGet caches. Go's build and module
+Gradle, Maven and NuGet rows come from their own detectors (D279, D282). Go's build and module
 caches are emerald rows (D280): `go clean -cache` or `go clean -modcache`, shown
-with the cache's path as a trailing `# <path>` comment, once a probe reports
-that path; until then `rm -rf` of the build cache and `chmod -R u+w -- <path> &&
+with the cache's path as a trailing `# <path>` comment, when `/usr/bin/go` reports
+that path (D310); otherwise `rm -rf` of the build cache and `chmod -R u+w -- <path> &&
 rm -rf --one-file-system -- <path>` of the module cache. The screen flags
 toolchains that no project pins "no project pins this" (D15); like the Maven repository, which can hold artifacts no remote has, they stay
-amber. The flag is computed in core, on each version's `toolchain.unpinned`, but
-not yet shown (Departure 43). When it is, its tooltip, `UNPINNED_TOOLTIP`, says
+amber. The flag shows when an Item's `toolchain.unpinned` is true. It is a slate,
+dotted-underlined button with its own tab stop, because it states a fact and says
+nothing about safety; its hint, `UNPINNED_TOOLTIP`, shows on hover and focus and says
 what the pin index does not cover: other Volumes (D121), directories the Scan could not list
-(D124), and third-party trees such as `node_modules` and toolchain install trees
+(D124) or the user excluded, and third-party trees such as `node_modules` and toolchain install trees
 (D123); and a tool with an unknown pin, one the Scan could not read or could not
 resolve, shows no flag on any of its versions (D118, D122).
 
@@ -542,7 +538,8 @@ all images emerald; the detector makes unused images amber, a departure (D103). 
 canvas also writes each prune bare, such as `docker volume prune -f`; Leteo renders
 it as `/usr/bin/docker --host unix:///var/run/docker.sock volume prune -f`, so the
 shown command names the daemon it prunes (D107). The badge, under the heading
-"Kind", is the Item's label, and the toolbar groups by Kind (Departure 44). Every
+"Kind", is the Item's label, and the toolbar groups by Kind, with Podman's groups headed
+"Podman · <Kind>" since both engines share labels (Departure 44). Every
 one of these rows has the path `/var/lib/docker`, so each is selected by its own
 qualified key (D284): every row can be ticked alone, its toggle named "Include
 <Kind> at <path>", and Select all ticks the emerald prunes only (Departure 41).
@@ -562,18 +559,19 @@ A **Readings** panel lists each of the Category's `readings`, its label and size
 mono with no toggle, and says Leteo offers no way to remove them; without it, D104's
 leftover data root, which has no owner or mode, would be invisible. Readings with no
 Items show the panel and no table; an error with neither shows only its alert.
-With no Items, readings or error, the empty state reads "No Docker data measured
-on this Volume" and says Docker may not be installed or its data may live on
-another Volume. It never says "nothing to free": a Category
+With no Items, readings or error, the empty state reads "No container or VM data
+measured on this Volume" and says the tools may not be installed or their data may
+live on another Volume. It never says "nothing to free": a Category
 D105 kept from probing looks the same, and the Scan gives no signal to tell them
 apart (OPEN_QUESTIONS §8). The screen never sums Containers `totalBytes` with
 `unclaimedBytes`: the walked data root is counted in both (D103, D104).
 
-The canvas also draws Podman as a kind of its own, and libvirt VM images (amber; a
-root-owned one in `/var/lib/libvirt/images` as permission denied, with the
-`sudo virsh` command for the user to run). The Scan has a detector for neither, so
-the screen draws neither (Departure 40). Loose VM images that libvirt does not
-manage belong to Large files & games.
+Podman's rows are its four prunes, at `~/.local/share/containers/storage` (D238). Each
+libvirt image is its own amber row. One in the session's pool shows `virsh --connect
+qemu:///session vol-delete <path>`, another an `rm`; one Leteo cannot tell apart is
+shown but cannot be selected (D314). A root-owned image in `/var/lib/libvirt/images`
+has a disabled toggle and shows the whole `sudo virsh` command with Copy, for the user
+to run. Loose VM images that libvirt does not manage belong to Large files & games.
 
 **System & apps.** Built, and drawn in `docs/design/system-apps.dc.html`; it is the
 rail entry D14 added, drawn with a monitor icon, and its title is "System & apps",
@@ -1468,13 +1466,13 @@ Where the app knowingly differs from the canvas:
     Run goes on to the next Step (D187). The Review sheet's dry run already labels
     the Step the same way before the Run starts, and its hint says gated Steps
     will be skipped.
-40. **No rows for detectors that do not exist.** The Package caches, Containers
-    and System & apps artboards draw rows the Scan cannot produce: Gradle,
-    Maven and NuGet, Podman and libvirt.
+40. **Rows come from the detectors that exist.** The Package caches, Containers and
+    System & apps artboards are samples. System libvirt images show a disabled toggle
+    and `vol-delete <path>`, not the artboard's glyph and `--pool default <name>`.
     The Go build and module caches now exist (D280), and differ from the
     artboard: `go clean -modcache` is shown with the cache's path as a trailing
-    `# <path>` comment, and only once a probe reports that path, which nothing
-    does yet; until then the module cache's command is `chmod -R u+w -- <path>
+    `# <path>` comment, and only when `/usr/bin/go` reports that path (D310);
+    otherwise the module cache's command is `chmod -R u+w -- <path>
     && rm -rf --one-file-system -- <path>`. Their age is unknown, so neither
     starts ticked.
     The journal and coredumps now exist (D239), and differ from the artboard: the
@@ -1506,25 +1504,13 @@ Where the app knowingly differs from the canvas:
     at this path is of the same kind, so Leteo cannot select this one alone." is
     shown under the row and read out, and Select all leaves it out. The Overview
     card and seeding apply the same rule (D192). The artboard has no such state.
-42. **rustup toolchain rows, and the pacman cache without `paccache`, cannot be
-    selected.** The artboard draws them as amber
-    rows to opt in to. `rustup` is not yet a program a Plan may run (D59), so a
-    ticked toolchain would make Review plan fail. Each toolchain row is shown with its
-    `rustup toolchain uninstall <name>` command, stays amber, and has a disabled
-    toggle whose reason, that Leteo cannot run `rustup toolchain uninstall` yet, is
-    read out. Allowing it adds a deletion path, so it waits for approval. The pacman
-    cache row is shown, not selectable, the same way on a host without `paccache`:
-    the Scan sets the Item's `unavailable`, and its reason, the pacman-contrib hint
-    "paccache is not installed. Install pacman-contrib to trim the pacman cache.",
-    is read out on the disabled toggle (D220). The artboard has no such state.
-43. **No "no project pins this" flag yet.** The Package caches artboard flags
-    unpinned toolchains (D15) with a tooltip on what the pin index does not cover.
-    Core now computes the flag after the walk, as each version Item's
-    `toolchain.unpinned`, resolving directory names, aliases, mise backend names
-    and the Scan's denied directories (D230). It is not shown: the Scan reads no
-    manager's global default yet, so every flag is `false`, and Package caches
-    passes none. No toolchain is labelled unpinned and none is ticked because of
-    it.
+42. **The pacman cache without `paccache` cannot be selected.** Its row is shown on such
+    a host with a disabled toggle: the Scan sets the Item's `unavailable`, and its
+    reason, the pacman-contrib hint "paccache is not installed. Install pacman-contrib
+    to trim the pacman cache.", is read out (D220). The artboard has no such state.
+43. **"No project pins this" is a button with a hint.** The Package caches artboard
+    draws the flag as grey note text. Leteo keeps it slate and makes it a tab stop, so
+    the hint on what the pin index does not cover is reachable by keyboard (D312).
 44. **Group labels come from the screen.** The Build artifacts artboard groups by
     Project, and the other artboards draw no grouping control. The Category table's
     middle Group by option and its fallback group take their labels from the

@@ -2,12 +2,14 @@
 //! following symlinks, and hands what it saw to `leteo_core` to classify.
 //!
 //! - `evidence`: what one directory holds — each child's kind, the mtimes
-//!   and bounded contents the registry asks for — and its git context.
+//!   and bounded contents the registry asks for — and its project context.
 //! - `walker`: the parallel walk that lists each directory once, counts its
 //!   bytes for the owner a visitor names, and never leaves the root's device.
 //! - `host`: what is known about the machine before the walk: the commands a
 //!   Step can start, and where each tool keeps its cache.
 //! - `probe`: runs a `Signature::Probe` detector's command for its stdout.
+//! - `toolchain_defaults`: each version manager's global default, read from
+//!   its own files, which keeps that version from being flagged unpinned.
 //! - [`scan`]: the pipeline over all three: walk and classify, index the
 //!   pins, size what was claimed, the `~/.cache` remainder, the probes, the
 //!   file passes, then the report `leteo_core` assembles.
@@ -21,6 +23,7 @@
 mod evidence;
 mod host;
 mod probe;
+mod toolchain_defaults;
 mod walker;
 
 #[cfg(test)]
@@ -45,17 +48,17 @@ use leteo_core::detectors::cache_remainder::{self, CacheEntry};
 use leteo_core::detectors::scan::{self as core_scan, report, Findings, ReportInput};
 use leteo_core::detectors::walk::{visit_enabled, Visit as CoreVisit};
 use leteo_core::detectors::{
-    claimed_by_disabled, detector_in, large_file, vm_image, Candidate, Detector, ProbeRun,
-    Signature, REGISTRY,
+    claimed_by_disabled, detector_in, large_file, libvirt, vm_image, Candidate, Detector,
+    FileEntry, ProbeRun, Signature, REGISTRY,
 };
 use leteo_core::domain::{
     is_excluded, is_snapshot_identifier, remove_category, upsert_category, walk_mounts,
     CategoryResult, DeniedPath, DeniedReason, DirEvidence, Entry, FoundSoFar, HostContext, Item,
     Pin, PinIndex, ProgressThrottle, ProjectContext, RescanOutcome, ScanItem, ScanOutcome,
-    ScanProgress, ScanReport, ScanResult, SelectionError, Settings, ToolchainDefaults, Volume,
+    ScanProgress, ScanReport, ScanResult, SelectionError, Settings, Volume,
 };
 
-use self::evidence::{child_context, entry_kind, Wanted};
+use self::evidence::{child_context, entry_kind, Wanted, CONTEXT_MARKERS};
 use self::host::host_context;
 pub(crate) use self::host::{cleaned_dir, Machine};
 use self::probe::ProbeError;
@@ -760,14 +763,19 @@ enum Found {
 ///    would claim, and a `~/.cache` entry that is not sized as one, offer
 ///    no file in their subtree to either pass, so a disabled detector's
 ///    directory stays out of every other Category while its bytes stay
-///    unclaimed;
+///    unclaimed. The files directly inside a libvirt images directory go to
+///    [`libvirt::session`] or [`libvirt::system_in`] alone, whatever their
+///    size or owner ([`libvirt_passes`]); with that pass disabled, the
+///    directory's whole subtree offers no file either;
 /// 6. each enabled `Signature::Probe` detector runs its command, with no
 ///    shell and for at most `input.probe_timeout`. What happened — its
 ///    stdout, its stderr on a non-zero exit, or that it is not installed —
 ///    goes to the detector's `read` in `leteo_core`, with the Items the walk
 ///    claimed for it, and `read` decides its findings, less those under an
 ///    excluded path ([`run_probe`]). A failed probe never fails the Scan (S5);
-/// 7. `leteo_core` assembles the report, pre-selection included.
+/// 7. each version manager's global default is read
+///    ([`toolchain_defaults::read`]), and `leteo_core` assembles the report,
+///    the unpinned flag and pre-selection included.
 ///
 /// `progress` receives what the walk has counted so far, on the calling
 /// thread after a directory is listed, at most once per
@@ -816,6 +824,35 @@ fn scan_with_clock(
     clock: &mut dyn FnMut() -> u64,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanOutcome, ScanError> {
+    scan_with(input, files, &LibvirtHost::SYSTEM, cancel, clock, progress)
+}
+
+/// Where libvirt keeps its images outside home, and how its volumes are
+/// listed: a parameter so a test can use a fixture and a fake `virsh`.
+struct LibvirtHost {
+    /// The system's images directory.
+    system_dir: &'static str,
+    /// The command listing the session pool's volumes.
+    vol_list: &'static [&'static str],
+}
+
+impl LibvirtHost {
+    /// The real machine's.
+    const SYSTEM: Self = Self {
+        system_dir: libvirt::SYSTEM_DIR,
+        vol_list: libvirt::VOL_LIST_ARGV,
+    };
+}
+
+/// [`scan_with_clock`] with libvirt's system side passed in too.
+fn scan_with(
+    input: &ScanInput<'_>,
+    files: FileFloors,
+    libvirt_host: &LibvirtHost,
+    cancel: &AtomicBool,
+    clock: &mut dyn FnMut() -> u64,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanOutcome, ScanError> {
     let started = Instant::now();
     let files = FileFloors {
         uid: fs::symlink_metadata(input.home).ok().map(|m| m.uid()),
@@ -833,8 +870,17 @@ fn scan_with_clock(
     let cache = input.home.join(".cache");
     let next_item = AtomicUsize::new(0);
     let next_entry = AtomicUsize::new(0);
-    let visit = |dir: &Dir<'_>| visit_dir(dir, input, &cache, &next_item, &next_entry);
-    let wanted = Wanted::for_scan(input.registry);
+    // Each libvirt images directory's files go to its own pass, or to none.
+    let (image_dirs, withheld): (Vec<_>, Vec<_>) = [
+        (libvirt::SESSION_ID, libvirt::session_dir(input.home)),
+        (libvirt::SYSTEM_ID, PathBuf::from(libvirt_host.system_dir)),
+    ]
+    .into_iter()
+    .partition(|(id, _)| input.settings.detector_enabled(id));
+    let [image_dirs, withheld] =
+        [image_dirs, withheld].map(|dirs| dirs.into_iter().map(|(_, dir)| dir).collect::<Vec<_>>());
+    let visit = |dir: &Dir<'_>| visit_dir(dir, input, &cache, &withheld, &next_item, &next_entry);
+    let wanted = Wanted::for_scan(input.registry).with_versions_under(input.home);
     let options = WalkOptions {
         threads: input.threads,
         cancel: Some(cancel),
@@ -842,6 +888,7 @@ fn scan_with_clock(
         exclude: &exclude,
         wanted: &wanted,
         files,
+        file_dirs: &image_dirs,
     };
     let mut items = BTreeMap::new();
     let mut entries = BTreeMap::new();
@@ -969,6 +1016,18 @@ fn scan_with_clock(
         Vec::new()
     };
 
+    let Ok((libvirt_session, libvirt_system)) = libvirt_passes(
+        input,
+        libvirt_host,
+        &walked.dir_files,
+        &claimed,
+        &denied,
+        cancel,
+    ) else {
+        // Only a cancel ends the listing without a result.
+        return Ok(ScanOutcome::Cancelled);
+    };
+
     for detector in input.registry {
         if !matches!(detector.signature, Signature::Probe { .. })
             || !input.settings.detector_enabled(detector.id)
@@ -991,13 +1050,15 @@ fn scan_with_clock(
         cache_items,
         vm_image_items,
         large_file_items,
+        libvirt_session,
+        libvirt_system,
         denied,
         counted_bytes: walked.totals.bytes,
         duration_ms: millis(started.elapsed()),
         now: input.now,
         settings: input.settings,
         pins,
-        toolchain_defaults: ToolchainDefaults::default(),
+        toolchain_defaults: toolchain_defaults::read(input.home, excluded),
         home: input.home,
     });
     for category in &mut report.categories {
@@ -1039,7 +1100,7 @@ enum Accepted {
 /// entries it lists ([`cache_remainder::occupied`]), not `~/.cache` itself.
 /// Each root is offered to the full registry less the detectors
 /// `input.settings` disables, with its parent listed for evidence and the
-/// repository context the walk would reach it in, and is accepted only if
+/// project context the walk would reach it in, and is accepted only if
 /// `id` still wins it; for `cache-remainder`, only if no enabled detector
 /// claims it and the full registry would not give it to a disabled one. A
 /// root inside another accepted one is dropped, so nothing is counted twice.
@@ -1053,14 +1114,17 @@ enum Accepted {
 ///
 /// No pin file is read and the Scan's [`PinIndex`] is not rebuilt: the
 /// result is one Category, and the stored report keeps the `pins` its walk
-/// built.
+/// built. An installed toolchain is flagged unpinned again by
+/// [`flag_rescanned`](core_scan::flag_rescanned), from those pins, `last`'s
+/// denied paths and other managers' versions, and the managers' defaults read
+/// now.
 ///
 /// # Errors
 ///
 /// - [`ScanError::UnknownCategory`]: `id` is neither a registry detector nor
-///   `cache-remainder`. This includes `vm-image` and `large-file`: their
-///   files are found by the whole walk, so there are no roots to walk again;
-///   a new Scan refreshes them;
+///   `cache-remainder`. This includes `vm-image`, `large-file` and the
+///   libvirt passes: their files are found by the whole walk, so there are
+///   no roots to walk again; a new Scan refreshes them;
 /// - [`ScanError::CategoryDisabled`]: `input.settings` disables `id`;
 /// - [`ScanError::CategoryNotInScan`]: `last` has no Category with `id`, as
 ///   when its detector was off at Scan time; checked before any walk;
@@ -1109,7 +1173,7 @@ fn rescan_with_clock(
     if !last.categories.iter().any(|c| c.id == id) {
         return Err(ScanError::CategoryNotInScan(id.to_owned()));
     }
-    let wanted = Wanted::from_registry(input.registry);
+    let wanted = Wanted::from_registry(input.registry).with_versions_under(input.home);
     let walk_roots: Vec<(&Path, u64)> = input
         .roots
         .iter()
@@ -1221,6 +1285,8 @@ fn rescan_with_clock(
             if run_probe(d, input, cancel, &mut findings).is_err() {
                 return Ok(RescanOutcome::Cancelled);
             }
+            let defaults = toolchain_defaults::read(input.home, &input.settings.excluded_paths);
+            core_scan::flag_rescanned(&mut findings, d.id, last, &defaults, input.home);
             (d.id, d.category, d.label)
         }
         None => {
@@ -1288,6 +1354,7 @@ fn size_whole(
         wanted,
         // One Category at a time, never a file pass's.
         files: FileFloors::NONE,
+        file_dirs: &[],
     };
     walk(units, &options, keep_owner, on_dir)
 }
@@ -1643,10 +1710,11 @@ fn accept(
     }
 }
 
-/// The repository context `dir` is classified in, as the Scan's walk reaches
+/// The project context `dir` is classified in, as the Scan's walk reaches
 /// it from `walk_root`: the root's own context, then what each directory
 /// from `walk_root` down to `dir` itself gives through [`child_context`]. A
-/// directory above `parent` is told only by an `lstat` of its `.git`.
+/// directory above `parent` is told only by an `lstat` of each of the
+/// [`CONTEXT_MARKERS`].
 fn project_at(
     walk_root: &Path,
     dev: u64,
@@ -1671,7 +1739,7 @@ fn project_at(
             .take_while(|a| a.starts_with(walk_root))
             .collect();
         for ancestor in above.into_iter().rev() {
-            step(&git_evidence(ancestor, dev));
+            step(&marker_evidence(ancestor, dev));
         }
         step(parent);
     }
@@ -1679,17 +1747,18 @@ fn project_at(
     project
 }
 
-/// Evidence of `dir` holding only its `.git` entry, if it has one on `dev`:
-/// all [`child_context`] reads from a directory's listing.
-fn git_evidence(dir: &Path, dev: u64) -> DirEvidence {
-    let entries = fs::symlink_metadata(dir.join(".git"))
-        .ok()
-        .filter(|meta| meta.dev() == dev)
-        .map(|meta| Entry {
-            name: ".git".to_owned(),
-            kind: entry_kind(&meta),
-        })
+/// Evidence of `dir` holding only those of the [`CONTEXT_MARKERS`] it has on
+/// `dev`: all [`child_context`] reads from a directory's listing.
+fn marker_evidence(dir: &Path, dev: u64) -> DirEvidence {
+    let entries = CONTEXT_MARKERS
         .into_iter()
+        .filter_map(|name| {
+            let meta = fs::symlink_metadata(dir.join(name)).ok()?;
+            (meta.dev() == dev).then(|| Entry {
+                name: name.to_owned(),
+                kind: entry_kind(&meta),
+            })
+        })
         .collect();
     DirEvidence {
         path: dir.to_path_buf(),
@@ -1733,6 +1802,31 @@ fn run_probe(
     if !core_scan::probe_runs(detector, &findings.items) {
         return Ok(());
     }
+    let walked = mem::take(&mut findings.items);
+    *findings = with_probe(argv, input, cancel, |run| read(run, walked, input.host))?;
+    let excluded = &input.settings.excluded_paths;
+    findings
+        .items
+        .retain(|(item, _)| !is_excluded(&item.path, excluded));
+    let claimed = core_scan::known_roots(detector, input.home, input.host).exact;
+    if claimed.iter().any(|path| is_excluded(path, excluded)) {
+        findings.readings.clear();
+    }
+    Ok(())
+}
+
+/// Runs `argv`, with no shell and for at most `input.probe_timeout`, and
+/// gives `read` what came of it.
+///
+/// # Errors
+///
+/// [`Cancelled`] when `cancel` is set while the command runs.
+fn with_probe<T>(
+    argv: &'static [&'static str],
+    input: &ScanInput<'_>,
+    cancel: &AtomicBool,
+    read: impl FnOnce(ProbeRun<'_>) -> T,
+) -> Result<T, Cancelled> {
     let outcome = probe::run(argv, input.probe_timeout, cancel);
     let message = outcome.as_ref().err().map(ToString::to_string);
     let message = message.as_deref().unwrap_or_default();
@@ -1750,16 +1844,48 @@ fn run_probe(
         }
         Err(_) => ProbeRun::Failed { message },
     };
-    *findings = read(run, mem::take(&mut findings.items), input.host);
-    let excluded = &input.settings.excluded_paths;
-    findings
-        .items
-        .retain(|(item, _)| !is_excluded(&item.path, excluded));
-    let claimed = core_scan::known_roots(detector, input.home, input.host).exact;
-    if claimed.iter().any(|path| is_excluded(path, excluded)) {
-        findings.readings.clear();
+    Ok(read(run))
+}
+
+/// What the two libvirt passes, session then system, make of the `files` the
+/// walk kept from their images directories, less those the settings disable.
+///
+/// The session's volumes are listed by `host.vol_list` only when the walk
+/// found a file in its images directory, so on the scanned Volume and outside
+/// every excluded path. A listing that fails never fails the Scan: it is the
+/// Category's error, and no image is then offered. A system images directory
+/// the walk could not read, as it is for most users, denies that Category.
+///
+/// # Errors
+///
+/// [`Cancelled`] when `cancel` is set before or while the volumes are listed.
+fn libvirt_passes(
+    input: &ScanInput<'_>,
+    host: &LibvirtHost,
+    files: &[FileEntry],
+    claimed: &[Item],
+    denied: &[DeniedPath],
+    cancel: &AtomicBool,
+) -> Result<(Findings, Findings), Cancelled> {
+    let mut session = Findings::default();
+    let session_dir = libvirt::session_dir(input.home);
+    let holds_images = files.iter().any(|f| f.path.parent() == Some(&session_dir));
+    if holds_images && input.settings.detector_enabled(libvirt::SESSION_ID) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled);
+        }
+        session = with_probe(host.vol_list, input, cancel, |run| {
+            libvirt::session(input.home, files, claimed, run)
+        })?;
     }
-    Ok(())
+    let mut system = Findings::default();
+    if input.settings.detector_enabled(libvirt::SYSTEM_ID) {
+        let dir = Path::new(host.system_dir);
+        system = libvirt::system_in(dir, files, claimed);
+        let unread = denied.iter().find(|d| Path::new(&d.path) == dir);
+        system.denied = system.denied.or(unread.map(|d| d.reason));
+    }
+    Ok((session, system))
 }
 
 /// The `~/.cache` remainder's Items from the measured `entries`, given the
@@ -1810,11 +1936,13 @@ fn root_unit(path: &Path, input: &ScanInput<'_>) -> Result<Unit, ScanError> {
 /// registry, less the detectors `input.settings` disables, makes of it, and
 /// what the coordinator should record. Its pins are
 /// recorded only when it is not claimed and [`indexes_pins_at`] keeps them
-/// (D123); they never change what the walk decides.
+/// (D123); they never change what the walk decides. A directory in `withheld`,
+/// a disabled file pass's own, offers no file in its subtree to any other.
 fn visit_dir(
     dir: &Dir<'_>,
     input: &ScanInput<'_>,
     cache: &Path,
+    withheld: &[PathBuf],
     next_item: &AtomicUsize,
     next_entry: &AtomicUsize,
 ) -> Visit<Reported> {
@@ -1847,7 +1975,7 @@ fn visit_dir(
         && claimed_by_disabled(input.registry, disabled, candidate);
     // A directory a disabled detector would claim keeps its bytes unclaimed
     // (D197), but offers nothing in its subtree to the file passes.
-    let mut offers_files = !by_disabled;
+    let mut offers_files = !by_disabled && !withheld.contains(&unit.path);
     let (owner, report) = if let Some(error) = dir.error {
         (unit.owner, Some(Found::Denied(denied(&unit.path, error))))
     } else if cache_entry && input.settings.detector_enabled(cache_remainder::ID) && !by_disabled {

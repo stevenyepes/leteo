@@ -7925,3 +7925,80 @@ Not flagged:
 Rejected for now: switching such Items to `RemoveReadOnlyTree` (`chmod -R u+w`, then
 `rm`). That changes a deletion path, which needs the maintainer's approval
 (AGENTS.md §6).
+
+## 2026-12-30 — D310: a tool is installed only when it is in `/usr/bin`, and says where its cache is (implements D111; amends D39, D112, D280–D282)
+
+`HostContext::commands` is now the executables in `/usr/bin`, the only `PATH` a Step
+gets (D133), not the user's `PATH`. A rustup in `~/.cargo/bin` or a uv shim used to be
+offered a command whose Step could not start; its Item now removes the exact directory
+shown. The maintainer approved that change of deletion path.
+
+- `scan/host.rs` asks each installed tool for its cache: in parallel, in `/`, 5 s per
+  tool, for enabled detectors only. A failure is logged and never fails the Scan. The
+  tool's environment variable is used next, then the detector's default.
+- A path that is or holds home, `~/.cache`, `~/.config` or `~/.local/share` is refused.
+- **No answer means no command** for go, dotnet, ccache, gem, composer, dart and yarn.
+  All but yarn name no path, so the preflight asks again under the Step's own
+  environment and refuses when the answer differs (`tool-cleans-elsewhere`) or is
+  missing.
+- yarn 2 and later has no `--cache-folder`, so only yarn 1 is used, and only when the
+  root it deletes is the claimed directory or is named `yarn`.
+- poetry and Composer are asked only when their config files exist, since asking
+  creates them. Composer's command also needs its files, repo and vcs caches inside
+  the directory shown.
+
+Rejected: **running a tool found elsewhere on `PATH`**, which runs programs from the
+user's home; **keeping the command**, whose Step always fails.
+
+## 2026-12-30 — D311: toolchain uninstalls, Podman prunes and session `vol-delete` may run (Gate, approved; amends D91, D133, D190, D230, D238)
+
+`USER_PROGRAMS` gains `rustup toolchain uninstall`, `mise uninstall`, `asdf uninstall`,
+`pyenv uninstall -f`, the four `podman … prune` commands and `virsh --connect
+qemu:///session vol-delete <path>`. All stay amber where they were. `ollama rm`,
+`qemu:///system` and `sudo` stay refused.
+
+- **An uninstall names a version, not a path**, so it passes only as a `ToolCommandAt`
+  for which `uninstalls_exactly` holds; otherwise the directory is removed with `rm`.
+  `rustup toolchain uninstall stable` removes `stable-x86_64-unknown-linux-gnu`, so the
+  name must spell out its host. mise reads `nodejs` as `node`, runs rustup for `rust`
+  and shares a root for `dotnet`, so those use `rm`.
+- **Variables that move a tool's data are dropped per program** (`tool_env.rs`), in the
+  Step and in the Scan's probe. Not globally: `gio` needs `XDG_DATA_HOME`.
+- `mise uninstall` also clears the version's folder in `~/.cache/mise`; the Item's note
+  says so.
+- **A single file open in a program is not removed.** The preflight's `open-by`, once
+  for Moves only, covers every Step that removes one file, so a running VM keeps its
+  disk whether `virsh` or `rm` would delete it.
+
+## 2026-12-30 — D312: the Scan reads each version manager's default, and the flag is shown (completes D230)
+
+`scan/toolchain_defaults.rs` reads the files D230 lists. It also reads every global mise
+config (`~/.config/mise`, `/etc/mise` and their `conf.d`), `/etc/rustup/settings.toml`
+and rustup's `[overrides]`, since each can keep a version in use. A file that is a
+symlink or below one, over the read bound, not UTF-8 or under an excluded path is "not
+read", so that manager's versions are never flagged. A missing file is "no default".
+
+`dir_mtimes` is filled only for the directories holding versions, for `installed_at`.
+Filling it everywhere would change other detectors' staleness, and so what is
+pre-selected. A rescan applies the flag again from the stored pins.
+
+## 2026-12-30 — D313: the Scan finds the PKGBUILD directory (completes D86, D167)
+
+`ProjectContext::pkgbuild_dir` is the nearest ancestor holding a regular file named
+`PKGBUILD`, in a Scan and a rescan. It carries into a git checkout below `src/`, and a
+PKGBUILD inside a repository keeps the repository.
+
+## 2026-12-30 — D314: libvirt images come from the walk (completes D238)
+
+Each file directly inside either images directory goes only to its libvirt pass,
+whatever its size or owner, so no file is two Items. `virsh … vol-list` runs only when
+the session directory holds a file.
+
+| The listing | The image |
+|---|---|
+| lists it | `virsh … vol-delete` |
+| does not list it, or `virsh` is not installed | `rm` |
+| failed | shown, not selectable, with the error |
+| lists the same name at another path | shown, not selectable |
+
+Doubt never becomes an `rm`: removing a volume behind libvirt leaves its pool wrong.

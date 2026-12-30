@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Find caches moved by config or environment: pnpm, yarn, uv, pip, poetry, Go, NuGet, ccache, gem, Composer and Dart. Tools that pick their own directory are asked again just before the Step, which is refused when it moved (D310).
+- Remove the exact directory shown when a tool is not in `/usr/bin`, instead of offering a command that cannot start (D310).
+- Allow rustup, mise, asdf and pyenv versions, Podman prunes and libvirt session images in a Plan (D311).
+- Never remove a single file, such as a VM disk image, while a program has it open (D311).
+- Flag toolchain versions that no project pins (D312).
+- Show the Build leftover badge on real Scans (D313).
+- List libvirt disk images on the Containers screen; system images show the command to run yourself (D314).
+
 ## [0.2.1] - 2026-12-21
 
 ### Fixes

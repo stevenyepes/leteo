@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(item.safety, Safety::YourCall);
         assert_eq!(item.staleness, Staleness::Unknown);
         assert_eq!(item.recurrence_tip, None);
-        assert_eq!(item.note, None);
+        assert_eq!(item.note, DETECTOR.note);
         assert!(!item.orphaned);
         assert!(!preselected(&item, 1_800_000_000, &Settings::default()));
         item.orphaned = true;

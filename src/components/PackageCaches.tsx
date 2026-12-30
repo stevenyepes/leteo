@@ -12,8 +12,8 @@ interface PackageCachesProps {
 /** The flag's hint: core's `UNPINNED_TOOLTIP` (crates/leteo-core/src/domain/toolchain.rs). */
 export const UNPINNED_HINT =
   'No project on the scanned Volume pins this version, and it is not the global default. ' +
-  'Pins in projects outside the scanned Volume, in directories the Scan could not read, and ' +
-  'inside toolchain install trees are not seen.';
+  'Pins in projects outside the scanned Volume, in directories the Scan could not read or was ' +
+  'told to leave out, and inside toolchain install trees are not seen.';
 
 const UNPINNED_FLAG: HintedFlag = { label: 'No project pins this', hint: UNPINNED_HINT };
 

@@ -56,7 +56,8 @@ pub struct ToolchainDefaults {
 /// The flag's tooltip (DESIGN.md Package caches, D121/D123/D124).
 pub const UNPINNED_TOOLTIP: &str = "No project on the scanned Volume pins this version, \
 and it is not the global default. Pins in projects outside the scanned Volume, in \
-directories the Scan could not read, and inside toolchain install trees are not seen.";
+directories the Scan could not read or was told to leave out, and inside toolchain install \
+trees are not seen.";
 
 #[cfg(test)]
 mod tests {

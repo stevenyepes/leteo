@@ -32,6 +32,21 @@ pub fn is_volume(stdout: &str, path: &Path) -> bool {
     })
 }
 
+/// Whether `path`, which [`is_volume`] did not find in `stdout`, may still be
+/// one of its volumes under another spelling: some row's path has the same
+/// file name, as when the pool reaches the directory through a symlink, or
+/// `path` ends in whitespace, which a padded row cannot show.
+pub fn may_be_volume(stdout: &str, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    let ending = format!("/{name}");
+    name.trim_end() != name
+        || stdout
+            .lines()
+            .any(|line| line.trim_end().ends_with(&ending))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +102,17 @@ mod tests {
     fn a_relative_or_padded_path_never_matches() {
         assert!(!is_volume(" a  arch.qcow2\n", Path::new("arch.qcow2")));
         assert!(!is_volume(" a  /x \n", Path::new("/x ")));
+    }
+
+    #[test]
+    fn a_file_named_like_a_volume_elsewhere_may_be_one() {
+        let list = " arch.qcow2   /srv/ana/images/arch.qcow2\n";
+        assert!(may_be_volume(
+            list,
+            Path::new("/home/ana/images/arch.qcow2")
+        ));
+        assert!(!may_be_volume(list, Path::new("/home/ana/images/h.qcow2")));
+        assert!(!may_be_volume("", Path::new("/home/ana/images/arch.qcow2")));
+        assert!(may_be_volume("", Path::new("/home/ana/images/arch ")));
     }
 }

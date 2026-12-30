@@ -154,7 +154,7 @@ crate.
 │           │   ├── item.rs            Item (with unavailable, D220, and snapshot, SnapshotMeta), RecurrenceTip
 │           │   ├── project_group.rs   ProjectGroup: the checkout an Item sits in (D113)
 │           │   ├── owner.rs           Owner, OwnerKind, WorktreeActivity, stale_worktree (D86, D87)
-│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, GO_BUILD_CACHE, GO_MOD_CACHE, HF_HUB)
+│           │   ├── evidence.rs        DirEvidence, Entry, EntryKind, ProjectContext, HostContext, the tool_paths keys (PNPM_STORE, YARN_CACHE, UV_CACHE, PIP_CACHE, GO_BUILD_CACHE, GO_MOD_CACHE, HF_HUB and the rest)
 │           │   ├── settings.rs        Settings and its setters, agent-checkout-root matching, protected and excluded paths: is_protected, protecting_entry, is_excluded, the *Error enums
 │           │   ├── preselect.rs       preselected(): which Items start ticked (D16)
 │           │   ├── scan.rs            ScanOutcome, ScanReport, CategoryResult, ScanItem, DeniedPath, ScanProgress, ProbeReading, ProgressThrottle, upsert_category
@@ -162,6 +162,7 @@ crate.
 │           │   ├── scan_result.rs     ScanResult, ItemId: what one Scan found (D58)
 │           │   ├── pins.rs            Pin, PinIndex, PinStatus, canonical_tool: the pin index (D15, D117–D119)
 │           │   ├── toolchain.rs       Toolchain, ToolchainManager, ToolchainDefaults, UNPINNED_TOOLTIP: an installed version and its flag (D230)
+│           │   ├── uninstall.rs       uninstalls_exactly(): whether an uninstall command removes only the directory shown (D311)
 │           │   ├── plan.rs            Plan, Step, StepKind, MoveRequest, MovePath, PlanError: from_selection (D53–D56, D264)
 │           │   ├── move_target.rs     MOVE_HEADROOM_BYTES, fits, too_large_for_fs, MoveTarget, MoveFit, move_targets (D265, D266)
 │           │   ├── fingerprint.rs     Fingerprint, the FNV-1a 64 encoder, FromStr (D57)
@@ -199,7 +200,7 @@ crate.
 │           │   ├── go_mod.rs          ~/go/pkg/mod, go clean -modcache only at a probe-reported path, else chmod -R u+w then rm (D280)
 │           │   ├── pacman_cache.rs    /var/cache/pacman/pkg, a Probe sized by its find listing, the paccache-trim Gate (D213–D217)
 │           │   ├── docker.rs          docker system df into Containers Items; claims /var/lib/docker (D103)
-│           │   ├── podman.rs          podman system df into Containers Items, not yet plannable; claims ~/.local/share/containers/storage (D238)
+│           │   ├── podman.rs          podman system df into Containers Items; claims ~/.local/share/containers/storage (D238)
 │           │   ├── libvirt.rs         session() and system(): the libvirt images post-passes over FileEntrys; system Items are unavailable sudo virsh commands (D238)
 │           │   ├── vm_image.rs        images(): the loose VM disk image post-pass, over 1 GiB on disk, Large files & games (D238, D252, D254)
 │           │   ├── large_file.rs      largest(): the largest-unclaimed-files post-pass, the 50 largest over 512 MiB on disk, amber, Large files & games (D253, D254)
@@ -284,6 +285,7 @@ crate.
 │       ├── adapters/          I/O adapters (D5)
 │       │   ├── mod.rs
 │       │   ├── process.rs     run(): one tool, absolute path, no shell, C locale, deadline and cancel flag
+│       │   ├── tool_env.rs    moving_vars(): the variables a program must not inherit, by program (D311)
 │       │   ├── volumes.rs     detect(): runs findmnt and lsblk, reads $HOME
 │       │   ├── df.rs          readings(): one df -B1 --output=avail,used per touched mount point; avail(): one --output=avail for a Move's target; None when it fails
 │       │   ├── snapper.rs     read-only, global /etc/snapper/configs presence probe; subvolumes(): each config's SUBVOLUME (D306)
@@ -300,6 +302,8 @@ crate.
 │       │   │   ├── walker.rs  the parallel std walker, ported from leteo-bench (D71)
 │       │   │   ├── evidence.rs  lstat kinds, mtimes, bounded reads, git context
 │       │   │   ├── probe.rs   runs a Probe detector's argv and returns its stdout
+│       │   │   ├── host.rs    host_context(), cleaned_dir(): commands in /usr/bin and each tool's own cache path (D310)
+│       │   │   ├── toolchain_defaults.rs  read(): each version manager's global default (D312)
 │       │   │   └── tests.rs   real-filesystem tests on temp-dir fixtures
 │       │   └── run/           the Run engine: the first code path that deletes
 │       │       ├── mod.rs     plan_for_selection(), preflight_selection(), start(), RunSession, RunStep, RunError
@@ -540,8 +544,8 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
   and a second post-pass, `scope_recurrence_tip()` (D90). `detectors/libvirt.rs`,
   `detectors/vm_image.rs` and `detectors/large_file.rs` are post-passes over
   the regular files the walk reached, `FileEntry`s, each sized on disk with
-  its mtime (D238, D252). The walk feeds `vm_image` and `large_file` (D254);
-  nothing feeds `libvirt` yet. `detectors/steam.rs` holds two detectors and
+  its mtime (D238, D252). The walk feeds `vm_image`, `large_file` (D254)
+  and `libvirt` (D314). `detectors/steam.rs` holds two detectors and
   `games()`, a post-pass over the Steam app manifests the engine reads, which
   nothing feeds yet (D272). `detectors/gradle.rs` holds three detectors and
   `detectors/maven.rs` two (D279).
@@ -562,13 +566,11 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    `src-tauri/src/adapters/scan/walker.rs` then walks one Volume and, through
    `scan/evidence.rs`, fills a `DirEvidence` per directory, plus a
    `ProjectContext` for the repository it is in. It records file mtimes only for
-   `files_of_interest()`, records `dir_mtimes`, the mtime of every child directory
-   (from `lstat`, so a symlink is never one), and reads contents only for
-   `files_to_read()`. It also records `nested_dir_mtimes`: for every child
-   directory on the Scan's device, the `lstat` mtime of each directory inside it
-   whose name is in `nested_dirs_of_interest()` (today `deps`, `.fingerprint` and
-   `incremental`), keyed `"<child>/<name>"` such as `"debug/deps"`; only a
-   directory on the same device counts, never a symlink (D94). All three are
+   `files_of_interest()`, records `dir_mtimes`, the `lstat` mtime of each child
+   directory, only where the children are installed toolchain versions
+   (`toolchains::holds_versions`, D312), and reads contents only for
+   `files_to_read()`. The walker does not fill `nested_dir_mtimes` (D94) yet, so a
+   detector that dates a build by its child directories sees none on a real Scan. The name lists are
    unions over the registry (`files_of_interest_with`, `files_to_read_with`), so a
    new detector tells the walker what to collect just by declaring it. The engine
    computes them once per Scan (`Wanted`), not once per directory. A full Scan
@@ -597,14 +599,13 @@ pure: they read evidence the Scan collected and never touch the disk themselves.
    and grandparent's evidence, the project, the home directory and the
    `HostContext`), to every
    detector in `REGISTRY`. `HostContext` is plain data the engine fills once per
-   Scan: the commands found on `PATH`; `tool_paths`, the paths tools reported
+   Scan: the commands in `/usr/bin`, the Run's only `PATH`; `tool_paths`, the paths tools reported
    for themselves, such as `pnpm store path` under `PNPM_STORE`; and
    `cargo_target_dirs`, the directories configured as cargo's shared target dir.
    The core never reads `PATH`, a cargo config or the environment, or runs a tool
-   itself (D39, D89, D111). No probe fills `tool_paths` yet; the engine sets only
-   `HF_HUB`, from `$HF_HOME` (D227), so every other `ToolPath` detector matches
-   its default. `GO_BUILD_CACHE` and `GO_MOD_CACHE` have a pure parser for the
-   probe's output, `adapters::go_env::path`, but nothing runs `go env` yet (D280).
+   itself (D39, D89, D111). `scan/host.rs` asks each installed tool in
+   parallel, then falls back to its environment variable, then to the detector's
+   default (D310). `HF_HUB` comes from `$HF_HOME` (D227).
    The grandparent is `None` when the parent is a root or the directory is inside
    a claimed Item; it lets a rule read a marker two levels up, such as
    `vendor/bundle` below a `Gemfile.lock` (D281). The walker carries it on each
@@ -837,9 +838,9 @@ install root, though the walk still descends into and measures those trees
 `report` moves the index into `ScanReport::pins` unchanged. It covers only the
 scanned Volume (D121). Before that, `report` runs `toolchains::flag_unpinned` once
 over every detector's Items, with the index, the denied list, the home directory
-and `ReportInput::toolchain_defaults` (D230). The engine passes
-`ToolchainDefaults::default()`, since it reads no default file yet, so a real Scan
-flags no version unpinned.
+and `ReportInput::toolchain_defaults` (D230). The engine
+reads the defaults in `scan/toolchain_defaults.rs`, and a rescan applies the flag again
+from the stored pins with `flag_rescanned` (D312).
 
 **Progress and cancel.** Progress (`files`, `bytes`, `currentPath`, `elapsedMs`,
 `usedBytes` and `found`) is sent from the coordinator after a directory is listed,
@@ -1025,7 +1026,10 @@ Only `vm-image` and `large-file` Items may move (`MOVABLE_DETECTORS`, D261).
   `docker --host unix:///var/run/docker.sock` followed by `builder prune -f`,
   `image prune -f`, `image prune -a -f`, `container prune -f` or `volume prune -f`,
   with nothing after (D106, D107). The pinned `--host` keeps a prune off any daemon
-  `DOCKER_HOST` or a context selects. The program is the bare name or
+  `DOCKER_HOST` or a context selects. The four `podman … prune` rows are exact too,
+  `virsh --connect qemu:///session vol-delete` takes one absolute path, and the
+  rustup, mise, asdf and pyenv uninstalls pass only as a `ToolCommandAt` whose
+  directory `uninstalls_exactly` matches to the name (D311). The program is the bare name or
   `/usr/bin/<name>`; any other path fails. `/bin/<name>` is refused on purpose even
   though `/bin` links to `/usr/bin` on Arch, so a detector emits the bare name or
   `/usr/bin/<name>`. A detector that adds a tool command adds its row there.
